@@ -100,6 +100,7 @@ fn provider_deploy(env_var: &str) -> ProviderDeploy {
         auth: None,
         allow_metadata_hosts: None,
         health: None,
+        insecure_transport: None,
         options: Default::default(),
     }
 }
@@ -135,6 +136,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_fees: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
+        plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
         store: None,
         secrets: Default::default(),
@@ -1338,10 +1340,10 @@ providers:
 #[test]
 fn an_inline_literal_refusal_names_its_config_position() {
     for (literal, line) in [
-        ("sk-live-0123456789abcdef", 5),
-        ("\"sk-live-0123456789abcdef\"", 5),
-        ("483920175534", 5),
-        ("true", 5),
+        ("sk-live-0123456789abcdef", 4),
+        ("\"sk-live-0123456789abcdef\"", 4),
+        ("483920175534", 4),
+        ("true", 4),
     ] {
         let yaml =
             format!("store: {{module: memory}}\nproviders:\n  myprov:\n    api_key: {literal}\n");
@@ -1661,12 +1663,6 @@ pools:
         l.max_honored_retry_after_secs,
         DEFAULT_MAX_HONORED_RETRY_AFTER_SECS
     );
-    assert_eq!(l.default_max_tokens, DEFAULT_DEFAULT_MAX_TOKENS);
-    assert_eq!(
-        l.default_max_tokens,
-        crate::config::limits::DEFAULT_MAX_TOKENS
-    );
-
     assert_eq!(l.key_gauge_limit, DEFAULT_KEY_GAUGE_LIMIT);
     assert_eq!(l.usage_flush_interval_ms, DEFAULT_USAGE_FLUSH_INTERVAL_MS);
     assert_eq!(l.default_probe_interval_secs, DEFAULT_PROBE_INTERVAL_SECS);
@@ -2279,7 +2275,15 @@ fn test_resolve_builds_registry_from_named_defs() {
     assert_eq!(pool("a").gates, ["pii-eng"]);
     assert_eq!(pool("a").policy, PoolPolicy::Cheapest);
     assert_eq!(pool("b").gates, ["pii-all"]);
-    assert_eq!(cfg.global_hooks, ["audit"]);
+    // The block's `hooks:` is the llm plane's section hooks, kept exactly as written; core's
+    // every-walk attach is the admin overlay's alone (ARCH-E07 ruling).
+    assert_eq!(
+        busbar_contract::yaml::ValueExt::get(&cfg.instance_sections()[crate::tests::LLM], "hooks")
+            .cloned()
+            .map(|listed| busbar_contract::yaml::from_value::<Vec<String>>(listed).unwrap()),
+        Some(vec!["audit".to_string()])
+    );
+    assert!(cfg.global_hooks.is_empty());
 }
 
 #[test]
@@ -2293,6 +2297,8 @@ fn test_resolve_rejects_bad_hook_defs() {
         "{joined}"
     );
 
+    // A ranking word is reserved by the admitted image that declares it (ARCH-E13, `D_WORD`).
+    admit_ranking_words();
     let mut deploy = base_deploy();
     deploy.hooks = busbar_contract::yaml::from_str("cheapest:\n  module: busbar-phi\n").unwrap();
     let errs = resolve(&deploy, &HashMap::new()).expect_err("reserved def name must fail");
@@ -2674,19 +2680,43 @@ fn reserved_hook_names_are_frozen() {
          (e.g. `{{ hook: x }}`) — see RESERVED_HOOK_NAMES' doc comment."
     );
 
-    let mut runtime: Vec<&str> = crate::config::RESERVED_HOOK_NAMES.to_vec();
-    for word in crate::config::FROZEN_HOOK_NAME_WORD_SPACE {
+    // ARCH-E13: core reserves only its `on_error` terminals; a ranking word is reserved because the
+    // admitted ranking image declares it (`D_WORD`). The frozen guarantee is that nothing core or
+    // the first-party ranking image reserves lies outside the 1.5.3 word space, so no legal 1.5.3
+    // hook name is ever refused for a new bare word.
+    for word in crate::config::RESERVED_HOOK_NAMES {
         assert!(
-            crate::config::RESERVED_HOOK_NAMES.contains(word) || super::is_strategy_name(word),
-            "'{word}' is declared frozen but is neither reserved nor a strategy keyword"
+            frozen.contains(word),
+            "core reserves '{word}', a bare word outside the frozen 1.5.3 hook-name space"
         );
     }
-    runtime.sort();
-    runtime.dedup();
-    assert_eq!(
-        runtime, frozen,
-        "RESERVED_HOOK_NAMES and FROZEN_HOOK_NAME_WORD_SPACE must not drift"
-    );
+    admit_ranking_words();
+    for word in RANKING_WORDS {
+        assert!(
+            frozen.contains(&word),
+            "the ranking image's '{word}' lies outside the frozen 1.5.3 hook-name space"
+        );
+    }
+    let mut reserved: Vec<&str> = crate::config::RESERVED_HOOK_NAMES
+        .iter()
+        .copied()
+        .chain(RANKING_WORDS)
+        .collect();
+    reserved.sort();
+    for word in &reserved {
+        assert!(
+            crate::config::is_reserved_hook_name(word),
+            "'{word}' must be reserved once its owner is admitted"
+        );
+    }
+    for word in &frozen {
+        assert_eq!(
+            crate::config::is_reserved_hook_name(word),
+            reserved.contains(word),
+            "'{word}': within the frozen space, exactly core's terminals and the admitted \
+             ranking words are reserved"
+        );
+    }
 
     let mut deploy = base_deploy();
     deploy.hooks.insert(
@@ -2815,8 +2845,8 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
         .expect_err("refused")
     };
     for (auth, line) in [
-        ("auth:\n  bogus_key: 1\n", 4),
-        ("auth:\n  policy: {}\n  bogus_key: 1\n", 5),
+        ("auth:\n  bogus_key: 1\n", 3),
+        ("auth:\n  policy: {}\n  bogus_key: 1\n", 4),
     ] {
         let error = refusal(auth);
         let message = error.to_string();
@@ -2836,7 +2866,7 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
     assert!(typo
         .to_string()
         .contains("auth.policy.slef_mint: unknown field `slef_mint`"));
-    assert_eq!(typo.location().unwrap().line(), 5);
+    assert_eq!(typo.location().unwrap().line(), 4);
     assert!(refusal("auth: 5\n")
         .to_string()
         .contains("expected mapping start"));
@@ -2867,14 +2897,14 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
         error.to_string(),
         "bogus_key: unknown field `bogus_key`, expected one of `config_version`, `listen`, \
          `public_url`, `tls`, `listen_insecure_transport`, \
-         `admin_listen`, `config`, `providers_file`, `oauth_as`, `admin_tls`, \
+         `admin_listen`, `config`, `providers_file`, `log`, `oauth_as`, `admin_tls`, \
          `admin_listen_insecure_transport`, \
          `admin_require_mtls`, `auth`, `identity-providers`, `providers`, \
          `hooks`, `groups`, `store`, \
          `secrets`, `advanced`, `shutdown`, `client_address`, `outbound`, `export`, `plugins`, \
          `security`, `limits`, `health`, `routing`, \
-         `telemetry`, `records`, `audit`. `bogus_key` is not a core section and no admitted \
-         plane answers to it; plane sections are: (none) at line 3 column 1"
+         `telemetry`, `records`, `audit`, `trust`. `bogus_key` is not a core section and no \
+         admitted plane answers to it; plane sections are: (none) at line 2 column 1"
     );
     {
         let field = "oauth_as";
@@ -3237,6 +3267,27 @@ fn an_on_exhausted_naming_both_a_fallback_and_a_queue_is_refused() {
     assert!(
         err.to_string().contains("exactly one of"),
         "must reject both fallback_pool and queue; got: {err}"
+    );
+}
+
+/// The ranking words the first-party ranking hook image declares of itself (`D_WORD`).
+const RANKING_WORDS: [&str; 4] = ["cheapest", "fastest", "least_busy", "usage"];
+
+/// Admit a ranking hook image declaring [`RANKING_WORDS`], as the root publishes an admitted
+/// image's facts; every other root row stays as installed.
+fn admit_ranking_words() {
+    static FACTS: crate::preflight::HookImageFacts = crate::preflight::HookImageFacts::new();
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        hook_facts: Some(&FACTS),
+        ..crate::preflight::root_rows()
+    });
+    FACTS.publish(
+        [("rank-image".to_owned(), "rank-image".to_owned())].into(),
+        std::collections::BTreeSet::new(),
+        RANKING_WORDS
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect(),
     );
 }
 
