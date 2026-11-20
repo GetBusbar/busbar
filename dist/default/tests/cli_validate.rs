@@ -106,6 +106,45 @@ fn the_published_benchmark_configuration_validates() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Old settings are migrated, never refused: `--validate` judges an unstamped 1.5.5 config.yaml as
+/// boot runs it, the document boot's migration plans in memory (here `store: {module: memory}` is
+/// named for the store-less 1.5.5 golden config, docs/migration-1.6.md "Every configuration names its
+/// Store"), says the plan, and writes nothing: no stamp, no backup.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
+    let dir = fixture_dir("validate-migrates-1-5-5");
+    let golden =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no_store_1_5_5.yaml");
+    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config");
+    std::fs::write(dir.join("config.yaml"), &authored).unwrap();
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 config boot migrates validates: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(
+        stdout.contains("migration: ") && stdout.contains("predates 1.6.0"),
+        "the plan is said: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--validate writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --validate"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 use common::plugins;
 use std::path::{Path, PathBuf};
 use std::process::Command;
