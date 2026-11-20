@@ -30,6 +30,93 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 static GLOBAL: stats_alloc::StatsAlloc<tikv_jemallocator::Jemalloc> =
     stats_alloc::StatsAlloc::new(tikv_jemallocator::Jemalloc);
 
+/// The allocator's build-time `malloc_conf` (`.cargo/config.toml` `JEMALLOC_SYS_WITH_MALLOC_CONF`)
+/// is the binary's, and the test build links the same jemalloc: what holds here holds in `busbar`.
+#[cfg(all(test, target_os = "linux", not(target_env = "msvc")))]
+mod allocator_tests {
+    /// One mapping of `/proc/self/smaps`: its range, its `VmFlags`, and its `AnonHugePages` (KiB).
+    struct Mapping {
+        start: usize,
+        end: usize,
+        flags: Vec<String>,
+        anon_huge_kib: u64,
+    }
+
+    fn mappings() -> Vec<Mapping> {
+        let smaps = std::fs::read_to_string("/proc/self/smaps").expect("read /proc/self/smaps");
+        let mut out: Vec<Mapping> = Vec::new();
+        for line in smaps.lines() {
+            let head = line.split_whitespace().next().unwrap_or("");
+            if let Some((start, end)) = head.split_once('-') {
+                if let (Ok(start), Ok(end)) = (
+                    usize::from_str_radix(start, 16),
+                    usize::from_str_radix(end, 16),
+                ) {
+                    out.push(Mapping {
+                        start,
+                        end,
+                        flags: Vec::new(),
+                        anon_huge_kib: 0,
+                    });
+                    continue;
+                }
+            }
+            let Some(mapping) = out.last_mut() else {
+                continue;
+            };
+            if let Some(flags) = line.strip_prefix("VmFlags:") {
+                mapping.flags = flags.split_whitespace().map(str::to_owned).collect();
+            } else if let Some(kib) = line.strip_prefix("AnonHugePages:") {
+                mapping.anon_huge_kib = kib
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse()
+                    .expect("AnonHugePages is a count of kB");
+            }
+        }
+        out
+    }
+
+    /// Boot RSS (SPEED-BOOT): every core's thread allocates at start, so each of the per-core
+    /// arenas holds a few partly used extents and metadata blocks. On a host whose transparent
+    /// huge pages are `always`, the kernel backs each touched 2 MiB-aligned region of them with a
+    /// whole huge page, which made a 32-core boot hold about 270 MiB, 215 MiB of it huge pages.
+    /// The allocator therefore marks every mapping it makes `MADV_NOHUGEPAGE` (`thp:never`): a
+    /// mapping it hands out carries the `nh` flag, and holds no huge page however much of it is
+    /// written. A host whose THP is `never` (or absent) backs nothing with huge pages at all.
+    #[test]
+    fn jemalloc_memory_is_never_backed_by_transparent_huge_pages() {
+        // Larger than a huge page and written end to end, so a THP-eligible mapping would hold one.
+        let block = vec![0x5a_u8; 8 * 2 * 1024 * 1024];
+        let at = block.as_ptr() as usize;
+        let system = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
+            .unwrap_or_default();
+        let maps = mappings();
+        let mapping = maps
+            .iter()
+            .find(|m| m.start <= at && at < m.end)
+            .expect("the block lies in a mapping of /proc/self/smaps");
+        assert_eq!(
+            mapping.anon_huge_kib, 0,
+            "the allocator's mapping {:#x}-{:#x} holds {} KiB of transparent huge pages",
+            mapping.start, mapping.end, mapping.anon_huge_kib
+        );
+        if system.contains("[always]") || system.contains("[madvise]") {
+            assert!(
+                mapping.flags.iter().any(|flag| flag == "nh"),
+                "the allocator's mapping {:#x}-{:#x} is eligible for transparent huge pages \
+                 (VmFlags {:?}; host THP {:?}): the allocator must mark its memory MADV_NOHUGEPAGE",
+                mapping.start,
+                mapping.end,
+                mapping.flags,
+                system.trim()
+            );
+        }
+        drop(block);
+    }
+}
+
 use std::sync::Arc;
 use std::time::Duration;
 
