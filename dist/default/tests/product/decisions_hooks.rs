@@ -509,9 +509,16 @@ mod decisions_hooks {
                 .find(|one| one["name"] == "cell")
                 .unwrap_or_else(|| panic!("the base hook is listed: {}", before.3))
                 .clone();
+            // The admin read names a hook's settings keys, never their values: which far end the
+            // base hook asks is proven by the far ends themselves, after every refused edit below.
+            assert_eq!(
+                base["settings_keys"],
+                json!(["url"]),
+                "the base hook is listed with its own settings: {base}"
+            );
             assert!(
-                base.to_string().contains(&hook.url()),
-                "the base hook asks its configured far end: {base}"
+                !base.to_string().contains(&hook.url()),
+                "the admin read never echoes a hook's settings values: {base}"
             );
             let replacement = json!({
                 "kind": "gate",
