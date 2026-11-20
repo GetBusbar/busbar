@@ -45,6 +45,8 @@ struct Answer {
     content_type: Option<String>,
     /// `grpc-status` from the head (trailers-only answer) or the closing trailers.
     grpc_status: Option<String>,
+    /// The answer's body, as text (a refusal in the wrong representation shows here).
+    body: String,
 }
 
 /// Call `method` of the A2A service with one empty message; the request ends in trailers when
@@ -109,11 +111,13 @@ async fn call(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let mut body = response.into_body();
+    let mut text = Vec::new();
     while let Some(data) = tokio::time::timeout(PATIENCE, body.data())
         .await
         .map_err(|_| format!("the answer's body stopped within {PATIENCE:?}"))?
     {
         let data = data.map_err(|error| format!("the answer's body was cut: {error}"))?;
+        text.extend_from_slice(&data);
         body.flow_control()
             .release_capacity(data.len())
             .map_err(|error| format!("release the answer's window: {error}"))?;
@@ -131,6 +135,7 @@ async fn call(
         http_status,
         content_type,
         grpc_status: trailer_status.or(head_status),
+        body: String::from_utf8_lossy(&text).into_owned(),
     })
 }
 
