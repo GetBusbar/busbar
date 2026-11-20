@@ -141,3 +141,46 @@ async fn after_restart_head_tip_and_every_anchor_survive() {
     assert_eq!(reopened.record.heads().anchors(), anchors_before);
     assert_eq!(expose::range_body(&sealed, 1, 2), range_before);
 }
+
+/// audit-chain-digest-v4 §6 (Decision 82): the permanent head samples and the tip are retained in
+/// the Store apart from their records, so an anchor survives a restart that can no longer read
+/// the record it was taken from. Here the genesis record names a meter class this build does not
+/// register: the restart skips it with a finding, and the genesis anchor must still be there.
+#[tokio::test]
+async fn an_anchor_survives_a_restart_that_cannot_read_its_record() {
+    let fixture = NativeFixture::new(7).await;
+    let book = std::sync::Arc::new(std::sync::Mutex::new(fixture.book().await));
+    let mut first = inputs(1);
+    first.usage.lines.push(busbar_kernel_audit::UsageLine {
+        class: busbar_contract::MeterClassId::new("unregistered-anchor-class"),
+        quantity: 3.into(),
+        source: busbar_contract::caps::QuantitySource::Count,
+        estimated: false,
+    });
+    let genesis = Durability::seal_unit(&book, first, audit_pass(), &token())
+        .await
+        .unwrap();
+    seal(&book, 2..=3).await;
+    let anchors_before = book.lock().unwrap().record.heads().anchors();
+    assert_eq!(
+        anchors_before
+            .first()
+            .map(|head| (head.seq, head.hash.as_str())),
+        Some((1, genesis.hash.as_str())),
+        "the genesis is the first anchor"
+    );
+    let reopened = fixture.reopen().await;
+    assert!(
+        reopened
+            .restart_findings
+            .iter()
+            .any(|finding| finding.contains("audit chain")),
+        "the record this build cannot read is reported"
+    );
+    assert_eq!(reopened.record.next_seq(), 4);
+    assert_eq!(
+        reopened.record.heads().anchors(),
+        anchors_before,
+        "every anchor, the genesis included, survives its record"
+    );
+}
