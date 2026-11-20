@@ -70,8 +70,12 @@ pub fn upstream_head<'a>(
 #[must_use]
 pub fn authority(url: &url::Url) -> Option<String> {
     let host = url.host_str()?;
-    Some(match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
-    })
+    // The host, then `:` and at most five port digits, written into the one buffer returned.
+    let mut out = String::with_capacity(host.len() + 6);
+    out.push_str(host);
+    if let Some(port) = url.port() {
+        use std::fmt::Write as _;
+        let _ = write!(out, ":{port}");
+    }
+    Some(out)
 }

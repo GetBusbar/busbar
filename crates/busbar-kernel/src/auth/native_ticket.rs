@@ -27,8 +27,10 @@
 //! store that cannot answer is the 503. A presented ticket that is refused never falls through to
 //! the route's chain.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use foldhash::HashMap;
 
 use busbar_contract::records::VirtualKey;
 use busbar_contract::secure::SecureVec;
@@ -146,9 +148,9 @@ pub struct Issuers {
 /// The unredeemed tickets minted on this node: each issuer key's count by expiry, and the total,
 /// under the bounds they are held to.
 #[derive(Default)]
-struct Unredeemed {
-    by_key: HashMap<Box<str>, BTreeMap<u64, usize>>,
-    total: usize,
+pub(crate) struct Unredeemed {
+    pub(crate) by_key: HashMap<Box<str>, BTreeMap<u64, usize>>,
+    pub(crate) total: usize,
     caps: TicketCaps,
 }
 
@@ -178,10 +180,7 @@ impl Unredeemed {
             }
         }
         if self.total >= self.caps.per_node {
-            let keys: Vec<Box<str>> = self.by_key.keys().cloned().collect();
-            for each in &keys {
-                self.prune_key(each, now_s);
-            }
+            self.prune_expired(now_s);
             if self.total >= self.caps.per_node {
                 let earliest = self
                     .by_key
@@ -358,15 +357,15 @@ impl Drop for Serving {
 }
 
 /// What a ticket's row says of its issue, beside the plane's own record.
-struct Binding {
+struct Binding<'d> {
     /// The issuer's governed key, as it was judged when the ticket was minted.
     key: VirtualKey,
     /// The audience the ticket was minted for: the door it opens.
-    door: String,
+    door: &'d str,
     expires_at: u64,
 }
 
-impl Binding {
+impl<'d> Binding<'d> {
     /// The row: the mark, the expiry, the door, the key record, then the plane's record.
     fn seal(&self, plane_record: &[u8]) -> Option<Vec<u8>> {
         let key = busbar_contract::json::to_vec(&self.key).ok()?;
@@ -390,14 +389,14 @@ impl Binding {
     }
 
     /// The binding of `row` and the plane's record after it; `None` for a row no bound mint wrote.
-    fn open(row: &[u8]) -> Option<(Self, &[u8])> {
+    fn open(row: &'d [u8]) -> Option<(Self, &'d [u8])> {
         let rest = row.strip_prefix(BINDING_MARK.as_slice())?;
         let (expires_at, rest) = rest.split_at_checked(8)?;
         let expires_at = u64::from_be_bytes(expires_at.try_into().ok()?);
         let (len, rest) = rest.split_at_checked(2)?;
         let (door, rest) =
             rest.split_at_checked(usize::from(u16::from_be_bytes([len[0], len[1]])))?;
-        let door = std::str::from_utf8(door).ok()?.to_owned();
+        let door = std::str::from_utf8(door).ok()?;
         let (len, rest) = rest.split_at_checked(4)?;
         let len = usize::try_from(u32::from_be_bytes(len.try_into().ok()?)).ok()?;
         let (key, plane_record) = rest.split_at_checked(len)?;
@@ -562,7 +561,7 @@ impl<T: Tickets> Tickets for IssuerBound<T> {
             }
             let binding = Binding {
                 key: (*key).clone(),
-                door: m.audience.to_owned(),
+                door: m.audience,
                 expires_at: now_s.saturating_add(ttl_s),
             };
             let row = SecureVec::from(binding.seal(m.record).ok_or(RecordsDenied::TooLarge)?);
