@@ -764,7 +764,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     match drain
         .bounded(
             Phase::Audit,
-            DrainHandle::spawn(drain_native_custody()),
+            DrainHandle::spawn(drain_native_custody(Arc::clone(drain.node()))),
             Cut::Seal,
         )
         .await
@@ -774,7 +774,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             failures.push(format!("native DATA custody driver failed: {error}"))
         }
         Joined::Detached(_) => {
-            let node = super::plane_node::node();
+            let node = drain.node();
             failures.push(format!(
                 "native DATA custody unresolved at the cut: {} native of {} retained terminal entries",
                 node.native_pending(),
@@ -1002,7 +1002,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     if let Some(runtime) = &runtime {
         // The cores' last lines are staged while staging is still open: a line handed over just
         // before shutdown is committed by the flush below, not left in its core.
-        let node = crate::root::plane_node::node();
+        let node = Arc::clone(drain.node());
         match drain
             .bounded(
                 Phase::Journal,
@@ -1203,7 +1203,7 @@ fn incomplete(
             "completed spend is not in durable custody; listed on stderr as evidence"
         );
     }
-    for line in open_at_exit_lines(gov, late, &super::plane_node::node()) {
+    for line in open_at_exit_lines(gov, late, drain.node()) {
         eprintln!("busbar: shutdown {line}");
     }
     print_exit_snapshot();

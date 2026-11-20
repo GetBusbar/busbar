@@ -144,6 +144,29 @@ pub fn register_diagnostics(linked: &Linked) -> busbar_kernel::diagnostics::Cata
     busbar_kernel::diagnostics::Catalogue::lent(installed.leak())
 }
 
+/// The codes the linked crates' `diagnostics` axis adds, judged as a dropped-in plugin's declared
+/// codes are: a code the host's registry or an earlier entry already holds is refused.
+pub(crate) fn linked_diagnostics(
+    axis: &[&'static [&'static busbar_contract::diagnostic::Diagnostic]],
+) -> Result<Vec<&'static busbar_contract::diagnostic::Diagnostic>, String> {
+    use busbar_kernel::diagnostics::REGISTRY;
+    let mut joined: Vec<&'static busbar_contract::diagnostic::Diagnostic> = Vec::new();
+    for d in axis.iter().flat_map(|diags| diags.iter().copied()) {
+        if REGISTRY
+            .iter()
+            .chain(&joined)
+            .any(|held| held.code == d.code)
+        {
+            return Err(format!(
+                "a linked plugin declares BUSBAR-{:04}: the catalogue already holds that code",
+                d.code
+            ));
+        }
+        joined.push(d);
+    }
+    Ok(joined)
+}
+
 pub(crate) fn declared_diagnostics(
     registry: &crate::root::loader::PluginRegistry,
     taken: &[&'static busbar_contract::diagnostic::Diagnostic],
