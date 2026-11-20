@@ -202,6 +202,7 @@ pub fn input_schema() -> Option<serde_json::Value> {
 pub(crate) fn seam() -> Option<&'static AsPlaneSeam> {
     SEAM.get()
 }
+
 /// Moved to the generic issuer seam; kept here until the callers switch (OAC-3/OAC-4).
 pub use crate::issuer::seam::admin_origin;
 
