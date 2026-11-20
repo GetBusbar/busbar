@@ -37,6 +37,7 @@ fn write_config(dir: &Path, api_key: &str) {
         dir.join("config.yaml"),
         format!(
             "listen: \"127.0.0.1:0\"\nadmin_listen: \"127.0.0.1:0\"\nstore: {{module: memory}}\n\
+             auth:\n  chain: [anonymous]\n\
              providers:\n  mock:\n    api_key: {api_key}\nmodels:\n  test-model:\n    provider: mock\n"
         ),
     )
