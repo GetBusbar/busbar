@@ -203,6 +203,37 @@ fn wrong_store_namespace_and_missing_quiescence_do_not_consume_receipt() {
     fixture.arm(&host).unwrap();
 }
 
+/// The runbook's only shipped source of the store binding is `--transition-action inspect`, which
+/// prints the canonical principal-transition digest of the typed effective Store. The cold
+/// receipt must bind that exact value, from the typed view or any key order of its JSON.
+#[test]
+fn cold_receipt_binds_the_store_config_sha256_printed_by_inspect() {
+    let settings: serde_json::Value = serde_json::from_str(
+        r#"{"module":"opaque-store","settings":{"z":1,"nested":{"b":2,"a":1}}}"#,
+    )
+    .unwrap();
+    let reordered: serde_json::Value = serde_json::from_str(
+        r#"{"settings":{"nested":{"a":1,"b":2},"z":1},"module":"opaque-store"}"#,
+    )
+    .unwrap();
+    let seal = crate::seal::acquire();
+    let typed: Option<crate::config::StoreCfg> =
+        Some(serde_json::from_value(settings.clone()).unwrap());
+    let typed = typed.as_ref().map(|store| store.authoring(&seal));
+    let inspected = crate::governance::principal_transition::store_fingerprint(&typed).unwrap();
+    assert_eq!(store_fingerprint(&typed).unwrap(), inspected);
+    assert_eq!(store_fingerprint(&Some(&settings)).unwrap(), inspected);
+    assert_eq!(store_fingerprint(&Some(&reordered)).unwrap(), inspected);
+
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    let mut receipt = fixture.receipt();
+    receipt.store_config_sha256 = inspected;
+    fixture
+        .arm_receipt(&host, receipt, &store_fingerprint(&typed).unwrap())
+        .unwrap();
+}
+
 #[test]
 fn consumed_epoch_cannot_be_reused_after_restart_or_under_another_instance() {
     let fixture = Fixture::new();
