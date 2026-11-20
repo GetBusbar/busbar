@@ -100,6 +100,7 @@ fn provider_deploy(env_var: &str) -> ProviderDeploy {
         auth: None,
         allow_metadata_hosts: None,
         health: None,
+        insecure_transport: None,
         options: Default::default(),
     }
 }
