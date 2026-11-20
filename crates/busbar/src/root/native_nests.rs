@@ -11,15 +11,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use busbar_contract::records::VirtualKey;
 use busbar_contract::UnitKey;
 use busbar_kernel::guest::{Claimant, GuestList, Matched};
+use busbar_kernel::hook_child::CHILD_OVER_CAP;
 use busbar_kernel::host_services::{InvocationContext, KernelServices, Nest, NestReply};
 use busbar_kernel::host_units::UnitRecord;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, ServeIn, Served};
-use busbar_kernel::plane_driver::port_auth::{Credentials, Principal};
+use busbar_kernel::plane_driver::port_auth::{Credentials, Principal, Subject};
 use busbar_kernel::plane_driver::port_billing::{end_of, PortBilling};
 use busbar_kernel::plane_driver::port_egress::{PortUpstream, SessionFacts};
 use busbar_kernel::plane_driver::port_serve::{Ran, SessionRun};
 use busbar_kernel::plane_driver::port_session::{ClientSink, SessionError, ToClient};
-use busbar_kernel::plane_driver::HeadFields;
+use busbar_kernel::plane_driver::{AuditSink, CoreAudit, HeadFields};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 
 use super::{DispatchSnapshot, NEST_INPUT_FULL, NEST_PARENT_GONE, NEST_REPLY_MAX, NEST_UNREAD};
@@ -27,6 +28,15 @@ use super::{DispatchSnapshot, NEST_INPUT_FULL, NEST_PARENT_GONE, NEST_REPLY_MAX,
 /// A host-bound child whose grant's target is no member its seat's walk reaches, or whose spend cap
 /// cannot be set: refused before anything is walked.
 const CONSTRAINTS_UNAVAILABLE: &str = "native child target and spend constraints are not available";
+/// A host-bound child whose grant binds a member its route's walk does not reach (bound outside
+/// the group): Approve refuses it, before anything opens.
+const SCOPE_DENIED: &str =
+    "scope_denied: the child's grant binds no member its route's walk reaches";
+/// A host-bound child whose selected route is not its grant's own (plane, operation and target):
+/// unserved, before anything opens.
+const ROUTE_NOT_GRANTED: &str = "native child route is not the one its grant names";
+/// The one audit record of a host-bound child.
+const CHILD_AUDIT_ACTION: &str = "hook_child";
 const PARENT_ADMISSION: &str = "native child has no live parent billing admission";
 /// A child nested after its parent's budget is spent: refused, nothing opened, nothing charged.
 const OVER_BUDGET: &str = "over_budget: the budget this request was admitted on is spent";
@@ -63,7 +73,7 @@ impl NativeNests {
         nest: &Nest,
     ) -> Option<NestReply> {
         let (seat, route) = self.selected(&nest.ask.verb, &nest.ask.target)?;
-        Some(Self::run(snapshot, context, nest, seat, route).await)
+        Some(Self::run(snapshot, context, nest, seat, route, &CoreAudit).await)
     }
 
     async fn run(
@@ -72,6 +82,7 @@ impl NativeNests {
         nest: &Nest,
         seat: usize,
         route: u32,
+        _audit: &dyn AuditSink,
     ) -> NestReply {
         let seat = &snapshot.served.ports[seat];
         let core = context.generation().core();
