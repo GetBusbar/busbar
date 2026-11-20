@@ -1831,10 +1831,10 @@ fn module_level_secret_refusals<'a>(
         return;
     };
     for module in modules {
-        if axis.linked(module) {
+        if axis.answers(module) && !axis.declares_module_settings(module) {
             errors.push(
                 coded::config_secret_reference_invalid(format!(
-                    "secrets.{module}: the built-in '{module}' secret module takes no module-level \
+                    "secrets.{module}: the '{module}' secret module takes no module-level \
                      config; its settings ({per_reference}) belong on each individual secret \
                      reference, not in the top-level `secrets:` block"
                 ))
