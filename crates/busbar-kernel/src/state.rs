@@ -1311,6 +1311,7 @@ impl AppHandle {
 
     pub(crate) fn check_candidate_generation(&self, next: &App) -> Result<(), String> {
         self.check_config_publication()?;
+        next.root_rules.check_publication(next)?;
         next.check_selected_preparation(&self.load())?;
         if let Some(held) = next
             .publication_generation
