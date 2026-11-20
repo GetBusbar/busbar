@@ -588,10 +588,11 @@ fn plane_instances(
         }
         let config = match sections.get(name.as_str()) {
             Some(section) => {
-                // The section reaches the plane unchanged: the plane owns and validates its whole
-                // documented block, `canonical_uri` included (core also reads the audience off it,
-                // [`plane_audiences`]).
-                serde_json::to_vec(section)
+                // The section reaches the plane as written but for its pools' core-owned words
+                // (`plane_seats::plane_section`: a pool's `breaker:` and a member's tier are the
+                // walk's): the plane owns and validates the rest of its documented block,
+                // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
+                serde_json::to_vec(&super::plane_seats::plane_section(section))
                     .map_err(|error| format!("{name}: the plane's section is not JSON ({error})"))?
             }
             None => b"{}".to_vec(),
