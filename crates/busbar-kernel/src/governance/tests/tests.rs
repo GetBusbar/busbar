@@ -2207,6 +2207,7 @@ async fn test_poisoned_by_hash_lock_recovers_not_panics() {
 /// wait is; the admits still land while the parked flush is in flight.
 #[tokio::test(start_paused = true)]
 async fn test_write_behind_flush_serializes_and_counts_exactly_once() {
+    let _limits = LimitsGuard::with_default_interval();
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
@@ -6355,6 +6356,7 @@ async fn a_virtual_keys_generation_is_compared_in_constant_time() {
 
 #[tokio::test]
 async fn a_usage_window_past_the_horizon_is_purged_from_the_durable_store() {
+    let _limits = LimitsGuard::with_default_interval();
     let records = crate::real_store::core().await;
     let gov = GovState::new_with_core(records.clone().core(), None, None)
         .await
