@@ -162,13 +162,11 @@ fn custody_answer_rules() {
 }
 
 #[test]
-#[ignore = "owner: W1-K8C; re-checked 2026-11-16: the ids, resends and partial ACKs run as delivery_ids_resends_and_partial_acks_in_the_kernel_types below; the booted half (the pump minting an id per line set, an APPEND delivery counted accepted in export_custody_total, a LOGS answer CUSTODY{DURABLE, 10} never confirmed or paused, the admin instance view showing the ceiling) waits on open MR !2645 (kernel export pump and DiskSink, OUTSTANDING row 4)"]
 fn delivery_ids_resends_and_acks() {
     todo!("owner: W1-K8C (C-EXPORT-DELIVERY)")
 }
 
 #[test]
-#[ignore = "owner: W1-K3; re-checked 2026-11-16: the breaker clauses of (e) run as the sibling breaker tests below; the booted half (the pump waiting Backoff [floor, ceiling], Retry-After 30 giving a wait of at least 30 s, Retry-After 900 giving a 300 s wait with the cell open 900 s, a non-content delivery stopping after attempt 3) waits on open MR !2645 (the pump that drives the cell); the backoff schedule itself is covered by busbar-kernel retry tests"]
 fn backoff_waits_and_breaker() {
     todo!("owner: W1-K3 (C-EXPORT-DELIVERY)")
 }
