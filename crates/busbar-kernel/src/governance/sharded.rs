@@ -37,7 +37,7 @@ const _: () = assert!(
 /// One shard: a map from a cell's key to the cell. The key type is the owner's: the budget cells
 /// are keyed by shared text (a charge names its cell by sharing the key), the selected-resource
 /// scopes by their own built key.
-pub(super) struct MapShard<V, K = String> {
+pub(crate) struct MapShard<V, K = String> {
     map: RwLock<HashMap<K, V>>,
     maybe_dirty: AtomicBool,
 }
@@ -54,14 +54,14 @@ impl<V, K> Default for MapShard<V, K> {
 impl<V, K> MapShard<V, K> {
     /// A mutable view; marks the shard as possibly dirty once the lock is held.
     #[inline]
-    pub(super) fn write(&self) -> RwLockWriteGuard<'_, HashMap<K, V>> {
+    pub(crate) fn write(&self) -> RwLockWriteGuard<'_, HashMap<K, V>> {
         let guard = self.map.write().unwrap_or_else(|p| p.into_inner());
         self.maybe_dirty.store(true, Ordering::Release);
         guard
     }
 
     #[inline]
-    pub(super) fn read(&self) -> RwLockReadGuard<'_, HashMap<K, V>> {
+    pub(crate) fn read(&self) -> RwLockReadGuard<'_, HashMap<K, V>> {
         self.map.read().unwrap_or_else(|p| p.into_inner())
     }
 }
@@ -70,7 +70,7 @@ impl<V, K> MapShard<V, K> {
 /// request). A bucket the map already holds keeps its key, the name its charges, flights and
 /// captures share, and takes the new cell. A bucket new to the map is keyed here: its name is
 /// made shared once, and the map keeps it for the cell's life.
-pub(super) fn put<V>(map: &mut HashMap<Text, V>, name: &str, cell: V) {
+pub(crate) fn put<V>(map: &mut HashMap<Text, V>, name: &str, cell: V) {
     match map.get_mut(name) {
         Some(held) => *held = cell,
         None => {
@@ -79,7 +79,7 @@ pub(super) fn put<V>(map: &mut HashMap<Text, V>, name: &str, cell: V) {
     }
 }
 
-pub(super) struct Sharded<V, K = String> {
+pub(crate) struct Sharded<V, K = String> {
     shards: Box<[MapShard<V, K>; GOV_SHARDS]>,
     /// When the flush last walked every shard (the backstop), in monotonic nanoseconds.
     last_full_walk: Mutex<Option<u64>>,
@@ -107,17 +107,17 @@ impl<V, K> Sharded<V, K> {
     }
 
     #[inline]
-    pub(super) fn shard_index(&self, key_id: &str) -> usize {
+    pub(crate) fn shard_index(&self, key_id: &str) -> usize {
         (busbar_kernel::store::key_hash_u64(key_id) as usize) & (GOV_SHARDS - 1)
     }
 
     #[inline]
-    pub(super) fn shard_at(&self, idx: usize) -> &MapShard<V, K> {
+    pub(crate) fn shard_at(&self, idx: usize) -> &MapShard<V, K> {
         &self.shards[idx]
     }
 
     #[inline]
-    pub(super) fn write(&self, key_id: &str) -> RwLockWriteGuard<'_, HashMap<K, V>> {
+    pub(crate) fn write(&self, key_id: &str) -> RwLockWriteGuard<'_, HashMap<K, V>> {
         self.shard_for(key_id).write()
     }
 
