@@ -126,13 +126,22 @@ impl NativeFixture {
     /// minted by the App's governance as the admin API mints one, valid for the mint policy's
     /// default key lifetime. The data chain's `keys` arm verifies it.
     pub(crate) async fn mint(&self, name: &str) -> String {
+        self.mint_key(name).await.1
+    }
+
+    /// [`NativeFixture::mint`], with the key record the governance stored for it: a test that
+    /// reads the key's own usage or its group names it by this record.
+    pub(crate) async fn mint_key(
+        &self,
+        name: &str,
+    ) -> (busbar_contract::records::VirtualKey, String) {
         let app = self.app.load();
         let governance = app
             .governance
             .as_ref()
             .expect("the App governs keys on the application Store");
         let now = busbar_kernel::store::now();
-        let (_, secret) = governance
+        let (key, secret) = governance
             .mint_signed_async(
                 busbar_kernel::governance::NewKeySpec {
                     name: name.to_owned(),
@@ -143,10 +152,11 @@ impl NativeFixture {
             )
             .await
             .expect("mint a data key");
-        secret
+        let bearer = secret
             .expose(&busbar_kernel::seal::lend())
             .as_str()
-            .to_owned()
+            .to_owned();
+        (key, bearer)
     }
 }
 
@@ -748,13 +758,13 @@ async fn native_listener_fixture() {
 
 /// A loopback upstream that answers every request with one OpenAI chat answer and counts the
 /// POSTs it was sent.
-struct ScriptedUpstream {
-    port: u16,
-    posts: Arc<std::sync::atomic::AtomicUsize>,
+pub(crate) struct ScriptedUpstream {
+    pub(crate) port: u16,
+    pub(crate) posts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ScriptedUpstream {
-    fn start(answer: String) -> Self {
+    pub(crate) fn start(answer: String) -> Self {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("bind the scripted upstream");
         let port = listener.local_addr().expect("its address").port();
@@ -781,13 +791,13 @@ impl ScriptedUpstream {
 }
 
 /// The plane deployment's one model, the only lane its card prices.
-const MODEL: &str = "fixture-model";
+pub(crate) const MODEL: &str = "fixture-model";
 /// The plane deployment's one pool, the anonymous caller's whole grant.
-const POOL: &str = "fixture";
+pub(crate) const POOL: &str = "fixture";
 
 /// The card the plane deployment states: [`MODEL`] per token, every open class explicit 0, no
 /// flat fee.
-fn plane_card() -> RateCard {
+pub(crate) fn plane_card() -> RateCard {
     RateCard {
         lanes: serde_json::json!({ MODEL: {
             "units": {
@@ -833,7 +843,7 @@ fn llm_deployment(
 
 /// The plane deployment of this file's own tests: [`MODEL`] on the loopback `upstream`, the
 /// pool [`POOL`], and the anonymous caller granted exactly that pool.
-fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
+pub(crate) fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
     llm_deployment(
         plane_card(),
         MODEL,
@@ -883,7 +893,7 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
 }
 
 /// The chat answer the scripted upstream gives every call.
-const CHAT_ANSWER: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
+pub(crate) const CHAT_ANSWER: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
 
 /// One anonymous OpenAI chat call naming `model`, over a real socket: its status and body.
 async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
@@ -901,7 +911,7 @@ async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
 }
 
 /// Wait until no native unit is installed on the node and its terminal book is empty.
-async fn retired(node: &root::plane_node::Node) {
+pub(crate) async fn retired(node: &root::plane_node::Node) {
     let gone = tokio::time::timeout(Duration::from_secs(10), async {
         while node.native_pending() != 0 || node.terminal_pending() != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
