@@ -375,8 +375,8 @@ impl Plan {
         then(&view)
     }
 
-    /// The lines the boot logs at WARN (an overlay that is not folded, each dropped plugin pin, each root
-    /// listener left without TLS and its remedy, #359 SEC-L1).
+    /// The lines the boot logs at WARN (an overlay that is not folded, each dropped plugin pin). A root
+    /// listener acceptance the upgrade wrote is a BUSBAR-3172 line of [`Plan::report`] (UD-22).
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
@@ -499,7 +499,6 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         &mut report,
     )?;
     judge(&chained, inputs.facts, inputs.check)?;
-    warnings.extend(plaintext_listener_lines(&chained.text));
     // The outbound conversion (one logic for every install): what the 1.6.0 standard asks of this
     // deployment that a settings file cannot give, read from the planned document. Only an
     // upgrade from 1.5.5 is told: a 1.6.0 file was written to the standard.
