@@ -10,7 +10,7 @@
 //! proxy (the tunnel, the refusal, the password in the CONNECT only, no second CONNECT on a kept
 //! connection). Standard library only, so the linked-image tests can use them unchanged.
 //!
-//! Declared by `conns.rs` beside `test_support`, under the same
+//! Declared by `off_path::conns` beside `test_support` (re-exported by `conns.rs`), under the same
 //! `#[cfg(any(test, feature = "test-support"))]`.
 
 use std::io::{Read, Write};
