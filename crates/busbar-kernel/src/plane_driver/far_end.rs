@@ -74,6 +74,7 @@ use busbar_kernel_egress::{
 };
 
 use super::hooks::{CandidateFacts, Candidates, Constraint};
+use super::port_upstream::Need;
 use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
 
 use busbar_contract::conn::CONTENT_LENGTH;
@@ -512,6 +513,7 @@ impl Egress {
             described: None,
             signals: None,
             constraint: Mutex::new(None),
+            needs: Mutex::new(Vec::new()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
         }
@@ -601,6 +603,7 @@ impl Egress {
             described: None,
             signals: None,
             constraint: Mutex::new(None),
+            needs: Mutex::new(Vec::new()),
             scratch: Mutex::new(Vec::new()),
             url: Mutex::new(String::new()),
         }
@@ -847,6 +850,10 @@ pub struct EgressFarEnd<'e> {
 
     constraint: Mutex<Option<Constraint>>,
 
+    /// The needs (W_NEEDS) the walk's picks are made under: a member is taken only when its capacity
+    /// meets every one. Raised in place when a retry elsewhere states a stricter need.
+    needs: Mutex<Vec<Need>>,
+
     scratch: Mutex<Vec<u8>>,
 
     /// The attempt's joined target URL, reused attempt to attempt ([`UrlBuf`]).
@@ -891,6 +898,21 @@ pub struct MemberFacts {
 }
 
 impl EgressFarEnd<'_> {
+    /// The needs (W_NEEDS) the walk starts under: the FORWARD's.
+    #[must_use]
+    pub fn needing(self, needs: &[Need]) -> Self {
+        if !needs.is_empty() {
+            *self.held_needs() = needs.to_vec();
+        }
+        self
+    }
+
+    fn held_needs(&self) -> std::sync::MutexGuard<'_, Vec<Need>> {
+        self.needs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[must_use]
     pub fn described(mut self, facts: Arc<foldhash::HashMap<String, MemberFacts>>) -> Self {
         self.described = Some(facts);
@@ -1023,8 +1045,21 @@ impl Shape for EgressFarEnd<'_> {
                 .retain(|m| super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes());
             order.retain(|id| members.iter().any(|m| m.destination == *id));
         }
+        // The request's needs narrow the list to the members whose capacity meets every one.
+        let needs = self.held_needs();
+        if members.iter().any(|m| !meets(&needs, m)) {
+            members.to_mut().retain(|m| meets(&needs, m));
+            order.retain(|id| members.iter().any(|m| m.destination == *id));
+        }
         Some((members, order))
     }
+}
+
+/// Whether `member` carries a capacity meeting every one of `needs` (none: every member does).
+fn meets(needs: &[Need], member: &Member) -> bool {
+    needs
+        .iter()
+        .all(|need| member.carries(&need.name, need.at_least))
 }
 
 fn exhausted(shed: &Shed) -> Pick {
@@ -3144,6 +3179,7 @@ impl FarEnd for EgressFarEnd<'_> {
     fn candidates(&self, _token: &Pass<Route>) -> Option<Candidates> {
         let pool = self.egress.pools.get(&self.route.pool)?;
         let members = pool.admissible_members();
+        let needs = self.held_needs();
         Some(Candidates {
             pool: pool.name.as_str().to_owned(),
             members: members
@@ -3173,6 +3209,7 @@ impl FarEnd for EgressFarEnd<'_> {
                         super::route::operator_name(m.name.as_bytes()) == allowed.as_bytes()
                     })
                 })
+                .filter(|(_, m)| meets(&needs, m))
                 .map(|(idx, m)| {
                     let facts = self.facts_of(m);
                     let standing = self
@@ -3264,6 +3301,13 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn credential_refused(&self, _token: &Pass<Route>) -> bool {
         self.lock().credential_refused
+    }
+
+    fn need(&self, _token: &Pass<Route>, needs: &[Need]) {
+        let mut held = self.held_needs();
+        if held.as_slice() != needs {
+            *held = needs.to_vec();
+        }
     }
 
     fn constrain(&self, _token: &Pass<Route>, constraint: Constraint) {
