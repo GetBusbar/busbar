@@ -294,47 +294,6 @@ impl Proxy {
     }
 }
 
-/// The calls on a live plane session. A trait so the session type can live wherever the ports name it.
-pub trait OnSession: Sized {
-    fn upstream<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        target: &Target<'_>,
-    ) -> Result<Answer<'o>, CallError>;
-    fn channel<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        target: &Target<'_>,
-    ) -> Result<Answer<'o>, CallError>;
-    fn piece<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
-    fn piece_fixed<'o>(
-        &mut self,
-        buf: &'o mut [u8],
-        at: Mono,
-        from: u32,
-        exchange: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<(Answer<'o>, usize), CallError>;
-    fn end<'o>(self, buf: &'o mut PooledOut, at: Mono) -> Result<Answer<'o>, CallError>;
-    fn rewrite<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        conversation: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
-}
-
 impl OnSession for SessionHandle {
     fn upstream<'o>(
         &mut self,
