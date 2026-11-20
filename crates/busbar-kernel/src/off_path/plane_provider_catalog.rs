@@ -341,16 +341,29 @@ pub fn resolve(
             {
                 errors.push(format!("{at}: invalid or ambiguous member/group name"));
             }
+            // BUSBAR-3128: the refusal lists the valid choices (docs/errors/1.6/BUSBAR-3128.md).
             let Some(dialect) = dialect(model, providers) else {
+                let mut names: Vec<&str> = providers.keys().map(String::as_str).collect();
+                names.sort_unstable();
                 errors.push(format!(
-                    "{at}.provider: member '{name}' references unknown provider '{}'",
-                    model.provider
+                    "{at}.provider names '{}', which is not defined in the top-level `providers:` map. \
+                     Valid providers: {}. Define it there, or fix the reference.",
+                    model.provider,
+                    if names.is_empty() {
+                        "(none configured)".to_owned()
+                    } else {
+                        names.join(", ")
+                    }
                 ));
                 continue;
             };
             if dialect.is_empty() || !plane.dialects.contains(dialect) {
+                let spoken: Vec<&str> = plane.dialects.iter().map(String::as_str).collect();
                 errors.push(format!(
-                    "{at}.protocol: the plane `{instance}` declares no dialect `{dialect}`"
+                    "{at}.provider '{}' resolves to protocol '{dialect}', but this plane speaks only: {}. \
+                     Point it at a provider whose protocol resolves to one of those, or remove the reference.",
+                    model.provider,
+                    spoken.join(", ")
                 ));
             }
             if model.upstream_model.as_ref().is_some_and(|m| !name_ok(m)) {
