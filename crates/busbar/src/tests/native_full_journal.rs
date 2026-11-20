@@ -281,9 +281,7 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
 
         // A first fill marks the process pulse: once it has drained the buffer, the next pulse is
         // a whole FLUSH_INTERVAL away.
-        step("connected", &journal);
         let first = fill(&journal);
-        step("filled", &journal);
         assert_eq!(
             first, BOOT_JOURNAL_RECORDS,
             "the journal holds its boot budget of records"
@@ -291,7 +289,6 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
         drained(&journal).await;
 
         let full = fill(&journal);
-        step("drained and filled again", &journal);
         assert_eq!(full, BOOT_JOURNAL_RECORDS, "the journal is full again");
         assert_eq!(journal.refuses_money().as_deref(), Some(FULL));
         let refused_before = fixture.node.money_refusals();
@@ -313,7 +310,6 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
         );
         assert!(body.contains(FULL), "{body}");
         let (status, body) = caller.livez().await;
-        step("probed", &journal);
         assert_eq!(
             (status, body.as_str()),
             (200, "ok"),
@@ -342,10 +338,8 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
         );
 
         // The pulse drains the journal: the episode ends and the same connection is served.
-        step("refusals asserted", &journal);
         drained(&journal).await;
         assert!(journal.refuses_money().is_none());
-        step("drained", &journal);
         let (status, body) = caller.chat().await;
         assert_eq!(
             status, 200,
@@ -357,19 +351,16 @@ async fn a_full_journal_answers_durability_unavailable_and_keeps_the_connection_
             "the served call reached the upstream once"
         );
         retired(&fixture).await;
-        step("retired", &journal);
 
         shutdown_tx.send(()).expect("signal the listener to stop");
         tokio::time::timeout(Duration::from_secs(2), serving)
             .await
             .expect("the listener stops once shutdown fires")
             .expect("the listener task joins");
-        step("listener stopped", &journal);
         drop(caller.send);
         let _ = tokio::time::timeout(Duration::from_secs(5), caller.connection)
             .await
             .expect("the caller's connection ends once the listener has stopped");
-        step("caller closed", &journal);
     })
     .await;
 }
