@@ -7,7 +7,6 @@ use busbar_kernel::channels::frame::{stays_one_message, Framing};
 use busbar_kernel::limits::process_admission::{
     AdmissionClass, OwnedInput, ProcessAdmission, RequestLease,
 };
-use busbar_kernel::plane_driver::{CallerEnd, HeadFields};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
@@ -69,15 +68,17 @@ impl IoFailure {
     }
 }
 
-impl<R: AsyncRead + Unpin + Send> CallerEnd for LineCaller<R> {
-    fn head(&self, _status: u32, _fields: HeadFields) {}
-
-    async fn write(&self, bytes: &[u8]) -> bool {
-        one_line(bytes) && self.out.send(output_line(bytes)).await.is_ok()
-    }
-}
-
 impl<R> LineCaller<R> {
+    /// A plane's answer `line`, judged [`one_line`], moved to the writer as one output line; waits
+    /// while the writer's queue is full. `false` = refused (not one line) or the writer is gone.
+    async fn write(&self, mut line: Vec<u8>) -> bool {
+        if !one_line(&line) {
+            return false;
+        }
+        terminate(&mut line);
+        self.out.send(line).await.is_ok()
+    }
+
     /// A refused line (not one line) is not written and does not end the session.
     fn emit(&self, bytes: &[u8]) -> bool {
         if !one_line(bytes) {
