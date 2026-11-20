@@ -623,16 +623,76 @@ fn instance_name(image: &PlaneImage) -> &str {
     }
 }
 
+/// The admitted plane images whose section the document writes: the ones [`plane_instances`] opens (LAW 7). An
+/// image the document does not write is not a plane the boot serves, so no judgement over "the configured planes"
+/// (`--stdio`'s) counts it.
+pub(super) fn written_planes<'a>(
+    planes: &'a [PlaneImage],
+    sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
+) -> Vec<&'a PlaneImage> {
+    planes
+        .iter()
+        .filter(|image| sections.contains_key(instance_name(image)))
+        .collect()
+}
+
+/// A top-level key of the document: its text and where it sits (1-based line and column).
+struct TopKeys(Vec<(String, (u64, u64))>);
+
+impl<'de> serde::Deserialize<'de> for TopKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Keys;
+        impl<'de> serde::de::Visitor<'de> for Keys {
+            type Value = TopKeys;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a YAML mapping")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<TopKeys, A::Error> {
+                let mut keys = Vec::new();
+                while let Some((key, _)) = map
+                    .next_entry::<busbar_contract::yaml::Spanned<String>, serde::de::IgnoredAny>()?
+                {
+                    keys.push((key.value, (key.referenced.line(), key.referenced.column())));
+                }
+                Ok(TopKeys(keys))
+            }
+        }
+        deserializer.deserialize_map(Keys)
+    }
+}
+
+/// G:18 (DESIGN-REFINE section 16): a plane refusing its section is reported with 1.5.5's text and the position of
+/// the section key itself in `text` (config.yaml): `config.yaml: invalid YAML: <key>: <why> at line L column C`.
+/// A document that cannot be read again, or does not write `key` at its top, gives the text with no position.
+pub(super) fn section_refusal(text: &str, key: &str, why: &str) -> String {
+    let at = busbar_contract::yaml::from_str::<TopKeys>(text)
+        .ok()
+        .and_then(|keys| keys.0.into_iter().find(|(one, _)| one == key))
+        .map(|(_, at)| at);
+    match at {
+        Some((line, column)) => {
+            format!("config.yaml: invalid YAML: {key}: {why} at line {line} column {column}")
+        }
+        None => format!("config.yaml: invalid YAML: {key}: {why}"),
+    }
+}
+
 /// The one plane instance `--stdio` binds: the single admitted plane declaring a ROUTE_LINE route,
 /// read off its describe before any instance opens (WP1-GAP r3 §1.3, A-C4). None or several refuse
 /// the boot (exit 1), naming the instances.
 pub(crate) fn stdio_line_plane(
     images: &busbar_plugin_loader::instance::Images,
     planes: &[PlaneImage],
+    sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
 ) -> Result<String, String> {
     busbar_plugin_loader::instance::plane_sections::stdio_instance(
-        planes
-            .iter()
+        written_planes(planes, sections)
+            .into_iter()
             .map(|image| (instance_name(image), images.serves_lines(&image.identity))),
     )
     .map(str::to_owned)
@@ -1877,7 +1937,7 @@ pub(crate) async fn prepare_bootstrap(
     // WP1-GAP r3 §1.3, A-C4, B1: `--stdio` is judged over the admitted planes' describe here, before
     // `build` and the boot plan open any instance, so a refusal leaves the Store untouched.
     if stdio {
-        stdio_line_plane(&images, &planes)?;
+        stdio_line_plane(&images, &planes, &cfg.instance_sections())?;
     }
     let built = build(process, guard, cfg, images)?;
     let store_module = cfg
@@ -2576,7 +2636,17 @@ pub(super) async fn finish_with_store(
             steps
                 .open_reserved(index, prepared)
                 .await
-                .map_err(|error| format!("serving open {index}: {error:?}"))?
+                .map_err(|error| match (&plane, &error) {
+                    // G:18: a plane refusing its section is reported at the section key's own
+                    // position in config.yaml, in 1.5.5's words.
+                    (Some(who), OpenError::Config { text, .. }) => section_refusal(
+                        &super::migrate::config_text().unwrap_or_default(),
+                        cfg.grammar()
+                            .map_or(&*who.name, |grammar| grammar.section_key_of(&who.name)),
+                        text,
+                    ),
+                    _ => format!("serving open {index}: {error:?}"),
+                })?
         };
         if let (Some(who), Some(OpenedPort::Plane(port))) = (plane, &port) {
             opened_planes.push((index, who, Arc::clone(port)));
