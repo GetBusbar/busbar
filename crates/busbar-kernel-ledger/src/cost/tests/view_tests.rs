@@ -382,19 +382,16 @@ fn per_plane_card(flat: bool, plane: bool) -> RateCard {
 
 /// [`per_plane_card`] with the flat card's `per_request_fee:` configured at `fee` — the card is
 fn per_plane_card_with_fee(flat: bool, plane: bool, fee: i64) -> RateCard {
-    use crate::cost::{compose_plane_cards, TierRates};
+    use crate::cost::compose_plane_cards;
     use std::collections::BTreeMap;
     let flat_card = BTreeMap::from([(
         LANE.to_string(),
         (
-            TierRates {
-                input: Some(3_000),
-                ..TierRates::default()
-            },
+            super::units4(Some(3_000), Some(0), Some(0), Some(0)),
             None,
         ),
     )]);
-    let plane_card = BTreeMap::from([(LANE.to_string(), (TierRates::default(), Some(7_000)))]);
+    let plane_card = BTreeMap::from([(LANE.to_string(), (super::zero4(), Some(7_000)))]);
     let planes = if plane {
         BTreeMap::from([("p".to_string(), plane_card)])
     } else {
@@ -403,7 +400,7 @@ fn per_plane_card_with_fee(flat: bool, plane: bool, fee: i64) -> RateCard {
     let map = compose_plane_cards(flat.then_some(&flat_card), &planes);
     let card = RateCard::from_config(
         map.as_ref()
-            .map(|m| m.iter().map(|(lane, (tiers, _))| (lane.as_str(), *tiers))),
+            .map(|m| m.iter().map(|(lane, (tiers, _))| (lane.as_str(), tiers.clone()))),
         fee,
     );
     card.with_unit_rates(map.iter().flatten().filter_map(|(lane, (_, calls))| {
@@ -479,7 +476,7 @@ fn each_plane_card_is_its_own_switch() {
     ));
 }
 
-type TierPair = (crate::cost::TierRates, Option<u64>);
+type TierPair = (Vec<(&'static str, Option<u64>)>, Option<u64>);
 
 /// With no plane card the composed map IS the flat map, byte-identical (1.5.5 `rate_card:` loads as
 #[test]
@@ -497,7 +494,7 @@ fn a_flat_card_alone_composes_to_itself() {
             .as_ref()
             .map(|m| {
                 m.keys()
-                    .map(|k| (k.as_str(), crate::cost::TierRates::default()))
+                    .map(|k| (k.as_str(), super::zero4()))
             }),
         0,
     );

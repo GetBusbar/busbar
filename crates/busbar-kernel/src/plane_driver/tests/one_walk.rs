@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! ONE-PATH step 5, Route (ARCH-PLAN E10): every selector a plane forwards resolves on ONE walk over
+//! the seat's registered members. A named member group (a section pool) and one member named on its
+//! own (what the LLM plane calls a direct model) are the same kind of walk: the same domain, the
+//! same registration lanes, judged by the same grant rule on the name the plane forwarded. No walk
+//! comes from a core model catalog.
+use super::*;
+use crate::config::groups::ExhaustionMode;
+use crate::governance::GovState;
+use crate::plane_driver::{EndPost, PlaneMoney};
+
+struct Posted;
+impl EndPost for Posted {
+    fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
+}
+
+fn forwarded(
+    routes: &RequestRoutes,
+    unit: u64,
+    key: Arc<VirtualKey>,
+    selector: &str,
+) -> Result<RequestPoolReceipt, AdmissionError> {
+    let (ctx, _lease) = context_with_key(unit, key);
+    let walk = RequestWalk::new(&ctx).unwrap();
+    allocation(ctx).forward(routes, &walk, Some(selector))
+}
+
+fn admitted(receipt: RequestPoolReceipt) -> AdmittedRequest {
+    let store = futures::executor::block_on(crate::real_store::core());
+    let gov =
+        Arc::new(futures::executor::block_on(GovState::new_with_core(store, None, None)).unwrap());
+    PlaneMoney::new(gov, Arc::new(Posted))
+        .admit_existing(
+            receipt.begin().unwrap(),
+            Arc::from([]),
+            crate::plane_driver::money::FeeRefund::CallerStatus,
+            ExhaustionMode::FinishUnit,
+        )
+        .unwrap()
+}
+
+/// A member group and a single member both route on the registration walk, as one kind of domain,
+/// each priced under its own operator name.
+#[test]
+fn a_group_and_a_single_member_route_through_one_registration_walk() {
+    let routes = section_routes("pool");
+    let key = pool_scoped("both", &["q", "m1"]);
+    let group = forwarded(&routes, 201, key.clone(), "q").expect("the group routes");
+    let member = forwarded(&routes, 202, key, "m1").expect("the single member routes");
+    assert_eq!(
+        std::mem::discriminant(group.domain()),
+        std::mem::discriminant(member.domain()),
+        "a group and a member are one kind of walk"
+    );
+    assert_eq!(group.domain().name(), "q");
+    assert_eq!(member.domain().name(), "m1");
+    assert_eq!(group.pool(), format!("seat{PLANE_LANE_SEP}q"));
+    assert_eq!(member.pool(), format!("seat{PLANE_LANE_SEP}m1"));
+    let walked = |receipt: &RequestPoolReceipt| {
+        receipt
+            .walk_key()
+            .and_then(|walk| receipt.member_grants().get(walk).cloned())
+    };
+    assert_eq!(walked(&group), Some(lanes(&["m1", "m2"])));
+    assert_eq!(
+        walked(&member),
+        Some(lanes(&["m1"])),
+        "a single member walks that member alone"
+    );
+}
+
+/// The single member is judged on its own name in the seat's declared kind, as a group is on its
+/// own: a grant of a group holding it, of another member, or of nothing named is no grant of it.
+#[test]
+fn a_single_member_walk_needs_the_members_own_grant() {
+    let routes = section_routes("pool");
+    for (unit, grant) in [(211, &["q"][..]), (212, &["m2"][..]), (213, &["p"][..])] {
+        assert_eq!(
+            forwarded(&routes, unit, pool_scoped("other", grant), "m1").err(),
+            Some(AdmissionError::Scope),
+            "{grant:?} is no grant of m1"
+        );
+    }
+    assert_eq!(
+        forwarded(&routes, 214, pool_scoped("server", &["m1"]), "m9").err(),
+        Some(AdmissionError::Route),
+        "a name no walk holds routes nowhere"
+    );
+    let commands = section_routes("server");
+    assert_eq!(
+        forwarded(&commands, 215, pool_scoped("pool-kind", &["m1"]), "m1").err(),
+        Some(AdmissionError::Scope),
+        "a grant of another kind is no grant of the member"
+    );
+    assert!(forwarded(&commands, 216, server_scoped("server-kind", &["m1"]), "m1").is_ok());
+}
+
+/// The current-key re-check applies the same rule to a single-member walk: the key still holding
+/// the member keeps it, a key narrowed off it loses it, and no other member is reachable.
+#[test]
+fn a_narrowed_key_loses_a_single_member_walk_on_the_current_check() {
+    let routes = section_routes("pool");
+    let receipt = forwarded(&routes, 221, pool_scoped("member", &["m1"]), "m1").unwrap();
+    let walk = receipt.walk_key().unwrap().to_owned();
+    let admitted = admitted(receipt);
+    let m1 = format!("seat{PLANE_LANE_SEP}m1");
+    let m2 = format!("seat{PLANE_LANE_SEP}m2");
+    assert!(routes.allows_current_pair(&admitted, admitted.key(), &walk, &m1));
+    assert!(
+        !routes.allows_current_pair(&admitted, admitted.key(), &walk, &m2),
+        "a single-member walk reaches no other member"
+    );
+    assert!(!routes.allows_current_pair(&admitted, &pool_scoped("narrowed", &["q"]), &walk, &m1));
+    assert!(admitted.accepts_route(&routes, Some("m1")));
+    assert!(
+        !admitted.accepts_route(&routes, Some("q")),
+        "a later FORWARD may not move the unit to another walk"
+    );
+}

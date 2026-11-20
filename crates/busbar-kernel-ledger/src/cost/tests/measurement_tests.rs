@@ -3,7 +3,7 @@
 
 use crate::cost::{
     measurement_lane, split_measurement_lane, Author, CardEntryDraft, ClassPrice, History,
-    LaneClass, RateCard, TierRates,
+    LaneClass, RateCard,
 };
 
 #[test]
@@ -60,7 +60,7 @@ fn measurement_missing_rates_stay_unpriced_with_legacy_pricing_off() {
 #[test]
 fn measurement_composition_does_not_install_legacy_zero_tiers() {
     let lane = measurement_lane("hook", "gate");
-    let card = RateCard::from_config(Some([(lane.as_str(), TierRates::default())]), 0)
+    let card = RateCard::from_config(Some([(lane.as_str(), super::zero4())]), 0)
         .with_unit_rates([(LaneClass::new(&lane, "input"), 123)]);
     assert!(!card.pricing_enabled());
     assert_eq!(
@@ -73,8 +73,8 @@ fn measurement_composition_does_not_install_legacy_zero_tiers() {
     );
     let present = RateCard::from_config(
         Some([
-            (lane.as_str(), TierRates::default()),
-            ("\u{1f}", TierRates::default()),
+            (lane.as_str(), super::zero4()),
+            ("\u{1f}", super::zero4()),
         ]),
         0,
     );
