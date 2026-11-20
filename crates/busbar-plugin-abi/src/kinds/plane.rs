@@ -876,6 +876,14 @@ crate::kind! {
             /// D_ROUTE; `forward` and `forward_once` are core's own spans and are DescribeInvalid. Absent: the
             /// route opens no entry span (core's `forward` alone). A describe written without it still loads.
             D_ROUTE_SPAN = 0x01AB;
+            /// 1.6 growth (DESIGN-REFINE MONEY-DECLARED-UNITS), describe: the money units one route may
+            /// charge. Body: the D_ROUTE id (u32 little-endian), then each name as one length byte and its
+            /// text, every name one of this plane's D_USAGE_CLASS names, none twice. Valid only on a route
+            /// whose D_ROUTE_ADMISSION states MONEY_UNIT; at most one per route (`vocab::route1::charges`).
+            /// Absent on a MONEY_UNIT route: the route charges every declared class (fails closed). Present
+            /// with no name: a counted unit, judged by grant, rate limits and audit, never priced, never
+            /// refused for a budget and settled at exactly nothing. A describe written without it loads.
+            D_ROUTE_CHARGES = 0x01AC;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.

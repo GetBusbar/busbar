@@ -339,3 +339,39 @@ fn a_fraction_past_micro_units_is_audited_rounded_degraded_once_per_class() {
     assert_eq!(rows[0].2, busbar_contract::vocab::OUTCOME_DEGRADED);
     assert_eq!(rows[0].3, "alice");
 }
+
+/// MONEY-DECLARED-UNITS: a unit bound to its route's charges counts only those classes. A class the
+/// plane declares but the route does not charge is dropped and audited as undeclared; a counted unit
+/// (its route charges none) hands the budget no count at all, so it settles at nothing.
+#[test]
+fn a_unit_counts_only_the_classes_its_route_charges() {
+    use crate::auth::route_record::Charges;
+    let seam = Arc::new(Seam::default());
+    let audits = Arc::new(Audits::default());
+    let mut m = money(Arc::clone(&seam), Arc::clone(&audits));
+    m.bind_charges(Charges::Only(Arc::from([Box::<str>::from("tokens")])));
+    let reported = usage(&[
+        ("tokens", 10, 0, SRC_REPORTED),
+        ("requests", 1, 0, SRC_REPORTED),
+    ]);
+    m.checkpoint(&ctx(), &reported, Some("k1"));
+    assert_eq!(
+        seam.counts.lock().unwrap()[0],
+        vec![(1, UNITS_REPORTED, 10)],
+        "only the charged class is counted"
+    );
+    let rows = audits.0.lock().unwrap().clone();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, super::ACTION_UNDECLARED);
+    assert!(rows[0].1.ends_with("class:requests"), "{rows:?}");
+
+    let counted = Arc::new(Seam::default());
+    let mut m = money(Arc::clone(&counted), Arc::default());
+    m.bind_charges(Charges::Only(Arc::from([])));
+    m.checkpoint(&ctx(), &reported, None);
+    m.running(&ctx(), &reported);
+    assert!(
+        counted.counts.lock().unwrap().iter().all(Vec::is_empty),
+        "a counted unit hands the budget nothing"
+    );
+}

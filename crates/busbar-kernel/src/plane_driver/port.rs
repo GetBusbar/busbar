@@ -350,6 +350,29 @@ impl PortDriver {
             .collect()
     }
 
+    /// [`Self::fee_units`] a unit of a route whose record states `charges` may report: those its
+    /// route charges (DESIGN-REFINE MONEY-DECLARED-UNITS). A route that charges no fee unit (a
+    /// counted unit charges none) reports none, so the fee charged at its admission is refunded
+    /// at its end, whatever it reports: it settles at nothing.
+    #[must_use]
+    pub fn fee_units_charged(&self, charges: &crate::auth::route_record::Charges) -> Arc<[u32]> {
+        use crate::auth::route_record::Charges;
+        match charges {
+            Charges::Every => self.fee_units(),
+            Charges::Only(names) => self
+                .fee_units()
+                .iter()
+                .copied()
+                .filter(|at| {
+                    usize::try_from(*at)
+                        .ok()
+                        .and_then(|at| self.usage.get(at))
+                        .is_some_and(|class| names.iter().any(|name| **name == **class))
+                })
+                .collect(),
+        }
+    }
+
     /// The routes this instance declares, sorted by where core mounts them.
     #[must_use]
     pub fn routes(&self) -> &PortRoutes {

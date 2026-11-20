@@ -150,8 +150,9 @@ impl std::fmt::Display for RouteRefused {
 
 impl std::error::Error for RouteRefused {}
 
-/// The record `r` states through its port: the admission and challenge its plane declared
-/// (`PlanePort::route_admission`, `PlanePort::route_challenge`), read once, here.
+/// The record `r` states through its port: the admission, money units and challenge its plane
+/// declared (`PlanePort::route_admission`, `PlanePort::route_charges`, `PlanePort::route_challenge`),
+/// read once, here.
 ///
 /// The loader already judged the admission by the contract's load rules against the image's own
 /// methods (`vocab::route1::check`); the mount table sees a port, not a method table, so the three
@@ -179,7 +180,8 @@ fn stated_record(port: &dyn PlanePort, r: &RouteInfo) -> Result<RouteRecord, Rou
         &item,
         port.route_challenge(r.route),
     )
-    .ok_or_else(|| refused(RecordRefused::Admission))?;
+    .ok_or_else(|| refused(RecordRefused::Admission))?
+    .with_charges(port.route_charges(r.route));
     record
         .validate(
             r.methods,

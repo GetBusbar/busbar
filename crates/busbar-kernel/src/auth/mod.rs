@@ -3342,5 +3342,9 @@ pub mod route_record;
 mod inbound_table;
 
 #[cfg(test)]
+#[path = "tests/counted_unit_tests.rs"]
+mod counted_unit_tests;
+
+#[cfg(test)]
 #[path = "tests/public_metadata_tests.rs"]
 mod public_metadata_tests;

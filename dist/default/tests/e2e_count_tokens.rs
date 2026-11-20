@@ -208,6 +208,23 @@ fn key_usage_after(
     }
 }
 
+/// The key's usage once it reads `want`, or what it reads when the wait ends: a fee charged at
+/// admission and refunded when the unit ends is seen in flight, never once the unit has settled.
+fn key_usage_settled(
+    node: &e2e_support::Node,
+    id: &str,
+    want: (Option<u128>, Option<u128>),
+) -> (Option<u128>, Option<u128>) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let now = key_usage(node, id);
+        if now == want || Instant::now() >= deadline {
+            return now;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Two models on two far ends, both priced on the card, a per-request fee, and the group `capped`
 /// holding `cap`: the deployment the declared-units proofs boot.
 fn capped(tag: &str, count: &Scripted, spend: &Scripted, cap: &str) -> e2e_support::Node {
@@ -293,7 +310,7 @@ fn e2e_count_tokens_on_a_spent_budget_is_served_and_never_billed_while_a_message
         "the count reached the provider once"
     );
     assert_eq!(
-        key_usage_after(&node, key.id.as_str(), 2),
+        key_usage_settled(&node, key.id.as_str(), (Some(2), before)),
         (Some(2), before),
         "the count is one more request of the key and billed nothing, not even the fee"
     );
