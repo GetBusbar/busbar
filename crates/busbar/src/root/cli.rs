@@ -299,7 +299,9 @@ fn usage(argv: &Argv) -> Result<bool, i32> {
     }
     for removed in REMOVED_FLAGS {
         if argv.words.iter().any(|a| a == removed) {
-            eprintln!("busbar: the flag '{removed}' is removed, use --config-only. Try 'busbar --help'.");
+            eprintln!(
+                "busbar: the flag '{removed}' is removed, use --config-only. Try 'busbar --help'."
+            );
             return Err(EXIT_USAGE);
         }
     }

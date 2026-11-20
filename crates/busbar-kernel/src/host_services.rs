@@ -13,8 +13,8 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::{
-    merge_list, Caller, CredentialRead, DiskDest, HookAsk, Later, NestAsk, Ran,
-    Reading, RecordsList, Stored,
+    merge_list, Caller, CredentialRead, DiskDest, HookAsk, Later, NestAsk, Ran, Reading,
+    RecordsList, Stored,
 };
 
 #[path = "host_observations.rs"]
@@ -3464,7 +3464,13 @@ impl KernelServices {
     }
 
     /// `trust.sight`: judge `hash`, the catalogue `counterparty` reports, against the trust state.
-    pub fn trust_sight(&self, caller: &Caller, counterparty: &str, hash: &str, later: Later) -> Ran {
+    pub fn trust_sight(
+        &self,
+        caller: &Caller,
+        counterparty: &str,
+        hash: &str,
+        later: Later,
+    ) -> Ran {
         // The sighting's one reading of the host clock: its judgement and its audit row's.
         let at_ms = (self.wall_ms)();
         let durable = match (self.demotions.as_ref(), self.pool()) {
@@ -4045,7 +4051,13 @@ impl KernelServices {
     }
 
     /// `unit.nest`: run `ask` as a nested unit, a child of `unit`.
-    pub fn unit_nest(&self, _caller: &Caller, _unit: Option<u64>, _ask: NestAsk, _later: Later) -> Ran {
+    pub fn unit_nest(
+        &self,
+        _caller: &Caller,
+        _unit: Option<u64>,
+        _ask: NestAsk,
+        _later: Later,
+    ) -> Ran {
         // The legacy crossing has no invocation authority. MIN-3 dispatch uses
         // InvocationContext; numeric request IDs cannot recover that authority.
         Ran::Now(Stored::refused(NEST_NO_UNIT))
@@ -4152,7 +4164,13 @@ impl KernelServices {
     }
 
     /// `work.find`: the handle `reference` names, within `caller` and the principal of `unit`.
-    pub fn work_find(&self, caller: &Caller, unit: Option<u64>, reference: &[u8], later: Later) -> Ran {
+    pub fn work_find(
+        &self,
+        caller: &Caller,
+        unit: Option<u64>,
+        reference: &[u8],
+        later: Later,
+    ) -> Ran {
         match self.native_work_writer(caller) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(writer)) => {
@@ -4295,7 +4313,13 @@ impl KernelServices {
     }
 
     /// `work.resume`: bind `caller`'s handle `handle` to `unit`.
-    pub fn work_resume(&self, caller: &Caller, unit: Option<u64>, handle: u64, _later: Later) -> Ran {
+    pub fn work_resume(
+        &self,
+        caller: &Caller,
+        unit: Option<u64>,
+        handle: u64,
+        _later: Later,
+    ) -> Ran {
         if self.facts(caller).is_none() {
             return Ran::Now(Stored::refused(NOT_ADMITTED));
         }
@@ -4596,7 +4620,11 @@ pub struct CallerBinding(());
 
 impl CallerBinding {
     /// Called only after kind and descriptor validation. Each call issues a fresh incarnation.
-    pub fn bind(&self, namespace: Arc<str>, kind: busbar_contract::kinds::codes::KindCode) -> Caller {
+    pub fn bind(
+        &self,
+        namespace: Arc<str>,
+        kind: busbar_contract::kinds::codes::KindCode,
+    ) -> Caller {
         Caller::issue(&crate::seal::acquire(), namespace, kind)
     }
 }
