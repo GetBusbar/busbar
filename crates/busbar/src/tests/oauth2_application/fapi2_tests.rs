@@ -339,6 +339,10 @@ async fn serve(fapi2: bool) -> Subject {
     let operator = crate::distribution::rig::native_admin::bind_operator(&trusted());
     let operator_token = directory.join("operator-token");
     std::fs::write(&operator_token, "fapi2-operator").expect("write the operator input");
+    // The deployment's signing input: core's at-rest key derives from it, and the issuer seals the
+    // signing key it generates under that key (it never keeps a private key in the clear).
+    let signing_key = directory.join("signing-key");
+    std::fs::write(&signing_key, hex::encode([0x46u8; 32])).expect("write the signing input");
 
     // The issuer's public origin, over TLS (`public_url`): the resource's verifier reads the
     // issuer's discovery document and key set there when it opens, so it serves the built App
@@ -388,9 +392,13 @@ async fn serve(fapi2: bool) -> Subject {
         "store": { "module": store_module, "settings": store_settings },
         "plugins": crate::root::test_plugins::config_document(&trusted()),
         "advanced": {},
+        // The verifier's issuer is a loopback origin: the one allowance busbar has for a private
+        // identity provider (docs/configuration.md `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": {
             "chain": ["oauth-resource"],
             "admin_auth": [operator],
+            "signing_key": { "file": signing_key },
             "role_bindings": { "oauth-resource": { "read": {} } },
         },
         "identity-providers": {
