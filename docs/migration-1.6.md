@@ -206,7 +206,9 @@ launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 The 1.6.0 container no longer sets `BUSBAR_PROVIDERS`. Put `providers.yaml` beside the selected
 config or name it with `providers_file:`. `BUSBAR_CONFIG` and `-c`/`--config` still select the
 config; explicit `{ env: NAME }` secret references still resolve environment values.
-`RUST_LOG` remains available. `BUSBAR_DATA_DIR` is still
+`RUST_LOG` is no longer read: set the console log filter with `log:` in config.yaml (reloadable)
+or `--log <filter>` for one run; a set `RUST_LOG` is named once at start as ignored, and the
+upgrade report says the same. `BUSBAR_DATA_DIR` is still
 used for registry data; it does not restore the retired journal.
 
 ### A configuration with no `auth:` block
