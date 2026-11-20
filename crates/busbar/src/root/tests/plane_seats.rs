@@ -1710,9 +1710,12 @@ fn a_member_with_a_bad_tier_is_refused_at_the_section_build() {
         ("a float", "{name: a, tier: 1.5}"),
         ("wider than u32", "{name: a, tier: 4294967296}"),
     ] {
-        let refused = read_pools("mcp", &format!("pools:\n  u:\n    members: [{member}, b]\n"))
-            .err()
-            .unwrap_or_else(|| panic!("{what}: a member written {member} built"));
+        let refused = read_pools(
+            "mcp",
+            &format!("pools:\n  u:\n    members: [{member}, b]\n"),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{what}: a member written {member} built"));
         assert!(
             (refused.contains("mcp.pools.u") || refused.contains("pool 'u'"))
                 && refused.contains("member 'a'")
@@ -1754,7 +1757,8 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
 
 #[test]
 fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
-    let section = "pools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
+    let section =
+        "pools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
                    max_cooldown_secs: 300 }\n  plain:\n    members: [alpha, beta]\n";
     let read = read_pools("mcp", section).expect("the pools read");
     let mut seat = SeatPool::of("mcp", &upstreams()).expect("the seat's pool");
