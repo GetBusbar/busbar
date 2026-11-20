@@ -1328,6 +1328,12 @@ fn skip_lines(skipped: &[crate::root::loader::SkippedPlugin]) -> Vec<String> {
     lines
 }
 
+/// The configured `plugins:` block process start judged and admitted a registry from. `None`: no
+/// block, `enabled: false`, or the start scan admitted nothing.
+pub(crate) fn start_plugins() -> Option<&'static PluginsCfg> {
+    BASE_BOOTSTRAP_PLUGINS.get()
+}
+
 /// The start scan's line for the dropped-in `kind` archive that answers to `module` and was not
 /// admitted: which file, which check refused it (its signature and trust check: an archive whose
 /// pin does not match refuses process start before any signature is checked), the fixed reason
