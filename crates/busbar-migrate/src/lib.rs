@@ -38,10 +38,13 @@ mod legacy_markers;
 mod listen;
 mod lock;
 mod migrate_1_6;
+mod moves;
+pub use moves::{Adopted, Instance, KeysCarriers, Moves, Target};
 mod outbound_1_6;
 mod overlay;
 mod overlay_hooks;
 pub mod patch;
+mod provider_bindings;
 pub mod records;
 mod retired_carriers;
 mod secret_instances;
@@ -214,6 +217,9 @@ pub struct Facts {
     /// fact (IF §12.10 item 1): `Some` and the document names no store module, exactly one is named, zero or several
     /// refuse CONFIG. `None` on today's ABI, where the 1.5.5-shape constant stands (1d).
     pub ephemeral_stores: Option<Vec<String>>,
+    /// What the installed plugins declare about the 1.5.5 shapes they take over (ARCH-PLAN E16): the
+    /// boundary moves ([`Moves`]). [`Moves::default`] moves nothing.
+    pub moves: Moves,
 }
 
 impl Facts {
@@ -229,6 +235,7 @@ impl Facts {
             env,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ephemeral_stores: None,
+            moves: Moves::default(),
         }
     }
 }
@@ -240,6 +247,7 @@ impl fmt::Debug for Facts {
             .field("catalog_keys", &self.catalog_keys)
             .field("cwd", &self.cwd)
             .field("ephemeral_stores", &self.ephemeral_stores)
+            .field("moves", &self.moves)
             .finish_non_exhaustive()
     }
 }

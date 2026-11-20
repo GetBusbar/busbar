@@ -253,16 +253,21 @@ impl MintPolicy {
         roles.iter().filter_map(|r| self.ceilings.get(r))
     }
 
+    /// One list of the held ceilings, for a refusal message.
+    fn union<'p>(&'p self, roles: &'p [String], pick: Pick<'p>) -> HeldUnion<'p> {
+        HeldUnion {
+            ceilings: &self.ceilings,
+            roles,
+            pick,
+        }
+    }
+
     pub fn check_mint(&self, req: &MintRequest<'_>) -> Result<u64, String> {
         // The effective role ceiling is the most permissive of the held ceilings: a dimension is
         // capped only when EVERY held ceiling caps it (one uncapped role lifts that cap), and then
         // the cap is the union / maximum across them. No held ceiling ⇒ no role cap at all.
         let any_held = self.held(req.roles).next().is_some();
-        let union = |pick: Pick<'_>| HeldUnion {
-            ceilings: &self.ceilings,
-            roles: req.roles,
-            pick,
-        };
+        let union = |pick| self.union(req.roles, pick);
 
         let role_ttl = if !any_held || self.held(req.roles).any(|c| c.max_ttl_secs.is_none()) {
             None

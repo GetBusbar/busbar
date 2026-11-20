@@ -370,6 +370,10 @@ struct Wire {
     takes: Option<usize>,
     /// The code the far end closed with, where its failure is its own close with a code.
     close_code: Option<u32>,
+    /// The body pieces of a reply that is not a message session, in order (none = it ends at its head).
+    chunks: Mutex<VecDeque<Vec<u8>>>,
+    /// How many times the engine asked the far end for the next piece of its reply.
+    reads: AtomicUsize,
 }
 
 impl Wire {
@@ -387,7 +391,8 @@ struct Rest {
 
 impl UpChunks for Rest {
     async fn next(&mut self) -> Result<Option<Chunk>, SendFailed> {
-        Ok(None)
+        self.wire.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(self.wire.chunks.lock().unwrap().pop_front().map(Chunk::Body))
     }
 
     async fn next_message(&mut self) -> Result<Option<UpMessage>, SendFailed> {
