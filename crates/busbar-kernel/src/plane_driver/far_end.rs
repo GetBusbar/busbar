@@ -1354,11 +1354,6 @@ impl EgressFarEnd<'_> {
                 &own
             }
         };
-        if let Some(probed) = self.probe_of {
-            self.breaker()
-                .probed(probed, classified.outcome, now, token);
-            return;
-        }
         self.record_reading(read, token, classified, now);
         let inside_success =
             held.after_success && matches!(held.class, Some(WireStatusClass::Success));
@@ -1560,10 +1555,10 @@ impl EgressFarEnd<'_> {
                 // Answered above.
                 NoAnswer::Proxy => (disposition::TRANSIENT, net::PROXY),
             };
-            let outcome = Outcome::Transient { retry_after: None };
-            if let Some(destination) = self.probe_of {
-                self.breaker().probed(destination, outcome, now, token);
-            } else {
+            // A probe that was never answered is the plane's to report (the probe service reports the unsent
+            // probe unhealthy): no second finding from here.
+            if self.probe_of.is_none() {
+                let outcome = Outcome::Transient { retry_after: None };
                 let pool = Self::metric_pool(&live.pool, &live.member);
                 let destination = live.member.destination;
                 if self
