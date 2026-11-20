@@ -213,15 +213,17 @@ pub(crate) fn handed_on<'a>(
 }
 
 /// The upgrade request's target a second transport is handed (H_PATH): its path, and its query when
-/// it carried one.
+/// it carried one, less every parameter an admitted auth instance declares a carrier (the lent
+/// query a plane sees, `lent_query`): a credential is never handed on.
 pub(crate) fn handed_target<'a>(path: &'a str, query: Option<&str>) -> std::borrow::Cow<'a, str> {
     let Some(query) = query else {
         return std::borrow::Cow::Borrowed(path);
     };
+    let query = busbar_kernel::plane_driver::port::lent_query(query);
     let mut target = String::with_capacity(path.len() + 1 + query.len());
     target.push_str(path);
     target.push('?');
-    target.push_str(query);
+    target.push_str(&query);
     std::borrow::Cow::Owned(target)
 }
 
