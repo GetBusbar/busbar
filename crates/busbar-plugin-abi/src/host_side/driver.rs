@@ -556,13 +556,17 @@ impl NeedRow {
     const FETCH: u16 = 1 << op::FETCH;
     const SECRET: u16 = 1 << op::SECRET;
     const RECORD: u16 = 1 << op::RECORD;
+    /// DESIGN-REFINE section 23: the one granted child request. Hooks only: the grant is a hook definition's
+    /// (`hooks.<name>.child_dispatch`); a hook instance without one is answered DENIED by its handler.
+    const CHILD: u16 = 1 << op::CHILD;
     /// The kind's row; `open` = an `open` chain (transport may SECRET there and nowhere else).
     pub const fn of(kind: KindCode, open: bool) -> NeedRow {
         NeedRow(match kind {
             KindCode::Store => Self::CONN | Self::SECRET,
             KindCode::Secret | KindCode::Export => Self::CONN | Self::FETCH | Self::SECRET,
             KindCode::Auth => Self::CONN | Self::FETCH | Self::SECRET | Self::RECORD,
-            KindCode::Hook | KindCode::Plane => Self::FETCH | Self::SECRET | Self::RECORD,
+            KindCode::Hook => Self::FETCH | Self::SECRET | Self::RECORD | Self::CHILD,
+            KindCode::Plane => Self::FETCH | Self::SECRET | Self::RECORD,
             KindCode::Transport if open => Self::SECRET,
             KindCode::Transport => 0,
         })
