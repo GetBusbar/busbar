@@ -93,16 +93,31 @@ pub struct KeyCredentialView {
     pub created_at: u64,
 }
 
-/// One credential a mint issued beside the token, of an issued kind an admitted auth plugin declares.
-#[derive(JsonSchema)]
-pub struct IssuedCredentialView {
-    /// The issued kind (the declaring auth plugin's `D_ISSUED_KIND`).
-    pub kind: String,
-    /// The credential's public id. Not secret.
-    pub public_id: String,
-    /// The credential's secret, shown exactly once.
-    #[schemars(with = "String")]
-    pub secret: busbar_contract::Secret<String>,
+/// `CreatedKeyView.issued`: each credential a mint issued beside the token, of an issued kind an
+/// admitted auth plugin declares. Written as a schema, not a type: the secret is shown once, inside
+/// the once-shown mint answer only, and no serialized admin type of its own may carry it.
+fn issued_credentials_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["kind", "public_id", "secret"],
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "description": "The issued kind (the declaring auth plugin's D_ISSUED_KIND)."
+                },
+                "public_id": {
+                    "type": "string",
+                    "description": "The credential's public id. Not secret."
+                },
+                "secret": {
+                    "type": "string",
+                    "description": "The credential's secret, shown exactly once."
+                }
+            }
+        }
+    })
 }
 
 /// `POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when the mint named
@@ -150,7 +165,8 @@ pub struct CreatedKeyView {
     /// The credentials issued beside the token when the mint named `issue`: one entry per issued
     /// kind, its secret shown ONCE. Absent on a token-only mint.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub issued: Option<Vec<IssuedCredentialView>>,
+    #[schemars(schema_with = "issued_credentials_schema")]
+    pub issued: Option<Vec<busbar_contract::json::Value>>,
     /// 1.5.5 spelling of `issued[0].public_id`, present only when the mint used the 1.5.5 request
     /// spelling. Not secret.
     #[serde(skip_serializing_if = "Option::is_none")]
