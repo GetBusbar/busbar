@@ -5,12 +5,7 @@
 //! its kind's range, and every item the growth replaces is on its kind's retired list. The second half stays red
 //! until the retire phase removes the old items from their blocks.
 
-use crate::kinds::auth::auth;
-use crate::kinds::export::export;
-use crate::kinds::hook::hook;
-use crate::kinds::plane::plane;
-use crate::kinds::store::store;
-use crate::kinds::transport::transport;
+use crate::{auth, export, hook, plane, store, transport};
 
 /// Call records: 0x0100..=0x017F and 0x0200..=0x3FFF (interface revision D.2).
 fn is_call(tag: u16) -> bool {
