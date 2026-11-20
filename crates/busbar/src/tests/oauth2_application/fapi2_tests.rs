@@ -265,11 +265,15 @@ impl RsaKey {
 }
 
 /// The whole deployment under test, served as the binary serves it: booted in the production
-/// order and reached only through its native listeners (`listen` for the issuer and the resource,
-/// `admin_listen` for the operator's approval pages), never a router handed a request directly.
+/// order; the test reaches it only through its native listeners (`listen` for the issuer and the
+/// resource, `admin_listen` for the operator's approval pages), never a router handed a request.
 struct Subject {
-    /// `public_url`: the issuer's identity and the data listener's address.
+    /// `public_url`: the issuer's identity; every `htu`, `aud` and `iss` names it. It is served
+    /// over TLS from the deployment's built App, for the resource's verifier alone (it discovers
+    /// the issuer and reads its key set there, as it would through a TLS-terminating proxy).
     origin: String,
+    /// Where every request of the test goes: the deployment's native data listener (`listen`).
+    base: String,
     client: super::Client,
 
     key: Key,
@@ -279,6 +283,18 @@ struct Subject {
     rsa: RsaKey,
 
     _served: crate::distribution::rig::native_admin::ServedAdmin,
+}
+
+impl Subject {
+    /// The `Location` of `headers`, reached as the test reaches the deployment: a URL under the
+    /// issuer's public origin goes to the data listener behind it.
+    fn reached(&self, headers: &reqwest::header::HeaderMap) -> String {
+        let at = location(headers, &self.base);
+        match at.strip_prefix(self.origin.as_str()) {
+            Some(rest) => format!("{}{rest}", self.base),
+            None => at,
+        }
+    }
 }
 
 /// The test's child process: every case boots one deployment, and a deployment boots once per
@@ -321,8 +337,17 @@ async fn serve(fapi2: bool) -> Subject {
     let operator_token = directory.join("operator-token");
     std::fs::write(&operator_token, "fapi2-operator").expect("write the operator input");
 
+    // The issuer's public origin, over TLS (`public_url`): the resource's verifier reads the
+    // issuer's discovery document and key set there when it opens, so it serves the built App
+    // before the boot opens its auth instances. The test's own requests never go there.
+    let front = std::net::TcpListener::bind("127.0.0.1:0").expect("the issuer's TLS front");
+    front.set_nonblocking(true).expect("nonblocking TLS front");
+    let origin = format!(
+        "https://{}",
+        front.local_addr().expect("the front's address")
+    );
+    let jwks_url = format!("{origin}/jwks");
     let (listen, admin_listen) = (loopback_address(), loopback_address());
-    let origin = format!("http://{listen}");
     let (key, other) = (Key::new("fapi-client-key"), Key::new("fapi-client-2-key"));
     let rsa = RsaKey::new("fapi-client-ps256-key");
     let declared = |client_id: &str, jwk: StaticClientJwk| StaticClientCfg {
@@ -345,13 +370,6 @@ async fn serve(fapi2: bool) -> Subject {
             declared(RSA_CLIENT_ID, rsa.static_jwk()),
         ],
     };
-
-    // The verifier reads the issuer's key set when it opens, so the key set is served (over TLS,
-    // as a verifier requires) from the built App before the boot opens its auth instances.
-    let jwks = std::net::TcpListener::bind("127.0.0.1:0").expect("the OAuth JWKS TLS listener");
-    jwks.set_nonblocking(true)
-        .expect("nonblocking JWKS listener");
-    let jwks_url = format!("https://{}/jwks", jwks.local_addr().expect("JWKS address"));
 
     let mut document = json!({
         "listen": listen,
@@ -391,15 +409,16 @@ async fn serve(fapi2: bool) -> Subject {
             .at_configured_binds(),
     )
     .await;
-    super::serve_boot_jwks(jwks, Arc::new(app.clone()));
+    super::serve_boot_jwks(front, Arc::new(app.clone()));
     let served = prepared.serve(app).await;
     assert_eq!(
         served.data_addr.to_string(),
         listen,
-        "the issuer is reached at the address it publishes"
+        "the deployment is reached at the address it binds"
     );
     Subject {
         origin,
+        base: format!("http://{listen}"),
         client: super::client(),
         key,
         other,
@@ -414,7 +433,7 @@ async fn post(
     form: &[(&str, String)],
     dpop: Option<String>,
 ) -> (u16, Value) {
-    let mut req = s.client.post(format!("{}{path}", s.origin)).form(form);
+    let mut req = s.client.post(format!("{}{path}", s.base)).form(form);
     if let Some(proof) = dpop {
         req = req.header("DPoP", proof);
     }
@@ -465,7 +484,7 @@ async fn push(s: &Subject, form: &[(&str, String)], dpop: &Key) -> String {
 fn authorize_url(s: &Subject, client_id: &str, request_uri: &str) -> String {
     format!(
         "{}/authorize?client_id={client_id}&request_uri={}",
-        s.origin,
+        s.base,
         encode_component(request_uri)
     )
 }
@@ -476,20 +495,20 @@ async fn consent(s: &Subject, jar: &mut Jar, authorize: &str, answer: &str) -> S
         status, 302,
         "an undecided pushed request goes to consent: {body}"
     );
-    let screen = location(&headers, &s.origin);
+    let screen = s.reached(&headers);
     assert_eq!(path_of(&screen), "/oauth/consent", "{screen}");
     let (status, _, page) = send(&s.client, jar, reqwest::Method::GET, &screen, None).await;
     assert_eq!(status, 200, "the consent screen renders: {page}");
     let (status, headers, body) = answer_consent(&s.client, jar, &screen, &page, answer).await;
     assert_eq!(status, 302, "the answer redirects back: {body}");
-    let back = location(&headers, &s.origin);
+    let back = s.reached(&headers);
     assert_eq!(path_of(&back), "/authorize");
     let (status, headers, body) = send(&s.client, jar, reqwest::Method::GET, &back, None).await;
     assert_eq!(
         status, 302,
         "a decided request redirects to the client: {body}"
     );
-    location(&headers, &s.origin)
+    s.reached(&headers)
 }
 
 async fn code_for(s: &Subject, dpop: &Key) -> String {
@@ -544,10 +563,7 @@ fn payload(jwt: &str) -> Value {
 async fn metadata(s: &Subject) -> Value {
     let resp = s
         .client
-        .get(format!(
-            "{}/.well-known/oauth-authorization-server",
-            s.origin
-        ))
+        .get(format!("{}/.well-known/oauth-authorization-server", s.base))
         .send()
         .await
         .expect("metadata");
@@ -688,7 +704,7 @@ async fn showing_the_consent_screen_does_not_spend_the_pushed_request() {
         let (status, headers, body) =
             send(&s.client, &mut jar, reqwest::Method::GET, &authorize, None).await;
         assert_eq!(status, 302, "visit {visit}: {body}");
-        let screen = location(&headers, &s.origin);
+        let screen = s.reached(&headers);
         let (status, _, page) =
             send(&s.client, &mut jar, reqwest::Method::GET, &screen, None).await;
         assert_eq!(status, 200, "visit {visit}: {page}");
@@ -725,7 +741,7 @@ async fn a_pushed_request_naming_no_scope_is_shown_the_default_it_is_granted() {
         status, 302,
         "an undecided pushed request goes to consent: {body}"
     );
-    let screen = location(&headers, &s.origin);
+    let screen = s.reached(&headers);
     let (status, _, page) = send(&s.client, &mut jar, reqwest::Method::GET, &screen, None).await;
     assert_eq!(status, 200, "the consent screen renders: {page}");
     assert!(
@@ -797,7 +813,7 @@ async fn an_authorization_request_not_pushed_is_refused() {
     let url = format!(
         "{}/authorize?response_type=code&client_id={CLIENT_ID}&redirect_uri={}&scope={SCOPE}\
          &state=s1&code_challenge={CHALLENGE}&code_challenge_method=S256",
-        s.origin,
+        s.base,
         encode_component(REDIRECT_URI)
     );
     assert_refused_with_a_page(&s, &url, "invalid_request").await;
@@ -1067,7 +1083,7 @@ async fn bound_token(s: &Subject, dpop: &Key) -> String {
 async fn resource(s: &Subject, authorization: &str, proofs: &[String]) -> u16 {
     let mut req = s
         .client
-        .get(format!("{}/stats", s.origin))
+        .get(format!("{}/stats", s.base))
         .header("authorization", authorization);
     for proof in proofs {
         req = req.header("DPoP", proof);
@@ -1106,7 +1122,7 @@ async fn with_an_authorization_server_a_bound_token_is_admitted_only_with_its_pr
     );
     let failing = s
         .client
-        .get(format!("{}/stats", s.origin))
+        .get(format!("{}/stats", s.base))
         .header("authorization", "DPoP x")
         .header("DPoP", "not-a-proof")
         .header("x-api-key", &token)
