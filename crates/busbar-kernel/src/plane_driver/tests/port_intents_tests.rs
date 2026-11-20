@@ -2791,3 +2791,79 @@ mod trust_relay {
         }
     }
 }
+
+/// A caller-scoped redeem: the record must be present, and is deleted (CF8-MCP-HOOKPREREQ).
+fn redeem_ops() -> Vec<u8> {
+    use busbar_plugin_abi::records::RecDelRec;
+    let mut ops = Reply::new();
+    ops.put_pod_tail(
+        g::REC_PRED,
+        &RecPredRec {
+            flags: commit::PRED_PRESENT | commit::REC_CALLER,
+            key_len: 1,
+        },
+        b"k",
+    )
+    .unwrap();
+    ops.put_pod_tail(
+        g::REC_DEL,
+        &RecDelRec {
+            flags: commit::REC_CALLER,
+            _r: 0,
+        },
+        b"k",
+    )
+    .unwrap();
+    ops.as_bytes().to_vec()
+}
+
+/// CF8-MCP-HOOKPREREQ: a route whose hooks are shown the request keeps its whole screen: a write
+/// the plane awaits with nothing else stated is still refused there (a hook would be shown
+/// nothing), and nothing is written. The same answer on a route that binds no hook is held to the
+/// admission, still unwritten, and handed back once.
+#[test]
+fn only_a_hook_bound_screen_refuses_a_write_awaited_with_nothing_stated() {
+    let script = || Script {
+        request: vec![It::Commit { ops: redeem_ops() }],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let hooked = script();
+    let (mut task, first) = Task::begin(&hooked, &req(), b"", &Quiet).unwrap();
+    let screened = finish(task.resolve_before_hooks(first, &Resolver::new(&host, None), &Quiet));
+    assert!(
+        matches!(screened, Err(SessionError::HookPrerequisite)),
+        "{screened:?}"
+    );
+    assert!(host.seen().is_empty(), "nothing is written before the hook");
+
+    let unhooked = script();
+    let (mut task, first) = Task::begin(&unhooked, &req(), b"", &Quiet).unwrap();
+    let held =
+        finish(task.resolve_before_admission(first, &Resolver::new(&host, None), &Quiet)).unwrap();
+    assert!(
+        host.seen().is_empty(),
+        "nothing is written before the unit is open"
+    );
+    assert_eq!(held[0].intents.len(), 1, "the held write is released once");
+}
+
+/// Both screens keep every read ahead of a held write: a read after it is refused, and neither the
+/// write nor the read escapes.
+#[test]
+fn no_screen_reads_after_its_held_write() {
+    let script = || Script {
+        request: vec![It::Commit { ops: redeem_ops() }, lookup(b"k")],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let hooked = script();
+    let (mut task, first) = Task::begin(&hooked, &req(), b"", &Quiet).unwrap();
+    assert!(finish(task.resolve_before_hooks(first, &Resolver::new(&host, None), &Quiet)).is_err());
+    let unhooked = script();
+    let (mut task, first) = Task::begin(&unhooked, &req(), b"", &Quiet).unwrap();
+    assert!(
+        finish(task.resolve_before_admission(first, &Resolver::new(&host, None), &Quiet)).is_err()
+    );
+    assert!(host.seen().is_empty());
+}

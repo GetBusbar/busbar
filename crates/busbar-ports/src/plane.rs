@@ -37,6 +37,9 @@ pub enum PlaneOut<'o> {
         carrier: u32,
         outbound: u32,
     },
+    /// 1.6 growth, T_PROTOCOL: the protocol word of the exchange the UpCarrier or UpNew right before it opened
+    /// (that exchange's carrier is CARRIER_DEFAULT). Core picks the client transport whose D_PROTOCOL is the word.
+    UpProtocol(&'o str),
     /// Factual echo of the host-selected descriptor; never an execution admission.
     ResourceEcho(busbar_plugin_abi::resource_admission::DescriptorEcho<'o>),
     UpMethod(&'o str),
@@ -63,6 +66,15 @@ pub enum PlaneOut<'o> {
     },
     Fact(u32, FactRef<'o>),
     Conversation(&'o [u8]),
+    /// 1.6 growth, PROJECT_FIELD (`request` answer under RQ_PROJECT): one hook projection field, named by a key
+    /// the plane declared (D_PROJECT_KEY), its text value.
+    ProjectField(&'o str, &'o str),
+    /// 1.6 growth, CONTENT (`request` answer under RQ_PROJECT): the plane's content document, of the type it
+    /// declared (D_CONTENT_TYPE, `content_type`).
+    Content {
+        content_type: &'o str,
+        bytes: &'o [u8],
+    },
     /// Selected exchange-zero correlation; host authority is retained separately.
     SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
     PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),
@@ -419,6 +431,12 @@ pub trait PlanePort: Send + Sync + 'static {
     /// Additive: a port that predates the item states none.
     fn checked_kinds(&self) -> &[Box<str>] {
         &[]
+    }
+    /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its dialect, those
+    /// core decides before any caller is verified included. Additive: a port that predates the item
+    /// renders none of them, and core writes its own envelope there.
+    fn refusal_envelope(&self, _route: u32) -> bool {
+        false
     }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.
     fn admin_openapi(&self) -> Option<&str>;

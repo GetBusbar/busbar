@@ -5,4 +5,5 @@
 
 mod growth_describe;
 mod route_span;
+mod t_protocol;
 mod transport_declares;

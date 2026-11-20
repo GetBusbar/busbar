@@ -234,7 +234,9 @@ fn an_admin_module_a_native_image_answers_opens_no_door_instance() {
     let mut entry = AuthChainEntry::bare("native-op");
     entry.name = "native-op".into();
     if let Err(refusal) = AdminAuthChain::build(&admin_of(entry), &registry(), &secrets()) {
-        panic!("a natively answered admin module opens no door instance, yet the build refused: {refusal}");
+        panic!(
+            "a natively answered admin module opens no door instance, yet the build refused: {refusal}"
+        );
     }
 }
 
@@ -308,8 +310,6 @@ fn a_native_provider_asking_for_hosted_login_is_refused() {
         AuthMethodCfg {
             module: "native-op".into(),
             browser_login: Some(crate::config::BrowserLoginCfg {
-                client_secret: None,
-                client_id: Some("busbar".into()),
                 max_failures: None,
                 failure_window: None,
             }),

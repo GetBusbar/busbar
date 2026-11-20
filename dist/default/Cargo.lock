@@ -794,7 +794,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=67cc9adef1b770b67ead0d44fbd5f2f921367a25#67cc9adef1b770b67ead0d44fbd5f2f921367a25"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=5976097931e80268f296acd14d5f54a6c3b2146f#5976097931e80268f296acd14d5f54a6c3b2146f"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -826,7 +826,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-mcp"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=159ed245ba020d0ce9a64ba67a29aa207ef4919a#159ed245ba020d0ce9a64ba67a29aa207ef4919a"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp?rev=92d70c16ad18a63672cafc901fad6ea65faf3532#92d70c16ad18a63672cafc901fad6ea65faf3532"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
@@ -1000,11 +1000,10 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=21151d32b3c0c498a977d44a8ccfa7355f86733c#21151d32b3c0c498a977d44a8ccfa7355f86733c"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=7f70c4a933135d93e4dee785ad4270531ec0bcaa#7f70c4a933135d93e4dee785ad4270531ec0bcaa"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
- "futures-channel",
  "h2",
  "http",
  "http-body",

@@ -206,6 +206,13 @@ pub fn grant_kind_in<'d>(
 /// loaded.
 const POOL_PLANE: (&str, &[&str]) = ("pools", &["pool"]);
 
+/// The grant field of the one grant every build reads ([`POOL_PLANE`]): the field a 1.5.5 grant
+/// list (a role binding's or a mint ceiling's) is written under.
+#[must_use]
+pub fn carried_grant_field() -> String {
+    format!("{GRANT_FIELD_PREFIX}{}", POOL_PLANE.0)
+}
+
 /// The root terms the loaded plane images describe, each with the scope kinds its routes state and
 /// the kinds it checks grants under, in that order: what a MIN-3 plane declares instead of a
 /// registry entry. Additive for the process, as the kinds are (`port_routes`).

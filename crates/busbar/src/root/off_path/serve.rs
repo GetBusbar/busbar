@@ -437,11 +437,6 @@ pub(crate) fn data_mounts(
     })?;
     let mounted = crate::root::port_mount::routes(
         &routes.served.ports,
-        routes
-            .served
-            .native
-            .as_deref()
-            .map(crate::root::min3_boot::signed_ingress),
         routes.served.billing.as_ref(),
         Some(Arc::clone(&routes)),
     );

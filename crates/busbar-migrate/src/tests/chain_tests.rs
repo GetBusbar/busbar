@@ -118,11 +118,11 @@ fn a_format_0_file_runs_both_steps_and_is_stamped_once() {
 
 #[test]
 fn a_format_1_file_runs_only_the_second_and_its_stamp_is_replaced() {
-    let source = "# a 1.6.0 file\nconfig_version: 1 # the stamp\nlisten: x\nadmin_listen: y\n";
+    let source = "# a 1.6.0 file\nconfig_version: 1 # the stamp\nlisten: x\nadmin_listen: here\n";
     let ran = run(to_two(), source, 1, &facts()).unwrap_or_else(|refusal| panic!("{refusal}"));
     assert_eq!(
         ran.text,
-        "# a 1.6.0 file\nconfig_version: 2 # the stamp\nlisten: x\nadmin_address: y\n"
+        "# a 1.6.0 file\nconfig_version: 2 # the stamp\nlisten: x\nadmin_address: here\n"
     );
     assert_eq!(
         ran.changes.len(),
@@ -487,6 +487,8 @@ fn an_adopted_root_card_is_still_priced_by_the_legacy_map() {
             classes: vec![
                 ("input_utok".to_owned(), "input".to_owned()),
                 ("output_utok".to_owned(), "output".to_owned()),
+                ("cache_read_utok".to_owned(), "cache_read".to_owned()),
+                ("cache_write_utok".to_owned(), "cache_write".to_owned()),
             ],
         }),
         ..Moves::default()

@@ -25,6 +25,11 @@ pub struct PlaneFetchRequest<'a> {
     pub max_body: u64,
     /// The stated egress class; the connector remains the policy authority.
     pub egress: u32,
+    /// The operator CA this fetch is pinned to (a push's `PUSH_TRUST`, resolved when it was queued): when set,
+    /// the destination's certificate must chain to these roots and to nothing else. The public roots are never
+    /// trusted beside them (owner ruling, PUSH-CORE). `None`: the class's own roots. The destination guard judges
+    /// the URL the same either way.
+    pub pinned_roots: Option<&'a busbar_ports::binder::TrustAnchor>,
 }
 
 /// One bounded response. Custody applies to response headers as well as its body.

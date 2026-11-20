@@ -106,6 +106,45 @@ fn the_published_benchmark_configuration_validates() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Old settings are migrated, never refused: `--validate` judges an unstamped 1.5.5 config.yaml as
+/// boot runs it, the document boot's migration plans in memory (here `store: {module: memory}` is
+/// named for the store-less 1.5.5 golden config, docs/migration-1.6.md "Every configuration names its
+/// Store"), says the plan, and writes nothing: no stamp, no backup.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
+    let dir = fixture_dir("validate-migrates-1-5-5");
+    let golden =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no_store_1_5_5.yaml");
+    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config");
+    std::fs::write(dir.join("config.yaml"), &authored).unwrap();
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 config boot migrates validates: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(
+        stdout.contains("migration: ") && stdout.contains("predates 1.6.0"),
+        "the plan is said: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--validate writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --validate"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 use common::plugins;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1190,7 +1229,6 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
              \x20   module: admin-tokens\n\
              \x20   token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
              \x20   browser_login:\n\
-             \x20     client_id: busbar-web\n\
              \x20     client_secret: {{ env: {UNSET_VAR} }}\n\
              auth:\n\
              \x20 admin_auth:\n\
@@ -1211,7 +1249,8 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(
         code, 1,
-        "an unset browser_login client_secret must FAIL --validate, not be silently skipped: \
+        "a client_secret under browser_login must FAIL --validate, never be silently skipped \
+         (KR-I9: it is the auth instance's settings secret, not a core key): \
          stdout={stdout} stderr={stderr}"
     );
     assert!(
@@ -1219,8 +1258,8 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
         "--validate must not report the config valid: {stdout}"
     );
     assert!(
-        stderr.contains("browser_login.client_secret") && stderr.contains(UNSET_VAR),
-        "the error must NAME the config path and the unset variable so it is actionable: {stderr}"
+        stderr.contains("client_secret"),
+        "the error must NAME the key so it is actionable: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

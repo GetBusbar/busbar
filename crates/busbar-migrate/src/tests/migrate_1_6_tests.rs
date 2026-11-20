@@ -613,3 +613,80 @@ fn route_policy_false_is_carried_as_written() {
         "{report:?}"
     );
 }
+
+/// KR-I9: 1.5.5's `browser_login.client_id`/`client_secret` move, as written, into the
+/// definition's `settings`; the (now empty) `browser_login` block stays, since it is the button.
+#[test]
+fn the_login_client_moves_from_browser_login_into_settings() {
+    let (after, report) = passes(
+        "identity-providers:\n  sso:\n    module: oidc\n    settings: { issuer: \"https://idp.example\" }\n    \
+         browser_login: { client_id: busbar-web, client_secret: { env: SSO_SECRET }, max_failures: 3 }\n  \
+         bare:\n    module: oidc\n    browser_login: { client_secret: { file: /run/secrets/s } }\n  \
+         headless:\n    module: oidc\n",
+        &facts(),
+    )
+    .unwrap();
+    let sso = after.at("identity-providers").at("sso");
+    assert_eq!(
+        sso.at("settings").at("client_id").as_str(),
+        Some("busbar-web")
+    );
+    assert_eq!(
+        sso.at("settings").at("client_secret"),
+        &value("{ env: SSO_SECRET }")
+    );
+    assert_eq!(
+        sso.at("settings").at("issuer").as_str(),
+        Some("https://idp.example")
+    );
+    assert_eq!(sso.at("browser_login"), &value("{ max_failures: 3 }"));
+    let bare = after.at("identity-providers").at("bare");
+    assert_eq!(
+        bare.at("settings"),
+        &value("{ client_secret: { file: /run/secrets/s } }")
+    );
+    assert_eq!(bare.at("browser_login"), &value("{}"), "the button stays");
+    assert!(after
+        .at("identity-providers")
+        .at("headless")
+        .get("browser_login")
+        .is_none());
+    assert_eq!(report.len(), 3, "{report:?}");
+    assert!(report
+        .iter()
+        .any(|l| l.contains("identity-providers.sso.browser_login.client_secret moved")));
+    assert!(
+        !report.iter().any(|l| l.contains("SSO_SECRET")),
+        "a report names keys, never a value: {report:?}"
+    );
+}
+
+/// The same value already under `settings` is kept; a different one is refused, naming the key and
+/// never either value.
+#[test]
+fn a_login_client_that_differs_from_settings_is_refused() {
+    let (after, _) = passes(
+        "identity-providers:\n  sso:\n    module: oidc\n    settings: { client_id: busbar-web }\n    \
+         browser_login: { client_id: busbar-web }\n",
+        &facts(),
+    )
+    .unwrap();
+    let sso = after.at("identity-providers").at("sso");
+    assert_eq!(sso.at("settings"), &value("{ client_id: busbar-web }"));
+    assert_eq!(sso.at("browser_login"), &value("{}"));
+    let Err(Refusal::Config(err)) = passes(
+        "identity-providers:\n  sso:\n    module: oidc\n    settings: { client_secret: { env: NEW_ONE } }\n    \
+         browser_login: { client_secret: { env: OLD_ONE } }\n",
+        &facts(),
+    ) else {
+        panic!("two different login client secrets must be refused");
+    };
+    assert!(
+        err.contains("identity-providers.sso") && err.contains("client_secret"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("NEW_ONE") && !err.contains("OLD_ONE"),
+        "{err}"
+    );
+}
