@@ -1930,10 +1930,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 Some("the answer EMITs to a carrier")
             } else if !answer.ex_msgs.is_empty() {
                 Some("the answer writes messages to another exchange")
-            } else if answer.detach.is_some() {
-                Some("the answer DETACHes the session")
-            } else if !messages && answer.wake_at.is_some() {
-                Some("the answer asks a WAKE_AT")
+            // DETACH and WAKE_AT are driven for a DATA unit: a held stream (the MCP 2024-11-05
+            // HTTP+SSE GET) outlives its response under the unit's own admitted generation, is
+            // registered under the verified subject (`PortCarrier::register`), and is woken by the
+            // carrier's pump; the admission lease stays owned through it (`Self::invocation`).
             } else if !messages
                 && answer
                     .client
