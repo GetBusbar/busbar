@@ -6,6 +6,8 @@ listen_insecure_transport:
   - plaintext
   reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 admin_listen: 127.0.0.1:8081
+store:
+  module: memory
 
 models:
   claude:
@@ -15,5 +17,3 @@ pools:
   fast:
     members:
       - model: claude
-store:
-  module: memory
