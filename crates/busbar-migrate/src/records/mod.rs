@@ -718,13 +718,6 @@ pub fn run_with(
         let mut next = summary.clone();
         // Legacy rows this page already consumed with an earlier row of their read key.
         let mut taken: BTreeSet<Vec<u8>> = BTreeSet::new();
-        let mut consume = |c: &mut Candidate, next: &mut Summary, key: &[u8], value: SecureVec| {
-            next.tags[usize::from(ROW)][2] += 1;
-            next.tags[usize::from(ROW)][3] += 1;
-            report.legacy_rows += 1;
-            c.exact.push((IMPORT_NS, key.to_vec(), value));
-            c.delete.push((IMPORT_NS, key.to_vec()));
-        };
         for (key, value) in &page {
             if cells::tag_of(key) != Some(ROW) {
                 let row = convert::row(key, value, inputs.seal, inputs.self_id)?;
@@ -751,6 +744,7 @@ pub fn run_with(
                     report.self_keys_unverified += u64::from(self_unverified);
                     written.add_native(&native)?;
                     consume(&mut c, &mut next, key, value.clone());
+                    report.legacy_rows += 1;
                     c.records.push(native);
                 }
                 Read::Usage(part) => {
