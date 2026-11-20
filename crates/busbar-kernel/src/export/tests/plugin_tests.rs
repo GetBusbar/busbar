@@ -1563,9 +1563,8 @@ fn an_unknown_exporter_with_no_export_plugin_installed_names_what_to_install() {
         errors,
         vec![crate::diagnostics::coded::config_export_invalid(
             "export.metrics.module: unknown exporter 'prometheus': no installed export plugin \
-             answers to it. Install the plugin that answers to `prometheus` (its identity or a \
-             former name; an exporter 1.5.5 linked in is a separate plugin in 1.6.0, for \
-             `prometheus` busbar-export-prometheus)"
+             provides `prometheus`; installed: none. Install the export plugin that answers to \
+             `prometheus` (its identity or a former name)"
         )
         .to_string()]
     );
