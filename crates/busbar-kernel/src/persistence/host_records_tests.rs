@@ -474,7 +474,7 @@ async fn native_write_queue_cancellation_requeues_exact_request_and_callback_aft
         batcher.push_native_with(|| Write {
             instance,
             schema: RecordSchemaId::new("schema"),
-            key: b"key".to_vec(),
+            key: crate::host_records::WriteKey::Bytes(b"key".to_vec()),
             value: crate::host_records::WriteBytes::Shared(value),
             seq,
             owed: Owed::new(Box::new(move |result| answered
@@ -531,7 +531,7 @@ async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
             batcher.push_native_with(|| Write {
                 instance: Arc::from("instance"),
                 schema,
-                key: b"stream".to_vec(),
+                key: crate::host_records::WriteKey::Bytes(b"stream".to_vec()),
                 value: crate::host_records::WriteBytes::Own(RecordBytes::new(value).unwrap()),
                 seq: 0,
                 owed: Owed::new(Box::new(move |result| answered
@@ -669,7 +669,7 @@ async fn native_ordinary_chain_continues_beyond_occupied_unreadable_tail() {
         batcher.push_native_with(|| Write {
             instance: Arc::from("instance"),
             schema: RecordSchemaId::new("schema"),
-            key: b"stream".to_vec(),
+            key: crate::host_records::WriteKey::Bytes(b"stream".to_vec()),
             value: crate::host_records::WriteBytes::Own(
                 RecordBytes::new(b"continues".to_vec()).unwrap(),
             ),
@@ -722,7 +722,7 @@ async fn native_queue_keeps_newer_put_behind_cancelled_older_attempt() {
         Write {
             instance,
             schema: RecordSchemaId::new("schema"),
-            key: b"key".to_vec(),
+            key: crate::host_records::WriteKey::Bytes(b"key".to_vec()),
             value: crate::host_records::WriteBytes::Shared(bytes),
             seq,
             owed: Owed::new(Box::new(move |result| {

@@ -119,7 +119,7 @@ impl Rig {
             Write {
                 instance: Arc::clone(&self.instance),
                 schema: self.schema,
-                key: key.to_vec(),
+                key: busbar_kernel::host_records::WriteKey::Bytes(key.to_vec()),
                 value,
                 seq,
                 owed: Owed::new(Box::new(|_| {})),
