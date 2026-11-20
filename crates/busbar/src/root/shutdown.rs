@@ -1388,8 +1388,7 @@ async fn settle_export_observations(
 
 /// Drive the process Node's installed native DATA entries until none remains. A pass that
 /// retires nothing waits one idle interval; the caller's cut bounds the whole drain.
-async fn drain_native_custody() {
-    let node = super::plane_node::node();
+async fn drain_native_custody(node: Arc<super::plane_node::Node>) {
     let mut cursor = None;
     while node.native_pending() != 0 {
         let retired = node.drive_native(&mut cursor).await;
