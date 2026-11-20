@@ -711,6 +711,12 @@ struct State {
     sent: bool,
 
     failed: Option<&'static str>,
+
+    /// A probe's far end only: its own reading of the probe's answer, by the request path's table (a
+    /// success-class answer a success, else the breaker's classification of the transport's reading).
+    /// Never recorded here: it is the round's finding only where the plane states none
+    /// ([`EgressFarEnd::probe_read`]).
+    probe_read: Option<Outcome>,
 }
 
 struct Walking<'a, 'e> {
