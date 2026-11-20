@@ -64,6 +64,42 @@ pub(super) struct DataSettlement {
     first_write: Arc<std::sync::atomic::AtomicU64>,
     node: NativeNodeHandle,
     ordinary: Arc<NativeOrdinaryTerminalSlot>,
+    /// The answer is a refusal decided before money: the outcome the unit's line seals.
+    refused: Option<busbar_contract::caps::Outcome>,
+}
+
+/// The outcome the unit's line seals for a refusal decided before money, read from the decision's
+/// generic refusal code (the one vocabulary every refusal source answers in, IF §12.15): a name no
+/// route serves, a key without a grant of it, a hook's veto, money, the caller's credential. A
+/// decision that is not a refusal of the caller (a failure answered as one, a code no row names)
+/// is sealed failed, never as a refusal the caller earned.
+fn refused_outcome(
+    decision: &busbar_kernel::refusal::ClientRefusal,
+) -> busbar_contract::caps::Outcome {
+    use busbar_contract::caps::{Outcome, ReasonCode, StepName};
+    use busbar_plugin_abi::fail::refused::{
+        R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_BUDGET, R_DENIED, R_EXPIRED, R_INVALID, R_NOT_FOUND,
+        R_NOT_TRUSTED, R_NO_ROUTE, R_POLICY, R_RATE_LIMITED, R_REPLAYED, R_UNSUPPORTED,
+    };
+    let (step, reason) = match decision.code {
+        R_NOT_FOUND | R_NO_ROUTE => (StepName::Route, ReasonCode::NoDestination),
+        R_DENIED => (StepName::Approve, ReasonCode::ScopeDenied),
+        // A hook's verdict is clamped to 4xx (`RefusalMap::for_hook`); a policy 5xx is core's own
+        // custody failure, not a veto.
+        R_POLICY if (400..500).contains(&decision.status) => {
+            (StepName::Approve, ReasonCode::HookVeto)
+        }
+        R_BUDGET => (StepName::Admit, ReasonCode::OverBudget),
+        R_RATE_LIMITED => (StepName::Admit, ReasonCode::RateLimited),
+        R_AUTH_REQUIRED | R_BAD_CREDENTIAL | R_EXPIRED => {
+            (StepName::Authenticate, ReasonCode::Unauthenticated)
+        }
+        R_REPLAYED => (StepName::Authenticate, ReasonCode::Replayed),
+        R_NOT_TRUSTED => (StepName::Verify, ReasonCode::Untrusted),
+        R_INVALID | R_UNSUPPORTED => (StepName::Decode, ReasonCode::DecodeFailed),
+        _ => return Outcome::Failed(StepName::Admit, ReasonCode::Internal),
+    };
+    Outcome::Refused(step, reason)
 }
 
 impl DataSettlement {
@@ -154,6 +190,37 @@ impl DataSettlement {
         let ended_ns = busbar_kernel::store::monotonic_ns();
         if snapshot.terminal.is_none() || delivery.reader().snapshot() != *snapshot {
             return Err(InputError::Invalid);
+        }
+        // A REFUSAL DECIDED BEFORE MONEY: no unit was admitted and nothing is billed. Its
+        // registered delivery retires the unit, whose one line seals the refusal; the unit then
+        // leaves the Node as a served one does, with no money to join.
+        if let Some(outcome) = self.refused {
+            if self.authority.admitted().is_some()
+                || self.authority.execution().is_some()
+                || delivery.admission().is_some()
+                || delivery.reader().key() != delivery.key()
+            {
+                return Err(InputError::Invalid);
+            }
+            let sealed = delivery.reader().record().and_then(|record| {
+                busbar_kernel_audit::DeliveryFacts::new(
+                    record.state,
+                    record.reason,
+                    record.body_bytes,
+                )
+            });
+            let first_write = self.first_write.load(std::sync::atomic::Ordering::Acquire);
+            let answered = crate::root::plane_node::Measured::of(
+                self.status,
+                self.arrived_ns,
+                (first_write != 0).then_some(first_write),
+                ended_ns,
+            );
+            self.node
+                .refused(delivery.key().unit, snapshot, sealed, answered, outcome)?;
+            // Staged now, as an admitted unit's end is; the Node pulse retries a step that fails.
+            let _ = self.node.seal_ended();
+            return Ok(());
         }
         let admitted = self.authority.admitted().ok_or(InputError::Invalid)?;
         let original = delivery.admission().ok_or(InputError::Invalid)?;
@@ -1005,6 +1072,7 @@ pub(super) async fn prepare_for(
             return Err(InputError::Invalid);
         };
         let mut output_authority = None;
+        let mut refused = None;
         let first_write = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut attempts = 0;
         let (mut response, status, ran, work, retirement) = match head {
@@ -1034,8 +1102,9 @@ pub(super) async fn prepare_for(
                     .and_then(Result::ok)
                     .map(NativeServed::into_parts);
                 match result {
-                    Some((Served::Refused(refused), retirement)) => {
-                        let mut response = refusal_response(refused.items, &response_source)?;
+                    Some((Served::Refused(decided), retirement)) => {
+                        refused = Some(refused_outcome(&decided.decision));
+                        let mut response = refusal_response(decided.items, &response_source)?;
                         let wait = *retry_after
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1084,6 +1153,7 @@ pub(super) async fn prepare_for(
                 first_write,
                 node: native_node.clone(),
                 ordinary: ordinary.clone(),
+                refused,
             }),
         })
     }
