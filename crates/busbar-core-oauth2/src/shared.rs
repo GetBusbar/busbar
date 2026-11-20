@@ -1342,26 +1342,21 @@ impl Shared {
         let Some(body) = self.get_body("key", "signing").await.map_err(|e| e.0)? else {
             return Ok(None);
         };
-        let text = std::str::from_utf8(&body)
-            .map_err(|_| "oauth_as store: the kept signing key is not text".to_string())?;
+        let text = std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
         if let Some(opened) = custody.open(text) {
-            return b64.decode(opened.as_str()).map(Some).map_err(|_| {
-                "oauth_as store: the kept signing key did not decode".to_string()
-            });
+            return b64
+                .decode(opened.as_str())
+                .map(Some)
+                .map_err(|_| super::cold::signing_key_undecodable());
         }
         if busbar_kernel::governance::at_rest::sealed_kid(text).is_some() {
-            return Err(
-                "oauth_as store: the kept signing key is sealed under an at-rest key core no \
-                 longer holds (auth.signing_key was rotated). Set oauth_as.signing_key, or \
-                 restore the previous auth.signing_key."
-                    .to_string(),
-            );
+            return Err(super::cold::signing_key_sealed_elsewhere());
         }
         // Written in the clear by an earlier build: seal it where it lies. Whoever wins the swap,
         // the row ends sealed and holds this same key.
         let der = b64
             .decode(&body)
-            .map_err(|_| "oauth_as store: the kept signing key did not decode".to_string())?;
+            .map_err(|_| super::cold::signing_key_undecodable())?;
         let sealed = custody.seal(text.as_bytes())?;
         self.submit(Self::candidate(
             &atomic_schema("key"),
