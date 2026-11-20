@@ -136,6 +136,74 @@ pub(crate) struct SeatShared {
     /// The serving kernel's trust judge, which every seat's walk runs Verify against (ONE-PATH step
     /// 2). `None` = no durable trust record is attached: no book holds a destination.
     pub(crate) trust: Option<Arc<busbar_kernel::trust::book::TrustBook>>,
+    /// Each instance's registration auth bindings, by the registration's destination: the binding
+    /// its `auth:` names, opened in this generation's auth set. A registration with none is absent.
+    pub(crate) registration_auth: BTreeMap<String, Arc<RegistrationAuth>>,
+}
+
+/// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
+/// `min3_outbound_auth::prepare`). Each holds the auth instance and asks it per attempt; no binding
+/// holds a credential's bytes, and the plane is handed none.
+pub(crate) type RegistrationAuth =
+    BTreeMap<busbar_kernel_egress::ports::DestinationId, busbar_kernel::plane_driver::AuthBinding>;
+
+/// The selected auth rows of `instance`'s registrations whose `auth:` binds a shared credential
+/// (`Declared::resolve_bindings` already ran): one per pool that walks the registration, its own
+/// pool and every section pool naming it, each selecting the auth instance the binding names. A
+/// per-caller binding (`upstream_credentials: connection`) has no row: it presents the caller's
+/// own grant ([`SeatPool::presenting`] marks its route `connection_required`), never a shared one.
+pub(crate) fn registration_rows(
+    instance: &str,
+    declared: &busbar_kernel::upstreams::Declared,
+    pool: &SeatPool,
+    sections: Option<&BTreeMap<String, ConfiguredSectionPool>>,
+) -> Vec<super::min3_outbound_auth::SelectedRow> {
+    use super::min3_outbound_auth::{SelectedRow, Selection};
+    use busbar_kernel::auth_bindings::native::SelectedRouteKey;
+    let mut rows = Vec::new();
+    for member in &pool.members {
+        let Some(auth) = declared
+            .definitions
+            .get(&member.upstream)
+            .and_then(|def| def.auth.clone())
+            .filter(|auth| !auth.caller)
+        else {
+            continue;
+        };
+        let mode = declared
+            .parsed
+            .get(&member.upstream)
+            .and_then(|cfg| cfg.upstream_credentials)
+            .unwrap_or(busbar_contract::config::UpstreamCreds::Own);
+        let lane = format!(
+            "{instance}{}{}",
+            busbar_kernel::governance::PLANE_LANE_SEP,
+            member.upstream
+        );
+        let walked = sections.into_iter().flatten().filter(|(name, section)| {
+            name.as_str() != instance
+                && section
+                    .pool
+                    .members
+                    .iter()
+                    .any(|listed| *listed == *member.upstream)
+        });
+        for pool in std::iter::once(instance).chain(walked.map(|(name, _)| name.as_str())) {
+            rows.push(SelectedRow {
+                key: SelectedRouteKey {
+                    plane: instance.into(),
+                    pool: pool.into(),
+                    member: lane.as_str().into(),
+                },
+                destination: member.destination,
+                upstream: member.upstream.clone(),
+                selection: Selection::Instance(auth.instance.clone()),
+                mode,
+                cache_max_s: auth.cache_max_s,
+            });
+        }
+    }
+    rows
 }
 
 /// What one seat runs over.
@@ -764,9 +832,20 @@ fn breaker_of(
 /// plane sees its section ([`plane_section`]).
 const SECTION_POOL_BREAKER_KEY: &str = "breaker";
 
-/// The section a plane is handed: as written, with each section pool's core-owned words lifted off.
-/// Its `breaker:` block goes to its walk, never to the plane; each member reaches the plane as its
-/// bare name (its tier is the walk's). A section that states no pool is handed as written.
+/// A section's top-level words only core reads (G1: a plane's bag is its block, core's words
+/// lifted): the all-section `hooks:` attach list (core attaches it and judges its references from
+/// its own view of the section) and `usage_observations:` (core's accounting policy). The third
+/// reserved section word, `upstream_credentials:`, stays: it is the section's credential default
+/// a plane's own grammar applies to its registrations (plane-mcp refuses `passthrough` with it).
+const CORE_ONLY_SECTION_KEYS: [&str; 2] = [
+    busbar_contract::section::REGISTRATION_HOOKS_KEY,
+    busbar_contract::section::USAGE_OBSERVATIONS_KEY,
+];
+
+/// The section a plane is handed: as written, with core's own words lifted off: its
+/// [`CORE_ONLY_SECTION_KEYS`], and each section pool's core-owned words. A pool's `breaker:` block
+/// goes to its walk, never to the plane; each member reaches the plane as its bare name (its tier
+/// is the walk's). Core keeps reading every lifted word from the section it holds.
 pub(crate) fn plane_section(
     section: &busbar_contract::yaml::Value,
 ) -> busbar_contract::yaml::Value {
@@ -775,6 +854,11 @@ pub(crate) fn plane_section(
     };
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     let mut handed = section.clone();
+    if let Some(block) = handed.as_mapping_mut() {
+        for key in CORE_ONLY_SECTION_KEYS {
+            block.remove_key(key);
+        }
+    }
     let Some(pools) = handed
         .get_mut(RESERVED_POOLS_KEY)
         .and_then(|pools| pools.as_mapping_mut())
@@ -994,11 +1078,14 @@ fn extend_catalog(
                     .associations
                     .get(&(name.clone(), qualified.clone()))
                     .ok_or("catalog pool member has no sealed association")?;
+                // The member's capacities (`capacity.<name>=<decimal>` tags) are what a plane's
+                // needs (W_NEEDS) are met by; a capacity tag core cannot read refuses the pool.
                 let mut walked = busbar_kernel_egress::Member::new(
                     association.destination,
                     qualified,
                     member.weight,
-                );
+                )
+                .with_capacity_tags(member.tags.iter().map(String::as_str))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
                 walked.context_max = association.context_max.map(|limit| limit as u64);
                 walked.passthrough = association.credential_mode
@@ -1433,7 +1520,38 @@ pub(crate) fn compose(
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
-    let registration = Arc::new(SeatPool::of(instance, upstreams)?);
+    let mut registration = SeatPool::of(instance, upstreams)?;
+    // Each registration's shared auth binding, opened in this generation's auth set, rides its
+    // route: the walk asks the bound instance for the credential per attempt, so neither the
+    // route nor the plane ever holds its bytes. A registration whose `auth:` binds a shared
+    // credential and has no binding here does not compose: it is never dialled bare.
+    let bindings = shared.registration_auth.get(instance);
+    for (destination, binding) in bindings.into_iter().flat_map(|bound| bound.iter()) {
+        registration
+            .routes
+            .get_mut(destination)
+            .ok_or_else(|| {
+                format!("plane {instance}: a registration auth binding has no registration route")
+            })?
+            .auth = Some(binding.clone());
+    }
+    for member in &registration.members {
+        let shared_binding = upstreams
+            .get(&member.upstream)
+            .and_then(|def| def.auth.clone())
+            .is_some_and(|auth| !auth.caller);
+        let bound = registration
+            .routes
+            .get(&member.destination)
+            .is_some_and(|route| route.auth.is_some());
+        if shared_binding && !bound {
+            return Err(format!(
+                "plane {instance}: registration `{}` binds `auth:`, but no auth binding was opened for it",
+                member.upstream
+            ));
+        }
+    }
+    let registration = Arc::new(registration);
     let catalog = shared.catalogs.get(instance);
     let mut pool = SeatPool {
         pool: registration.pool.clone(),

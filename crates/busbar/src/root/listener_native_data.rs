@@ -375,11 +375,30 @@ pub(super) fn refusal_response(
     let mut items = items.into_iter();
     let Some(ToClient::Head {
         status,
-        fields: values,
+        fields: mut values,
     }) = items.next()
     else {
         return Err(InputError::Invalid);
     };
+    // A refusal is a whole answer (head, body pieces, end; no trailers): state its length, so it
+    // leaves under Content-Length and not chunked, unless its head already states one.
+    let rest = items.as_slice();
+    if !rest
+        .iter()
+        .any(|item| matches!(item, ToClient::Trailers(_)))
+        && !values
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(b"content-length"))
+    {
+        let length: usize = rest
+            .iter()
+            .map(|item| match item {
+                ToClient::Body(bytes) => bytes.len(),
+                _ => 0,
+            })
+            .sum();
+        values.push((b"content-length".to_vec(), length.to_string().into_bytes()));
+    }
     let (headers, head_credit) = fields(source, values).map_err(|_| InputError::Capacity)?;
     let status = StatusCode::from_u16(status).map_err(|_| InputError::Invalid)?;
     let mut response = Response::new(Body::new(RefusalBody {
@@ -996,6 +1015,9 @@ pub(super) async fn prepare_for(
             Some(pipe) => pipe.clone(),
             None => sink.clone(),
         };
+        // The walk's route step, kept only when the route headers are on (UD-34).
+        let seen = crate::root::port_mount::route_seen();
+        let client = crate::root::port_mount::seeing(client, seen.as_ref());
         let authority = pending.clone();
         let response_source = lease.storage().clone();
         let mut work = tokio::spawn(async move {
@@ -1130,6 +1152,7 @@ pub(super) async fn prepare_for(
         };
         // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
         crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
+        crate::root::port_mount::stamp_route(response.headers_mut(), route, seen.as_deref());
         if output_authority.is_none() && pending.execution().is_none() {
             return Err(InputError::Invalid);
         }
@@ -1260,6 +1283,46 @@ mod tests {
                 .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
                 .collect(),
         }
+    }
+
+    /// UPG-FIX-7: a whole core refusal (head, body, end) states its length and so is not chunked;
+    /// a head that states one keeps it, and an answer with trailers states none.
+    #[test]
+    fn a_whole_refusal_states_its_content_length() {
+        let length = |items: Vec<ToClient>| {
+            refusal_response(items, &source())
+                .unwrap()
+                .headers()
+                .get(axum::http::header::CONTENT_LENGTH)
+                .map(|value| value.to_str().unwrap().to_owned())
+        };
+        let json = [("content-type", "application/json")];
+        assert_eq!(
+            length(vec![
+                head(401, &json),
+                ToClient::Body(b"{\"error\":".to_vec()),
+                ToClient::Body(b"{}}".to_vec()),
+                ToClient::End,
+            ]),
+            Some("12".to_owned())
+        );
+        assert_eq!(
+            length(vec![
+                head(403, &[("content-length", "3")]),
+                ToClient::Body(b"abc".to_vec()),
+                ToClient::End,
+            ]),
+            Some("3".to_owned())
+        );
+        assert_eq!(
+            length(vec![
+                head(401, &json),
+                ToClient::Body(b"abc".to_vec()),
+                ToClient::Trailers(vec![(b"x".to_vec(), b"y".to_vec())]),
+                ToClient::End,
+            ]),
+            None
+        );
     }
 
     /// PROOF-093-F:86 (cut-root/TESTS.tsv:355, owed by P095): a whole native answer is sent under the

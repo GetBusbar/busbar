@@ -162,7 +162,7 @@ abi_op! {
         wire_cap: u64,
         frame_cap: u64,
         pieces_cap: u64,
-    ) as "framer", FRAMER_RULES for out: FramerOut {
+    ) as "framer" for out {
         within(yielded.wire_len, wire_cap) as "framer.wire_len";
         within(yielded.frame_len, frame_cap) as "framer.frame_len";
         within(yielded.pieces_len, pieces_cap.min(MAX_PIECES)) as "framer.pieces_len";
@@ -184,7 +184,7 @@ fn framer_pieces(out: &FramerOut, pieces: &[FramePiece]) -> Result<(), Fault> {
 abi_op! {
     /// One frame piece: inside the frame bytes written, with known flags in a coherent set and
     /// known codes.
-    fn check_piece(p: &FramePiece, frame_len: u64) as "framer.piece", PIECE_RULES for p: FramePiece {
+    fn check_piece(p: &FramePiece, frame_len: u64) as "framer.piece" for p {
         then range(p.offset, p.len, frame_len, "framer.piece.bytes");
         bits(flags, PIECE_END_OF_FRAME | PIECE_HAS_CODE | PIECE_HAS_RETRY_AFTER | PIECE_STREAM_FAILED | PIECE_FIELDS | PIECE_CONTINUED | PIECE_TEXT | PIECE_END | PIECE_HAS_DECLARED_LEN | PIECE_WRITABLE | PIECE_INTERIM | PIECE_CODE_HANDOFF);
         // A writable piece is a signal about the stream, never part of a frame: empty, alone.
@@ -240,7 +240,7 @@ abi_op! {
         out: &FramerOut,
         routes: &[DatagramRoute],
         routes_cap: u64,
-    ) as "datagram", DATAGRAM_RULES for out: FramerOut {
+    ) as "datagram" for out {
         within(datagram.routes_len, routes_cap.min(MAX_ROUTES)) as "datagram.routes_len";
         deny(outcome == Outcome::Failed && (out.datagram.routes_len != 0 || out.datagram.request != PATH_REQUEST_NONE), Contradiction, "datagram.failed_routed");
         then datagram_routes(out, routes);
@@ -264,7 +264,7 @@ fn datagram_routes(out: &FramerOut, routes: &[DatagramRoute]) -> Result<(), Faul
 abi_op! {
     /// One datagram route: a nonempty datagram inside the wire bytes written, to a nonzero path,
     /// on a known lane.
-    fn check_datagram_route(r: &DatagramRoute, wire_len: u64) as "datagram.route", DATAGRAM_ROUTE_RULES for r: DatagramRoute {
+    fn check_datagram_route(r: &DatagramRoute, wire_len: u64) as "datagram.route" for r {
         deny(r.len == 0, Missing, "datagram.route.len");
         then range(r.offset, r.len, wire_len, "datagram.route.bytes");
         deny(r.path == 0, Missing, "datagram.route.path");
@@ -337,7 +337,7 @@ abi_op! {
     /// # Errors
     ///
     /// The rule the item breaks.
-    pub fn check_keying(k: &KeyingMaterial) as "keying", KEYING_RULES for k: KeyingMaterial {
+    pub fn check_keying(k: &KeyingMaterial) as "keying" for k {
         deny(k.size as usize != core::mem::size_of::<KeyingMaterial>(), Foreign, "keying.size");
         deny(k.profile == 0, Missing, "keying.profile");
         deny(k.len == 0, Missing, "keying.len");
@@ -459,7 +459,7 @@ abi_op! {
     /// # Errors
     ///
     /// The rule the tail breaks.
-    pub fn check_tail(t: &TransportTail) as "tail", TAIL_RULES for t: TransportTail {
+    pub fn check_tail(t: &TransportTail) as "tail" for t {
         deny((t.role == ROLE_CARRIER) == (t.role == ROLE_FRAMER), NotExactlyOne, "tail.role");
         deny(t.role == ROLE_CARRIER && t.composes_over_len != 0, Contradiction, "tail.composes_over");
         code(framing, FRAMING_STREAM, FRAMING_DATAGRAM);
@@ -493,7 +493,7 @@ pub fn check_claims(claims: &[Claim]) -> Result<(), Fault> {
 
 abi_op! {
     /// One claim row, as [`check_claims`] states.
-    fn check_claim(c: &Claim) as "claim", CLAIM_RULES for c: Claim {
+    fn check_claim(c: &Claim) as "claim" for c {
         text(selector_forms);
         text(egress_selector_forms);
         text(status_namespace);
@@ -532,7 +532,7 @@ abi_op! {
     /// # Errors
     ///
     /// The rule the route breaks.
-    pub fn check_route(r: &RouteMatch) as "route", ROUTE_RULES for r: RouteMatch {
+    pub fn check_route(r: &RouteMatch) as "route" for r {
         deny(r.methods == 0, Missing, "route.methods");
         bits(methods, METHOD_ANY);
         code(path_form, PATH_EXACT, PATH_CONTAINS);

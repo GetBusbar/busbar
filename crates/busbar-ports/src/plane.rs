@@ -380,6 +380,19 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         None
     }
+    /// The entry-span name `route` states (D_ROUTE_SPAN), if it states one: core builds one
+    /// callsite for it when it binds the route and reads no word of it. Additive: a port that
+    /// predates the item states none, and its routes open core's `forward` span alone.
+    fn route_span(&self, route: u32) -> Option<&str> {
+        let _ = route;
+        None
+    }
+    /// The fact keys the plane declares (D_FACT_KEY), in describe order: (key, FK_* flags, name).
+    /// Core copies an FK_LABEL fact, opaque, under its declared name. Additive: a port that
+    /// predates the item declares none.
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &[]
+    }
     /// Declared kinds for this route; empty means no native resource-admission producer.
     fn resource_kinds(&self, route: u32) -> &[Box<str>] {
         self.routes()
@@ -424,6 +437,13 @@ pub trait PlanePort: Send + Sync + 'static {
     /// specification, or its own documented default). `None`: it states none, and core puts no
     /// number of its own in its place. Additive: a port that predates the item states none.
     fn session_ceiling_s(&self) -> Option<u64> {
+        None
+    }
+    /// D_RETAIN_MAX: how many records stored with LK_RETAIN core keeps for one instance of this
+    /// plane, across every caller scope, the oldest-written out first (the number the plane's own
+    /// documentation states). `None`: it states none, and an LK_RETAIN STORE fails. Additive: a
+    /// port that predates the item states none.
+    fn retain_max(&self) -> Option<u64> {
         None
     }
     /// D_CHECKED_KIND: the scope kinds the plane checks a caller's grant under that no route's

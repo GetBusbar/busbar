@@ -80,6 +80,11 @@ impl CoreKey {
         self.authority.original_key()
     }
 
+    /// The token's expiry (`exp`, Unix seconds).
+    pub(crate) fn expires_at(&self) -> u64 {
+        self.authority.expires_at()
+    }
+
     /// The key as it stands now, re-judged with no verifier call: the token unexpired, its
     /// audience still the route's, its signer still this engine's, the key not revoked, not held,
     /// not expired, not rotated and not deleted. Disabled is a verified caller whose key the
@@ -241,6 +246,37 @@ pub(crate) fn holds_record_scope(record: &RouteRecord, key: &VirtualKey) -> bool
             .any(|kind| granted.iter().any(|grant| grant.kind == kind))
 }
 
+/// The `WWW-Authenticate` text of a data route's 401, chosen once where the route is bound
+/// (`NativeDataRoute::bind`):
+///
+/// 1. the challenge the chain's first instance that states one declares (`D_CHALLENGE`,
+///    `instance`), written for the route (`native_data::instance_challenge`);
+/// 2. else, where the chain names `keys` (`keys`), core's own: a credential `keys` admits is one
+///    core issued, no plugin instance is involved in it, so none states its challenge and the
+///    route's plane needs to state none. Core's issuer renders it for the route's `audience`
+///    (`issuer::seam::challenge`); a route bound to no audience, or a deployment with no
+///    `public_url`, gets none from it (nothing core issues is admitted there);
+/// 3. else the plane's own route challenge (`plane`, already written for the route);
+/// 4. else none: core's generic challenge.
+///
+/// `instance` is `None` on a chain that never answers 401 (the open relay), which names no `keys`.
+pub(crate) fn route_challenge(
+    instance: Option<&str>,
+    keys: bool,
+    public_url: Option<&str>,
+    seat_url: Option<&str>,
+    audience: Option<&str>,
+    plane: Option<Box<str>>,
+) -> Option<Box<str>> {
+    instance
+        .and_then(|text| super::native_data::instance_challenge(text, public_url, seat_url))
+        .or_else(|| {
+            keys.then(|| crate::issuer::seam::challenge(public_url, audience))
+                .flatten()
+        })
+        .or(plane)
+}
+
 /// What the issuer's verdict on a bearer means to admission at a route bound to `audience`:
 /// `Ok(true)` the token is this deployment's own, live, and granted for exactly that audience;
 /// `Ok(false)` it is not this deployment's (the chain judges it as any other issuer's); one
@@ -271,7 +307,7 @@ pub(crate) async fn as_standing(
     chain: &NativeChain,
     audience: &str,
 ) -> Result<bool, DataRefused> {
-    let Some(issuer) = app.oauth_as.as_ref() else {
+    let Some(issuer) = app.issuer.as_ref() else {
         return Ok(false);
     };
     if chain.is_open() {
@@ -322,3 +358,7 @@ pub(crate) async fn as_standing(
 #[cfg(test)]
 #[path = "tests/native_keys_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/issued_by_core.rs"]
+mod issued_by_core;
