@@ -219,6 +219,9 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
     let mut cache_s: Option<u32> = None;
     let mut expires_at_s: Option<u64> = None;
     let mut replay: Option<(Arc<SecureVec>, u64)> = None;
+    let mut audience = false;
+    let mut bound: Option<bool> = None;
+    let mut live_until_s: Option<u64> = None;
     let mut any = false;
     loop {
         let before = records.rest();
