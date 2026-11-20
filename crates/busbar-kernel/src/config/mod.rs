@@ -692,7 +692,7 @@ pub fn resolve_auth(
 
     AuthCfg {
         verdict_cache: auth.verdict_cache,
-        tickets: auth.tickets,
+        one_time_tokens: auth.one_time_tokens,
         outbound: auth.outbound,
         unknown_key_refresh_s: auth.unknown_key_refresh_s,
         require_if_match: auth.require_if_match,

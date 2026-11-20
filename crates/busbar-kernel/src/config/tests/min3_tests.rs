@@ -905,15 +905,15 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
     }
 }
 
-/// `auth.tickets` (owner decision): defaulted, overridable, checked at load, and kept through the
-/// resolved auth authoring.
+/// `auth.one_time_tokens` (owner decision): defaulted, overridable, checked at load, and kept through
+/// the resolved auth authoring.
 #[test]
 fn ticket_cap_settings_default_override_and_are_checked() {
     use crate::auth::native_ticket::TicketCaps;
     let defaults = parse_min3(&deploy("providers: {}\nmodels: {}\n")).expect("defaults parse");
     assert_eq!(defaults.ticket_caps, TicketCaps::DEFAULT);
     let configured = parse_min3(&deploy(
-        "providers: {}\nmodels: {}\nauth: {tickets: {max_outstanding_per_key: 2, max_outstanding_per_node: 10}}\n",
+        "providers: {}\nmodels: {}\nauth: {one_time_tokens: {max_unused_per_key: 2, max_unused_per_node: 10}}\n",
     ))
     .expect("a configured cap parses");
     assert_eq!(
@@ -924,15 +924,15 @@ fn ticket_cap_settings_default_override_and_are_checked() {
         }
     );
     for (bad, key) in [
-        ("{max_outstanding_per_key: 0}", "max_outstanding_per_key"),
-        ("{max_outstanding_per_node: 0}", "max_outstanding_per_node"),
+        ("{max_unused_per_key: 0}", "max_unused_per_key"),
+        ("{max_unused_per_node: 0}", "max_unused_per_node"),
         (
-            "{max_outstanding_per_key: 11, max_outstanding_per_node: 10}",
+            "{max_unused_per_key: 11, max_unused_per_node: 10}",
             "must not exceed",
         ),
     ] {
         let refused = parse_min3(&deploy(&format!(
-            "providers: {{}}\nmodels: {{}}\nauth: {{tickets: {bad}}}\n"
+            "providers: {{}}\nmodels: {{}}\nauth: {{one_time_tokens: {bad}}}\n"
         )))
         .err()
         .expect("an invalid cap is refused");
@@ -943,7 +943,7 @@ fn ticket_cap_settings_default_override_and_are_checked() {
 #[test]
 fn ticket_cap_settings_survive_resolved_auth_authoring() {
     let deploy = deploy(
-        "providers: {}\nmodels: {}\nauth: {chain: [], tickets: {max_outstanding_per_key: 3, max_outstanding_per_node: 9}}\n",
+        "providers: {}\nmodels: {}\nauth: {chain: [], one_time_tokens: {max_unused_per_key: 3, max_unused_per_node: 9}}\n",
     );
     let mut errors = Vec::new();
     let auth = crate::config::resolve_auth(
@@ -954,7 +954,24 @@ fn ticket_cap_settings_survive_resolved_auth_authoring() {
     assert!(errors.is_empty());
     let authored = serde_json::to_value(auth.authoring(&crate::seal::acquire())).unwrap();
     assert_eq!(
-        authored["tickets"],
-        serde_json::json!({"max_outstanding_per_key": 3, "max_outstanding_per_node": 9})
+        authored["one_time_tokens"],
+        serde_json::json!({"max_unused_per_key": 3, "max_unused_per_node": 9})
+    );
+}
+
+/// `auth.tickets` never shipped: it is refused, and the refusal names the keys that replace it.
+#[test]
+fn auth_tickets_is_refused_naming_the_one_time_tokens_keys() {
+    let err = crate::config::deploy_from_yaml_str(
+        "providers: {}\nmodels: {}\nauth: {tickets: {max_outstanding_per_key: 2}}\n",
+        &crate::config::Grammar::empty(),
+    )
+    .expect_err("auth.tickets is refused");
+    let message = err.to_string();
+    assert!(
+        message.contains("auth.tickets")
+            && message.contains("auth.one_time_tokens.max_unused_per_key")
+            && message.contains("auth.one_time_tokens.max_unused_per_node"),
+        "{message}"
     );
 }

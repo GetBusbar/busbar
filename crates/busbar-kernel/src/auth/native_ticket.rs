@@ -47,23 +47,23 @@ use crate::plugin_records::RecordsDenied;
 /// expiry core answers is the one the plane tells its client).
 pub const TICKET_LIFE_MAX_S: u64 = 600;
 
-/// The default of `auth.tickets.max_outstanding_per_key`: the most unredeemed tickets one issuer
+/// The default of `auth.one_time_tokens.max_unused_per_key`: the most unredeemed tickets one issuer
 /// key holds on one node. The 1.6 ticket custody's per-key bound (`TICKET_CUSTODY_PER_KEY`,
 /// ed9b07727e), whose test refused the 257th.
 pub const TICKETS_PER_KEY_MAX: usize = 256;
 
-/// The default of `auth.tickets.max_outstanding_per_node`: the most unredeemed tickets one node
+/// The default of `auth.one_time_tokens.max_unused_per_node`: the most unredeemed tickets one node
 /// holds across every key. The 1.6 ticket custody's node bound (`TICKET_CUSTODY_CAP`,
 /// ed9b07727e). Sixteen saturated keys fill a node.
 pub const TICKETS_PER_NODE_MAX: usize = 4_096;
 
-/// The operator's bounds on unredeemed tickets (`auth.tickets`): always applied, defaults
+/// The operator's bounds on unused one-time tokens (`auth.one_time_tokens`): always applied, defaults
 /// [`TICKETS_PER_KEY_MAX`] and [`TICKETS_PER_NODE_MAX`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TicketCaps {
-    /// `auth.tickets.max_outstanding_per_key`.
+    /// `auth.one_time_tokens.max_unused_per_key`.
     pub per_key: usize,
-    /// `auth.tickets.max_outstanding_per_node`.
+    /// `auth.one_time_tokens.max_unused_per_node`.
     pub per_node: usize,
 }
 
@@ -77,14 +77,14 @@ impl TicketCaps {
     /// The config loader's check: each bound at least one, and a key's bound within the node's.
     pub fn checked(self) -> Result<Self, &'static str> {
         if self.per_key == 0 {
-            return Err("auth.tickets.max_outstanding_per_key must be at least 1");
+            return Err("auth.one_time_tokens.max_unused_per_key must be at least 1");
         }
         if self.per_node == 0 {
-            return Err("auth.tickets.max_outstanding_per_node must be at least 1");
+            return Err("auth.one_time_tokens.max_unused_per_node must be at least 1");
         }
         if self.per_key > self.per_node {
             return Err(
-                "auth.tickets.max_outstanding_per_key must not exceed auth.tickets.max_outstanding_per_node",
+                "auth.one_time_tokens.max_unused_per_key must not exceed auth.one_time_tokens.max_unused_per_node",
             );
         }
         Ok(self)
@@ -262,7 +262,7 @@ impl Issuers {
         Arc::new(Self::default())
     }
 
-    /// A book whose unredeemed tickets are held to `caps` (`auth.tickets`, checked at load).
+    /// A book whose unredeemed tickets are held to `caps` (`auth.one_time_tokens`, checked at load).
     pub fn with_caps(caps: TicketCaps) -> Arc<Self> {
         let book = Self::default();
         book.unredeemed

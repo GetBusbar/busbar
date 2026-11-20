@@ -762,7 +762,7 @@ fn ticket_cap_expiry_frees_a_slot_and_the_node_is_bounded_across_keys() {
 }
 
 /// SECURITY (resource bound, owner decision): the bound is the operator's. With
-/// `auth.tickets.max_outstanding_per_key: 2`, a key's third unredeemed ticket is refused as a quota
+/// `auth.one_time_tokens.max_unused_per_key: 2`, a key's third unredeemed ticket is refused as a quota
 /// before any row is written.
 #[tokio::test]
 async fn ticket_cap_a_configured_per_key_cap_of_two_refuses_the_third_ticket() {
