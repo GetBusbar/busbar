@@ -72,6 +72,9 @@ pub fn of_units(
     let lane = qualified(legacy.term, lane);
     let mut out: Vec<(String, u64)> = Vec::new();
     for (column, count) in columns(units) {
+        if count == 0 {
+            continue;
+        }
         let Some((_, unit)) = legacy.columns.iter().find(|(name, _)| *name == column) else {
             return Err(Refusal::Unknown(format!(
                 "the 1.5.5 column `{column}` (lane `{lane}`) has no usage class the plane `{}` \
