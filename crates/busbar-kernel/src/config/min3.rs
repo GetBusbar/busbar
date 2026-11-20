@@ -136,7 +136,7 @@ fn parse_plane_routes(
         }
     }
     if refused.is_empty() {
-        Ok(out)
+        Ok((out, audiences))
     } else {
         Err(refused)
     }
@@ -153,6 +153,7 @@ impl Default for Min3Config {
             provisioning: BTreeMap::new(),
             insecure_transport: BTreeMap::new(),
             route_auth_instances: BTreeMap::new(),
+            route_audiences: BTreeMap::new(),
         }
     }
 }
@@ -256,7 +257,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
     let insecure_transport = kept(parse_insecure_transport(deploy), &mut refused);
     let provisioning = kept(parse_provisioning(deploy), &mut refused);
     let issued_kinds = kept(parse_issued_kinds(deploy), &mut refused);
-    let route_auth_instances = kept(parse_route_auth_instances(deploy), &mut refused);
+    let (route_auth_instances, route_audiences) = kept(parse_plane_routes(deploy), &mut refused);
     let outbound = kept(
         deploy
             .auth
@@ -300,6 +301,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
         provisioning,
         insecure_transport,
         route_auth_instances,
+        route_audiences,
     })
 }
 
