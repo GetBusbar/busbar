@@ -933,12 +933,12 @@ fn www_authenticate_states_no_check_and_keeps_its_quoting() {
     }
 }
 
-/// A kind other than `pool` belongs to one image.
+/// Every kind belongs to one image; no kind is exempt (see `no_privileged_kind`).
 #[test]
 fn a_scope_kind_has_one_owner() {
     let llm: [Box<str>; 1] = ["pool".into()];
     let mcp: [Box<str>; 2] = ["mcp_server".into(), "mcp_tool".into()];
-    let streaming: [Box<str>; 1] = ["pool".into()];
+    let streaming: [Box<str>; 1] = ["stream".into()];
     let thief: [Box<str>; 1] = ["mcp_tool".into()];
     let honest = [
         KindClaim {
