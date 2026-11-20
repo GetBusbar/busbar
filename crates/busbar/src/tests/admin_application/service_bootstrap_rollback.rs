@@ -19,10 +19,7 @@ fn trust_document(config: &busbar_kernel::config::PluginsCfg) -> serde_json::Val
 async fn rollback_refuses_the_anchor_below_its_operator_bootstrap_floor_before_any_pin_is_returned()
 {
     crate::dist_root_install::install();
-    let library_path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN")
-            .expect("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN names the actual built store"),
-    );
+    let library_path = crate::root::test_plugins::application_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
@@ -206,10 +203,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
     }
     for anchor_target in [case.as_deref() == Some("anchor")] {
         crate::dist_root_install::install();
-        let library_path = std::path::PathBuf::from(
-            std::env::var_os("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN")
-                .expect("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN names the actual built store"),
-        );
+        let library_path = crate::root::test_plugins::application_store_library();
         let store = crate::root::test_plugins::native_image(&library_path);
         let module = store.name;
         let module_version = store.version;
@@ -381,10 +375,7 @@ async fn safe_anchor_and_nonanchor_rollbacks_preserve_the_existing_pin_merge() {
 #[tokio::test]
 async fn an_upload_cannot_replace_the_anchor_with_a_target_only_the_running_pin_admits() {
     crate::dist_root_install::install();
-    let library_path = std::path::PathBuf::from(
-        std::env::var_os("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN")
-            .expect("BUSBAR_BOOTSTRAP_TEST_STORE_PLUGIN names the actual built store"),
-    );
+    let library_path = crate::root::test_plugins::application_store_library();
     let store = crate::root::test_plugins::native_image(&library_path);
     let module = store.name;
     let module_version = store.version;
