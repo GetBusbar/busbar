@@ -195,7 +195,7 @@ async fn native_oauth_as_serves_metadata_registration_and_the_token_endpoint() {
             "token_endpoint_auth_method": "none",
             "response_types": ["code"],
             "grant_types": ["authorization_code", "refresh_token"],
-            "client_name": "an agent",
+            "client_name": "a client",
         }),
     )
     .await;
@@ -234,7 +234,7 @@ async fn native_oauth_as_admits_a_metadata_document_client_at_the_token_endpoint
             "client_id": CIMD_CLIENT_ID,
             "redirect_uris": [REDIRECT_URI],
             "token_endpoint_auth_method": "none",
-            "client_name": "an agent",
+            "client_name": "a client",
             "scope": SCOPE,
         }))));
     let code = approved_code(&issuer, CIMD_CLIENT_ID).await;
@@ -268,7 +268,7 @@ async fn native_oauth_as_still_refuses_what_oauth_2_1_refuses() {
             "token_endpoint_auth_method": "none",
             "response_types": ["code"],
             "grant_types": ["authorization_code"],
-            "client_name": "an agent",
+            "client_name": "a client",
         }),
     )
     .await;
@@ -316,7 +316,7 @@ async fn native_oauth_as_still_refuses_what_oauth_2_1_refuses() {
             "token_endpoint_auth_method": "none",
             "response_types": ["code"],
             "grant_types": ["authorization_code"],
-            "client_name": "an agent",
+            "client_name": "a client",
             "scope": "read admin",
         }),
     )
