@@ -198,13 +198,12 @@ fn a_malformed_static_client_is_refused_at_boot() {
     refused(empty_id, "a client id is required");
 
     let twice: OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://gw.example.com",
         "clients": [client(public_jwk()), client(public_jwk())],
     }))
     .expect("parses");
     assert!(
         matches!(
-            AsIdentity::from_cfg(&twice),
+            under(&twice, PUBLIC_URL),
             Err(AsCfgError::StaticClient { .. })
         ),
         "two clients with one id is refused"
