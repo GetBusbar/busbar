@@ -45,9 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use busbar_contract::conn::codes::{
-    DIRECTION_OUTBOUND, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
-};
+use busbar_contract::conn::codes::{EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB};
 use busbar_contract::conn::{
     ConnCause, ConnId, ConnSlab, Conns, DeclaredConns, HeadDefaults, InstanceId, LocatedTarget,
     NeedId, NeedRefusal, OpenDesc, OwnedHead, Piece, PollConns, Ticket, NO_TICKET,
@@ -293,7 +291,7 @@ fn pended_verdict(v: Verdict) -> ConnError {
 
 /// THE REFUSAL TEXTS (host-only, [`NeedRefusal`]): static, naming no hop (the renderer names it)
 /// and only keys the operator can set.
-mod refusal_text {
+pub(crate) mod refusal_text {
     /// The URL carries userinfo.
     pub(crate) const CREDENTIALED: &str =
         "the URL carries userinfo; busbar never sends credentials embedded in a URL";
@@ -410,7 +408,7 @@ pub(crate) type Anchored = Mutex<HashMap<(InstanceId, NeedId, String), Arc<tls::
 /// another's.
 #[derive(Default)]
 pub(crate) struct Registered {
-    members: std::collections::BTreeMap<String, Option<Arc<tls::client::Sealed>>>,
+    pub(crate) members: std::collections::BTreeMap<String, Option<Arc<tls::client::Sealed>>>,
 }
 
 impl Registered {
@@ -454,11 +452,14 @@ fn same_anchors(
 }
 
 /// The trust anchors sealed per REGISTRATION, by the need's owner, the need and the registration's
-pub(crate) type MemberAnchored = Mutex<ByMember<(String, Option<Arc<tls::client::Sealed>>)>>;
+/// name: its authority, its seal, and its name, made shared once as it is sealed (an open held to it
+/// shares the name in its pool key).
+pub(crate) type MemberAnchored =
+    Mutex<ByMember<(String, Option<Arc<tls::client::Sealed>>, Arc<str>)>>;
 
 /// What is held per registration: by the need's owner, then the need, then the registration's
 /// name, so a lookup borrows the name and an owner's entries go with it in one removal.
-pub(crate) struct ByMember<V>(HashMap<InstanceId, HashMap<NeedId, HashMap<String, V>>>);
+pub(crate) struct ByMember<V>(pub(crate) HashMap<InstanceId, HashMap<NeedId, HashMap<String, V>>>);
 
 impl<V> Default for ByMember<V> {
     fn default() -> Self {
@@ -471,13 +472,7 @@ impl<V> ByMember<V> {
         self.0.get(&owner)?.get(&need)?.get(member)
     }
 
-    /// Hold `value` for `member` (its name is kept: a registration is sealed at declaration).
-    fn insert(&mut self, owner: InstanceId, need: NeedId, member: &str, value: V) -> Option<V> {
-        let members = self.0.entry(owner).or_default().entry(need).or_default();
-        crate::off_path::conns::hold_member(members, member, value)
-    }
-
-    fn remove(&mut self, owner: InstanceId, need: NeedId, member: &str) -> Option<V> {
+    pub(crate) fn remove(&mut self, owner: InstanceId, need: NeedId, member: &str) -> Option<V> {
         self.0.get_mut(&owner)?.get_mut(&need)?.remove(member)
     }
 
@@ -763,8 +758,8 @@ pub struct Connector {
     pub(crate) slab: ConnSlab<Held>,
     /// Every need an instance declared through [`DeclaredConns::declare`], whole, and the answer
     pub(crate) declared: Mutex<HashMap<(InstanceId, NeedId), Declared>>,
-    tls: Option<Arc<rustls::ClientConfig>>,
-    tls_policy: Option<busbar_contract::transport::trust::EgressTrust>,
+    pub(crate) tls: Option<Arc<rustls::ClientConfig>>,
+    pub(crate) tls_policy: Option<busbar_contract::transport::trust::EgressTrust>,
     wake: WakeTicket,
     judge: Arc<dyn DialJudge>,
     /// One listener per inbound need.
@@ -991,7 +986,7 @@ impl Connector {
     /// Where `target` goes per the entry serving `owner`'s `need`, framed or native: `None` = no such need;
     /// `Some(None)` = its entry does not locate the target; else the place and whether a carrier (carried as
     /// itself) serves it.
-    fn place_of(
+    pub(crate) fn place_of(
         &self,
         owner: InstanceId,
         need: NeedId,
@@ -1075,7 +1070,7 @@ impl Connector {
 
     /// Flag `diag` for `owner` once: the first time an instance meets an ABI rule, one coded line
     /// and one audit record; `false` (nothing written) every time after.
-    fn flag_once(
+    pub(crate) fn flag_once(
         &self,
         owner: InstanceId,
         diag: &busbar_contract::diagnostic::Diagnostic,
@@ -1115,7 +1110,7 @@ impl Connector {
     }
 
     /// THE SCHEME MATCH: the need is recorded over the entry serving `transport`, resolved here
-    fn record(
+    pub(crate) fn record(
         &self,
         owner: InstanceId,
         need: NeedId,
@@ -1150,7 +1145,7 @@ impl Connector {
     }
 
     /// THE ADMISSION OF A PINNED TARGET (FAIL-CLOSED: the verdict `need_admit` reports is the one
-    fn admits_pinned(
+    pub(crate) fn admits_pinned(
         &self,
         owner: InstanceId,
         need: NeedId,
@@ -1293,7 +1288,7 @@ fn host_of(target: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Whether a dial target carries a userinfo (`user:pass@`): a URL by the contract's one reader, a
-fn carries_userinfo(target: &str) -> bool {
+pub(crate) fn carries_userinfo(target: &str) -> bool {
     match busbar_contract::net::parse_url(target) {
         Ok(parts) => parts.userinfo,
         Err(_) => target
@@ -1304,7 +1299,7 @@ fn carries_userinfo(target: &str) -> bool {
 }
 
 /// Whether a need's `target_from` reads its target from the plugin's OWN settings: one
-fn settings_derived(target_from: &str) -> bool {
+pub(crate) fn settings_derived(target_from: &str) -> bool {
     target_from
         .strip_prefix("settings.")
         .is_some_and(|keys| keys.split('.').all(|k| !k.is_empty() && k != "*"))
@@ -1366,96 +1361,8 @@ impl DeclaredConns for Connector {
         target: Option<&str>,
         trust: Option<&str>,
     ) -> Result<(), ConnError> {
-        let outbound = spec.direction == DIRECTION_OUTBOUND;
-
-        let per_member = |path: &str| busbar_contract::section::member_target(path).is_some();
-
-        let optional_trust = busbar_contract::section::owned_path(&spec.trust_from).is_some()
-            || spec.trust_from.starts_with("settings.");
-        let unresolved =
-            (!spec.target_from.is_empty() && !per_member(&spec.target_from) && target.is_none())
-                || (!spec.trust_from.is_empty()
-                    && !per_member(&spec.trust_from)
-                    && !optional_trust
-                    && trust.is_none());
-
-        let cleared = target
-            .filter(|t| settings_derived(&spec.target_from) && carries_userinfo(t))
-            .and_then(crate::off_path::conns::without_userinfo);
-        let target = cleared.as_deref().or(target);
-        let credentialed = target.is_some_and(carries_userinfo);
-        let untargeted_infrastructure = outbound
-            && spec.egress_class == EGRESS_OPERATOR_INFRASTRUCTURE
-            && spec.target_from.is_empty()
-            && Self::dials_natively(&spec.transport);
-        let anchored = match trust.filter(|_| outbound) {
-            None => Ok(None),
-            Some(pem) => {
-                crate::off_path::conns::operator_anchors(owner, need, &spec.trust_from, pem)
-            }
-        };
-        let untrusted = anchored.is_err();
-        let mut why = None;
-        let answer = match anchored {
-            Ok(_) if !outbound => {
-                if !spec.transport.is_empty() && !self.serves_scheme(&spec.transport) {
-                    why = Some(NeedRefusal::Policy(refusal_text::UNSERVED));
-                    Err(ConnError::Refused)
-                } else {
-                    self.slab.declare(owner, need);
-                    Ok(())
-                }
-            }
-            Ok(_) if untargeted_infrastructure => {
-                self.flag_once(
-                    owner,
-                    &busbar_kernel::diagnostics::PLUGIN_DECLARES_RETIRED_ABI_VALUE,
-                    busbar_kernel::audit::auditlog::PluginRefusal::Need,
-                    &crate::cold::conns::untargeted_infrastructure(&spec.transport),
-                );
-                self.set_native_need(owner, need, None);
-                Err(ConnError::Refused)
-            }
-            Ok(tls) if !(spec.transport.is_empty() || unresolved || credentialed) => self
-                .record(owner, need, &spec.transport, spec.egress_class, target, tls)
-                .inspect_err(|_| {
-                    why = Some(NeedRefusal::Policy(
-                        if self.serves_scheme(&spec.transport) {
-                            refusal_text::CHECKS
-                        } else {
-                            refusal_text::UNSERVED
-                        },
-                    ));
-                })
-                .and_then(|()| match target {
-                    Some(pinned) => self
-                        .admits_pinned(owner, need, pinned, spec.egress_class)
-                        .map_err(|refused| {
-                            self.set_native_need(owner, need, None);
-                            why = Some(refused);
-                            ConnError::Refused
-                        }),
-                    None => Ok(()),
-                }),
-            _ => {
-                why = Some(NeedRefusal::Policy(if credentialed {
-                    refusal_text::CREDENTIALED
-                } else if unresolved {
-                    refusal_text::UNRESOLVED
-                } else if untrusted {
-                    refusal_text::TRUST
-                } else {
-                    refusal_text::CHECKS
-                }));
-                self.set_native_need(owner, need, None);
-                Err(ConnError::Refused)
-            }
-        };
-        self.declared
-            .lock()
-            .expect("declared needs")
-            .insert((owner, need), (spec.clone(), answer, why));
-        answer
+        // A need is declared once per configuration: off the request path.
+        self.declare_read_need(owner, need, spec, target, trust)
     }
 
     fn declare_pinned(
@@ -1465,44 +1372,8 @@ impl DeclaredConns for Connector {
         spec: &ReadNeed,
         roots: &[Vec<u8>],
     ) -> Result<(), ConnError> {
-        // Only an outbound need that names no target and no trust of its own: its roots are the pinned ones alone.
-        let shaped = spec.direction == DIRECTION_OUTBOUND
-            && spec.target_from.is_empty()
-            && spec.trust_from.is_empty()
-            && !spec.transport.is_empty();
-        let mut why = None;
-        let answer = match crate::off_path::tls::pinned_roots_config(roots) {
-            Ok(config) if shaped => {
-                let policy = busbar_contract::transport::trust::EgressTrust {
-                    extra_anchors: roots.to_vec(),
-                    ..Default::default()
-                };
-                self.record(
-                    owner,
-                    need,
-                    &spec.transport,
-                    spec.egress_class,
-                    None,
-                    Some((Arc::new(config), policy)),
-                )
-                .inspect_err(|_| why = Some(NeedRefusal::Policy(refusal_text::UNSERVED)))
-            }
-            Ok(_) => {
-                why = Some(NeedRefusal::Policy(refusal_text::CHECKS));
-                self.set_native_need(owner, need, None);
-                Err(ConnError::Refused)
-            }
-            Err(_) => {
-                why = Some(NeedRefusal::Policy(refusal_text::TRUST));
-                self.set_native_need(owner, need, None);
-                Err(ConnError::Refused)
-            }
-        };
-        self.declared
-            .lock()
-            .expect("declared needs")
-            .insert((owner, need), (spec.clone(), answer, why));
-        answer
+        // A need is declared once per configuration: off the request path.
+        self.declare_pinned_need(owner, need, spec, roots)
     }
 
     fn declared(&self, owner: InstanceId, need: NeedId) -> Option<Result<(), ConnError>> {
@@ -1573,13 +1444,8 @@ impl DeclaredConns for Connector {
         origin: &str,
         binding: busbar_contract::conn::ConnAuth,
     ) {
-        crate::off_path::conns::bind_auth(
-            &mut self.auths.lock().expect("auth bindings"),
-            (owner, need),
-            member,
-            origin,
-            binding,
-        );
+        // A member's auth is bound as its plane is seated: off the request path.
+        self.bind_member_auth((owner, need), member, origin, binding);
     }
 
     fn auth_of(
@@ -1870,7 +1736,8 @@ impl Conns for Connector {
         let (_, held) = self.slab.get(caller, conn)?;
         held.within_due()?;
         let native = held.native.as_ref().ok_or(ConnError::Closed)?;
-        Self::native_facts(native)
+        // No proxied request asks for a connection's facts: off the request path.
+        crate::off_path::conns::native_facts(native)
     }
 
     fn close(&self, caller: InstanceId, conn: ConnId) -> Result<(), ConnError> {
@@ -1955,90 +1822,8 @@ impl PollConns for Connector {
         target: &str,
         anchors: &busbar_contract::transport::trust::Anchors,
     ) -> Result<(), ConnError> {
-        let native = self.native_need(owner, need);
-        // The need's own client config and its policy; else the connector's.
-        let own = native
-            .as_ref()
-            .map(|n| (n.tls.as_deref(), n.tls_policy.as_ref()));
-        let base = own.and_then(|(tls, _)| tls).or(self.tls.as_deref());
-        let policy = match own {
-            Some((Some(_), policy)) => policy,
-            _ => self.tls_policy.as_ref(),
-        };
-        let located = self
-            .place_of(owner, need, target)
-            .flatten()
-            .map(|(placed, _)| placed);
-        if anchors.private_reach && (member.is_empty() || located.is_none()) {
-            return Err(ConnError::Refused);
-        }
-        let located_secure = located.as_ref().is_some_and(|l| l.secure);
-        let at = located.map(|mut l| {
-            l.authority.make_ascii_lowercase();
-            (owner, need, l.authority)
-        });
-        let sealed = match (&at, anchors.is_empty()) {
-            (_, true) => None,
-            (None, false) => return Err(ConnError::Refused),
-            (Some(_), false) => Some(Arc::new(
-                tls::client::seal_with_policy(base, policy, anchors)
-                    .map_err(|_| ConnError::Refused)?,
-            )),
-        };
-
-        if member.is_empty() {
-            let Some(at) = at else {
-                return Ok(());
-            };
-            let mut anchored = self.anchored.lock().expect("anchors");
-            match sealed {
-                Some(sealed) => {
-                    anchored.insert(at, sealed);
-                }
-
-                None => {
-                    anchored.remove(&at);
-                }
-            }
-            return Ok(());
-        }
-        let mut by_member = self.member_anchored.lock().expect("anchors");
-        let mut registered = self.registered.lock().expect("anchors");
-        let before = match &at {
-            Some((_, _, authority)) => {
-                by_member.insert(owner, need, member, (authority.clone(), sealed.clone()))
-            }
-            None => by_member.remove(owner, need, member),
-        };
-        if let Some((was, _)) = before {
-            let was = (owner, need, was);
-            if let Some(at_was) = registered.get_mut(&was) {
-                at_was.members.remove(member);
-                if at_was.members.is_empty() {
-                    registered.remove(&was);
-                }
-            }
-        }
-        if at.is_none() {
-            self.reaching
-                .lock()
-                .expect("reach")
-                .remove(owner, need, member);
-        }
-        if let Some(at) = at {
-            let mut reaching = self.reaching.lock().expect("reach");
-            if anchors.private_reach {
-                reaching.insert(owner, need, member, (at.2.clone(), located_secure));
-            } else {
-                reaching.remove(owner, need, member);
-            }
-            crate::off_path::conns::seal_registration(
-                &mut registered.entry(at).or_default().members,
-                member,
-                sealed,
-            );
-        }
-        Ok(())
+        // A registration is sealed at declaration: off the request path.
+        self.seal_anchors(owner, need, member, target, anchors)
     }
 
     /// The registration's own target's authority is read by the need's entry, as a dial reads it;
@@ -2050,28 +1835,8 @@ impl PollConns for Connector {
         target: &str,
         reach: bool,
     ) -> Result<(), ConnError> {
-        if !reach {
-            self.reaching
-                .lock()
-                .expect("reach")
-                .remove(owner, need, member);
-            return Ok(());
-        }
-        let (mut located, _) = self
-            .place_of(owner, need, target)
-            .flatten()
-            .ok_or(ConnError::Refused)?;
-        if member.is_empty() {
-            return Err(ConnError::Refused);
-        }
-        located.authority.make_ascii_lowercase();
-        self.reaching.lock().expect("reach").insert(
-            owner,
-            need,
-            member,
-            (located.authority, located.secure),
-        );
-        Ok(())
+        // A registration is sealed at declaration: off the request path.
+        self.seal_private_reach(owner, need, member, target, reach)
     }
 }
 

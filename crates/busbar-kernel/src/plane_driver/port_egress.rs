@@ -51,7 +51,8 @@ use super::port_upstream::{
     UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
 };
 use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
-use super::route::{operator_name, FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
+pub(crate) use super::route::operator_name;
+use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
 use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
 use super::verify_step::SeatVerify;
 use crate::teller::Kernel;
@@ -138,6 +139,9 @@ pub struct SessionFacts {
     /// The request's deadline (its DATA binding's), where it has one: what the walk judges an attempt it
     /// drops unfinished by.
     pub deadline: Option<std::time::Instant>,
+    /// Where the walk notes its attempts for the unit's `busbar::request` summary
+    /// ([`super::timing::UnitSummary`]); `None` while the summary is off: the walk keeps none.
+    pub(crate) log: Option<AttemptLog>,
 }
 
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this
@@ -275,13 +279,16 @@ struct Shared<'a, F: FarEnd> {
     picked: Owned<Option<Picked>>,
     /// The attempt in flight: its span, boundaries and note.
     attempt: Owned<Option<AttemptTiming>>,
-    /// The walk's attempt notes, kept only while the per-request summary is enabled.
+    /// Where the walk notes its attempts for the unit's summary: handed in ([`EgressWalk::log`])
+    /// only while the per-request summary is enabled.
     log: Option<AttemptLog>,
 }
 
 impl<F: FarEnd> Drop for Shared<'_, F> {
     fn drop(&mut self) {
-        self.end_walk();
+        // The walk is over: the attempt it left open ends ([`AttemptTiming`]'s drop judges how),
+        // its note joining the others for the unit's summary, which the unit emits as it ends.
+        drop(self.attempt.take());
     }
 }
 
@@ -293,16 +300,6 @@ struct Picked {
 }
 
 impl<F: FarEnd> Shared<'_, F> {
-    /// The walk is over: the attempt it left open ends ([`AttemptTiming`]'s drop judges how), and
-    /// the unit's summary lists every attempt it made.
-    fn end_walk(&mut self) {
-        drop(self.attempt.take());
-        if let Some(log) = &self.log {
-            let pool = self.names.with(|(_, pool)| pool.clone());
-            super::timing::summary(self.unit, pool.as_str(), log);
-        }
-    }
-
     /// Whether an attempt's span or its note records anything (below the hot-path level with the
     /// summary off, no clock is read for an attempt).
     fn recording(&self) -> bool {
@@ -503,7 +500,7 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 attempts: Owned::new(0),
                 picked: Owned::new(None),
                 attempt: Owned::new(None),
-                log: super::timing::summary_enabled().then(AttemptLog::default),
+                log: None,
             },
         }
     }
@@ -519,6 +516,14 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
     #[must_use]
     pub fn deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
         self.shared.deadline = deadline;
+        self
+    }
+
+    /// Where the walk notes each attempt it makes for the unit's `busbar::request` summary;
+    /// `None` (the summary is off) keeps no note and reads no clock for one.
+    #[must_use]
+    pub(crate) fn log(mut self, log: Option<AttemptLog>) -> Self {
+        self.shared.log = log;
         self
     }
 
@@ -1233,7 +1238,7 @@ fn affinity_of(key: &str) -> u64 {
 }
 
 /// The route one session walks under, from what the plane wanted (§8.6).
-fn route_of(
+pub(crate) fn route_of(
     pool: Text,
     unit: busbar_contract::UnitKey,
     accept: Accept,
@@ -1305,10 +1310,10 @@ pub use crate::off_path::plane_port_egress::upstream_targets;
 
 /// The production [`PortUpstream`]: the instance's pool walked over the kernel's [`Egress`].
 pub struct PortEgress {
-    egress: Arc<Egress>,
+    pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
-    pool: String,
-    accept: Accept,
+    pub(crate) pool: String,
+    pub(crate) accept: Accept,
     targets: Targets,
     verify: SeatVerify,
 }
@@ -1399,49 +1404,6 @@ impl PortEgress {
             targets: Arc::clone(&self.targets),
         }
     }
-
-    /// Whether `named` (an operator name) is a member of this instance's pool an operator may
-    /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
-    /// and busbar never substitutes its own credential for one.
-    fn operator_reachable(&self, named: &str) -> bool {
-        self.egress.pools.get(self.pool.as_str()).is_some_and(|pool| {
-            pool.members.iter().any(|member| {
-                operator_name(member.name.as_bytes()) == named.as_bytes()
-                    && !member.passthrough
-                    && !matches!(
-                        self.egress
-                            .routes
-                            .get(&member.destination)
-                            .and_then(|route| route.auth.as_ref()),
-                        Some(super::far_end::AuthBinding::Configured(binding)) if binding.passthrough
-                    )
-            })
-        })
-    }
-
-    /// The far end of an operator egress: this instance's pool narrowed to the one member `named`
-    /// when an operator may reach it ([`Self::operator_reachable`]), else to no member. It routes
-    /// under no unit, with no caller credential and no delegated authorization; the member's own
-    /// configured credential is presented and the dial is judged exactly as any other dial is.
-    fn operator_far_end(&self, named: &str, wants: &Wants) -> super::far_end::EgressFarEnd<'_> {
-        let reachable = !named.is_empty() && self.operator_reachable(named);
-        let mut route = route_of(
-            self.egress.pool_name(&self.pool),
-            busbar_contract::UnitKey::new(0),
-            self.accept,
-            wants,
-        );
-        route.affinity = None;
-        route.allowed_member = Some(named.to_owned());
-        // A present map denies every pool absent from it, on fallback and retry too: the walk
-        // reaches the named member of this instance's own pool, or nothing.
-        route.member_grants = Some(if reachable {
-            std::collections::BTreeMap::from([(self.pool.clone(), vec![named.to_owned()])])
-        } else {
-            std::collections::BTreeMap::new()
-        });
-        self.egress.unit(route)
-    }
 }
 
 impl PortUpstream for PortEgress {
@@ -1473,7 +1435,8 @@ impl PortUpstream for PortEgress {
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .unit(facts.unit.get())
-                .deadline(facts.deadline);
+                .deadline(facts.deadline)
+                .log(facts.log.clone());
             if let Some(pending) = &facts.pending {
                 walk = walk
                     .pending(Arc::clone(pending))
@@ -1513,7 +1476,8 @@ impl PortUpstream for PortEgress {
             };
             let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .unit(facts.unit.get())
-                .deadline(facts.deadline);
+                .deadline(facts.deadline)
+                .log(facts.log.clone());
             if let Some(pending) = &facts.pending {
                 walk = walk
                     .pending(Arc::clone(pending))
@@ -1570,18 +1534,18 @@ impl PortUpstream for PortEgress {
 /// The probe service's far end: one probe exchange to one member, judged like any other dial, and the finding
 /// handed to the breaker.
 pub struct EgressProbes {
-    egress: Arc<Egress>,
+    pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
-    accept: Accept,
+    pub(crate) accept: Accept,
     members: Vec<ProbeTarget>,
     targets: Targets,
 }
 
 /// The probe exchange of one member: a far end built for that destination alone, its reply read whole.
 pub struct ProbeSender {
-    egress: Arc<Egress>,
+    pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
-    accept: Accept,
+    pub(crate) accept: Accept,
     selected: ProbeTarget,
     timeout: Duration,
     /// The far end's own reading of the answer last read ([`UpSend::reading`]).

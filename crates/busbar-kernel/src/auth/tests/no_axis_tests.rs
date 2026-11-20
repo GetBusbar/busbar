@@ -262,8 +262,8 @@ fn a_chain_module_a_native_image_answers_opens_no_door_instance() {
 }
 
 /// A data chain that names only a native auth image's position holds no verifier of its own, so
-/// it is never an open relay: only the native data chain admits a credential for that position,
-/// and this chain, asked on its own, admits nothing.
+/// it is never an open relay: only the native data chain admits a credential for that position
+/// (BA-F-9: one walk; a request with no native admission is refused, `one_authn_tests.rs`).
 #[test]
 fn a_chain_naming_only_a_native_image_is_never_open() {
     crate::preflight::publish_root_rows(crate::preflight::RootInstall {
@@ -278,15 +278,6 @@ fn a_chain_naming_only_a_native_image_is_never_open() {
         !chain.is_open(),
         "a chain naming a native verifier is not an open relay"
     );
-    for candidate in [None, Some("any-credential")] {
-        assert!(
-            matches!(
-                chain.run_chain(candidate),
-                crate::auth::ChainVerdict::Denied
-            ),
-            "the chain admits nothing for a native position on its own ({candidate:?})"
-        );
-    }
 }
 
 #[test]

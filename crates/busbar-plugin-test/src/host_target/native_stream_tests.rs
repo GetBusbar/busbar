@@ -469,7 +469,7 @@ mod fixture {
 
     pub static LOCK: Mutex<()> = Mutex::new(());
     pub(super) static BEGINS: AtomicUsize = AtomicUsize::new(0);
-    pub static CLOSES: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static CLOSES: AtomicUsize = AtomicUsize::new(0);
     pub(super) static EOFS: AtomicUsize = AtomicUsize::new(0);
     pub static DROPS: AtomicUsize = AtomicUsize::new(0);
     pub(super) static TIMERS: AtomicUsize = AtomicUsize::new(0);
