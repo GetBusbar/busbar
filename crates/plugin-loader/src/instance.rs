@@ -2691,6 +2691,9 @@ mod needs_tests;
 #[cfg(test)]
 mod signer_tests;
 
+#[cfg(test)]
+mod legacy_class_tests;
+
 /// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
 /// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the
 /// ceiling liveness check, the answer parse and `decode_described` (D_SCHEMA held to core's validator) and the
