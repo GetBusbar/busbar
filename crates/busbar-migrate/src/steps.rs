@@ -236,6 +236,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         &work.facts.moves,
         work.report,
     );
+    crate::outbound_1_6::carry_plaintext_token_urls(
+        root,
+        template.resolved(),
+        &listed,
+        &work.facts.moves,
+        work.report,
+    );
     let patched = patch::rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, work.facts.env, "config.yaml")?;

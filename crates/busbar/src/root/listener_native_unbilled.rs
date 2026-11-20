@@ -109,13 +109,20 @@ pub(super) async fn prepare_verified(
     // Step 5 on a catalog: core builds the list of what this key may see; the plane only
     // renders it. A restricted key sees only the members its grant names and no others.
     let members = if route.route_admission() == Admission::Catalog {
-        busbar_kernel::endpoints::catalog_names(
+        let mut names = busbar_kernel::endpoints::catalog_names(
             binding.app(),
             &busbar_kernel::governance::GovCtx {
                 key: Some(Arc::clone(authorization.key())),
             },
             &LaneQualifier::default(),
-        )
+        );
+        // The seat's own pools and members, each shown only where the key's grant approves it.
+        for name in seat.request_routes.listed_for(authorization.key()) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
     } else {
         Vec::new()
     };

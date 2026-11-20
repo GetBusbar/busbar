@@ -276,8 +276,28 @@ pub(crate) fn capture(
             identity: implicit.module.to_string(),
             name: implicit.name.to_string(),
             config: implicit.config_json(credential.as_deref()).into_bytes(),
-            limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+            limits: implicit_limits(cfg, implicit),
         });
+    }
+    // A provider acceptance no binding reads would sit unused: refused, as the loader refuses an
+    // acceptance none of an instance's declared endpoints needs (BUSBAR-3163).
+    for (section, provider) in cfg.min3.insecure_transport.keys() {
+        if &**section != busbar_kernel::config::min3::PROVIDERS_SECTION
+            || !selections.contains_key(&**provider)
+        {
+            continue;
+        }
+        if !bindings
+            .implicit
+            .iter()
+            .any(|one| one.provider_acceptance.as_deref() == Some(&**provider))
+        {
+            return Err(format!(
+                "BUSBAR-3163: providers.{provider}.insecure_transport is set, but the provider's auth is \
+                 no outbound style core binds for it (its own `auth:` style with a token_url), so nothing \
+                 reads the acceptance. Remove it, or set insecure_transport on the auth instance it names"
+            ));
+        }
     }
     Ok(Plan {
         bindings,
@@ -288,6 +308,25 @@ pub(crate) fn capture(
             .map(|(name, plan)| (name.clone(), plan.pools().clone()))
             .collect(),
     })
+}
+
+/// The limits an implicit binding opens with, at boot and at `--validate` alike. No config block names an
+/// implicit binding: a catalog-styled `<p>-outbound` takes the provider's own `providers.<p>.insecure_transport`
+/// (loopback token endpoints only, judged at config load); every other one opens with verified TLS only.
+pub(crate) fn implicit_limits(
+    cfg: &RootCfg,
+    implicit: &busbar_kernel::auth_bindings::ImplicitInstance,
+) -> busbar_plugin_abi::host_side::caller::InstanceLimits {
+    implicit.provider_acceptance.as_deref().map_or_else(
+        busbar_plugin_abi::host_side::caller::InstanceLimits::default,
+        |provider| {
+            busbar_kernel::appbuild::instance_limits(
+                cfg,
+                busbar_kernel::config::min3::PROVIDERS_SECTION,
+                provider,
+            )
+        },
+    )
 }
 
 /// NEEDS 375(2): the binding settings keys a provider's catalog style takes, read from the style's own

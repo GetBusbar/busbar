@@ -1843,6 +1843,14 @@ pub fn resolve_with_provider_planes(
         };
 
         let merged = merge_provider_fallback(def, deploy_cfg);
+        // The provider's own plaintext acceptance is for a loopback token endpoint alone.
+        if deploy_cfg.insecure_transport.is_some() {
+            if let Some(refusal) =
+                min3::provider_acceptance_refusal(deploy_name, merged.token_url.as_deref())
+            {
+                errors.push(refusal.into());
+            }
+        }
         resolved_providers.insert(deploy_name.clone(), merged);
     }
 

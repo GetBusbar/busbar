@@ -1026,3 +1026,101 @@ fn auth_tickets_is_refused_naming_the_one_time_tokens_keys() {
         "{message}"
     );
 }
+
+/// UPG-FIX-5 / OAUTH-LOOPBACK-KEY: `providers.<p>.insecure_transport` (config.yaml) is the acceptance of the
+/// outbound binding core opens for the provider (`<p>-outbound`), keyed (`providers`, `<p>`), never a plane
+/// option; it is admitted for a token endpoint on a loopback host only, and a catalog entry cannot carry it.
+#[test]
+fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_url_only() {
+    let deployed = deploy(
+        "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n    \
+         insecure_transport: { accept: plaintext, reason: \"token endpoint sidecar on loopback\" }\n",
+    );
+    let accepted = parse_min3(&deployed).expect("parses").insecure_transport;
+    assert_eq!(
+        crate::appbuild::limits_of(&accepted, PROVIDERS_SECTION, "p").accept,
+        Accept(Accept::PLAINTEXT)
+    );
+    assert_eq!(
+        crate::appbuild::limits_of(&accepted, PROVIDERS_SECTION, "q").accept,
+        Accept::default(),
+        "another provider stays verified TLS only"
+    );
+    let refused = parse_min3(&deploy(
+        "providers:\n  p:\n    api_key: none\n    insecure_transport: { accept: plaintext }\n",
+    ))
+    .err()
+    .expect("no reason: refused");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.starts_with("BUSBAR-3163: providers.p.insecure_transport.reason")),
+        "{refused:?}"
+    );
+    for url in [
+        "http://127.0.0.1:9/token",
+        "http://127.9.9.9/token",
+        "http://localhost:9/token",
+        "http://[::1]:9/token",
+        "http://[::ffff:127.0.0.1]:9/token",
+    ] {
+        assert_eq!(provider_acceptance_refusal("p", Some(url)), None, "{url}");
+    }
+    for url in [
+        "http://10.0.0.5/token",
+        "http://192.168.1.2:8080/token",
+        "http://token.example.com/token",
+        "http://127.0.0.1.example.com/token",
+        "http://[::ffff:10.0.0.1]/token",
+        "https://login.example.com/token",
+    ] {
+        let refusal = provider_acceptance_refusal("p", Some(url))
+            .unwrap_or_else(|| panic!("{url} is refused"));
+        assert!(
+            refusal.starts_with(
+                "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's token_url is not \
+                 on a loopback host"
+            ),
+            "{url}: {refusal}"
+        );
+    }
+    assert!(provider_acceptance_refusal("p", None)
+        .is_some_and(|r| r.contains("the provider has no token_url")));
+    // Config load judges the effective token_url (the catalog's here) and never takes the consent from
+    // the catalog.
+    let catalog = |extra: &str| {
+        crate::config::providers::catalog_from_str(
+            &format!("p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n{extra}"),
+            &crate::config::Grammar::empty(),
+        )
+        .expect("the catalog parses")
+    };
+    let deploy_only = deploy(
+        "providers:\n  p:\n    api_key: none\n    insecure_transport: { accept: plaintext, reason: \"lab\" }\n",
+    );
+    let errors = crate::config::resolve(
+        &deploy_only,
+        &catalog("  token_url: \"http://10.0.0.5:9/token\"\n"),
+    )
+    .err()
+    .expect("a catalog token_url off loopback: refused");
+    assert!(
+        errors.iter().any(|e| e.starts_with(
+            "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's token_url is not on a \
+             loopback host"
+        )),
+        "{errors:?}"
+    );
+    let cfg = crate::config::resolve(
+        &deploy(
+            "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n",
+        ),
+        &catalog("  insecure_transport: { accept: plaintext, reason: \"catalog\" }\n"),
+    )
+    .expect("resolves");
+    assert_eq!(
+        crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "p").accept,
+        Accept::default(),
+        "a catalog entry never grants the acceptance: it is the operator's, in config.yaml"
+    );
+}
