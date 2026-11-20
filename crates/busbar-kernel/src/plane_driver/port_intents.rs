@@ -988,6 +988,7 @@ impl<'h> Resolver<'h> {
                 | Intent::Entitle { .. }
                 | Intent::Judge { .. }
                 | Intent::Mint { .. }
+                | Intent::Issue { .. }
                 | Intent::Sign { .. }
                 | Intent::Connect { .. }
                 | Intent::Handle { .. } => {}
@@ -1008,6 +1009,7 @@ impl<'h> Resolver<'h> {
                 self.trusts(intents, lent, &mut reads.trust_items, &mut reads.named),
             ),
             records_piece(P_MINTED, self.mints(intents, lent).await),
+            records_piece(P_ISSUED, self.issues(intents, lent).await),
             records_piece(P_SIGNED, self.signs(intents, lent).await),
             records_piece(P_CONNECT, self.connects(intents, lent).await),
         ];
