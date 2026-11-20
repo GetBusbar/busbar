@@ -85,6 +85,7 @@ pub(crate) fn validate(kind: KindCode, items: &[(u16, Vec<u8>)]) -> Result<(), R
             tag::D_REF_PATH,
             busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH,
             busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
+            busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
         ]
         .contains(t)
         {
