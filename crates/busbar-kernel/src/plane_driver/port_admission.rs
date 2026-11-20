@@ -47,9 +47,6 @@ pub(crate) fn forward_refused(error: super::request_admission::AdmissionError) -
         super::request_admission::AdmissionError::Scope => {
             SessionError::AdmissionRefused(scope_refusal())
         }
-        super::request_admission::AdmissionError::Route => {
-            SessionError::AdmissionRefused(no_destination_refusal())
-        }
         _ => SessionError::NotDriven,
     }
 }
