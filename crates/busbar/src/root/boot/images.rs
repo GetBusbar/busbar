@@ -580,3 +580,7 @@ fn audit_untrusted(admitted: &[(busbar_plugin_loader::admit::Admitted, String)])
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/untrusted_admission_audit.rs"]
 mod untrusted_admission_audit_tests;
+
+#[cfg(test)]
+#[path = "../tests/linked_dialect_rows.rs"]
+mod linked_dialect_rows;
