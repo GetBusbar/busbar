@@ -1631,9 +1631,10 @@ impl GovState {
                     refund_in_place(cell, lane, charge.era);
                 } else if cell.window_start > *window {
                     // A refund into a rolled window runs only for a request that failed.
-                    let taken_back = crate::cold::governance::state::state_refund_delta(lane);
-                    cell.park_eras(*window, dated_delta(&taken_back, charge.era));
-                    cell.park(*window, taken_back);
+                    let (plain, dated) =
+                        crate::cold::governance::state::state_refund_debt(lane, charge.era);
+                    cell.park_eras(*window, dated);
+                    cell.park(*window, plain);
                     cell.dirty = true;
                 }
             });
@@ -1665,9 +1666,10 @@ impl GovState {
                 } else if cell.window_start > *window {
                     cell.park(
                         *window,
-                        UsageDelta {
+                        ExactUsageDelta {
                             requests: -1,
-                            ..UsageDelta::default()
+                            billable_requests: 0,
+                            models: Vec::new(),
                         },
                     );
                     cell.dirty = true;

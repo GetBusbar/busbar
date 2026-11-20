@@ -135,8 +135,6 @@ pub(crate) struct ChainBucket<'a> {
     /// request was dispatched through that scope (today, always `kind: "pool"`). `None` = applies
     /// to every request through the group.
     pub scope: Option<&'a ScopeRef>,
-    /// The budget limit's `downgrade_to` scope, when it declared `on_exhaust: downgrade`.
-    pub downgrade_to: Option<&'a ScopeRef>,
     /// A group bucket's id as the model's shared text; `None` for the key's own bucket, whose id
     /// is the key's.
     pub bucket_text: Option<&'a Text>,
@@ -144,7 +142,8 @@ pub(crate) struct ChainBucket<'a> {
     pub group_text: Option<&'a Text>,
     /// `scope`'s value as the model's shared text.
     pub scope_text: Option<&'a Text>,
-    /// `downgrade_to`'s value as the model's shared text.
+    /// The budget limit's `downgrade_to` pool, when it declared `on_exhaust: downgrade`, as the
+    /// model's shared text.
     pub downgrade_text: Option<&'a Text>,
 }
 
@@ -518,7 +517,6 @@ impl CostModel {
                     tokens_cap: b.tokens_cap,
                     budget_cap: b.budget_cap,
                     scope: b.scope.as_ref(),
-                    downgrade_to: b.downgrade_to.as_ref(),
                     bucket_text: Some(&b.id_text),
                     group_text: Some(&g.name_text),
                     scope_text: b.scope_text.as_ref(),
