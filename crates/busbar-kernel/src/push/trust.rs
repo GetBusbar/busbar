@@ -52,7 +52,8 @@ pub fn pinned(
             continue;
         }
         url |= rec.tag == plane::PUSH_URL;
-        kept.put(rec.tag, rec.body).map_err(|_| RecordsDenied::TooLarge)?;
+        kept.put(rec.tag, rec.body)
+            .map_err(|_| RecordsDenied::TooLarge)?;
     }
     Ok((kept, anchor))
 }
