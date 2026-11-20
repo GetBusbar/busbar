@@ -115,7 +115,7 @@ fn a_used_word_whose_declaration_changed_refuses_naming_both_files() {
 fn a_bag_word_only_admission_declares_refuses() {
     let read = Grammar::empty();
     let deploy = crate::config::deploy_from_yaml_str(
-        "providers: {}\nmodels: {}\nstore:\n  module: fixture-store\n  settings:\n    path: \
+        "providers: {}\nstore:\n  module: fixture-store\n  settings:\n    path: \
          {fixture-word: db}\n    other: 1\n",
         &read,
     )

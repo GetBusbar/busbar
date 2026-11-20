@@ -239,7 +239,7 @@ fn the_operator_token_ref_is_checked_by_shape_only() {
     assert!(!op.is_empty(), "the root declares its operator credential");
     let refused = |token: serde_json::Value| -> Vec<String> {
         let mut document = serde_json::json!({
-            "listen": "127.0.0.1:8080", "providers": {}, "models": {},
+            "listen": "127.0.0.1:8080", "providers": {},
             "identity-providers": {},
             "auth": { "chain": ["keys"], "admin_auth": [op] },
         });
@@ -303,26 +303,48 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
 
     crate::dist_root_install::install();
     hand_in_the_root_words();
+    // The member is the llm plane's own (ROOT-TERM-CUT): written in its `pools:` block and judged
+    // by the read of the planes' members, which names where it is written.
+    let grammar =
+        busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new())
+            .with_items(vec![busbar_kernel::config::grammar::Item {
+                kind: busbar_kernel::config::grammar::ItemKind::Section,
+                name: "llm".to_owned(),
+                module: "busbar-plane-llm".to_owned(),
+                image: "linked".to_owned(),
+                standing: busbar_kernel::config::grammar::Standing::Counts,
+            }])
+            .with_section_keys([("pools".to_owned(), "llm".to_owned())]);
     let document = serde_json::json!({
         "listen": "127.0.0.1:8080",
         "providers": {},
-        "models": { "m": { "provider": "q" } },
+        "pools": { "models": { "m": { "provider": "q" } } },
         "auth": { "chain": [] },
     });
-    let unknown = match busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    ) {
+    let unknown = match busbar_kernel::config::deploy_from_deserializer(document, &grammar) {
         Err(refused) => refused.to_string(),
-        Ok(deploy) => match busbar_kernel::config::resolve(&deploy, &Default::default()) {
+        Ok(deploy) => match busbar_kernel::config::resolve_with_provider_planes(
+            &deploy,
+            &Default::default(),
+            &[
+                busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
+                    instance: "llm".into(),
+                    image: "busbar-plane-llm".into(),
+                    dialects: ["openai".to_owned()].into(),
+                    schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+                    member_paths: vec!["/models/*".into()],
+                    group_paths: vec!["/*".into()],
+                },
+            ],
+        ) {
             Err(refused) => refused.join("; "),
-            Ok(cfg) => busbar_kernel::config_validate::validate(&cfg)
+            Ok(resolved) => busbar_kernel::config_validate::validate(&resolved.config)
                 .expect_err("a model whose provider is unknown refuses the load")
                 .join("; "),
         },
     };
     assert!(
-        unknown.contains("model 'm'") && unknown.contains("unknown provider 'q'"),
+        unknown.contains("llm.models.m.provider") && unknown.contains("names 'q'"),
         "the refusal names the member and its provider: {unknown}"
     );
 

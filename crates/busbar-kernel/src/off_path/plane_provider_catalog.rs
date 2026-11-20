@@ -5,7 +5,7 @@
 //! validated once per configuration, before a serving configuration exists (config validation and
 //! the root's provider plan call [`resolve`]). A request only reads the [`CatalogPlan`]s it built.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use busbar_contract::json::{self, SchemaCheck};
@@ -161,27 +161,64 @@ fn omit_optional_nulls(value: &mut Value, schema: &Value) {
 #[derive(Default)]
 struct Own {
     models: BTreeMap<String, ModelCfg>,
-    /// Where each member is written, as its config key path (`<instance>.<path>.<name>`).
+    /// Where each member is written, as its config key path (`<section key>.<path>.<name>`).
     written_at: BTreeMap<String, String>,
     pools: BTreeMap<String, PoolCfg>,
     credentials: Option<busbar_contract::config::UpstreamCreds>,
 }
 
-/// The config key path of a member written at `pointer` (RFC 6901) in `instance`'s block.
-fn key_path(instance: &str, pointer: &str) -> String {
+/// The config key path of a member written at `pointer` (RFC 6901) in the block under `key`.
+fn key_path(key: &str, pointer: &str) -> String {
     pointer
         .split('/')
         .filter(|token| !token.is_empty())
-        .fold(instance.to_owned(), |path, token| {
+        .fold(key.to_owned(), |path, token| {
             format!("{path}.{}", token.replace("~1", "/").replace("~0", "~"))
         })
 }
 
+/// The config key `plane`'s block is written under (its root term, G2): what every refusal of
+/// the block names, never the instance name.
+fn section_key<'a>(deploy: &'a DeployCfg, plane: &'a ProviderPlane) -> &'a str {
+    deploy
+        .grammar
+        .get()
+        .map_or(plane.instance.as_str(), |grammar| {
+            grammar.section_key_of(&plane.instance)
+        })
+}
+
+/// A group's own knobs folded into its members, as core's group grammar defines them: the
+/// group's `weights` give a member written without its own weight its weight, and its `tier` and
+/// `attempt_timeout_ms` reach every member that states none. A group's `hooks` that the block's
+/// section `hooks` already attach are dropped from it, so each fires once (first at the section).
+fn fold_group(pool: &mut PoolCfg, section_hooks: &[String]) {
+    pool.gates = crate::config::entity_only_hook_refs(section_hooks, &pool.gates);
+    for member in &mut pool.members {
+        if let Some(&weight) = pool.weights.get(&member.model) {
+            if member.weight == crate::config::default_weight() {
+                member.weight = weight;
+            }
+        }
+        if member.tier.is_none() {
+            member.tier.clone_from(&pool.tier);
+        }
+        if member.attempt_timeout_ms.is_none() {
+            member.attempt_timeout_ms = pool.attempt_timeout_ms;
+        }
+    }
+}
+
 /// [`Own`] of `plane`, read from its block in `deploy` (its instance's section). A plane that
-/// declares no member path keeps no member of its own. Every refusal names where it is written.
+/// declares no member path keeps no member of its own. Every refusal names where it is written,
+/// under the block's section key.
 fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<String>> {
     use crate::plane_driver::request_admission::{group_entries, member_entries};
-    use busbar_contract::yaml::ValueExt as _;
+    use busbar_contract::section::{
+        reserved_name_refusal, REGISTRATION_HOOKS_KEY, RESERVED_SECTION_KEYS,
+        UPSTREAM_CREDENTIALS_KEY, USAGE_OBSERVATIONS_KEY,
+    };
+    use busbar_contract::yaml::{Value as Yaml, ValueExt as _};
     let mut own = Own::default();
     if plane.member_paths.is_empty() {
         return Ok(own);
@@ -189,40 +226,62 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     let Some(block) = deploy.instance_sections.get(plane.instance.as_str()) else {
         return Ok(own);
     };
-    let instance = &plane.instance;
+    let key = section_key(deploy, plane);
     let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
     let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
+    // Core's words at the block's top level name no group (1.5.5 refused a pool so named).
+    let reserved: Vec<String> = RESERVED_SECTION_KEYS
+        .iter()
+        .filter(|word| **word != USAGE_OBSERVATIONS_KEY)
+        .filter(|word| block.get(**word).is_some_and(Yaml::is_mapping))
+        .map(|word| reserved_name_refusal(key, "pool", word))
+        .collect();
+    if !reserved.is_empty() {
+        return Err(reserved);
+    }
     let mut errors = Vec::new();
+    // A section `hooks` that is no list is refused by the resolve's section-hooks judgement.
+    let section_hooks: Vec<String> = block
+        .get(REGISTRATION_HOOKS_KEY)
+        .and_then(|listed| busbar_contract::yaml::from_value(listed.clone()).ok())
+        .unwrap_or_default();
     for (name, at, entry) in
-        member_entries(block, &member_paths).map_err(|why| vec![format!("{instance}: {why}")])?
+        member_entries(block, &member_paths).map_err(|why| vec![format!("{key}: {why}")])?
     {
         match busbar_contract::yaml::from_value::<ModelCfg>(entry.clone()) {
             Ok(model) => {
-                own.written_at.insert(name.clone(), key_path(instance, &at));
+                own.written_at.insert(name.clone(), key_path(key, &at));
                 own.models.insert(name, model);
             }
-            Err(why) => errors.push(format!("{instance}{at}: {why}")),
+            Err(why) => errors.push(format!("{key}{at}: {why}")),
         }
     }
     for (name, at, entry) in group_entries(block, &group_paths, &member_paths)
-        .map_err(|why| vec![format!("{instance}: {why}")])?
+        .map_err(|why| vec![format!("{key}: {why}")])?
     {
         match busbar_contract::yaml::from_value::<PoolCfg>(entry.clone()) {
-            Ok(pool) => {
+            Ok(mut pool) => {
+                fold_group(&mut pool, &section_hooks);
                 own.pools.insert(name, pool);
             }
-            Err(why) => errors.push(format!("{instance}{at}: {why}")),
+            Err(why) => errors.push(format!("{key}{at}: {why}")),
         }
     }
     if let Some(value) = block
-        .get(busbar_contract::section::UPSTREAM_CREDENTIALS_KEY)
+        .get(UPSTREAM_CREDENTIALS_KEY)
         .filter(|value| !value.is_null())
     {
+        let word = value.as_str().map(str::to_owned);
         match busbar_contract::yaml::from_value(value.clone()) {
             Ok(credentials) => own.credentials = Some(credentials),
+            // A scalar that names no mode keeps 1.5.5's sentence byte for byte.
             Err(why) => errors.push(format!(
-                "{instance}/{}: {why}",
-                busbar_contract::section::UPSTREAM_CREDENTIALS_KEY
+                "the reserved `{key}.{UPSTREAM_CREDENTIALS_KEY}:` all-{key} default must be \
+                 `own` or `passthrough`: {}",
+                word.map_or_else(
+                    || why.to_string(),
+                    |word| format!("unknown variant `{word}`, expected `own` or `passthrough`")
+                )
             )),
         }
     }
@@ -233,11 +292,37 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     }
 }
 
-/// Resolve real models/pools and validate only the reached images' merged projections.
+/// Every provider the provider planes' own members name (each plane's block at its member
+/// paths), each once, in name order: the providers whose protocol the resolve judges. A block its
+/// member paths cannot read names none here; the catalog's own read of it refuses it.
+#[must_use]
+pub fn reached_providers<'d>(deploy: &'d DeployCfg, planes: &[ProviderPlane]) -> Vec<&'d str> {
+    use crate::plane_driver::request_admission::member_entries;
+    use busbar_contract::yaml::{Value as Yaml, ValueExt as _};
+    let mut reached: Vec<&str> = planes
+        .iter()
+        .filter_map(|plane| {
+            let block = deploy.instance_sections.get(plane.instance.as_str())?;
+            let paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
+            member_entries(block, &paths).ok()
+        })
+        .flatten()
+        .filter_map(|(_, _, entry)| {
+            entry
+                .get(busbar_contract::section::MODEL_PROVIDER_KEY)
+                .and_then(Yaml::as_str)
+        })
+        .collect();
+    reached.sort_unstable();
+    reached.dedup();
+    reached
+}
+
+/// Resolve each provider plane's own members and groups and validate only the reached images'
+/// merged projections.
 pub fn resolve(
     deploy: &DeployCfg,
     providers: &ResolvedProviders,
-    pools: &HashMap<String, PoolCfg>,
     planes: &[ProviderPlane],
 ) -> Result<ProviderCatalogs, Vec<String>> {
     let mut errors = Vec::new();
@@ -279,36 +364,7 @@ pub fn resolve(
             ));
         }
     }
-    for (name, model) in &deploy.models {
-        if model
-            .resource
-            .as_deref()
-            .is_some_and(|resource| !crate::config::groups::valid_selected_identifier(resource))
-        {
-            errors.push(format!("models.{name}.resource must be a nonempty string of at most 128 UTF-8 bytes without controls"));
-        }
-        if !name_ok(name) || deploy.pools.pools.contains_key(name) {
-            errors.push(format!(
-                "models.{name}: invalid or ambiguous model/pool name"
-            ));
-        }
-        let Some(dialect) = dialect(model, providers) else {
-            errors.push(format!(
-                "models.{name}.provider: model '{name}' references unknown provider '{}'",
-                model.provider
-            ));
-            continue;
-        };
-        if dialect.is_empty() || !schemas.iter().any(|s| s.plane.dialects.contains(dialect)) {
-            errors.push(format!(
-                "models.{name}.protocol: no configured provider plane declares the dialect"
-            ));
-        }
-        if model.upstream_model.as_ref().is_some_and(|m| !name_ok(m)) {
-            errors.push(format!("models.{name}.upstream_model: invalid model name"));
-        }
-    }
-    // Each plane's own members and groups, judged as the root's are, against that plane alone.
+    // Each plane's own members and groups, judged against that plane alone.
     let mut owned = BTreeMap::<&str, Own>::new();
     for schema in &schemas {
         let plane = schema.plane;
@@ -320,12 +376,13 @@ pub fn resolve(
             }
         };
         let instance = plane.instance.as_str();
+        let key = section_key(deploy, plane);
         for (name, model) in &own.models {
             let at = own
                 .written_at
                 .get(name)
                 .cloned()
-                .unwrap_or_else(|| format!("{instance}.{name}"));
+                .unwrap_or_else(|| format!("{key}.{name}"));
             if model
                 .resource
                 .as_deref()
@@ -333,27 +390,28 @@ pub fn resolve(
             {
                 errors.push(format!("{at}.resource must be a nonempty string of at most 128 UTF-8 bytes without controls"));
             }
-            if !name_ok(name)
-                || own.pools.contains_key(name)
-                || deploy.models.contains_key(name)
-                || pools.contains_key(name)
-            {
+            if !name_ok(name) || own.pools.contains_key(name) {
                 errors.push(format!("{at}: invalid or ambiguous member/group name"));
             }
-            // BUSBAR-3128: the refusal lists the valid choices (docs/errors/1.6/BUSBAR-3128.md).
+            // BUSBAR-3128: the refusal names the member and lists the valid choices
+            // (docs/errors/1.6/BUSBAR-3128.md), in 1.5.5's words.
             let Some(dialect) = dialect(model, providers) else {
                 let mut names: Vec<&str> = providers.keys().map(String::as_str).collect();
                 names.sort_unstable();
-                errors.push(format!(
-                    "{at}.provider names '{}', which is not defined in the top-level `providers:` map. \
-                     Valid providers: {}. Define it there, or fix the reference.",
-                    model.provider,
-                    if names.is_empty() {
-                        "(none configured)".to_owned()
-                    } else {
-                        names.join(", ")
-                    }
-                ));
+                errors.push(
+                    crate::diagnostics::coded::config_provider_reference_unknown(format!(
+                        "model '{name}' references unknown provider '{}' ({at}.provider); valid \
+                         providers: {}. Define it in the top-level `providers:` map, or fix the \
+                         reference.",
+                        model.provider,
+                        if names.is_empty() {
+                            "(none configured)".to_owned()
+                        } else {
+                            names.join(", ")
+                        }
+                    ))
+                    .into(),
+                );
                 continue;
             };
             if dialect.is_empty() || !plane.dialects.contains(dialect) {
@@ -369,73 +427,63 @@ pub fn resolve(
                 errors.push(format!("{at}.upstream_model: invalid model name"));
             }
         }
+        // A member of a group is served when it is one of the plane's own, through a provider
+        // speaking the plane's dialect; each member that is not is refused once, by its cause.
         for (name, pool) in &own.pools {
-            if !name_ok(name) || deploy.models.contains_key(name) || pools.contains_key(name) {
+            if !name_ok(name) {
                 errors.push(format!(
-                    "{instance}.{name}: invalid or ambiguous member/group name"
+                    "{key}.{name}: invalid or ambiguous member/group name"
                 ));
             }
+            // A group and a provider share one route namespace (`/<name>/...`): the provider is
+            // core's connection library, so the clash is core's to refuse.
+            if providers.contains_key(name) {
+                errors.push(
+                    crate::diagnostics::coded::config_name_conflict(format!(
+                        "pool name '{name}' conflicts with provider name '{name}'; pools and \
+                         providers must have distinct names"
+                    ))
+                    .into(),
+                );
+            }
             let mut members = BTreeSet::new();
+            let mut unserved = false;
             for member in &pool.members {
-                if !own.models.contains_key(member.name()) {
-                    errors.push(format!(
-                        "{instance}.{name}: member `{}` is no member of this plane",
-                        member.name()
-                    ));
+                let member_name = member.name();
+                match own.models.get(member_name) {
+                    None => errors.push(
+                        crate::diagnostics::coded::config_pool_members_invalid(format!(
+                            "pool '{name}' references unknown model '{member_name}' ({key}.{name})"
+                        ))
+                        .into(),
+                    ),
+                    Some(model) => match dialect(model, providers) {
+                        None => errors.push(
+                            crate::diagnostics::coded::config_pool_members_invalid(format!(
+                                "pool '{name}' member '{member_name}' references model \
+                                 '{member_name}', which is defined but whose provider is \
+                                 unresolvable; fix that model's provider reference (the model's \
+                                 'references unknown provider' error is reported separately)"
+                            ))
+                            .into(),
+                        ),
+                        Some(d) => unserved |= !plane.dialects.contains(d),
+                    },
                 }
-                if !members.insert(member.name()) {
-                    errors.push(format!(
-                        "{instance}.{name}: duplicate member {}",
-                        member.name()
-                    ));
+                if !members.insert(member_name) {
+                    errors.push(format!("{key}.{name}: duplicate member {member_name}"));
                 }
+            }
+            // An empty group serves nothing and needs no plane: core's group grammar judges it.
+            if unserved {
+                errors.push(format!(
+                    "{key}.{name}: no configured provider plane serves every member"
+                ));
             }
         }
         owned.insert(instance, own);
     }
-    let own_model = |schema: &PlaneSchema<'_>, name: &str| {
-        owned
-            .get(schema.plane.instance.as_str())
-            .and_then(|own| own.models.get(name))
-    };
-    let own_model_providers = |schema: &PlaneSchema<'_>| {
-        owned
-            .get(schema.plane.instance.as_str())
-            .into_iter()
-            .flat_map(|own| own.models.values())
-            .map(|model| model.provider.as_str())
-    };
-    let compatible = |schema: &PlaneSchema<'_>, name: &str| {
-        deploy
-            .models
-            .get(name)
-            .and_then(|m| dialect(m, providers))
-            .is_some_and(|d| schema.plane.dialects.contains(d))
-            || own_model(schema, name).is_some()
-    };
-    for (name, pool) in pools {
-        // An empty pool serves nothing and needs no plane: neither 41ba31d8d2 nor d3dc7a93fd states
-        // that it is refused (PM ruling), so it is accepted as before.
-        if !name_ok(name)
-            || (!pool.members.is_empty()
-                && !schemas
-                    .iter()
-                    .any(|s| pool.members.iter().all(|m| compatible(s, m.name()))))
-        {
-            errors.push(format!(
-                "pools.{name}: no configured provider plane serves every member"
-            ));
-        }
-        let mut members = BTreeSet::new();
-        for member in &pool.members {
-            if !members.insert(member.name()) {
-                errors.push(format!("pools.{name}: duplicate member {}", member.name()));
-            }
-        }
-    }
-    if !errors.is_empty() {
-        return Err(errors);
-    }
+    // The projections are judged beside the members' refusals, so one read reports both.
 
     let empty_sugars = busbar_contract::secret_ref::Sugars::default();
     let sugars = deploy.grammar.get().map_or(&empty_sugars, |g| &g.sugars);
@@ -444,11 +492,16 @@ pub fn resolve(
         let reached: Vec<_> = schemas
             .iter()
             .filter(|s| {
-                deploy
-                    .models
-                    .iter()
-                    .any(|(m, config)| config.provider == *name && compatible(s, m))
-                    || own_model_providers(s).any(|provider| provider == name.as_str())
+                owned
+                    .get(s.plane.instance.as_str())
+                    .into_iter()
+                    .flat_map(|own| own.models.values())
+                    // A plane reaches a provider through a member it serves (its dialect).
+                    .any(|model| {
+                        model.provider == *name
+                            && dialect(model, providers)
+                                .is_some_and(|d| s.plane.dialects.contains(d))
+                    })
             })
             .collect();
         let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);
@@ -538,54 +591,21 @@ pub fn resolve(
             targets: BTreeMap::new(),
         };
         let own = owned.get(plane.instance.as_str());
-        // The root's members (served by every plane speaking their dialect) and this plane's own.
-        let root = Members {
-            models: &|name| deploy.models.get(name),
-            credentials: deploy.pools.all_pool_upstream_credentials,
-        };
-        let own_members = Members {
+        let members = Members {
             models: &|name| own.and_then(|own| own.models.get(name)),
             credentials: own.and_then(|own| own.credentials),
         };
-        for (name, pool) in pools {
-            if pool.members.iter().all(|m| compatible(schema, m.name()))
-                && pool
-                    .members
-                    .iter()
-                    .all(|m| deploy.models.contains_key(m.name()))
-            {
-                add_pool(
-                    &mut plan,
-                    name,
-                    RouteKind::NamedPool(name.clone()),
-                    pool.clone(),
-                    &root,
-                    &inputs,
-                )?;
-            }
-        }
-        let own_pools = own.into_iter().flat_map(|own| own.pools.iter());
-        for (name, pool) in own_pools {
+        for (name, pool) in own.into_iter().flat_map(|own| own.pools.iter()) {
             add_pool(
                 &mut plan,
                 name,
                 RouteKind::NamedPool(name.clone()),
                 pool.clone(),
-                &own_members,
+                &members,
                 &inputs,
             )?;
         }
-        let direct = deploy
-            .models
-            .iter()
-            .filter(|(name, _)| compatible(schema, name))
-            .map(|(name, model)| (name, model, &root))
-            .chain(
-                own.into_iter()
-                    .flat_map(|own| own.models.iter())
-                    .map(|(name, model)| (name, model, &own_members)),
-            );
-        for (name, model, members) in direct {
+        for (name, model) in own.into_iter().flat_map(|own| own.models.iter()) {
             let member = PoolMember {
                 model: name.clone(),
                 weight: 1,
@@ -603,7 +623,7 @@ pub fn resolve(
                     members: vec![member],
                     ..PoolCfg::default()
                 },
-                members,
+                &members,
                 &inputs,
             )?;
         }
@@ -612,8 +632,8 @@ pub fn resolve(
     Ok(catalogs)
 }
 
-/// Where a pool's members are read from: the root's `models:` or one plane's own members (ROOT-TERM-CUT
-/// G4), with the all-group `upstream_credentials` default that applies to them.
+/// Where a pool's members are read from: one plane's own members (ROOT-TERM-CUT G4), with its
+/// block's all-group `upstream_credentials` default.
 struct Members<'a> {
     models: &'a dyn Fn(&str) -> Option<&'a ModelCfg>,
     credentials: Option<busbar_contract::config::UpstreamCreds>,

@@ -59,7 +59,7 @@ async fn hosted_with_secret(
     }
     let app = application_with_auth_plugin(
         serde_json::json!({
-            "providers":{},"models":{},"public_url":"https://busbar.example.com",
+            "providers":{},"public_url":"https://busbar.example.com",
             "identity-providers":definitions,"auth":{"chain":[],"admin_auth":[]},
             "advanced":{},
         }),
