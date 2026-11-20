@@ -427,10 +427,12 @@ fn tokens(node: &Node, public_url: &str, client_id: &str, reply: &Reply) -> (Str
         "the token endpoint mints: {}",
         reply.text()
     );
-    assert_eq!(
-        reply.header("cache-control"),
-        Some("no-store"),
-        "RFC 6749 s5.1: a token response is never cached"
+    let cache = reply.header("cache-control").unwrap_or_default();
+    assert!(
+        cache
+            .split(',')
+            .any(|directive| directive.trim() == "no-store"),
+        "RFC 6749 s5.1: a token response is never cached: Cache-Control `{cache}`"
     );
     let body = reply.json();
     assert_eq!(body["token_type"].as_str(), Some("Bearer"), "{body}");
@@ -629,10 +631,36 @@ fn a_client_id_metadata_document_client_runs_the_pkce_code_flow_refreshes_and_re
             "outbound:\n  tls:\n    destinations:\n      - match: \"{DOCUMENT_IP}\"\n        \
              trust_anchors: [{ca}]\n"
         ))
+        // The issuer says why a document fetch failed only at debug.
+        .section("log: \"info,busbar_core_oauth2=debug,busbar_core_connector=debug\"\n")
         .env("HTTPS_PROXY", &format!("http://127.0.0.1:{}", proxy.port))
         .env("NO_PROXY", "localhost,127.0.0.1");
     let public_url = deployment.public_url();
     let node = deployment.boot();
+
+    // The node fetches the document when /authorize first names the client: before the consent
+    // flow runs, the fetch is seen to have crossed the proxy and reached the document host.
+    let probe = send(
+        node.data,
+        "GET",
+        &format!(
+            "/authorize?response_type=code&client_id={}&redirect_uri={}&state={STATE}\
+             &scope={SCOPE}&code_challenge={CHALLENGE}&code_challenge_method=S256",
+            encode(CIMD_CLIENT_ID),
+            encode(REDIRECT_URI),
+        ),
+        &[],
+        b"",
+    );
+    assert_eq!(
+        probe.status,
+        302,
+        "the metadata-document client is known once its document is fetched: {}; proxy CONNECTs \
+         {:?}; documents served {}",
+        probe.text(),
+        proxy.connects(),
+        host.served()
+    );
 
     let code = approved_code(&node, &public_url, CIMD_CLIENT_ID);
     assert!(
