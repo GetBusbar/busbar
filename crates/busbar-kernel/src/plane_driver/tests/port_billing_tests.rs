@@ -1070,4 +1070,26 @@ mod routed {
             assert_eq!(lane, expected);
         }
     }
+
+    /// Deny by default (ARCH-DECISIONS 7) on the money path: a key that states no grant list is
+    /// refused at its walk, opens no money and is charged nothing; the same key granted every pool
+    /// is admitted and charged its one request and fee.
+    #[test]
+    fn a_key_with_no_grant_list_is_refused_at_the_walk_and_charged_nothing() {
+        let b = book(vec![limit(LimitMetric::Budget, 1_000, Some("frontier"))]);
+        let unlisted = team_key(None);
+        assert_eq!(
+            charge(&b, &unlisted, 1, "frontier").walked,
+            Err(AdmissionError::Scope),
+            "no list reaches no pool"
+        );
+        assert_eq!(b.money.open_units(), 0, "the refused unit opened no money");
+        assert_eq!(usage(&b, "k"), (0, 0), "no request count, no fee");
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (0, 0));
+
+        let granted = charge(&b, &team_key(EVERY_POOL), 2, "frontier");
+        assert_eq!(admitted(&granted).pool(), format!("seat{SEP}frontier"));
+        assert_eq!(usage(&b, "k"), (1, FEE));
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (1, FEE));
+    }
 }
