@@ -1344,7 +1344,11 @@ async fn record_unit_is_request_id() {
     let store = crate::root::durability::tests::NativeFixture::new(NODE).await;
     let book = Arc::new(Mutex::new(store.book().await));
     let node = crate::root::plane_node::Node::new();
-    assert_eq!(node.unit_id(key), None, "no book is bound: no node seals the unit");
+    assert_eq!(
+        node.unit_id(key),
+        None,
+        "no book is bound: no node seals the unit"
+    );
     node.bind_book(Arc::clone(&book));
     let id = node.unit_id(key).expect("a bound node names its units");
     let nonce = busbar_kernel::snapshot::boot_nonce();

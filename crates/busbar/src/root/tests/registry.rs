@@ -488,11 +488,7 @@ fn the_check_answers_now_that_every_claim_names_a_served_transport() {
         "the declared claims do not seal: {:?}",
         sealed.refused
     );
-    assert_eq!(
-        sealed.order.len(),
-        claims.len(),
-        "every claim is ordered"
-    );
+    assert_eq!(sealed.order.len(), claims.len(), "every claim is ordered");
     let answered = check(crate::LINKED.claims, &served);
     assert_eq!(
         answered.is_ok(),
@@ -513,7 +509,11 @@ fn every_planes_claims_name_a_served_transport() {
             "claim of plane `{}` names transport `{}`, which this build {} serve",
             claim.plane,
             claim.claim.transport,
-            if ships_carriers() { "does not" } else { "should not" }
+            if ships_carriers() {
+                "does not"
+            } else {
+                "should not"
+            }
         );
     }
 }
