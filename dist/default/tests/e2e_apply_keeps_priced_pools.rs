@@ -188,7 +188,7 @@ fn assert_priced(node: &Node, key: &Key, calls: usize, phase: &str) {
         1,
         "{phase}: every call is filed under the one model lane: {usage}"
     );
-    let row = &models[0];
+    let row = models.iter().next().expect("the one model row");
     assert_eq!(row["model"].as_str(), Some(MODEL), "{phase}: {usage}");
     assert_eq!(
         exact(&row["requests"]),
