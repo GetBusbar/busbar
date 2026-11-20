@@ -147,7 +147,8 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     );
     let mut definition = json::json!({
         "kind": "gate", "module": "webrequest", "timeout_ms": 11, "global": true,
-        "settings": {"url": "http://127.0.0.1:1/"}
+        "settings": {"url": "http://127.0.0.1:1/"},
+        "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}
     });
     let created = client
         .post(format!("http://{address}/api/v1/admin/hooks"))
