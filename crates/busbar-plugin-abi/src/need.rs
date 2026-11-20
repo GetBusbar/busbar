@@ -2166,6 +2166,47 @@ pub mod need {
             assert!(matches!(answers[2], Err(NeedErr::Skipped)));
         }
 
+        /// DESIGN-REFINE section 23: CHILD carries the payload alone (every other field 0, args 1..=3 empty) and
+        /// answers the child route's status and body, or the step's status as its error.
+        #[test]
+        fn need_child_goes_on_the_wire_alone_and_answers_status_and_body() {
+            let (rec, args) = written(&Req::Child(b"classify"));
+            assert_eq!(
+                (rec.op, rec.flags, rec.a, rec.b, rec.secret, rec.trust),
+                (op::CHILD, 0, 0, 0, 0, 0)
+            );
+            assert_eq!(args, [b"classify".to_vec(), vec![], vec![], vec![]]);
+
+            let mut w = Reply::new();
+            result(&mut w, op::CHILD, 0, 200, 0, b"{\"label\":\"easy\"}", b"");
+            result(&mut w, op::CHILD, need_status::LIMIT, 0, 0, b"", b"");
+            result(&mut w, op::CHILD, need_status::DENIED, 0, 0, b"", b"");
+            let bytes = w.as_bytes();
+            let mut req = Req::Child(b"classify");
+            let Ok(answer) = child_answer(&mut req, &mut Results::at(bytes, 0, 9)) else {
+                panic!("child answer")
+            };
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.body.as_slice(), b"{\"label\":\"easy\"}");
+            assert!(matches!(
+                child_answer(&mut req, &mut Results::at(bytes, 1, 9)),
+                Err(NeedErr::Limit)
+            ));
+            assert!(matches!(
+                child_answer(&mut req, &mut Results::at(bytes, 2, 9)),
+                Err(NeedErr::Denied)
+            ));
+
+            let mut w = Reply::new();
+            result(&mut w, op::CHILD, 0, 1 << 16, 0, b"", b"");
+            let over = w.as_bytes().to_vec();
+            let status_past_u16 = std::panic::catch_unwind(move || {
+                let mut req = Req::Child(b"classify");
+                let _ = child_answer(&mut req, &mut Results::at(&over, 0, 9));
+            });
+            assert!(status_past_u16.is_err(), "a status past u16 is BadRecords");
+        }
+
         #[test]
         fn read_into_grows_by_copy_and_reports_eof() {
             let mut buf = SecureVec::with_capacity(2).expect("allocation");
