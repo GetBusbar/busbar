@@ -448,6 +448,23 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             insecure_transport: def.insecure_transport.as_ref(),
         });
     }
+    // A provider's own acceptance is that of the outbound auth binding core opens for it (`<p>-outbound`),
+    // keyed (`providers`, `<p>`); its loopback-only rule needs the resolved `token_url`
+    // ([`provider_acceptance_refusal`]).
+    let mut providers: Vec<_> = deploy
+        .providers
+        .iter()
+        .filter_map(|(name, def)| Some((name.as_str(), def.insecure_transport.as_ref()?)))
+        .collect();
+    providers.sort_by_key(|(name, _)| *name);
+    for (name, written) in providers {
+        out.push(Block {
+            section: PROVIDERS_SECTION,
+            name,
+            path: format!("providers.{name}"),
+            insecure_transport: Some(written),
+        });
+    }
     for (name, written) in &deploy.plane_insecure_transport {
         out.push(Block {
             section: name.as_str(),
@@ -739,6 +756,44 @@ fn parse_insecure_transport(deploy: &DeployCfg) -> Result<InsecureTransportMap, 
 /// One `insecure_transport` object as written (`path` = the instance's path in the file).
 fn insecure_transport_of(path: &str, value: &YamlValue) -> Result<InsecureTransport, String> {
     insecure_transport_at(&format!("{path}.insecure_transport"), value)
+}
+
+/// The section word a provider's own `insecure_transport` is keyed by in [`InsecureTransportMap`]: (`providers`,
+/// `<p>`), the acceptance of the outbound auth binding core opens for provider `<p>` (`<p>-outbound`).
+pub const PROVIDERS_SECTION: &str = "providers";
+
+/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` unless the provider's effective
+/// `token_url` (the entry's own over its catalog's) names a loopback host. The acceptance exists for a token
+/// endpoint served in plaintext on the node's own host; plaintext toward any other host is never accepted for
+/// it, whatever the entry says (docs/configuration.md "The plaintext rule"). Loopback is a loopback address
+/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges
+/// the located address again at every dial and sends the credential in clear to loopback alone.
+#[must_use]
+pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
+    let at = format!("providers.{name}.insecure_transport");
+    let Some(url) = token_url else {
+        return Some(format!(
+            "BUSBAR-3163: {at} is set, but the provider has no token_url: the acceptance is only for the \
+             provider's own token endpoint on a loopback host. Remove {at}"
+        ));
+    };
+    let loopback = busbar_contract::net::url_host(url).is_some_and(|host| {
+        let host = host.strip_suffix('.').unwrap_or(&host);
+        host.eq_ignore_ascii_case("localhost")
+            || busbar_contract::net::host_ip(host).is_some_and(|ip| match ip {
+                std::net::IpAddr::V4(v4) => v4.is_loopback(),
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                }
+            })
+    });
+    (!loopback).then(|| {
+        format!(
+            "BUSBAR-3163: {at} is set, but the provider's token_url is not on a loopback host: plaintext is \
+             accepted for a provider's token endpoint on loopback only (127.0.0.0/8, ::1, localhost), never \
+             toward another host. Serve the token endpoint over verified TLS and remove {at}"
+        )
+    })
 }
 
 /// One acceptance object as written at `at`, its full key (`<path>.insecure_transport`, or a root listener's
