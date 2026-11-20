@@ -1323,6 +1323,11 @@ impl EgressFarEnd<'_> {
     }
 
     fn record_held(&self, read: &mut Reading, held: Unjudged, plane: Option<(&Pass<Route>, u8)>) {
+        // A probe's verdict is the plane's (IF §8.6 FB_PROBES): the probe service reports the one finding of the
+        // round, so the far end's own reading of the answer is never a second one.
+        if self.probe_of.is_some() {
+            return;
+        }
         let stated = plane.and_then(|(_, f)| WireFault::from_code(f));
         read.reason = read.reason.take().filter(|_| stated.is_some());
         let classified = match stated {
