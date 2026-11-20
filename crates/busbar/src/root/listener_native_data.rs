@@ -681,6 +681,16 @@ pub(super) fn refuse_prepared(
                 request_id: binding.invocation().request_id().get(),
             }),
         )?
+    } else if let RouteTarget::Plane(target) = binding.route().target() {
+        // Before verification: core's row, in the route's dialect where its plane renders every
+        // refusal there (D_REFUSAL_ENVELOPE).
+        super::answer::before_verification(
+            &binding,
+            refusal,
+            route.challenge(),
+            seat,
+            target.mounted().route,
+        )?
     } else {
         super::answer::core(&binding, refusal, false, "", route.challenge())?
     };
