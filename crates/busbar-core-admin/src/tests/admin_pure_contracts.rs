@@ -131,3 +131,25 @@ fn a_wildcard_grant_stands_alone() {
     );
     assert!(super::wildcard_refusal(None, Some(&[scope("zed", "*"), scope("zed", "b")])).is_some());
 }
+
+/// ARCH-DECISIONS §7: a key minted with no `allowed_*` member reaches nothing. The mint stores it
+/// scoped and empty (never unscoped); a stated grant of any kind is kept as written.
+#[test]
+fn a_mint_with_no_grant_reaches_nothing() {
+    let req =
+        |body: serde_json::Value| -> super::CreateKeyReq { serde_json::from_value(body).unwrap() };
+    let mut bare = req(serde_json::json!({"name": "bare"}));
+    bare.deny_by_default(false);
+    assert_eq!(bare.allowed_pools, Some(Vec::new()));
+
+    let mut other_kind = req(serde_json::json!({"name": "other"}));
+    other_kind.deny_by_default(true);
+    assert_eq!(
+        other_kind.allowed_pools, None,
+        "another kind's grant scopes the key"
+    );
+
+    let mut all = req(serde_json::json!({"name": "all", "allowed_pools": ["*"]}));
+    all.deny_by_default(false);
+    assert_eq!(all.allowed_pools, Some(vec!["*".to_string()]));
+}
