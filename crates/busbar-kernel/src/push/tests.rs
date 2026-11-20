@@ -22,6 +22,9 @@ use crate::plane_driver::port_fetch::{PlaneFetch, PlaneFetchReply, PlaneFetchReq
 use crate::plugin_records::RecordsDenied;
 use crate::retry::{PortError, Retry, RetryPolicy, RetrySite};
 
+#[path = "store_clock_tests.rs"]
+mod store_clock;
+
 const START: u64 = 1_800_000_000;
 
 thread_local! {
