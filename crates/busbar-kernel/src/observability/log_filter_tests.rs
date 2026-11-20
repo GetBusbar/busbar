@@ -176,7 +176,7 @@ fn directive_syntax_filters_per_target_over_an_info_default() {
 }
 
 #[test]
-fn an_unreadable_rust_log_is_an_error_naming_the_value_never_a_fallback() {
+fn an_unreadable_filter_is_an_error_naming_the_value_and_the_start_runs_at_info() {
     for raw in [
         "debgu",
         "verbose",
@@ -202,17 +202,20 @@ fn an_unreadable_rust_log_is_an_error_naming_the_value_never_a_fallback() {
             shown.contains("busbar=debug"),
             "the error shows the syntax: {shown}"
         );
-        assert_eq!(
-            log_levels_from(Some(raw)).err(),
-            Some(err),
-            "boot refuses {raw}"
-        );
+        // UD-45: the start never stops on it. `--log` says it once, with the same reason, and the
+        // filter in force is info.
+        let (control, warnings) = LogControl::start(Some(raw), false);
+        assert_eq!(hint(&control.current()), LevelFilter::INFO, "--log {raw}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("--log"), "{warnings:?}");
+        assert!(warnings[0].contains(&shown), "{warnings:?}");
+        assert!(warnings[0].contains("`info`"), "{warnings:?}");
     }
 }
 
 #[test]
 fn otlp_still_floors_at_debug_and_follows_a_more_verbose_directive() {
-    let otlp = |raw: &str| log_levels_from(Some(raw)).expect(raw).1;
+    let otlp = |raw: &str| trace_floor(&console_filter(Some(raw)).expect(raw));
     assert_eq!(otlp("info"), LevelFilter::DEBUG);
     assert_eq!(otlp("off"), LevelFilter::DEBUG);
     assert_eq!(otlp("busbar=warn"), LevelFilter::DEBUG);

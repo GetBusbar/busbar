@@ -401,7 +401,9 @@ fn metering_of(row: &records::Metering) -> MeteringRow {
     let mut counts = with_classes(tokens(&row.units), Some(&row.classes));
     let mut field = |unit: &str| counts.remove(unit).unwrap_or(0);
     let (tokens_input, tokens_output, tokens_cache_read, tokens_cache_write) = {
-        use busbar_contract::records::{UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT};
+        use busbar_contract::records::{
+            UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
+        };
         (
             field(UNIT_INPUT),
             field(UNIT_OUTPUT),
@@ -615,7 +617,20 @@ pub(crate) fn run_blocking(
             .then_some(&self_id as records::SelfId<'_>),
         stamped,
     };
-    let report = records::run(store, &inputs).map_err(|r| r.to_string())?;
+    // The admitted plane that owned the 1.5.5 count columns converts the legacy usage rows by its
+    // declared classes (`D_LEGACY_CLASS`); with none, a legacy usage row refuses CONFIG.
+    let legacy_map = crate::root::migrate::linked_legacy_map()?;
+    let columns = legacy_map
+        .as_ref()
+        .map(crate::root::migrate::LegacyMap::columns);
+    let legacy = legacy_map
+        .as_ref()
+        .zip(columns.as_deref())
+        .map(|(map, columns)| records::units::LegacyColumns {
+            term: &map.term,
+            columns,
+        });
+    let report = records::run_with(store, &inputs, legacy.as_ref()).map_err(|r| r.to_string())?;
     Ok(report)
 }
 
