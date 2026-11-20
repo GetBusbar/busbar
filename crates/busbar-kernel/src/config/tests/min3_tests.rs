@@ -1032,18 +1032,31 @@ fn auth_tickets_is_refused_naming_the_one_time_tokens_keys() {
 /// option; it is admitted for a token endpoint on a loopback host only, and a catalog entry cannot carry it.
 #[test]
 fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_url_only() {
-    let resolve = |token_url: &str, catalog: &str| {
-        let deploy = deploy(&format!(
-            "providers:\n  p:\n    api_key: none\n    token_url: \"{token_url}\"\n    insecure_transport: {{ accept: plaintext, reason: \
-             \"token endpoint sidecar on loopback\" }}\n"
-        ));
-        let defs = crate::config::providers::catalog_from_str(
-            &format!("p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n{catalog}"),
-            &crate::config::Grammar::empty(),
-        )
-        .expect("the catalog parses");
-        crate::config::resolve(&deploy, &defs)
-    };
+    let deployed = deploy(
+        "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n    \
+         insecure_transport: { accept: plaintext, reason: \"token endpoint sidecar on loopback\" }\n",
+    );
+    let accepted = parse_min3(&deployed).expect("parses").insecure_transport;
+    assert_eq!(
+        crate::appbuild::limits_of(&accepted, PROVIDERS_SECTION, "p").accept,
+        Accept(Accept::PLAINTEXT)
+    );
+    assert_eq!(
+        crate::appbuild::limits_of(&accepted, PROVIDERS_SECTION, "q").accept,
+        Accept::default(),
+        "another provider stays verified TLS only"
+    );
+    let refused = parse_min3(&deploy(
+        "providers:\n  p:\n    api_key: none\n    insecure_transport: { accept: plaintext }\n",
+    ))
+    .err()
+    .expect("no reason: refused");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.starts_with("BUSBAR-3163: providers.p.insecure_transport.reason")),
+        "{refused:?}"
+    );
     for url in [
         "http://127.0.0.1:9/token",
         "http://127.9.9.9/token",
@@ -1051,21 +1064,7 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         "http://[::1]:9/token",
         "http://[::ffff:127.0.0.1]:9/token",
     ] {
-        let cfg = resolve(url, "").unwrap_or_else(|e| panic!("{url}: {e:?}"));
-        assert_eq!(
-            crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "p").accept,
-            Accept(Accept::PLAINTEXT),
-            "{url}"
-        );
-        assert!(
-            !cfg.providers["p"].table.contains_key("insecure_transport"),
-            "{url}: the acceptance is core's, never a plane option"
-        );
-        assert_eq!(
-            crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "q").accept,
-            Accept::default(),
-            "another provider stays verified TLS only"
-        );
+        assert_eq!(provider_acceptance_refusal("p", Some(url)), None, "{url}");
     }
     for url in [
         "http://10.0.0.5/token",
@@ -1075,21 +1074,20 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         "http://[::ffff:10.0.0.1]/token",
         "https://login.example.com/token",
     ] {
-        let errors = resolve(url, "")
-            .err()
+        let refusal = provider_acceptance_refusal("p", Some(url))
             .unwrap_or_else(|| panic!("{url} is refused"));
         assert!(
-            errors.iter().any(|e| e.starts_with(
+            refusal.starts_with(
                 "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's token_url is not \
                  on a loopback host"
-            )),
-            "{url}: {errors:?}"
+            ),
+            "{url}: {refusal}"
         );
     }
-    // The catalog's token_url counts when the entry writes none; the catalog never carries the consent.
-    let deploy_only = deploy(
-        "providers:\n  p:\n    api_key: none\n    insecure_transport: { accept: plaintext, reason: \"lab\" }\n",
-    );
+    assert!(provider_acceptance_refusal("p", None)
+        .is_some_and(|r| r.contains("the provider has no token_url")));
+    // Config load judges the effective token_url (the catalog's here) and never takes the consent from
+    // the catalog.
     let catalog = |extra: &str| {
         crate::config::providers::catalog_from_str(
             &format!("p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n{extra}"),
@@ -1097,23 +1095,27 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
         )
         .expect("the catalog parses")
     };
-    assert!(crate::config::resolve(
+    let deploy_only = deploy(
+        "providers:\n  p:\n    api_key: none\n    insecure_transport: { accept: plaintext, reason: \"lab\" }\n",
+    );
+    let errors = crate::config::resolve(
         &deploy_only,
-        &catalog("  token_url: \"http://127.0.0.1:9/token\"\n")
+        &catalog("  token_url: \"http://10.0.0.5:9/token\"\n"),
     )
-    .is_ok());
-    let errors = crate::config::resolve(&deploy_only, &catalog(""))
-        .err()
-        .expect("no token_url: refused");
+    .err()
+    .expect("a catalog token_url off loopback: refused");
     assert!(
         errors.iter().any(|e| e.starts_with(
-            "BUSBAR-3163: providers.p.insecure_transport is set, but the provider has no token_url"
+            "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's token_url is not on a \
+             loopback host"
         )),
         "{errors:?}"
     );
-    let errors = resolve(
-        "http://127.0.0.1:9/token",
-        "  insecure_transport: { accept: plaintext, reason: \"catalog\" }\n",
+    let errors = crate::config::resolve(
+        &deploy(
+            "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n",
+        ),
+        &catalog("  insecure_transport: { accept: plaintext, reason: \"catalog\" }\n"),
     )
     .err()
     .expect("a catalog acceptance is refused");
