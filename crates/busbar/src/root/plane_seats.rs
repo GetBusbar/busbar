@@ -136,6 +136,8 @@ pub(crate) struct SeatShared {
     /// The serving kernel's trust judge, which every seat's walk runs Verify against (ONE-PATH step
     /// 2). `None` = no durable trust record is attached: no book holds a destination.
     pub(crate) trust: Option<Arc<busbar_kernel::trust::book::TrustBook>>,
+    /// This generation's secret shorthand: what a seat's registrations' secret references are read under.
+    pub(crate) sugars: busbar_contract::secret_ref::Sugars,
 }
 
 /// What one seat runs over.
@@ -1433,7 +1435,7 @@ pub(crate) fn compose(
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
-    let registration = Arc::new(SeatPool::of(instance, upstreams)?);
+    let registration = Arc::new(SeatPool::of(instance, upstreams, &shared.sugars)?);
     let catalog = shared.catalogs.get(instance);
     let mut pool = SeatPool {
         pool: registration.pool.clone(),
