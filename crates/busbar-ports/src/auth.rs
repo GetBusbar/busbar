@@ -10,7 +10,8 @@ use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::auth::{self as abi, tag as t};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::records::{
-    record_size, tag, FactRec, Fixed, Full, PairRec, Rec, RecErr, Records, U64Rec, Writer,
+    record_size, tag, FactRec, FactTextRec, Fixed, Full, PairRec, Rec, RecErr, Records, U64Rec,
+    Writer,
 };
 use busbar_plugin_abi::types::Pair;
 
