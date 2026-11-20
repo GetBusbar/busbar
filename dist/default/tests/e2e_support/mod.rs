@@ -20,6 +20,10 @@ use crate::common;
 /// checks every plane's table is held to (`tests/e2e_xdialect.rs`).
 pub mod xdialect;
 
+/// The MCP plane's cross-revision table (card XD-6-RUN): four caller revisions by five upstream
+/// forms by five operations, and the refused rows (`tests/e2e_xdialect.rs`, `e2e_xdialect_mcp`).
+pub mod xdialect_mcp;
+
 /// The operator's token on every node these tests boot.
 pub const ADMIN_TOKEN: &str = "e2e-listener-admin";
 
