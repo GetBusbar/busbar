@@ -3,6 +3,12 @@
 
 #![forbid(unsafe_code)]
 
+// The test binary runs on the shipped allocator, so the wipe proofs (busbar_contract::canary_scan) read what
+// production would leave behind in freed memory.
+#[cfg(all(test, not(target_env = "msvc")))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 pub mod admin_state;
 pub mod config;
 pub mod keys;

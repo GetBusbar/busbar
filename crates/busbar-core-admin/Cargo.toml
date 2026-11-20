@@ -44,5 +44,9 @@ reqwest = { workspace = true, features = ["json"] }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+# The key-answer wipe proof (#436) scans memory on the shipped allocator (busbar_contract::canary_scan).
+[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
+tikv-jemallocator = { workspace = true }
+
 [lints]
 workspace = true
