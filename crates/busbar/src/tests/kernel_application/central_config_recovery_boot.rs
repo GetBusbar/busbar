@@ -27,6 +27,8 @@ async fn base_store_bootstrap_and_effective_build_share_the_same_opened_store() 
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -122,6 +124,8 @@ async fn a_cross_node_sibling_update_and_intervening_get_cannot_authorize_a_stal
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -250,6 +254,8 @@ async fn bootstrap_opens_the_anchor_before_requiring_modules_whose_pins_it_must_
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
@@ -330,6 +336,8 @@ async fn root_recovery_can_run_before_hydration_without_changing_standalone_buil
             settings.is_object(),
             "the actual store settings are an object"
         );
+        // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+        crate::root::test_plugins::bind_operator();
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},

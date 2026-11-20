@@ -63,6 +63,8 @@ async fn an_unmounted_plane_claims_no_path_by_url_shape() {
             document["store"] = serde_json::json!({"module": module, "settings": settings});
             document["auth"] = serde_json::json!({"chain": []});
             document["advanced"] = serde_json::json!({});
+            // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+            crate::root::test_plugins::bind_operator();
             let deploy = busbar_kernel::config::deploy_from_deserializer(
                 document,
                 &crate::root::boot::axis_test_grammar(),

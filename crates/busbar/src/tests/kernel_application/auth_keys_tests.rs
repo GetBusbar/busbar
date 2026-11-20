@@ -30,13 +30,14 @@ async fn test_1_5_2_keys_arm_resolves_the_vkey() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
+    // A `keys` chain mints only through an admin credential: the operator with its `settings`.
     let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
+        crate::root::test_plugins::with_operator(serde_json::json!({
             "providers": {},
             "auth": { "chain": ["keys"], "signing_key": { "file": signing } },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
-        }),
+        })),
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the product deployment parses");

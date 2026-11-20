@@ -270,6 +270,8 @@ async fn build_application(
         })
     });
     document["store"] = serde_json::json!({"module":module,"settings":settings});
+    // 1.6.0 always needs an admin credential: the linked operator, bound and stated.
+    let mut document = crate::root::test_plugins::with_operator(document);
     if let Some(at) = admin_listen {
         document["admin_listen"] = serde_json::json!(at);
     }
@@ -390,16 +392,15 @@ async fn build_application(
         let deployment =
             oauth_as.expect("resource auth verifies this configured authorization server");
         let name = auth_name.expect("the actual resource verifier was staged");
-        document["identity-providers"] = serde_json::json!({
-            "oauth-resource": {
-                "module": name,
-                "settings": {
-                    "issuer": deployment.public_url,
-                    "audience": deployment.public_url,
-                    "jwks_url": jwks_tls.as_ref().expect("the JWKS TLS listener").1,
-                    "ca_cert_pem": jwks_tls.as_ref().expect("the JWKS TLS certificate").0,
-                    "role_claim": "scope",
-                },
+        // Beside the operator credential's entry ([`crate::root::test_plugins::with_operator`]).
+        document["identity-providers"]["oauth-resource"] = serde_json::json!({
+            "module": name,
+            "settings": {
+                "issuer": deployment.public_url,
+                "audience": deployment.public_url,
+                "jwks_url": jwks_tls.as_ref().expect("the JWKS TLS listener").1,
+                "ca_cert_pem": jwks_tls.as_ref().expect("the JWKS TLS certificate").0,
+                "role_claim": "scope",
             },
         });
         document["auth"]["chain"] = serde_json::json!(["oauth-resource"]);
