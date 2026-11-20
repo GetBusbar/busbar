@@ -10,12 +10,18 @@ use busbar_contract::secret_ref::{SecretRef, Sugars};
 
 const MODULE: &str = "schema-stub";
 
-/// One stub secret image: `linked` is how it arrived; it declares no module-level settings.
+/// One stub secret image: `linked` is how it arrived; `settings` whether it declares module-level
+/// settings.
 struct Stub {
     linked: bool,
+    settings: bool,
 }
 
 impl SecretAxis for Stub {
+    fn declares_module_settings(&self, module: &str) -> bool {
+        self.settings && module == MODULE
+    }
+
     fn sugars(&self) -> Sugars {
         Sugars::default()
     }
@@ -50,8 +56,14 @@ fn verdict(axis: &dyn SecretAxis) -> Vec<String> {
 
 #[test]
 fn a_secret_image_without_module_settings_is_refused_the_same_linked_or_dropped_in() {
-    let linked = verdict(&Stub { linked: true });
-    let dropped = verdict(&Stub { linked: false });
+    let linked = verdict(&Stub {
+        linked: true,
+        settings: false,
+    });
+    let dropped = verdict(&Stub {
+        linked: false,
+        settings: false,
+    });
     assert!(
         !dropped.is_empty(),
         "an image that declares no module-level settings refuses a `secrets.{MODULE}` block, \
