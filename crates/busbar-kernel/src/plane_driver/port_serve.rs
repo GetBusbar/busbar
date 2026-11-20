@@ -719,7 +719,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             let walked = walk(task, &wants, &model, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);
             drive.send = Some(send);
-            let (walked, wait) = walked?;
+            let (walked, end) = walked?;
             match walked {
                 Attempted::Served {
                     client,
