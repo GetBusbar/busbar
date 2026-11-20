@@ -276,6 +276,11 @@ mod ordinary_plane_registry;
 #[deny(unsafe_code)]
 mod work_tally_tests;
 
+#[cfg(test)]
+#[path = "tests/judge_credential_tests.rs"]
+#[deny(unsafe_code)]
+mod judge_credential_tests;
+
 /// Process-owned MIN-3 resources.
 pub mod process;
 
