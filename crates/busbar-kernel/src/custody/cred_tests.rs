@@ -5,20 +5,25 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::failed::{F_BUSY, F_UNAVAILABLE};
-use busbar_plugin_abi::fail::refused::R_DENIED;
+use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::auth::OutboundAnswer;
 use busbar_ports::PortError;
 
-use super::{CredCache, CredEvent, CredGet, CredKey, CredPolicy, CredentialCache};
+use super::{
+    CredCache, CredEvent, CredGet, CredKey, CredObserver, CredOutcome, CredPolicy, CredentialCache,
+};
 use crate::retry::Retry;
 
 type Minted = Result<OutboundAnswer, PortError>;
+
+/// What the source says when it refuses: it names the secret, so no caller may ever see it.
+const SOURCE_TEXT: &str = "invalid_client: kv/prod/upstream-key";
 
 #[derive(Clone, Copy)]
 enum Reply {
@@ -26,7 +31,8 @@ enum Reply {
     Token(&'static str, u32),
     /// 503 with a Retry-After.
     Down(u64),
-    Refuse,
+    /// A verdict with this refusal code.
+    Refuse(u32),
 }
 
 /// The token endpoint: each FETCH takes the next scripted reply (the last one repeats) after `delay`.
@@ -79,9 +85,9 @@ impl Endpoint {
                 backend_status: Some(503),
                 error: None,
             }),
-            Reply::Refuse => Err(PortError::Refused {
-                code: R_DENIED,
-                text: Box::from("invalid_client"),
+            Reply::Refuse(code) => Err(PortError::Refused {
+                code,
+                text: Box::from(SOURCE_TEXT),
                 error: None,
             }),
         }
