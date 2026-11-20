@@ -46,7 +46,7 @@ struct CoreGrants {
 }
 
 impl CoreGrants {
-    pub(super) fn new(standing: Standing, clock: fn() -> u64) -> Self {
+    fn new(standing: Standing, clock: fn() -> u64) -> Self {
         Self { standing, clock }
     }
 
@@ -67,7 +67,7 @@ impl Entitlements for CoreGrants {
         let Some((kind, name)) = grant.split_once(':') else {
             return false;
         };
-        if name.is_empty() || !declared(kind) {
+        if kind.is_empty() || name.is_empty() || !declared(kind) {
             return false;
         }
         let Some(subject) = subject_of(identity) else {
