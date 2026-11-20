@@ -596,8 +596,9 @@ members = ["."]
 busbar-hook-webrequest = { git = "https://github.com/GetBusbar/busbar-hook-webrequest", rev = "5346d94875392ef82ad0ccf67c1871b82ed3bb81" }
 busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "29dc44abfe76205f919ca6f044b8006a6d7a70a1" }
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "dcc867e2a15a6c550e31aae1d990e9d586a563e3" }
-# Published MIN-3 LLM implementation, linked through its PLUGIN header.
-busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "e7e45710c4685fc0c1fc170bb69cabef387452a4" }
+# Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
+# `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
+busbar-plane-llm = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "2a02b4250506243b350f541b567b299936ae5b3c" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "7f764b70e374f18a0cae1e7255076f6459175c6e" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "7f764b70e374f18a0cae1e7255076f6459175c6e" }

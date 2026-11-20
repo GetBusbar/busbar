@@ -466,26 +466,42 @@ pub(crate) fn publish_start() -> Result<(), String> {
     Ok(())
 }
 
-/// The recognizer's plane instance names, and which of them serve HTTP routes on the data
-/// listener: oauth_as protects exactly those planes' audiences (WP1-GAP r3, section 2.3).
+/// The recognizer's plane instance names and their section keys (each admitted plane's described
+/// root term, DESIGN-REFINE G2), and which instances serve HTTP routes on the data listener:
+/// oauth_as protects exactly those planes' audiences (WP1-GAP r3, section 2.3).
 fn with_http_instances(
     grammar: Grammar,
     aliases: &[(String, String)],
     proofs: &BTreeMap<String, ImageProof>,
     images: &Images,
 ) -> Result<Grammar, String> {
+    let planes: Vec<(&str, &str, Option<Box<str>>)> = aliases
+        .iter()
+        .filter(|(identity, _)| {
+            proofs
+                .get(identity)
+                .is_some_and(|proof| proof.kind == busbar_plugin_abi::types::KindCode::Plane)
+        })
+        .map(|(identity, alias)| {
+            let root_term = images
+                .described(identity)
+                .and_then(|described| described.plane_describe())
+                .and_then(|describe| describe.root_term);
+            (identity.as_str(), alias.as_str(), root_term)
+        })
+        .collect();
     let sections = busbar_plugin_loader::instance::plane_sections::plane_sections(
-        aliases
+        planes
             .iter()
-            .filter(|(identity, _)| {
-                proofs
-                    .get(identity)
-                    .is_some_and(|proof| proof.kind == busbar_plugin_abi::types::KindCode::Plane)
-            })
-            .map(|(identity, alias)| (identity.as_str(), alias.as_str())),
+            .map(|(identity, alias, root_term)| (*identity, *alias, root_term.as_deref())),
         busbar_kernel::config::recognizer::is_core_key,
+        busbar_kernel::config::recognizer::section_key,
     )
     .map_err(|refusal| refusal.to_string())?;
+    let keys: Vec<(String, String)> = sections
+        .section_keys()
+        .map(|(key, name)| (key.to_owned(), name.to_owned()))
+        .collect();
     let serving = sections
         .names()
         .filter(|name| {
@@ -506,7 +522,7 @@ fn with_http_instances(
     let grammar = name_sections(grammar, &by_identity, |identity| {
         proofs.get(identity).and_then(|proof| proof.digest)
     });
-    Ok(grammar.with_http_instances(serving))
+    Ok(grammar.with_http_instances(serving).with_section_keys(keys))
 }
 
 /// The recognizer's strict-parse Section items are the planes' instance names. A plane the

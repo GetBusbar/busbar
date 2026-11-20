@@ -963,8 +963,40 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     );
 }
 
+/// Runs the named test of this module again in its own child process (`--exact`, [`CHILD`] naming it) and
+/// judges the child here: true in the child (run the case), false in the parent once the child passed. A case
+/// that reads the process scheme table (`schemes::INSTALLED`, a process `OnceLock`) needs a process no other
+/// test's boot has installed a table in.
+async fn in_own_process(name: &str) -> bool {
+    const CHILD: &str = "BUSBAR_PLANE_SEAT_SCHEME_CHILD";
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::{name}");
+    let witness = format!("plane seat case entered its own process: {test}");
+    if std::env::var(CHILD).ok().as_deref() == Some(test.as_str()) {
+        println!("{witness}");
+        return true;
+    }
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env(CHILD, &test)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .expect("the isolated plane seat case starts");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains(&witness),
+        "{stdout}\n{stderr}"
+    );
+    false
+}
+
 #[tokio::test]
 async fn a_member_binds_every_need_its_style_names_one_per_transport() {
+    if !in_own_process("a_member_binds_every_need_its_style_names_one_per_transport").await {
+        return;
+    }
     let (catalog, _, _) = catalog().await;
     let registration = SeatPool::of("mcp", &upstreams()).unwrap();
     let mut needs: std::collections::BTreeSet<NeedId> = registration

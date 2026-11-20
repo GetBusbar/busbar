@@ -415,9 +415,43 @@ pub struct OutboundAnswer {
     pub grant_update: Option<SecureVec>,
 }
 
+/// 1.6 growth (E01, D_CARRIER `place`): where a declared credential carrier is presented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarrierPlace {
+    /// CF_HEADER: a request header.
+    Header,
+    /// CF_QUERY: a query parameter.
+    Query,
+    /// CF_COOKIE: a cookie.
+    Cookie,
+}
+
+/// 1.6 growth (E01, D_CARRIER): one credential carrier an auth image declares it reads. Core strips every declared
+/// carrier of every admitted instance from upstream requests and hands the presented ones to verify.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredCarrier {
+    pub place: CarrierPlace,
+    /// DC_FIELD: the lowercase field name.
+    pub field: Box<str>,
+    /// DC_SCHEME: the scheme word a header value starts with (`None` = the whole value is the credential).
+    pub scheme: Option<Box<str>>,
+    /// CF_PROOF: a proof field presented beside a credential (e.g. a sender-constraint proof), not a credential.
+    pub proof: bool,
+}
+
 pub trait AuthPort: Send + Sync + 'static {
     fn facts(&self) -> u64;
     fn cred_headers(&self) -> &[Box<str>];
+    /// 1.6 growth (E01): D_CHALLENGE, the `WWW-Authenticate` text core sends on a 401 for a route this instance is
+    /// bound to (`{public_url}` and `{mount}` are substituted by core at mount). `None` = the image states none.
+    fn challenge(&self) -> Option<&str> {
+        None
+    }
+    /// 1.6 growth (E01): D_CARRIER*, the credential carriers this instance reads. Empty = the image states none
+    /// (its D_CRED_HEADER names, if any, are still read through `cred_headers`).
+    fn carriers(&self) -> &[DeclaredCarrier] {
+        &[]
+    }
     /// D_BODY_MAX, if declared: the most body bytes this image's credential covers (auth 4.0; only
     /// an image that declares FB_NEEDS_BODY may state one). `None` = the image states no bound: it
     /// verifies no route whose body must be read before its caller is judged, so a signed route

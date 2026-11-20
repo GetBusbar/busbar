@@ -157,6 +157,21 @@ fn kind_masks(kind: KindCode) -> (u64, u64) {
     }
 }
 
+/// The tags `kind` once used and never will again (busbar-plugin-abi `RETIRED_TAGS`, D9): one stated in a
+/// describe is refused for ever, for every kind alike.
+fn retired_tags(kind: KindCode) -> &'static [u16] {
+    use busbar_plugin_abi as a;
+    match kind {
+        KindCode::Store => a::store::RETIRED_TAGS,
+        KindCode::Secret => a::secret::RETIRED_TAGS,
+        KindCode::Auth => a::auth::RETIRED_TAGS,
+        KindCode::Hook => a::hook::RETIRED_TAGS,
+        KindCode::Export => a::export::RETIRED_TAGS,
+        KindCode::Plane => a::plane::RETIRED_TAGS,
+        KindCode::Transport => a::transport::RETIRED_TAGS,
+    }
+}
+
 fn invalid(field: &'static str, have: impl Into<String>, want: &str) -> Refusal {
     Refusal::new(RefusalCode::DescribeInvalid, field, have, want)
 }
@@ -223,12 +238,20 @@ pub(crate) fn decode_described(
     describe: Records<'_>,
 ) -> Result<Described, Refusal> {
     let (all, required) = kind_masks(kind);
+    let retired = retired_tags(kind);
     let (mut methods, mut facts, mut schema) = (None, None, None);
     let mut metrics: Vec<MetricInfo> = Vec::new();
     let mut items = Vec::new();
     for rec in describe {
         let rec =
             rec.map_err(|_| invalid("describe", "a malformed record", "a well-formed frame"))?;
+        if retired.contains(&rec.tag) {
+            return Err(invalid(
+                "describe.retired",
+                format!("{:#06x}", rec.tag),
+                "no tag the kind has retired",
+            ));
+        }
         match rec.tag {
             tag::D_METHODS | tag::D_FACTS => {
                 let mask = rec
@@ -1348,6 +1371,39 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn a_retired_tag_is_refused_in_every_kind_describe() {
+        // NEEDS ARCH-E01 385 (c), D9: a retired number is a fault for ever, whichever kind states it.
+        use busbar_plugin_abi as a;
+        let kinds: [(KindCode, u64, &[u16]); 4] = [
+            (
+                KindCode::Transport,
+                a::transport::REQUIRED,
+                a::transport::RETIRED_TAGS,
+            ),
+            (KindCode::Auth, a::auth::REQUIRED, a::auth::RETIRED_TAGS),
+            (KindCode::Plane, a::plane::REQUIRED, a::plane::RETIRED_TAGS),
+            (KindCode::Store, st::REQUIRED, a::store::RETIRED_TAGS),
+        ];
+        for (kind, required, retired) in kinds {
+            for &stated in retired {
+                let mut out = Reply::new();
+                mask(&mut out, tag::D_METHODS, required);
+                out.put(stated, b"").unwrap();
+                let e = decode_described(kind, Records::new(out.as_bytes()))
+                    .err()
+                    .unwrap_or_else(|| panic!("{kind:?} {stated:#06x} is refused"));
+                assert_eq!(
+                    (e.code, e.field),
+                    (RefusalCode::DescribeInvalid, "describe.retired"),
+                    "{kind:?} {stated:#06x}"
+                );
+            }
+        }
+        // The transport's retired describe number 0x0180 in particular (it lies in the describe range).
+        assert!(a::transport::RETIRED_TAGS.contains(&0x0180));
     }
 
     #[test]
