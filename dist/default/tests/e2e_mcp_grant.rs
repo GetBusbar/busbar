@@ -412,9 +412,12 @@ async fn mint(node: &Node, name: &str, tools: &[&str]) -> String {
     let resp = client()
         .post(node.admin_url("/api/v1/admin/keys"))
         .bearer_auth(ADMIN_TOKEN)
+        // A key reaches the MCP door only when minted for its resource (RFC 8707): the door judges a
+        // core key's audience for equality with `<public_url>/mcp`, and a key minted for none is refused.
         .json(&json!({
             "name": name,
             "allowed_tools": granted,
+            "audience": node.door(),
         }))
         .send()
         .await
