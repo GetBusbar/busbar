@@ -946,6 +946,16 @@ is = { git = "https://github.com/MattJackson/str0m", rev = "36833da71bb86b5dfc9a
 # and the certified build use their own profiles.
 debug = "line-tables-only"
 
+# Test builds run the code this binary links as the shipped build compiles it: optimised, as the
+# root workspace's own tests do (its `[profile.dev.package."*"]`; cargo reads only this manifest's
+# profiles for this workspace, so that one never reached here). Every package but this one is
+# outside this workspace, so the core crates beside it are optimised in tests too: the end-to-end
+# tests run the real binary, and their speed cases (e2e_keepalive_latency) time a build optimised
+# as the release is, not one at opt-level 0. Debug assertions and overflow checks stay on; this
+# package keeps opt-level 0. `test` only: `cargo build` (build-check's binary) keeps `dev` as it is.
+[profile.test.package."*"]
+opt-level = 3
+
 [profile.release]
 # Tuned for the shipped "deploy-and-done" binary: max optimization and smallest size,
 # at the cost of slower release compiles (fine — releases are built in CI, not in the loop).
