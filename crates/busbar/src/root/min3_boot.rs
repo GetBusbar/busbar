@@ -2909,8 +2909,8 @@ impl ValidateOpened {
             .collect();
         let views: Vec<ProviderView<'_>> = checked
             .iter()
-            .filter_map(|(name, word)| {
-                let provider = cfg.providers.get(*name)?;
+            .filter_map(|&(name, word)| {
+                let provider = cfg.providers.get(name)?;
                 Some(ProviderView {
                     name,
                     protocol: provider.table.get("protocol").and_then(|p| p.as_str())?,
