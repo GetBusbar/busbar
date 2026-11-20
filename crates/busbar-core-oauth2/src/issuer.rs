@@ -583,10 +583,7 @@ pub(crate) async fn generation<C: crate::Connections>(
                 tracing::info!("core issuer: serving nothing: {what}");
             }
             Dormant::Refused(why) => {
-                diag_warn!(
-                    OAUTH_AS_EPHEMERAL_SIGNING_KEY,
-                    "core issuer: serving nothing: {why}"
-                );
+                tracing::warn!("core issuer: serving nothing: {why}");
             }
         }
         Generation {

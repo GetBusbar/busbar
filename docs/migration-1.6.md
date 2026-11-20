@@ -613,11 +613,14 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   An upstream that needs no credential declares `api_key: none`; the migration does not insert it.
 - `auth.policy.require_if_match` is spelled `auth.require_if_match`, and the browser-login
   `max_failures` setting is removed: the limit is fixed at 3.
-- `advanced.response_headers.route_policy` is removed, with the `x-busbar-route-policy` /
-  `x-busbar-route-target` headers it turned on. The upgrade drops `route_policy: false` (from
-  config.yaml or the settings overlay) and reports it; `route_policy: true` refuses the upgrade until
-  you delete the key. The deciding policy and the answering member are on the unit record
-  (`GET /api/v1/admin/records`).
+- `advanced.response_headers.route_policy` is kept, still opt-in and off by default: the upgrade
+  carries it as you wrote it (from config.yaml or the settings overlay), and its home is now
+  `telemetry.response_headers.route_policy` (the old key is read there with one warning line). On,
+  a data-plane answer core routed carries `x-busbar-route-policy` (the id of the route that served
+  it) and `x-busbar-route-target` (the name of the member it was routed to, as you wrote it). 1.5.5
+  put the policy name and the chosen model there; 1.6.0 puts the route id and the member name, and
+  never a URL, address or credential. An answer that reached no member carries the policy header
+  only; a request refused before routing carries neither.
 - `advanced.rate_sweep_interval` is no longer a setting. The budget tables are swept on every tick
   of the usage writer, not on every 256th admission, so a quiet table is released too. A 1.5.5
   configuration (or settings overlay, or settings `PUT`) that carries the key still loads and

@@ -2104,6 +2104,26 @@ references.
 providers_file: providers.yaml
 ```
 
+### `log`
+
+Top-level console log filter (1.6.0); logs always go to stderr. A filter is one level (`error`,
+`warn`, `info`, `debug`, `trace`, or `off`) or comma-separated `target=level` directives with at
+most one bare level, which covers every target no directive names, e.g. `busbar=debug,hyper=warn`
+or `info,busbar::request=debug` (the per-request `request finished` summary alone). Absent ⇒
+`info`.
+
+The key is reloadable: an admin apply or `POST /config/reload` that changes it takes effect without
+a restart. The `--log <filter>` flag overrides it for one run, and a reload does not replace the
+flag. A value that is not a filter never refuses the configuration or the boot: it is one warning
+naming the key, the value, why and the accepted grammar, and the filter in force stays (`info` at
+boot, the previous filter on a reload). The admin configuration read shows the `log` section:
+`configured`, `in_force`, `source` (`default`, `config` or `flag`) and `flag_overrides`.
+`RUST_LOG` is not read. See [Observability](observability.md).
+
+```yaml
+log: info,busbar::request=debug
+```
+
 ---
 
 ## Migrating a 1.4.x config
