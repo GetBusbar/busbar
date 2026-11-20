@@ -610,6 +610,20 @@ fn a_dynamically_registered_client_runs_the_pkce_code_flow_refreshes_and_revokes
     assert_eq!(replayed.status, 400, "a spent code: {}", replayed.text());
     assert_eq!(error_of(&replayed), "invalid_grant");
 
+    // RFC 6749 s4.1.2 and RFC 9700 s4.14.2: a code presented twice revokes what it was exchanged
+    // for, so the refresh token the first exchange minted is dead.
+    let after_replay = refresh(&node, &client_id, &first);
+    assert_eq!(
+        after_replay.status,
+        400,
+        "a replayed code revokes the grant it minted: {}",
+        after_replay.text()
+    );
+    assert_eq!(error_of(&after_replay), "invalid_grant");
+
+    let code = approved_code(&node, &public_url, &client_id);
+    let minted = exchange(&node, &client_id, &code, Some(VERIFIER));
+    let (_, first) = tokens(&node, &public_url, &client_id, &minted);
     refresh_then_revoke(&node, &public_url, &client_id, &first);
 }
 
@@ -632,7 +646,7 @@ fn a_client_id_metadata_document_client_runs_the_pkce_code_flow_refreshes_and_re
              trust_anchors: [{ca}]\n"
         ))
         // The issuer says why a document fetch failed only at debug.
-        .section("log: \"info,busbar_core_oauth2=debug,busbar_core_connector=debug\"\n")
+        .section("log: \"debug\"\n")
         .env("HTTPS_PROXY", &format!("http://127.0.0.1:{}", proxy.port))
         .env("NO_PROXY", "localhost,127.0.0.1");
     let public_url = deployment.public_url();
@@ -656,10 +670,10 @@ fn a_client_id_metadata_document_client_runs_the_pkce_code_flow_refreshes_and_re
         probe.status,
         302,
         "the metadata-document client is known once its document is fetched: {}; proxy CONNECTs \
-         {:?}; documents served {}",
+         {:?}; document host {:?}",
         probe.text(),
         proxy.connects(),
-        host.served()
+        host.events()
     );
 
     let code = approved_code(&node, &public_url, CIMD_CLIENT_ID);
@@ -684,11 +698,11 @@ fn a_client_id_metadata_document_client_runs_the_pkce_code_flow_refreshes_and_re
 
 /// The client's metadata document host: a loopback TLS server presenting a leaf for
 /// [`DOCUMENT_IP`] issued by a test CA, answering `GET` [`CIMD_PATH`] with the document and
-/// anything else with 404, counting the documents it served.
+/// anything else with 404, keeping what each connection did (accepted, handshake, request line).
 struct DocumentHost {
     port: u16,
     ca_pem: String,
-    served: Arc<Mutex<usize>>,
+    events: Arc<Mutex<Vec<String>>>,
 }
 
 impl DocumentHost {
@@ -716,8 +730,8 @@ impl DocumentHost {
         .expect("the document host's TLS configuration");
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the document host");
         let port = listener.local_addr().expect("its address").port();
-        let served = Arc::new(Mutex::new(0));
-        let count = Arc::clone(&served);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let count = Arc::clone(&events);
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
                 let (config, count, document) =
@@ -733,19 +747,28 @@ impl DocumentHost {
                     {
                         return;
                     }
+                    let note = |event: String| count.lock().expect("the events").push(event);
+                    note("accepted".to_owned());
                     let Ok(mut session) = rustls::ServerConnection::new(config) else {
                         return;
                     };
-                    if session.complete_io(&mut conn).is_err() {
+                    if let Err(error) = session.complete_io(&mut conn) {
+                        note(format!("handshake failed: {error}"));
                         return;
                     }
+                    note(format!(
+                        "handshake done, alpn {:?}, still handshaking {}",
+                        session.alpn_protocol().map(String::from_utf8_lossy),
+                        session.is_handshaking()
+                    ));
                     let mut tls = rustls::StreamOwned::new(session, conn);
                     let Some(head) = read_head(&mut tls) else {
+                        note("no request head".to_owned());
                         return;
                     };
                     let line = head.lines().next().unwrap_or_default().to_owned();
+                    note(format!("request: {line}"));
                     if line.starts_with(&format!("GET {CIMD_PATH} ")) {
-                        *count.lock().expect("the count") += 1;
                         common::upstream::respond(&mut tls, 200, &document);
                     } else {
                         common::upstream::respond(&mut tls, 404, &"{}");
@@ -758,12 +781,21 @@ impl DocumentHost {
         DocumentHost {
             port,
             ca_pem: ca.pem(),
-            served,
+            events,
         }
     }
 
+    /// What each connection did, in order.
+    fn events(&self) -> Vec<String> {
+        self.events.lock().expect("the events").clone()
+    }
+
+    /// How many times the document was asked for at its path.
     fn served(&self) -> usize {
-        *self.served.lock().expect("the count")
+        self.events()
+            .iter()
+            .filter(|event| event.starts_with(&format!("request: GET {CIMD_PATH} ")))
+            .count()
     }
 }
 
