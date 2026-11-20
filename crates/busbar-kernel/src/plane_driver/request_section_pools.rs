@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A plane section's own `pools:` as native walks over the seat's registrations (#108; the
-//! route-classes K2 amendment, PM option B). The 1.5.5 door read the same pools.
+//! A plane's member groups as native walks over the seat's registrations (#108; the route-classes
+//! K2 amendment, PM option B), read where the plane declares they sit ([`declared_groups`],
+//! D_GROUP_PATH; the block's reserved `pools:` when it declares none). The 1.5.5 door read the
+//! same pools.
 use super::*;
 
 /// Core's built-in scope kind (`ScopeRef::pool`), the only kind R5 applies to.
