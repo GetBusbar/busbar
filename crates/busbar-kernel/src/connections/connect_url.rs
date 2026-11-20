@@ -17,7 +17,7 @@
 //!   other than the caller's never binds its upstream account to the caller's subject. The subject itself runs
 //!   BEGIN and is sent to the upstream's login; the callback stores the grant.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
