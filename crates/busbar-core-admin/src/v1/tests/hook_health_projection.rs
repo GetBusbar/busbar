@@ -21,6 +21,7 @@ async fn test_admin_v1_hook_health_best_effort() {
         signals: Vec::new(),
         groups: Vec::new(),
         phase: Vec::new(),
+        child_dispatch: None,
     };
     let missing = hook_health_projection("nope", None, &[], None, None).unwrap_err();
     let missing = crate::v1::json::err_json(&missing);
