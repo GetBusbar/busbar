@@ -106,7 +106,10 @@ impl GuardJudge {
         // Only a name is asked of the resolver, whose answer keeps it: a literal copies nothing.
         let dialled = match literal {
             Some(ip) => Dialled::Literal(ip),
-            None => Dialled::Name(ascii.into_owned()),
+            None => Dialled::Name(match ascii {
+                std::borrow::Cow::Owned(converted) => converted,
+                std::borrow::Cow::Borrowed(name) => crate::off_path::process::resolver_name(name),
+            }),
         };
         Ok((dialled, port, target.secure))
     }

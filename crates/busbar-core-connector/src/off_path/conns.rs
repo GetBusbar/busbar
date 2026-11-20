@@ -19,6 +19,12 @@ use foldhash::HashMap;
 #[path = "../test_support.rs"]
 pub mod test_support;
 
+/// Loopback stand-ins for the far side of a dial (a scripted HTTP/1.1 provider and a CONNECT
+/// proxy), beside the test kit: no request ever runs them.
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../test_support_far_ends.rs"]
+pub mod test_support_far_ends;
+
 // A registration is held as it is sealed, at declaration: off the request path (callers:
 // `seal_anchors` and `seal_private_reach` below).
 impl<V> crate::conns::ByMember<V> {
@@ -505,6 +511,12 @@ pub(crate) fn copied_fields(fields: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> 
         .collect()
 }
 
+/// The instance's client protocol offer as rustls takes it (one owned id per protocol), made once
+/// for a dialled connection's own handshake config and dropped with the connection.
+pub(crate) fn client_alpn(ids: &[Box<str>]) -> Vec<Vec<u8>> {
+    ids.iter().map(|id| id.as_bytes().to_vec()).collect()
+}
+
 /// An owned copy of `bytes` (a dial's method or head target words), once, as the connection is
 /// dialled or opened.
 pub(crate) fn owned_bytes(bytes: &[u8]) -> Vec<u8> {
@@ -566,7 +578,7 @@ fn connection_facts(
     conn: &crate::native_dial::NativeConnection,
 ) -> busbar_contract::transport::ConnFacts {
     busbar_contract::transport::ConnFacts {
-        sni: conn.located().name.clone(),
+        sni: conn.located().name().map(str::to_owned),
         alpn: conn
             .agreed_alpn()
             .map(|p| String::from_utf8_lossy(p).into_owned()),
@@ -574,6 +586,25 @@ fn connection_facts(
         claim: None,
         peer_key_pin: conn.peer_key_pin().map(str::to_owned),
         client_identity: conn.client_identity(),
+    }
+}
+
+// A core's connections in use are swept over every key only as a connection comes into shared use
+// (a promotion) or a publication retires them (callers: `Idle::share`, `CoreIdle::shared_current`):
+// never per request.
+impl<K: Eq + Hash, C> crate::conns::native_conns::shared::InUse<K, C> {
+    /// Keep, over every key, only the connections `keep` admits; a key left with none, and no dial in
+    /// flight, is forgotten. Run when a connection comes into shared use, so what a key holds never
+    /// outlives its idle timeout by more than the time to the next promotion on its core.
+    pub(crate) fn sweep(&mut self, keep: impl Fn(&C) -> bool) {
+        self.keys.retain(|_, keyed| {
+            let before = keyed.conns.len();
+            keyed.conns.retain(&keep);
+            for _ in keyed.conns.len()..before {
+                keyed.entry.conn_gone();
+            }
+            !(keyed.conns.is_empty() && keyed.entry.empty())
+        });
     }
 }
 

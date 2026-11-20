@@ -50,7 +50,7 @@ mod again;
 mod messages;
 // Many requests on one connection, owned by one core.
 #[path = "native_conns/shared.rs"]
-mod shared;
+pub(crate) mod shared;
 // The plaintext rule for a credential, both ways.
 #[cfg(test)]
 #[path = "native_conns/plaintext_loopback_tests.rs"]
@@ -917,7 +917,7 @@ impl Default for Idle {
     fn default() -> Self {
         Self {
             cores: std::sync::OnceLock::new(),
-            epoch: Instant::now(),
+            epoch: crate::clock::now(),
         }
     }
 }
@@ -957,7 +957,7 @@ impl Idle {
             exchange.share(&mut set);
             // One pass over the core's shared connections, at a promotion (rare, never per request):
             // those that failed, drained, or idled past the timeout leave the set and are closed.
-            let now = Instant::now();
+            let now = crate::clock::now();
             set.sweep(|conn| {
                 !conn.in_use().finished() && !conn.idle_past(now, posture.idle_timeout)
             });
@@ -1270,7 +1270,7 @@ impl super::Connector {
                 door: Arc::as_ptr(&carrier.port).cast::<()>() as usize,
                 authority,
                 secure: located.secure,
-                name: crate::off_path::conns::owned_name(located.name.as_deref()),
+                name: crate::off_path::conns::owned_name(located.name()),
                 class: (judged_class, native.egress_class),
                 reach,
                 anchored_as,
@@ -1593,7 +1593,7 @@ impl super::Connector {
         match exchange.release() {
             Ok((key, conn)) => {
                 // The close's one clock reading: when the connection began to idle.
-                let now = Instant::now();
+                let now = crate::clock::now();
                 self.native_idle.put(
                     native.core,
                     key,

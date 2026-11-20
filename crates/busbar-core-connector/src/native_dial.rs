@@ -146,14 +146,28 @@ impl std::fmt::Debug for NativeCarrier {
 pub struct Located {
     /// `host:port` as the judge reads it (an IPv6 literal keeps its brackets).
     pub authority: String,
-    /// The name offered in SNI where secured (the host, without brackets); `None` in the clear.
-    pub name: Option<String>,
     /// The dial runs connection security from its first byte.
     pub secure: bool,
     /// The carrier the scheme means when the plane says `CARRIER_DEFAULT`.
     pub carrier: u32,
     /// The scheme's row: `scheme.carrier(named)` checks a carrier a plane names explicitly.
     pub scheme: DialScheme,
+}
+
+impl Located {
+    /// The name offered in SNI where secured (the host, without brackets); `None` in the clear.
+    /// Borrowed from [`Self::authority`]: the host is held once.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        if !self.secure {
+            return None;
+        }
+        let host = self
+            .authority
+            .rsplit_once(':')
+            .map_or(self.authority.as_str(), |(host, _)| host);
+        Some(host.trim_start_matches('[').trim_end_matches(']'))
+    }
 }
 
 /// Why [`locate`] refused a destination: its words are written only when it is shown.
@@ -204,10 +218,17 @@ pub fn locate(target: &str) -> Result<Located, LocateRefused> {
         return Err(LocateRefused::Target("the destination names no host"));
     }
     let port = explicit.unwrap_or(port);
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    // The one buffer the located place owns, sized once: `host:port` (a port is at most 5 digits).
+    // The SNI name is read back from it ([`Located::name`]), never copied.
+    let mut authority = String::with_capacity(host.len() + 6);
+    authority.push_str(host);
+    authority.push(':');
+    {
+        use std::fmt::Write as _;
+        let _ = write!(authority, "{port}");
+    }
     Ok(Located {
-        authority: format!("{host}:{port}"),
-        name: secure.then(|| bare.to_owned()),
+        authority,
         secure,
         carrier,
         scheme: row,
@@ -501,12 +522,11 @@ fn take_from(one: &mut Stream, buf: &mut [u8]) -> Option<Result<Piece, NativeFai
         }
         Inbound::Reset(code) => {
             let code = *code;
-            let text = format!("the far end reset the stream (code {code})");
             one.over = true;
             // Kept for the reader: on a message wire it is the code the far end closed with.
             one.close_code = Some(code);
             one.inbox.clear();
-            return Some(Err(NativeFailure::at(stage::FRAMER, text)));
+            return Some(Err(crate::cold::conns::native_reset(code)));
         }
     };
     one.inbox.pop_front();
@@ -560,7 +580,8 @@ pub struct NativeConnection {
     pin: Option<Arc<crate::tls::client::Sealed>>,
     presented: Arc<AtomicBool>,
     peer_key_pin: Option<String>,
-    agreed: Option<Vec<u8>>,
+    /// The protocol the handshake agreed, held inline (an ALPN id is a few bytes).
+    agreed: Option<smallvec::SmallVec<[u8; 16]>>,
     storage: StorageSource,
     session: Option<TransportConn>,
     /// Bytes for the socket (ciphertext under TLS), wiped as the socket takes them, released when empty.
@@ -613,20 +634,15 @@ fn io_failure(stage: u64) -> impl Fn(io::Error) -> NativeFailure {
     move |error| crate::cold::conns::native_failed(stage, &error)
 }
 
+/// A session that ended, as the connection's failure: its words are spelled out of line, only as
+/// the connection fails.
 fn session_failure(ended: &Ended) -> NativeFailure {
     match ended {
         Ended::Capacity => NativeFailure::at(
             stage::FRAMER,
             "the framer's answer exceeded the connection's storage account",
         ),
-        Ended::Fault(reason) => NativeFailure::at(
-            stage::FRAMER,
-            format!("the transport broke its answer grammar ({reason:?}) and was charged"),
-        ),
-        Ended::Port(error) => NativeFailure::at(stage::FRAMER, format!("{error:?}")),
-        Ended::Misuse(what) => {
-            NativeFailure::at(stage::FRAMER, format!("core misused the session: {what}"))
-        }
+        ended => crate::cold::conns::session_ended(ended),
     }
 }
 
@@ -664,12 +680,8 @@ impl NativeConnection {
             // rustls takes the protocol offer in the config: this connection's copy carries the instance's own
             // client offer, made once for this handshake and dropped with the connection.
             let mut config = (*base).clone();
-            config.alpn_protocols = carrier
-                .port
-                .alpn(wire::ROLE_CLIENT)
-                .iter()
-                .map(|id| id.as_bytes().to_vec())
-                .collect();
+            config.alpn_protocols =
+                crate::off_path::conns::client_alpn(carrier.port.alpn(wire::ROLE_CLIENT));
             if anchors
                 .as_ref()
                 .is_some_and(|sealed| sealed.key_pin.is_some())
@@ -682,15 +694,10 @@ impl NativeConnection {
                     Arc::clone(&presented),
                 ));
             }
-            let host = located.name.as_deref().unwrap_or_default();
+            let host = located.name().unwrap_or_default();
             let name = rustls::pki_types::ServerName::try_from(host)
                 .map(|name| name.to_owned())
-                .map_err(|error| {
-                    NativeFailure::at(
-                        stage::SECURITY,
-                        format!("the name offered is not a server name: {error}"),
-                    )
-                })?;
+                .map_err(|error| crate::cold::conns::not_server_name(&error))?;
             Some(
                 rustls::ClientConnection::new(Arc::new(config), name)
                     .map_err(|error| crate::cold::conns::native_failed(stage::SECURITY, &error))?,
@@ -1171,7 +1178,7 @@ impl NativeConnection {
                 ));
             }
         }
-        self.agreed = tls.alpn_protocol().map(<[u8]>::to_vec);
+        self.agreed = tls.alpn_protocol().map(smallvec::SmallVec::from_slice);
         self.open_deadline = None;
         self.phase = Phase::Open;
         Ok(())
@@ -1205,7 +1212,7 @@ impl NativeConnection {
             role: wire::ROLE_CLIENT,
             flags: 0,
             alpn,
-            sni: self.located.name.as_deref().unwrap_or_default(),
+            sni: self.located.name().unwrap_or_default(),
             peer: peer.as_ref().map_or("", |text| text.as_str()),
             local: "",
             tls_peer_cert: leaf.unwrap_or_default(),
@@ -1823,12 +1830,12 @@ fn field_block(records: &[u8]) -> Result<SecureVec, NativeFailure> {
             nominated.push(value);
         }
     }
+    // Compared without case, in place: no lowered copy of the name is made.
     let kept = |name: &str| {
-        let lower = name.to_ascii_lowercase();
-        !HOP_BY_HOP.contains(&lower.as_str())
+        !HOP_BY_HOP.iter().any(|hop| hop.eq_ignore_ascii_case(name))
             && !nominated.iter().any(|list| {
                 list.split(|b| *b == b',')
-                    .any(|n| n.trim_ascii().eq_ignore_ascii_case(lower.as_bytes()))
+                    .any(|n| n.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))
             })
     };
     let mut size = 0_usize;
@@ -1866,10 +1873,8 @@ fn retry_after(block: &[u8]) -> Option<u64> {
         .and_then(|(_, value)| {
             let text = std::str::from_utf8(value).ok()?.trim();
             text.parse().ok().or_else(|| {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_secs();
+                // The engine's one clock reader (`busbar_contract::clock`), its wall half.
+                let now = busbar_contract::clock::system_now().wall_ns / 1_000_000_000;
                 crate::outbound::retry_after::seconds(text, now)
             })
         })
