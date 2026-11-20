@@ -2645,8 +2645,6 @@ fn merge_root_settings(
         admin_listen,
         admin_tls,
         admin_require_mtls,
-        rate_card,
-        per_request_fee,
         store,
         security,
         limits,
@@ -2669,12 +2667,6 @@ fn merge_root_settings(
     }
     if admin_require_mtls.is_some() {
         base.admin_require_mtls = admin_require_mtls;
-    }
-    if rate_card.is_some() {
-        base.rate_card = rate_card;
-    }
-    if per_request_fee.is_some() {
-        base.per_request_fee = per_request_fee;
     }
     if store.is_some() {
         base.store = store;
@@ -2702,8 +2694,6 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
         admin_require_mtls,
         store,
 
-        rate_card: _,
-        per_request_fee: _,
         security: _,
         health: _,
         routing: _,
@@ -3907,14 +3897,14 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/config/settings"),
         json!({
             "get": {
-                "summary": "Read the API-set single-value config overlay (root section: listen/tls/rate_card/store/security/limits/…), only the operator's overrides; base config.yaml stands for the rest",
+                "summary": "Read the API-set single-value config overlay (root section: listen/tls/store/security/limits/…), only the operator's overrides; base config.yaml stands for the rest",
                 "security": [{"bearerAuth": []}],
                 RESPONSES_KEY: {
                     "200": {"description": "`{applied:false, config_version, settings}` (settings = the current root overrides)"},
                 }
             },
             "put": {
-                "summary": "SET any single-value config section durably (1.5.0 full-config coverage): partial RootSettings merged onto the overlay, re-resolved + validated, swapped in. rate_card/per_request_fee/security/limits/… go live; listen/tls/admin_listen/admin_tls/admin_require_mtls/store are stored + flagged restart-to-apply (bound once at start / store reused across a hot reload). NEVER writes config.yaml",
+                "summary": "SET any single-value config section durably (1.5.0 full-config coverage): partial RootSettings merged onto the overlay, re-resolved + validated, swapped in. security/limits/… go live; listen/tls/admin_listen/admin_tls/admin_require_mtls/store are stored + flagged restart-to-apply (bound once at start / store reused across a hot reload). NEVER writes config.yaml",
                 "security": [{"bearerAuth": []}],
                 RESPONSES_KEY: {
                     "200": {"description": "`{applied:true, config_version, settings, reload_to_apply, note}`"},
