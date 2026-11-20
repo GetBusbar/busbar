@@ -918,7 +918,7 @@ impl AuthCfg {
         };
         let at = format!("identity-providers.{}.settings.carriers", entry.name);
         let seal = crate::seal::acquire();
-        let doc = serde_json::to_value(entry.settings.authoring(&seal))
+        let doc = busbar_contract::json::to_value(&entry.settings.authoring(&seal))
             .map_err(|error| format!("{at}: {error}"))?;
         let Some(listed) = doc.get("carriers") else {
             return Ok(crate::issued::KeyCarriers::default());

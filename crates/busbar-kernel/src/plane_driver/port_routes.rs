@@ -366,13 +366,18 @@ fn declared_rates(
     openapi: Option<&str>,
 ) -> Result<Vec<AdminRate>, RouteRefused> {
     use crate::ratelimit::MutationClass;
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     use busbar_contract::route::method_bit;
     let mutating = ["POST", "PUT", "PATCH", "DELETE"]
         .into_iter()
         .fold(0, |bits, verb| bits | method_bit(verb));
-    let fragment = openapi.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let fragment =
+        openapi.and_then(|text| busbar_contract::json::parse_value(text.as_bytes()).ok());
     let mut rates: Vec<AdminRate> = Vec::new();
-    let Some(paths) = fragment.as_ref().and_then(serde_json::Value::as_object) else {
+    let Some(paths) = fragment
+        .as_ref()
+        .and_then(busbar_contract::json::Value::as_object)
+    else {
         return Ok(rates);
     };
     for (pattern, item) in paths {
@@ -384,7 +389,7 @@ fn declared_rates(
                 continue;
             };
             let refused = || RouteRefused::AdminRate {
-                pattern: pattern.as_str().into(),
+                pattern: pattern.into(),
             };
             let bit = method_bit(&op.to_ascii_uppercase());
             if bit & mutating == 0 || declared.as_str() != Some(MutationClass::Config.label()) {
@@ -392,7 +397,7 @@ fn declared_rates(
             }
             let route = admin
                 .iter()
-                .find(|m| &*m.pattern == pattern.as_str() && m.methods & bit != 0)
+                .find(|m| &*m.pattern == pattern && m.methods & bit != 0)
                 .ok_or_else(refused)?;
             match rates.iter_mut().find(|rate| rate.route == route.route) {
                 Some(rate) => rate.methods |= bit,
