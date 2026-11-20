@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_RATE_LIMIT, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM,
-    F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MODEL, W_STREAM,
+    F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_STICKY, W_STREAM,
     W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
@@ -617,20 +617,20 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
         (W_AFFINITY, FactVal::Text("k".into())),
         (0x1FF, FactVal::U(5)),
     ]);
-    assert_eq!(wants.model.as_deref(), Some("gpt"));
+    assert_eq!(wants.member.as_deref(), Some("gpt"));
     assert!(wants.stream);
     assert_eq!(wants.capability.as_deref(), Some("vision"));
     assert_eq!(wants.max_tokens, Some(900));
     assert_eq!(wants.upstream.as_deref(), Some("pin"));
-    assert_eq!(wants.affinity.as_deref(), Some("k"));
+    assert_eq!(wants.sticky.as_deref(), Some("k"));
     let wrong = Wants::from_facts(&[
         (W_MODEL, FactVal::U(1)),
         (W_STREAM, FactVal::Text("yes".into())),
         (W_AFFINITY, FactVal::Text("a".repeat(257).into())),
     ]);
-    assert_eq!(wrong.model, None);
+    assert_eq!(wrong.member, None);
     assert!(!wrong.stream);
-    assert_eq!(wrong.affinity, None);
+    assert_eq!(wrong.sticky, None);
 }
 
 #[test]
