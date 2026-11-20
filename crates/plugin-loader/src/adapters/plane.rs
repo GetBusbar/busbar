@@ -1,4 +1,4 @@
-// SPDX-L        } else if r.auth & !bits_of_class(class) != 0 {cense-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The plane adapter: `PlanePort` over the plane kind's `Proxy` (IF §11.3, §8.6).
@@ -534,10 +534,7 @@ pub fn decode_describe(
                 flags: r.flags,
                 auth: r.auth,
             })?;
-        } else if (0..32)
-            .map(|i| r.auth & (1 << i))
-            .any(|bit| bit != 0 && class_of_bit(bit) != class)
-        {
+        } else if r.auth & !bits_of_class(class) != 0 {
             return Err(DescribeInvalid("describe.route_caller"));
         }
     }
