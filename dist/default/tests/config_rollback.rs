@@ -12,8 +12,8 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _};
 use e2e_support::{closed_port, Deployment, Node, Reply};
-use serde_json::json;
 
 /// The running hook surface: each hook's name and `timeout_ms`, sorted by name.
 fn running_hooks(node: &Node) -> Vec<(String, u64)> {

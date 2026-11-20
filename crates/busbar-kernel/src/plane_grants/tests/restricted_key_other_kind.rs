@@ -230,8 +230,14 @@ fn a_grant_field_is_allowed_and_the_root_term_never_pluralised() {
         grant_field_in(PLANES, "streaming").as_deref(),
         Some("allowed_streams")
     );
-    assert_eq!(grant_field_in(PLANES, "pool").as_deref(), Some("allowed_pools"));
-    assert_eq!(grant_field_in(PLANES, "agent").as_deref(), Some("allowed_agents"));
+    assert_eq!(
+        grant_field_in(PLANES, "pool").as_deref(),
+        Some("allowed_pools")
+    );
+    assert_eq!(
+        grant_field_in(PLANES, "agent").as_deref(),
+        Some("allowed_agents")
+    );
     assert_eq!(
         grant_field_in(PLANES, "undeclared"),
         None,
@@ -242,7 +248,10 @@ fn a_grant_field_is_allowed_and_the_root_term_never_pluralised() {
 #[test]
 fn a_grant_field_names_back_the_kind_its_plane_declares() {
     use super::grant::grant_kind_in;
-    assert_eq!(grant_kind_in(PLANES, "allowed_decisions"), Some("decisions"));
+    assert_eq!(
+        grant_kind_in(PLANES, "allowed_decisions"),
+        Some("decisions")
+    );
     assert_eq!(grant_kind_in(PLANES, "allowed_streams"), Some("streaming"));
     assert_eq!(grant_kind_in(PLANES, "allowed_pools"), Some("pool"));
     for field in [

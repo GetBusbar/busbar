@@ -35,6 +35,7 @@ pub(crate) fn run(
     migrate_plugin_trust(root, resolved, report)?;
     drop_overlay_selector(root, report);
     retire_route_policy_header(root, resolved, report)?;
+    carry_worker_threads(root, resolved, report);
     unfold_zero_cache_write(root, resolved, report);
     drop_hostless_metadata_entries(root, resolved, report);
     price_open_units(root, facts, report)?;

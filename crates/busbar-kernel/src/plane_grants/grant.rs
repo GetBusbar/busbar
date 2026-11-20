@@ -157,3 +157,58 @@ pub fn union<'g>(roles: impl IntoIterator<Item = Option<&'g [ScopeRef]>>) -> Vec
     }
     union
 }
+
+/// The prefix of every grant field.
+const GRANT_FIELD_PREFIX: &str = "allowed_";
+
+/// The grant field `kind` is written under: `allowed_<root term>`, the root term exactly as the
+/// plane that declares `kind` states it, never pluralised by core. `planes` are the declarations
+/// as `(root term, scope kinds)`. A kind no plane declares has no field, so it can never be granted.
+#[must_use]
+pub fn grant_field_in<'d>(
+    planes: impl IntoIterator<Item = (&'d str, &'d [&'d str])>,
+    kind: &str,
+) -> Option<String> {
+    planes
+        .into_iter()
+        .find(|(term, kinds)| !term.is_empty() && kinds.contains(&kind))
+        .map(|(term, _)| format!("{GRANT_FIELD_PREFIX}{term}"))
+}
+
+/// The kind a grant field grants: the first scope kind of the plane whose root term the field
+/// names after `allowed_`. Anything else (another spelling, an unknown term) names no kind.
+#[must_use]
+pub fn grant_kind_in<'d>(
+    planes: impl IntoIterator<Item = (&'d str, &'d [&'d str])>,
+    field: &str,
+) -> Option<&'d str> {
+    let term = field.strip_prefix(GRANT_FIELD_PREFIX)?;
+    planes
+        .into_iter()
+        .find(|(declared, _)| !term.is_empty() && *declared == term)
+        .and_then(|(_, kinds)| kinds.first().copied())
+}
+
+/// The loaded planes' declarations, `(root term, scope kinds)`.
+fn declared_planes() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    crate::plane_driver::registry::plane_decls()
+        .iter()
+        .map(|decl| {
+            (
+                decl.declaration.config_section,
+                decl.declaration.scope_kinds,
+            )
+        })
+}
+
+/// [`grant_field_in`] over the loaded planes: the one place a grant field is named.
+#[must_use]
+pub fn grant_field(kind: &str) -> Option<String> {
+    grant_field_in(declared_planes(), kind)
+}
+
+/// [`grant_kind_in`] over the loaded planes: the one place a grant field is read back.
+#[must_use]
+pub fn grant_kind(field: &str) -> Option<&'static str> {
+    grant_kind_in(declared_planes(), field)
+}

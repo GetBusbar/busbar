@@ -960,6 +960,8 @@ async fn run(
     let resolved = config::resolve_with_provider_planes(&deploy, &defs, &provider_planes)
         .unwrap_or_else(|errs| die_list("config errors", errs));
     let mut cfg = resolved.config;
+    // The effective configuration's `log:` is the console filter from here (unless `--log`).
+    busbar_kernel::observability::apply_configured_log(cfg.log.as_deref());
     let provider_catalogs = resolved.catalogs;
     boot_instances
         .check(&cfg)
@@ -1325,6 +1327,11 @@ async fn run(
     let (admin_trust_decide, admin_trust_read) = root::serve::admin_trust(&services);
     let app_handle =
         Arc::new(busbar_kernel::state::AppHandle::new(app).with_trust(admin_trust_read));
+    // Every later publication (an admin apply, a reload) carries its generation's `log:` to the
+    // console filter without a restart.
+    app_handle.on_apply(Box::new(|next| {
+        busbar_kernel::observability::apply_generation_log(next);
+    }));
     // Publication owns every reserved observer through producer shutdown. Failed construction
     // above drops the uncommitted reservation and returns its unused capacity.
     let _export_generation = observation_reservation.commit();
