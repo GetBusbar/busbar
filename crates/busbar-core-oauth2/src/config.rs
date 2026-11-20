@@ -606,6 +606,7 @@ pub(crate) const SIGNING_KEY_PATH: &str = "oauth_as.signing_key";
 mod authoring_schema;
 
 /// The raw optional `oauth_as:` grammar, authored by the same owner that validates and resolves it.
-pub fn input_schema() -> serde_json::Value {
-    authoring_schema::schema()
+pub fn input_schema() -> busbar_contract::json::Value {
+    busbar_contract::json::to_value(&authoring_schema::schema())
+        .expect("the authored schema is a JSON document")
 }
