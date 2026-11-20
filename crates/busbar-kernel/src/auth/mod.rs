@@ -1428,8 +1428,9 @@ pub(crate) enum KeysAdmin {
     Absent,
     /// A key credential is carried and refused, for this closed 401 reason.
     Refused(&'static str),
-    /// A live key holding an `admin` grant: identified as `key:<id>`, the key riding along.
-    Identified(ChainVerdict),
+    /// A live key holding an `admin` grant: identified as `key:<id>`, the key riding along, with
+    /// the verified token's evidence a native admin request is prepared from.
+    Identified(ChainVerdict, native_keys::CoreKey),
 }
 
 async fn external_admin_module(
