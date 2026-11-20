@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::fleet::vocabulary_findings;
 use super::boundary::{
     declares_fs_need, listed_in, lock_findings, normalize, scan_core, scan_plugin_repo, words_of,
     Vocab,
@@ -101,6 +102,44 @@ fn core_scan_vocabulary_comes_from_the_registry_and_leaves_core_words_alone() {
         vocab.planes.keys().map(String::as_str).collect::<Vec<_>>(),
         ["a2a", "llm", "mcp"]
     );
+}
+
+#[test]
+fn core_scan_a_plane_entry_must_declare_its_vocabulary() {
+    let yaml = std::fs::read_to_string(fixtures().join("vocab_missing_on_plane/plugins.yaml"))
+        .expect("the fixture");
+    assert_eq!(
+        vocabulary_findings(&yaml),
+        ["plugins.yaml: busbar-plane-mcp is a plane and declares no `vocabulary:`"]
+    );
+}
+
+#[test]
+fn core_scan_a_vocabulary_word_is_claimed_once_and_never_core_s() {
+    let yaml = std::fs::read_to_string(fixtures().join("vocab_claimed_twice/plugins.yaml"))
+        .expect("the fixture");
+    assert_eq!(
+        vocabulary_findings(&yaml),
+        [
+            "plugins.yaml: `Model` is claimed by busbar-plane-llm and busbar-plane-mcp",
+            "plugins.yaml: `token-input` is claimed by busbar-plane-llm and busbar-plane-mcp",
+            "plugins.yaml: busbar-plane-mcp claims `plane`, which is core's (a kind or a core word)",
+            "plugins.yaml: busbar-plane-mcp claims `providers`, which is core's (a kind or a core word)",
+        ]
+    );
+    // The fixture registry of the boundary rules is itself well formed.
+    let rules = std::fs::read_to_string(fixtures().join("plugins.yaml")).expect("the fixture");
+    assert!(vocabulary_findings(&rules).is_empty());
+}
+
+#[test]
+fn core_scan_the_real_registry_declares_a_clean_vocabulary() {
+    let yaml = std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    assert!(vocabulary_findings(&yaml).is_empty(), "{:#?}", vocabulary_findings(&yaml));
+    let vocab = Vocab::new(&yaml, "");
+    for word in ["llm", "mcp", "a2a", "streams", "decisions", "pools", "tools", "agents", "sigv4"] {
+        assert!(vocab.concept.contains_key(word), "{word}");
+    }
 }
 
 // ---- S1-S6: core's tree --------------------------------------------------------------------------------------------

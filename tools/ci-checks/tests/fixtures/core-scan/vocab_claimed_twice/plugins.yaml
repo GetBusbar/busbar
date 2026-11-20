@@ -1,0 +1,10 @@
+# A word claimed by two entries, a kind name and a core word (core-scan fixture).
+plugins:
+  - repo: busbar-plane-llm
+    kind: plane
+    alias: llm
+    vocabulary: [llm, model, token_input]
+  - repo: busbar-plane-mcp
+    kind: plane
+    alias: mcp
+    vocabulary: [mcp, Model, token-input, plane, providers]

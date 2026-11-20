@@ -1,0 +1,12 @@
+# A plane entry with no `vocabulary:` (core-scan fixture).
+plugins:
+  - repo: busbar-plane-llm
+    kind: plane
+    alias: llm
+    vocabulary: [llm, model, models]
+  - repo: busbar-plane-mcp
+    kind: plane
+    alias: mcp
+  - repo: busbar-store-memory
+    kind: store
+    alias: memory
