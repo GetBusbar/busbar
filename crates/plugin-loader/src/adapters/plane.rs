@@ -93,6 +93,10 @@ pub struct PlaneDescribe {
     /// protocol's specification or its own documented default. `None`: the plane states none (a
     /// describe written before the item), and the engine puts no ceiling of its own in its place.
     pub session_ceiling_s: Option<u64>,
+    /// D_RETAIN_MAX, at most once: how many LK_RETAIN records core keeps for one instance of this plane,
+    /// across every caller scope, the oldest-written out first. `None`: the plane states none (a describe
+    /// written before the item), and an LK_RETAIN STORE fails.
+    pub retain_max: Option<u64>,
     /// D_CHECKED_KIND, one per kind: the scope kinds the plane checks a caller's grant under that no
     /// route's admission states. Core declares them beside the route-stated kinds. Empty: the plane
     /// states none (a describe written before the item).
@@ -342,6 +346,13 @@ pub fn decode_describe(
                 if !(1..=SESSION_CEILING_MAX_S).contains(&v.value)
                     || d.session_ceiling_s.replace(v.value).is_some()
                 {
+                    return Err(bad);
+                }
+            }
+            t::D_RETAIN_MAX => {
+                let bad = DescribeInvalid("describe.retain_max");
+                let v: U64Rec = rec.pod().map_err(|_| bad)?;
+                if v.value == 0 || d.retain_max.replace(v.value).is_some() {
                     return Err(bad);
                 }
             }
@@ -1230,7 +1241,9 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
         t::STORE => {
             let (st, tail) = rec.pod_tail::<p::StoreRec>()?;
-            check(st.flags & !(p::LK_CALLER | p::LK_CHAIN) == 0)?;
+            check(st.flags & !(p::LK_CALLER | p::LK_CHAIN | p::LK_RETAIN) == 0)?;
+            // LK_RETAIN bounds a plain record, never a chain entry.
+            check(st.flags & p::LK_CHAIN == 0 || st.flags & p::LK_RETAIN == 0)?;
             let (key, value) = split(tail, st.key_len)?;
             check(!key.is_empty())?;
             PlaneOut::Store {
@@ -2127,6 +2140,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn session_ceiling_s(&self) -> Option<u64> {
         self.describe.session_ceiling_s
+    }
+
+    fn retain_max(&self) -> Option<u64> {
+        self.describe.retain_max
     }
 
     fn checked_kinds(&self) -> &[Box<str>] {
@@ -3195,6 +3212,33 @@ mod tests {
         assert_eq!(
             one(p::LK_CHAIN | p::LK_PREFIX, b"log\0\0\0\0\0\0\0\0"),
             size
+        );
+    }
+
+    /// PS-8: a STORE may mark its record retained (LK_RETAIN, bounded by D_RETAIN_MAX), in the caller's scope
+    /// or the instance's; a chain entry is never retained.
+    #[test]
+    fn lk_retain_marks_a_plain_store_and_never_a_chain_entry() {
+        let one = |flags: u32| {
+            let mut r = Reply::new();
+            let rec = p::StoreRec {
+                flags,
+                key_len: 6,
+                ttl_s: 0,
+            };
+            r.put_pod_tail(t::STORE, &rec, b"task/1done").unwrap();
+            run(Call::Request, &r)
+        };
+        assert_eq!(one(p::LK_RETAIN).unwrap(), ["other"]);
+        assert_eq!(one(p::LK_RETAIN | p::LK_CALLER).unwrap(), ["other"]);
+        assert_eq!(
+            one(p::LK_RETAIN | p::LK_CHAIN),
+            Err(FaultReason::BadRecords(RecErr::Size))
+        );
+        assert_eq!(
+            one(16),
+            Err(FaultReason::BadRecords(RecErr::Size)),
+            "no other bit"
         );
     }
 
