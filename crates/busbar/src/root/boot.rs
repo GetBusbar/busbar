@@ -1327,6 +1327,31 @@ fn skip_lines(skipped: &[crate::root::loader::SkippedPlugin]) -> Vec<String> {
     lines
 }
 
+/// The start scan's line for the dropped-in `kind` archive that answers to `module` and was not
+/// admitted: which file, which check refused it (its signature and trust check: an archive whose
+/// pin does not match refuses process start before any signature is checked), the fixed reason
+/// class and the remedy. Never the plugin-controlled reason text, a key or a digest. `None`: the
+/// start scan skipped no such archive.
+pub(crate) fn not_admitted_line(kind: &str, module: &str) -> Option<String> {
+    let skipped = REGISTRY
+        .get()?
+        .skipped()
+        .iter()
+        .find(|skipped| skipped.manifest.kind == kind && skipped.manifest.answers_to(module))?;
+    let line = skipped.skip_line().unwrap_or_else(|| {
+        format!(
+            "\"{}\" (kind {kind}) was not admitted: {}",
+            skipped.file.escape_debug(),
+            skipped.kind.code()
+        )
+    });
+    Some(format!(
+        "{line} (refused by its signature and trust check: install an archive signed by a \
+         publisher plugins.trust.publishers trusts for it; busbar --list-plugins shows each \
+         archive's standing)"
+    ))
+}
+
 /// The refusal a configuration reader answers when process start's scan of `plugins.dir` failed:
 /// the scan's own error (an invalid archive, an invalid trust policy, a conflict), not the parse
 /// error it would otherwise cause.
