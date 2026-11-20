@@ -37,9 +37,11 @@ where
 
 #[test]
 fn otlp_level_floors_at_debug_and_never_trails_stderr() {
-    let (stderr, otlp) = log_levels().expect("the test environment's RUST_LOG is a filter");
+    let (control, _) = LogControl::start(None, false);
+    let stderr = control.current();
+    let otlp = trace_floor(&stderr);
     let stderr =
-        tracing_subscriber::layer::Filter::<tracing_subscriber::Registry>::max_level_hint(&stderr)
+        tracing_subscriber::layer::Filter::<tracing_subscriber::Registry>::max_level_hint(&*stderr)
             .expect("a Targets filter states its max level");
     assert!(
         otlp >= tracing_subscriber::filter::LevelFilter::DEBUG,

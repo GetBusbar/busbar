@@ -1288,6 +1288,13 @@ impl EgressFarEnd<'_> {
         retirement.finish();
     }
 
+    /// A probe's far end: its own reading of the probe's answer, by the request path's table (`None`
+    /// before an answer, and on every far end that is no probe's). The probe service reports it as the
+    /// round's one finding where the plane states no reading of that answer.
+    pub(crate) fn probe_read(&self) -> Option<Outcome> {
+        self.lock().probe_read
+    }
+
     fn settle_read(&self) {
         let live = {
             let mut w = self.lock();
@@ -3235,13 +3242,6 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn failure(&self, _token: &Pass<Route>) -> Option<&'static str> {
         self.lock().failed
-    }
-
-    /// A probe's far end: its own reading of the probe's answer, by the request path's table (`None`
-    /// before an answer, and on every far end that is no probe's). The probe service reports it as the
-    /// round's one finding where the plane states no reading of that answer.
-    pub(crate) fn probe_read(&self) -> Option<Outcome> {
-        self.lock().probe_read
     }
 
     fn unsent(&self, _token: &Pass<Route>) -> Option<RefusalCode> {

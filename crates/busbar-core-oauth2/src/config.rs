@@ -321,56 +321,62 @@ fn ttl(
     }
 }
 
+/// The settings of a block, judged without an identity: what the seam's `check` can refuse before
+/// any `public_url` is known. Returns the two resolved lifetimes.
+fn judged_settings(
+    cfg: &OauthAsCfg,
+) -> Result<(std::time::Duration, std::time::Duration), AsCfgError> {
+    for scope in &cfg.default_grant {
+        if !is_scope_token(scope) {
+            return Err(AsCfgError::ScopeNotAToken(scope.clone()));
+        }
+    }
+    validate_clients(&cfg.clients)?;
+    let access_token_ttl = ttl(
+        "access_token_ttl_secs",
+        cfg.access_token_ttl_secs,
+        MAX_ACCESS_TOKEN_TTL_SECS,
+        DEFAULT_ACCESS_TOKEN_TTL,
+    )?;
+    let refresh_token_ttl = ttl(
+        "refresh_token_ttl_secs",
+        cfg.refresh_token_ttl_secs,
+        MAX_REFRESH_TOKEN_TTL_SECS,
+        DEFAULT_REFRESH_TOKEN_TTL,
+    )?;
+    Ok((access_token_ttl, refresh_token_ttl))
+}
+
+/// The issuer identity `public_url` names: the origin as written, without a trailing `/`. Refused
+/// when it is not an absolute `http(s)` origin (a path, a query or a fragment would make the fixed
+/// paths lie about where the endpoints are).
+fn identity_of_public_url(public_url: &str) -> Result<String, AsCfgError> {
+    let refused = || AsCfgError::PublicUrlNotAnOrigin(public_url.to_string());
+    let issuer = public_url.trim().trim_end_matches('/');
+    if issuer.contains(['?', '#']) {
+        return Err(refused());
+    }
+    let (_origin, path) = split_absolute(issuer).ok_or_else(refused)?;
+    if !path.is_empty() {
+        return Err(refused());
+    }
+    Ok(issuer.to_string())
+}
+
 impl AsIdentity {
-    pub fn from_cfg(cfg: &OauthAsCfg) -> Result<Self, AsCfgError> {
-        let issuer = cfg.issuer.trim();
-        if issuer.is_empty() {
-            return Err(AsCfgError::MissingIssuer);
-        }
-        if issuer.contains('?') || issuer.contains('#') {
-            return Err(AsCfgError::IssuerHasQueryOrFragment(issuer.to_string()));
-        }
-        let (_origin, path) = split_absolute(issuer)
-            .ok_or_else(|| AsCfgError::IssuerNotAbsolute(issuer.to_string()))?;
-        if issuer.ends_with('/') {
-            return Err(AsCfgError::IssuerHasTrailingSlash(issuer.to_string()));
-        }
-        for scope in &cfg.default_grant {
-            if !is_scope_token(scope) {
-                return Err(AsCfgError::ScopeNotAToken(scope.clone()));
+    /// The validated issuer for `cfg` under the deployment's `public_url`, its only identity.
+    pub fn from_cfg(cfg: &OauthAsCfg, public_url: &str) -> Result<Self, AsCfgError> {
+        let issuer = identity_of_public_url(public_url)?;
+        if let Some(legacy) = &cfg.issuer {
+            if legacy.trim().trim_end_matches('/') != issuer {
+                return Err(AsCfgError::IssuerDiffers(legacy.clone(), issuer));
             }
         }
-        validate_clients(&cfg.clients)?;
-        let access_token_ttl = ttl(
-            "access_token_ttl_secs",
-            cfg.access_token_ttl_secs,
-            MAX_ACCESS_TOKEN_TTL_SECS,
-            DEFAULT_ACCESS_TOKEN_TTL,
-        )?;
-        let refresh_token_ttl = ttl(
-            "refresh_token_ttl_secs",
-            cfg.refresh_token_ttl_secs,
-            MAX_REFRESH_TOKEN_TTL_SECS,
-            DEFAULT_REFRESH_TOKEN_TTL,
-        )?;
-
-        let issuer_path = path.trim_end_matches('/').to_string();
-        let under = |name: &str| format!("{issuer_path}/{name}");
-
+        let (access_token_ttl, refresh_token_ttl) = judged_settings(cfg)?;
         Ok(Self {
-            issuer: issuer.to_string(),
-
-            metadata_path: format!("{AS_WELL_KNOWN}{issuer_path}"),
-            authorize_path: under("authorize"),
-            token_path: under("token"),
-            device_authorization_path: under("device_authorization"),
-            revocation_path: under("revoke"),
-            register_path: under("register"),
-            jwks_path: under("jwks"),
-            par_path: under("par"),
+            issuer,
             fapi2: cfg.fapi2,
             clients: cfg.clients.clone(),
-            issuer_path,
             default_grant: cfg.default_grant.clone(),
             access_token_ttl,
             refresh_token_ttl,
@@ -383,32 +389,32 @@ impl AsIdentity {
         &self.issuer
     }
     pub fn metadata_path(&self) -> &str {
-        &self.metadata_path
+        METADATA_PATH
     }
     pub fn authorize_path(&self) -> &str {
-        &self.authorize_path
+        AUTHORIZE_PATH
     }
     pub fn token_path(&self) -> &str {
-        &self.token_path
+        TOKEN_PATH
     }
     pub fn device_authorization_path(&self) -> &str {
-        &self.device_authorization_path
+        DEVICE_AUTHORIZATION_PATH
     }
     pub fn revocation_path(&self) -> &str {
-        &self.revocation_path
+        REVOCATION_PATH
     }
     pub fn register_path(&self) -> &str {
-        &self.register_path
+        REGISTER_PATH
     }
     pub fn jwks_path(&self) -> &str {
-        &self.jwks_path
+        JWKS_PATH
     }
     pub fn par_path(&self) -> &str {
-        &self.par_path
+        PAR_PATH
     }
 
     pub fn par_endpoint(&self) -> String {
-        format!("{}{}", self.origin(), self.par_path)
+        format!("{}{PAR_PATH}", self.origin())
     }
 
     pub fn fapi2(&self) -> bool {
@@ -416,11 +422,12 @@ impl AsIdentity {
     }
 
     pub fn jwks_uri(&self) -> String {
-        format!("{}{}", self.origin(), self.jwks_path)
+        format!("{}{JWKS_PATH}", self.origin())
     }
 
+    /// The issuer's origin: the issuer itself, which has no path.
     pub fn origin(&self) -> &str {
-        &self.issuer[..self.issuer.len() - self.issuer_path.len()]
+        &self.issuer
     }
     pub fn default_grant(&self) -> &[String] {
         &self.default_grant
