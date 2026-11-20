@@ -1785,8 +1785,11 @@ impl Authorized {
         &mut self,
         installer: &Installer,
     ) -> Result<
-        crate::root::plane_node::native::NativeNodeHandle,
-        (InputError, Option<crate::root::plane_node::native::NativeNodeHandle>),
+        crate::root::plane_node::NativeNodeHandle,
+        (
+            InputError,
+            Option<crate::root::plane_node::NativeNodeHandle>,
+        ),
     > {
         installer
             .node
@@ -1839,7 +1842,11 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
     let rig = Rig::new().await;
     let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
     let (_, token) = rig.mint("terminal-class").await;
-    assert_eq!(installer.held(), (0, 0, 0, 0, (0, 0)), "nothing entered yet");
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "nothing entered yet"
+    );
 
     let mut first = authorized(
         &rig.connection,
@@ -1856,9 +1863,19 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
         Err((error, _)) => panic!("an authorized Data unit enters the book: {error:?}"),
     };
     let (pending, native, inflight, open, (total, data)) = installer.held();
-    assert_eq!((pending, native, inflight, open), (1, 1, 1, 1), "one entry, one owner, one record-to-be");
-    assert!(data > 0, "the Data unit's entry is charged to the node's Data account");
-    assert_eq!(total, data, "a Data unit's entry is charged to no Operator byte");
+    assert_eq!(
+        (pending, native, inflight, open),
+        (1, 1, 1, 1),
+        "one entry, one owner, one record-to-be"
+    );
+    assert!(
+        data > 0,
+        "the Data unit's entry is charged to the node's Data account"
+    );
+    assert_eq!(
+        total, data,
+        "a Data unit's entry is charged to no Operator byte"
+    );
 
     // Fill the node's Data partition: the next Data entry cannot be backed.
     let _full = installer
@@ -1881,11 +1898,21 @@ async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
     match refused.install(&installer) {
         Ok(_) => panic!("a Data entry the full partition cannot back is admitted"),
         Err((error, handle)) => {
-            assert!(matches!(error, InputError::Capacity), "refused for capacity: {error:?}");
-            assert!(handle.is_none(), "a refused entry leaves no handle to a book entry");
+            assert!(
+                matches!(error, InputError::Capacity),
+                "refused for capacity: {error:?}"
+            );
+            assert!(
+                handle.is_none(),
+                "a refused entry leaves no handle to a book entry"
+            );
         }
     }
-    assert_eq!(installer.held(), before, "the refused entry leaves the node exactly as it was");
+    assert_eq!(
+        installer.held(),
+        before,
+        "the refused entry leaves the node exactly as it was"
+    );
     assert_eq!(
         rig.budget.used(),
         request_before,
@@ -1906,7 +1933,10 @@ async fn unbound_terminal_storage_refuses_before_effects() {
         crate::root::plane_node::Node::without_terminal_storage(),
     )
     .await;
-    assert!(installer.node.dial_storage().is_none(), "the node has no terminal book");
+    assert!(
+        installer.node.dial_storage().is_none(),
+        "the node has no terminal book"
+    );
     let (_, token) = rig.mint("terminal-unbound").await;
     let mut unit = authorized(
         &rig.connection,
@@ -1922,7 +1952,10 @@ async fn unbound_terminal_storage_refuses_before_effects() {
     match unit.install(&installer) {
         Ok(_) => panic!("a node with no terminal book admits a native unit"),
         Err((error, handle)) => {
-            assert!(matches!(error, InputError::Invalid), "refused as invalid: {error:?}");
+            assert!(
+                matches!(error, InputError::Invalid),
+                "refused as invalid: {error:?}"
+            );
             assert!(handle.is_none(), "no entry was made");
         }
     }
@@ -1983,11 +2016,18 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
     match data.install(&installer) {
         Ok(_) => panic!("a Data unit enters a saturated Data partition"),
         Err((error, handle)) => {
-            assert!(matches!(error, InputError::Capacity), "refused for capacity: {error:?}");
+            assert!(
+                matches!(error, InputError::Capacity),
+                "refused for capacity: {error:?}"
+            );
             assert!(handle.is_none(), "no entry was made");
         }
     }
-    assert_eq!(installer.held(), saturated, "the refused Data unit leaves nothing");
+    assert_eq!(
+        installer.held(),
+        saturated,
+        "the refused Data unit leaves nothing"
+    );
 
     let (_listener, connection, budget) = operator_door(&rig);
     let mut operator = authorized(
@@ -2004,7 +2044,11 @@ async fn saturated_data_terminal_storage_keeps_operator_reservations() {
         panic!("an Operator unit keeps its reserve while Data is saturated: {error:?}");
     }
     let (pending, native, _, _, (total, data_bytes)) = installer.held();
-    assert_eq!((pending, native), (1, 1), "the Operator unit entered the book");
+    assert_eq!(
+        (pending, native),
+        (1, 1),
+        "the Operator unit entered the book"
+    );
     assert_eq!(data_bytes, NODE_DATA, "no Data byte moved");
     assert!(
         total > saturated.4 .0,
