@@ -183,9 +183,10 @@ fn plane(identity: &str, alias: &str) -> PlaneImage {
     }
 }
 
-/// W2-SW-PLANE: every admitted MIN-3 plane image is one configured plane instance (the operator serves a plane by
-/// serving it, IF §12.23 rule 1), named by its manifest alias (today's plane name, IF §12.10), configured with the
-/// document's section of that name (its 1.5.x bag, which the plane's own `migrate` converts) or `{}`.
+/// W2-SW-PLANE: every admitted MIN-3 plane image whose section the document writes is one configured plane instance
+/// (the operator serves a plane by serving it, IF §12.23 rule 1; LAW 7), named by its manifest alias (today's plane
+/// name, IF §12.10), configured with the document's section of that name (its 1.5.x bag, which the plane's own
+/// `migrate` converts), an empty section as `{}`.
 #[test]
 fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section() {
     let mut sections = std::collections::BTreeMap::new();
@@ -195,6 +196,10 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
             "canonical_uri: https://tools.example\n",
         )
         .unwrap(),
+    );
+    sections.insert(
+        "busbar-plane-x",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("{}\n").unwrap(),
     );
     let planes = plane_instances(
         &[
@@ -357,6 +362,10 @@ fn a_plane_instance_s_accept_is_its_own_section_s_insecure_transport() {
             "docs: { url: \"http://127.0.0.1:9000/mcp\" }\n",
         )
         .unwrap(),
+    );
+    sections.insert(
+        "a2a",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("{}\n").unwrap(),
     );
     let mut accepted = busbar_kernel::config::min3::InsecureTransportMap::new();
     accepted.insert(

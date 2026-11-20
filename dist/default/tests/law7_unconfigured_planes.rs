@@ -63,7 +63,7 @@ models:
     )
 }
 
-/// The node booted on the 1.5.5 document, ready, its boot logged at `info`.
+/// The node booted on the 1.5.5 document, ready.
 fn boot_1_5_5(name: &str) -> (PathBuf, common::chat_spend::Gateway) {
     let dir = workdir(name);
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
@@ -87,14 +87,8 @@ fn boot_1_5_5(name: &str) -> (PathBuf, common::chat_spend::Gateway) {
         ),
     )
     .expect("write providers.yaml");
-    let mut gateway = common::chat_spend::Gateway::spawn(
-        &dir,
-        &config,
-        &providers,
-        data,
-        admin,
-        &[("RUST_LOG", "info")],
-    );
+    let mut gateway =
+        common::chat_spend::Gateway::spawn(&dir, &config, &providers, data, admin, &[]);
     gateway
         .ready()
         .unwrap_or_else(|log| panic!("the 1.5.5 document boots migrated; log:\n{log}"));
