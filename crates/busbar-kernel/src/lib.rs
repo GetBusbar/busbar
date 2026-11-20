@@ -372,7 +372,6 @@ pub mod host_services;
 )]
 pub mod json;
 pub mod limits;
-pub mod oauth_as;
 pub mod observability;
 pub mod outbox;
 pub mod rt;
@@ -591,7 +590,6 @@ pub fn base_data_core_lines(
     router::base_data_router(
         &crate::plugin_routes::PluginRouteTable::default(),
         &app.plane_slots,
-        app.oauth_as.as_ref(),
         Vec::new(),
     )
     .1

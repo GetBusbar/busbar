@@ -909,7 +909,9 @@ impl GovState {
         self.at_rest_keys().is_some()
     }
 
-    fn at_rest_keys(&self) -> Option<Arc<super::at_rest::AtRestKeys>> {
+    /// Core's at-rest keys, when a signing key is configured: the issuer of core credentials seals
+    /// what it generates under them.
+    pub(crate) fn at_rest_keys(&self) -> Option<Arc<super::at_rest::AtRestKeys>> {
         self.at_rest
             .read()
             .unwrap_or_else(|e| e.into_inner())

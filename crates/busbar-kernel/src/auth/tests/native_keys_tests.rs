@@ -9,7 +9,7 @@ use crate::auth::native_data::DataRefused;
 use crate::auth::route_record::{Money, RouteClass, RouteRecord, Scope, Who};
 use crate::governance::signing::{TokenSigner, TOKEN_PREFIX};
 use crate::governance::{GovState, NewKeySpec, VirtualKey};
-use crate::oauth_as::seam::AccessStanding;
+use crate::issuer::seam::{Issued, IssuerVerdict};
 use busbar_contract::records::ScopeRef;
 
 const PLANE_A: &str = "https://gw.example.com/mcp";
@@ -355,15 +355,31 @@ fn a_restricted_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
 
 #[test]
 fn the_authorization_servers_standing_only_ever_refuses() {
-    assert_eq!(as_standing_of(AccessStanding::NotMine), Ok(false));
-    assert_eq!(as_standing_of(AccessStanding::Live), Ok(true));
+    let issued = |audience: &str| Issued {
+        subject: "user-1".to_owned(),
+        client: "client-1".to_owned(),
+        scopes: vec!["read".to_owned()],
+        audience: audience.to_owned(),
+        bound: false,
+        live_until_s: EXPIRES,
+    };
+    assert_eq!(as_standing_of(IssuerVerdict::NotMine, PLANE_A), Ok(false));
     assert_eq!(
-        as_standing_of(AccessStanding::Dead),
+        as_standing_of(IssuerVerdict::Live(issued(PLANE_A)), PLANE_A),
+        Ok(true)
+    );
+    assert_eq!(
+        as_standing_of(IssuerVerdict::Live(issued(PLANE_B)), PLANE_A),
+        Err(DataRefused::Credential),
+        "live, but granted for another resource"
+    );
+    assert_eq!(
+        as_standing_of(IssuerVerdict::Dead, PLANE_A),
         Err(DataRefused::Credential),
         "revoked, expired, unknown to its own issuer, or minted for another resource"
     );
     assert_eq!(
-        as_standing_of(AccessStanding::Unavailable),
+        as_standing_of(IssuerVerdict::Unavailable, PLANE_A),
         Err(DataRefused::Unavailable),
         "a store that cannot answer is 503, never an admission and never a 401"
     );

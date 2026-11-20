@@ -132,7 +132,7 @@ fn e2e_count_tokens_beside_a_plain_chat_billed_at_the_exact_price() {
         )
         .section(&rate_card())
         .boot();
-    let key = node.mint(&json!({ "name": "count-tokens-chat" }));
+    let key = node.mint(&json!({ "name": "count-tokens-chat", "allowed_pools": [MODEL] }));
     let chat =
         json!({ "model": MODEL, "messages": [{ "role": "user", "content": "ping" }] }).to_string();
     let reply = post_json(
@@ -162,7 +162,7 @@ fn e2e_count_tokens_is_served_counted_and_never_billed() {
         )
         .section(&rate_card())
         .boot();
-    let key = node.mint(&json!({ "name": "count-tokens" }));
+    let key = node.mint(&json!({ "name": "count-tokens", "allowed_pools": [MODEL] }));
 
     let body = json!({ "model": MODEL, "messages": [{ "role": "user", "content": "count me" }] })
         .to_string();
