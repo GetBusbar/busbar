@@ -110,7 +110,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
 
     let before = json::parse_value(
-        &admin(client.get(format!("http://{addr}/api/v1/admin/info")))
+        &admin(client.get(format!("http://{addr}/api/v1/admin/config/settings")))
             .send()
             .await
             .unwrap()
@@ -119,9 +119,9 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
             .unwrap(),
     )
     .unwrap();
-    let v_before = before["config_version"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("GET /api/v1/admin/info names its config_version: {before:?}"));
+    let v_before = before["config_version"].as_u64().unwrap_or_else(|| {
+        panic!("GET /api/v1/admin/config/settings names its config_version: {before:?}")
+    });
 
     let put = client
         .put(format!("http://{addr}/api/v1/admin/config/settings"))
@@ -168,7 +168,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     );
 
     let after = json::parse_value(
-        &admin(client.get(format!("http://{addr}/api/v1/admin/info")))
+        &admin(client.get(format!("http://{addr}/api/v1/admin/config/settings")))
             .send()
             .await
             .unwrap()
