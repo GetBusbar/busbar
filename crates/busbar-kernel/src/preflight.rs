@@ -976,6 +976,10 @@ mod central2_boot_log_tests;
 #[path = "tests/central2_missing_plugin_tests.rs"]
 mod central2_missing_plugin_tests;
 
+#[cfg(test)]
+#[path = "tests/linked_auth_preflight_tests.rs"]
+mod linked_auth_preflight_tests;
+
 impl std::fmt::Debug for Fetched {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
