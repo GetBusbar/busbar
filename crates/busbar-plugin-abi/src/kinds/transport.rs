@@ -374,6 +374,15 @@ crate::kind! {
         /// E.9: keep, implemented by transport-http (several requests on one connection). S_MULTIPLEX and
         /// E_CONSUMED exist together or not at all.
             E_CONSUMED: u32 = 128;
+        /// 1.6 growth, the idle notice (ROLE_SERVER sessions of an image that stated D_IDLE only; an image
+        /// that did not is never sent it): core's housekeeping tick found the session with no stream open
+        /// and no byte read since the tick before. The transport lets go of the storage it keeps between
+        /// messages (its parse and write buffers), wiped, and makes it again when bytes next arrive; what
+        /// the protocol must keep across messages (HTTP/2 settings and header tables) it keeps. Stream 0,
+        /// arg 0, credit 0, no entry, alone in the set. Sent at most once per idle spell: not again until
+        /// bytes have been read. Answer: no record but METRIC (anything else is FAULT BadRecords); the
+        /// session stays open.
+            E_IDLE: u32 = 256;
         /// The pieces that may be sent together, in their fixed order.
             E_TOGETHER: u32 = 1 | 2 | 4 | 8;
             E_REFUSE_HEAD_SENT: u32 = 1 << 16;
