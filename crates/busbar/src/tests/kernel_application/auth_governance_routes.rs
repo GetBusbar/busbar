@@ -119,8 +119,9 @@ async fn session(
         Duration::from_secs(10),
         busbar_kernel::auth::admit::admit_session(
             app,
+            super::auth_admit_tests::lease(),
             token.map(busbar_contract::secure::SecureString::from),
-            String::new(),
+            None,
         ),
     )
     .await
@@ -224,7 +225,8 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    let app = Arc::new(app);
+    // A line session is judged by the deployment's data chain (BA-F-9), as root installs it.
+    let app = super::auth_admit_tests::with_data_chain(app, &["keys"]).await;
 
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (enabled_id, enabled) = mint(gov, "enabled").await;
@@ -381,11 +383,13 @@ async fn open_chain_with_operator_is_anonymous_keyless_and_unmetered() {
     let (key_id, secret) = mint(gov, "ignored-in-open-chain").await;
     let router = busbar_kernel::build_router(app.clone());
     for token in [None, Some(secret.as_str()), Some("unknown")] {
-        let (principal, context) = session(app.clone(), token).await.expect("open front door");
-        assert_eq!(principal.actor_id(), "anonymous");
-        assert!(
-            !context.is_governed(),
-            "open chain must not resolve a presented key"
+        // BA-F-9: an empty chain is no data chain (`EMPTY_CHAIN_REFUSED`): a line session is
+        // admitted by nobody, never as an ungoverned anonymous caller. The open relay is named
+        // (`chain: [anonymous]`, `auth_admit_tests`).
+        assert_eq!(
+            session(app.clone(), token).await.err(),
+            Some(busbar_kernel::auth::IdentityRefusal::Denied),
+            "an empty chain admits no line session"
         );
         let credential = token.map(|t| ("x-api-key", t));
         let response = stats(router.clone(), credential).await;
@@ -489,11 +493,13 @@ async fn open_chain_without_operator_still_inserts_default_context() {
     let (key_id, secret) = mint(gov, "ignored-in-open-chain").await;
     let router = busbar_kernel::build_router(app.clone());
     for token in [None, Some(secret.as_str()), Some("unknown")] {
-        let (principal, context) = session(app.clone(), token).await.expect("open front door");
-        assert_eq!(principal.actor_id(), "anonymous");
-        assert!(
-            !context.is_governed(),
-            "open chain must not resolve a presented key"
+        // BA-F-9: an empty chain is no data chain (`EMPTY_CHAIN_REFUSED`): a line session is
+        // admitted by nobody, never as an ungoverned anonymous caller. The open relay is named
+        // (`chain: [anonymous]`, `auth_admit_tests`).
+        assert_eq!(
+            session(app.clone(), token).await.err(),
+            Some(busbar_kernel::auth::IdentityRefusal::Denied),
+            "an empty chain admits no line session"
         );
         let credential = token.map(|t| ("x-api-key", t));
         let response = stats(router.clone(), credential).await;
@@ -551,6 +557,9 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "models": {},
+        // The battery's identity provider is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
         "auth": { "chain": ["ordinary-oidc"], "admin_auth": [operator], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
@@ -594,6 +603,33 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // A line session is judged by the deployment's data chain (BA-F-9): its OIDC instance opened
+    // as serving opens it (`ServingFixture::auth`), held as root installs `App::native_data`.
+    let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let (_auth_store, serving) = crate::root::min3_boot::fixture::open(
+        &auth_cfg,
+        &crate::root::test_plugins::trusted_config(&directory),
+        Arc::new(crate::root::door_steps::Rules::default())
+            as Arc<dyn busbar_kernel::appbuild::RootRules>,
+    )
+    .await
+    .expect("the actual root admits the signed OIDC product")
+    .admit_serving()
+    .await;
+    let mut app = app;
+    let auth = serving
+        .auth(&auth_cfg, &app)
+        .await
+        .expect("the configured OIDC provider opens as serving opens it");
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    app.native_data = Some(Arc::new(
+        auth.set
+            .data_chain(epoch, &[Box::from("ordinary-oidc")])
+            .expect("the configured data chain builds"),
+    ));
     let app = Arc::new(app);
 
     let gov = app.governance.as_ref().expect("actual Store governance");
@@ -669,6 +705,9 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         "models": {},
+        // The battery's identity provider is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}}),
         "auth": { "chain": ["ordinary-oidc"], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
@@ -712,6 +751,33 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // A line session is judged by the deployment's data chain (BA-F-9): its OIDC instance opened
+    // as serving opens it (`ServingFixture::auth`), held as root installs `App::native_data`.
+    let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let (_auth_store, serving) = crate::root::min3_boot::fixture::open(
+        &auth_cfg,
+        &crate::root::test_plugins::trusted_config(&directory),
+        Arc::new(crate::root::door_steps::Rules::default())
+            as Arc<dyn busbar_kernel::appbuild::RootRules>,
+    )
+    .await
+    .expect("the actual root admits the signed OIDC product")
+    .admit_serving()
+    .await;
+    let mut app = app;
+    let auth = serving
+        .auth(&auth_cfg, &app)
+        .await
+        .expect("the configured OIDC provider opens as serving opens it");
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    app.native_data = Some(Arc::new(
+        auth.set
+            .data_chain(epoch, &[Box::from("ordinary-oidc")])
+            .expect("the configured data chain builds"),
+    ));
     let app = Arc::new(app);
 
     let gov = app.governance.as_ref().expect("actual Store governance");

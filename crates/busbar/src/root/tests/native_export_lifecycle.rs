@@ -752,7 +752,7 @@ impl NativeExport {
 
     fn persist(&self, document: &serde_json::Value) -> Result<(), String> {
         let tree: busbar_contract::json::Value =
-            busbar_contract::json::from_str(&document.to_string())
+            busbar_contract::json::parse_value(document.to_string().as_bytes())
                 .map_err(|error| error.to_string())?;
         let value = busbar_contract::json::to_yaml(&tree)?;
         let yaml = busbar_contract::yaml::to_string(&value).map_err(|error| error.to_string())?;

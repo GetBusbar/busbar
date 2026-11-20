@@ -2271,8 +2271,7 @@ pub async fn judge_head(
     {
         return Err(DataRefused::Binding);
     }
-    let snapshot =
-        judge_sender(app, snapshot, chain, None, proof_url, chain.admits_keys()).await?;
+    let snapshot = judge_sender(app, snapshot, chain, None, proof_url, chain.admits_keys()).await?;
     if let Some(audience) = audience {
         refuse_foreign_audience(&snapshot, chain, audience)?;
     }

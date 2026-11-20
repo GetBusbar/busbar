@@ -163,6 +163,19 @@ fn die(msg: impl std::fmt::Display) -> ! {
     root::exit::exit(1);
 }
 
+/// A failed power-on self-test, wherever a crypto call first meets it: the boot is refused, as
+/// the synchronous self-test refused it (#172).
+fn self_test_failed(e: busbar_contract::crypto::Error) -> ! {
+    die(e)
+}
+
+/// The boot's join of the power-on self-test: a failure refuses the boot (#172).
+fn self_test_passed() {
+    if let Err(e) = busbar_contract::crypto::power_on::passed() {
+        die(e);
+    }
+}
+
 /// [`die`] over a list: the coded head line, then one `  - <item>` line per error, each item
 /// carrying its own code and link.
 fn die_list<T: std::fmt::Display>(head: &str, items: impl IntoIterator<Item = T>) -> ! {
