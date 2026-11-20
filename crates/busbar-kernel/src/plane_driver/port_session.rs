@@ -1861,49 +1861,67 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// A violation drops the session, which cancels it; the plane is told nothing.
     fn checked(&mut self, answer: Answer) -> Result<Answer, SessionError> {
         let mut answer = answer.seal();
+        // Each refusal names the check that failed: a static why, never a value of the answer.
+        let not_driven = |why: &'static str| {
+            tracing::warn!(why, "a DATA unit's plane answer is not one it drives");
+            SessionError::NotDriven
+        };
         if self.data.as_ref().is_some_and(|data| !data.is_live()) {
             self.session = None;
-            return Err(SessionError::NotDriven);
+            return Err(not_driven("the admitted request is no longer live"));
         }
         // A message session (an upgrade request's, `Self::message_session`) carries MSG, UP_MSG on exchange 0
         // and WAKE_AT: the relay drives exactly those. Everything else a DATA unit does not drive stays
         // refused for it too.
         let messages = self.messages;
-        if self.data.is_some()
-            && (answer.emitted
-                || !answer.ex_msgs.is_empty()
-                || answer.detach.is_some()
-                || (!messages && answer.wake_at.is_some())
-                || (!messages
-                    && answer
-                        .client
-                        .iter()
-                        .any(|item| matches!(item, ToClient::Msg { .. })))
-                || answer
-                    .exchanges
+        if self.data.is_some() {
+            let refused = if answer.emitted {
+                Some("the answer EMITs to a carrier")
+            } else if !answer.ex_msgs.is_empty() {
+                Some("the answer writes messages to another exchange")
+            } else if answer.detach.is_some() {
+                Some("the answer DETACHes the session")
+            } else if !messages && answer.wake_at.is_some() {
+                Some("the answer asks a WAKE_AT")
+            } else if !messages
+                && answer
+                    .client
                     .iter()
-                    .any(|exchange| exchange.id != 0 || (!messages && !exchange.msgs.is_empty()))
-                // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
-                // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
-                // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
-                // (`caller_scoped_write`): any other write is refused here, whatever the plane asked.
-                // A write is resolved only after the unit is admitted: the pending admission's screen
-                // holds it (`port_serve`), and the resolver scopes it to the DATA identity's subject,
-                // or the anonymous caller's handle (`port::serve_inner`'s principal).
-                || answer.intents.iter().any(|intent| {
-                    !matches!(
-                        intent,
-                        Intent::Lookup { .. }
-                            | Intent::Entitle { .. }
-                            | Intent::Judge { .. }
-                            | Intent::Handle { .. }
-                    ) && !super::port_intents::verifies_destination(intent)
-                        && super::port_intents::caller_scoped_write(intent, &answer.lent)
-                            != Some(true)
-                }))
-        {
-            self.session = None;
-            return Err(SessionError::NotDriven);
+                    .any(|item| matches!(item, ToClient::Msg { .. }))
+            {
+                Some("the answer writes a message to the caller")
+            } else if answer
+                .exchanges
+                .iter()
+                .any(|exchange| exchange.id != 0 || (!messages && !exchange.msgs.is_empty()))
+            {
+                Some("the answer opens an exchange other than exchange 0")
+            // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
+            // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
+            // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
+            // (`caller_scoped_write`): any other write is refused here, whatever the plane asked.
+            // A write is resolved only after the unit is admitted: the pending admission's screen
+            // holds it (`port_serve`), and the resolver scopes it to the DATA identity's subject,
+            // or the anonymous caller's handle (`port::serve_inner`'s principal).
+            } else if answer.intents.iter().any(|intent| {
+                !matches!(
+                    intent,
+                    Intent::Lookup { .. }
+                        | Intent::Entitle { .. }
+                        | Intent::Judge { .. }
+                        | Intent::Handle { .. }
+                ) && !super::port_intents::verifies_destination(intent)
+                    && super::port_intents::caller_scoped_write(intent, &answer.lent)
+                        != Some(true)
+            }) {
+                Some("the answer states an intent a DATA unit does not drive")
+            } else {
+                None
+            };
+            if let Some(why) = refused {
+                self.session = None;
+                return Err(not_driven(why));
+            }
         }
         if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {
             let wants = super::port_upstream::Wants::from_facts(&forward.wants);
