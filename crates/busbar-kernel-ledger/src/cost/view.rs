@@ -479,7 +479,7 @@ impl<'a> Tally<'a> {
         let card = pricing.card;
 
         if !pricing.lane_named() {
-            return Err(crate::cold::tally_lane_unpriced(card_seq, lane));
+            return Err(crate::cold::tally_lane_unpriced(card_seq, &lane));
         }
         let mut amount: i128 = 0;
         for (class, count) in counts {
@@ -488,7 +488,7 @@ impl<'a> Tally<'a> {
                 ClassPrice::Nanos(nanos) => i128::from(nanos),
 
                 ClassPrice::Unpriced => {
-                    return Err(crate::cold::tally_class_unpriced(card_seq, lane, class));
+                    return Err(crate::cold::tally_class_unpriced(card_seq, &lane, &class));
                 }
             };
             let line = count
