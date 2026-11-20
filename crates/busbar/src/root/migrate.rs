@@ -204,7 +204,12 @@ pub(crate) fn plan_for_validate(
     else {
         return Ok(Vec::new());
     };
-    let mut lines: Vec<String> = plan.report().iter().chain(plan.warnings()).cloned().collect();
+    let mut lines: Vec<String> = plan
+        .report()
+        .iter()
+        .chain(plan.warnings())
+        .cloned()
+        .collect();
     lines.push(format!(
         "{} predates 1.6.0: validated as boot upgrades it in memory; boot rewrites it in place and \
          keeps the original as {} (--validate writes nothing)",
