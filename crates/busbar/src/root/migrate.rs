@@ -165,11 +165,12 @@ fn plan_text(
     )
 }
 
-/// `--validate`'s step 1 (docs/configuration.md and RULES "old settings are migrated, never
-/// refused"): the same plan boot makes for an unstamped config.yaml, held for the validation's reads
-/// exactly as boot holds it, and its report lines returned for the summary. It writes nothing, binds
-/// no listener (the probe is boot's: validation binds no port) and reads `${VAR}` leniently, as
-/// `--validate` does everywhere. A stamped (or absent) config answers no line.
+/// The pre-boot commands' step 1 (`--validate`, `--list-plugins`; docs/configuration.md and RULES
+/// "old settings are migrated, never refused"): the same plan boot makes for an unstamped
+/// config.yaml, held for the command's reads exactly as boot holds it, and its report lines returned
+/// for the summary, the last saying how the document was `judged` ("validated", "inventoried"). It
+/// writes nothing, binds no listener (the probe is boot's: these commands bind no port) and reads
+/// `${VAR}` leniently, as they do everywhere. A stamped (or absent) config answers no line.
 ///
 /// # Errors
 /// The migration's refusal text, as boot would print it.
@@ -177,6 +178,7 @@ pub(crate) fn plan_for_validate(
     config: &Path,
     providers_flag: bool,
     ignore_overlay: bool,
+    judged: &str,
 ) -> Result<Vec<String>, String> {
     let _ = CONFIG_DIR.set(config_dir(config));
     let _ = CONFIG_PATH.set(config.to_path_buf());
@@ -211,8 +213,8 @@ pub(crate) fn plan_for_validate(
         .cloned()
         .collect();
     lines.push(format!(
-        "{} predates 1.6.0: validated as boot upgrades it in memory; boot rewrites it in place and \
-         keeps the original as {} (--validate writes nothing)",
+        "{} predates 1.6.0: {judged} as boot upgrades it in memory; boot rewrites it in place and \
+         keeps the original as {} (this command writes nothing)",
         config.display(),
         busbar_migrate::backup_path(config).display()
     ));

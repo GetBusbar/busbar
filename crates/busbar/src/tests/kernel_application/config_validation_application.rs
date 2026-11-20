@@ -1257,10 +1257,12 @@ fn test_validate_chain_unknown_module_rejected_keys_accepted() {
         &["tokens"],
         busbar_kernel::auth::UpstreamCreds::Own,
     ));
-    let errs = validate(&cfg).expect_err("the removed 'tokens' module must still fail validation");
+    // `tokens` is plugin-shaped to the semantic pass; its refusal is plugin resolution's (see
+    // `test_validate_chain_tokens_module_removed_message`).
     assert!(
-        errs.iter().any(|e| e.contains("was REMOVED in 1.5.0")),
-        "expected the removed-module migration message; got: {errs:?}"
+        validate(&cfg).is_ok(),
+        "chain module 'tokens' passes the semantic pass; got: {:?}",
+        validate(&cfg)
     );
 
     let mut cfg = make_root_cfg(valid_providers());
@@ -4550,20 +4552,22 @@ fn a_config_without_an_auth_block_refuses_rather_than_booting_an_open_relay() {
             && error.contains("no `auth:` block")
             && error.contains("chain: [keys]")
             && error.contains(busbar_kernel::config_validate::OPEN_RELAY_REMEDY)
-            && error.contains("add `auth: { chain: [anonymous] }` explicitly")
             && error.contains("or configure a chain")),
-        "the refusal is coded and gives the one-line remedy: the explicit, audited open relay or a \
+        "the refusal is coded and gives the one-line remedy: the explicit anonymous chain or a \
          configured chain: {errors:?}"
     );
 
-    cfg.auth = Some(config::AuthCfg::default_none());
+    cfg.auth = Some(make_auth_chain(
+        &["anonymous"],
+        busbar_kernel::auth::UpstreamCreds::Own,
+    ));
     let explicit = validate(&cfg);
     assert!(
         explicit
             .as_ref()
             .err()
             .is_none_or(|errors| !errors.iter().any(|error| error.contains(&code))),
-        "an explicit empty chain is the operator's deliberate open posture, not a refusal: \
-         {explicit:?}"
+        "an explicit `chain: [anonymous]` is the operator's deliberate open posture, not a no-auth \
+         refusal: {explicit:?}"
     );
 }
