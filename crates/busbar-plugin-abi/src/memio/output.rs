@@ -27,7 +27,8 @@ use std::collections::HashMap;
 
 use crate::memio::labels::{Ended, Shape};
 use crate::memio::records::{
-    END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, Put, WIRE_CONTROL, WIRE_PAYLOAD, WireEnd,
+    END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, RecordPut, WIRE_CONTROL, WIRE_PAYLOAD,
+    WireEnd,
 };
 
 #[derive(Default)]
@@ -209,7 +210,7 @@ impl Output {
     }
 
     /// Writes the end marks this session states itself. `false`: the answer is full; call again.
-    pub fn drain_ends<W: Put>(&mut self, out: &mut W) -> bool {
+    pub fn drain_ends<W: RecordPut>(&mut self, out: &mut W) -> bool {
         while let Some(end) = self.ends.pop() {
             if end.put(out).is_err() {
                 self.ends.push(end);
