@@ -141,7 +141,7 @@ fn message(stream: u64, payload: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn the_reference_plane_declares_one_holder_route_that_opens_a_unit() {
+fn c_rendezvous_the_reference_plane_declares_one_holder_route_that_opens_a_unit() {
     let (_h, port) = opened();
     let routes = port.routes();
     assert_eq!(routes.len(), 1, "one route");
@@ -157,7 +157,7 @@ fn the_reference_plane_declares_one_holder_route_that_opens_a_unit() {
 }
 
 #[test]
-fn an_accepted_rendezvous_answers_the_client_and_echoes_each_message_on_its_stream() {
+fn c_rendezvous_an_accepted_rendezvous_answers_the_client_and_echoes_each_message() {
     let (_h, port) = opened();
     let (session, seen) = request(&*port, OFFER);
     let mut session =
@@ -232,7 +232,7 @@ fn an_accepted_rendezvous_answers_the_client_and_echoes_each_message_on_its_stre
 }
 
 #[test]
-fn a_refused_rendezvous_reaches_the_client_with_cores_status() {
+fn c_rendezvous_a_refused_rendezvous_reaches_the_client_with_cores_status() {
     let (_h, port) = opened();
     let (session, _) = request(&*port, OFFER);
     let mut session =
