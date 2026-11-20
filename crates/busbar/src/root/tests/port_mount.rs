@@ -424,7 +424,10 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
 
     let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup("g".into()));
     assert_eq!(missing.code, R_POLICY, "a missing group is a scope refusal");
-    assert_ne!(missing.code, R_BUDGET, "a missing group is never over budget");
+    assert_ne!(
+        missing.code, R_BUDGET,
+        "a missing group is never over budget"
+    );
     assert_ne!(
         missing.code, R_RATE_LIMITED,
         "a missing group is never rate limited"
