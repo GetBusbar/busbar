@@ -108,7 +108,9 @@ fn valid_word(word: &str) -> bool {
     let mut bytes = word.bytes();
     word.len() <= 32
         && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-'))
+        && bytes.all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')
+        })
 }
 
 impl SchemeTable {
@@ -264,7 +266,10 @@ pub fn install(table: SchemeTable) -> Result<(), String> {
     if *held == table {
         Ok(())
     } else {
-        Err("the scheme table is fixed for the process: the transports' declared schemes changed".to_owned())
+        Err(
+            "the scheme table is fixed for the process: the transports' declared schemes changed"
+                .to_owned(),
+        )
     }
 }
 
@@ -273,7 +278,9 @@ pub fn install(table: SchemeTable) -> Result<(), String> {
 /// The bridge goes once the root installs at every boot (NEEDS: E01 port accessors, E15 boot order).
 fn table() -> &'static SchemeTable {
     static BRIDGE: OnceLock<SchemeTable> = OnceLock::new();
-    INSTALLED.get().unwrap_or_else(|| BRIDGE.get_or_init(bridge))
+    INSTALLED
+        .get()
+        .unwrap_or_else(|| BRIDGE.get_or_init(bridge))
 }
 
 /// The phase-1 bridge rows (see [`table`]): the http carrier declares `http` and `https`, the upgraded message

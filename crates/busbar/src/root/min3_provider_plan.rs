@@ -94,6 +94,18 @@ struct Operator {
     config: Value,
 }
 
+/// The refusal for an identity provider whose module no admitted auth image answers: with plugins
+/// off it is the kernel preflight's v1.5.5 text (BOOT-133), else the bare admission refusal.
+fn unadmitted_auth_refusal(cfg: &RootCfg, name: &str, module: &str) -> String {
+    if cfg.plugins.enabled {
+        return "configured auth image is not admitted".into();
+    }
+    busbar_kernel::preflight::identity_providers_need_plugins(
+        &[(name, module.trim())],
+        &cfg.plugins.dir,
+    )
+}
+
 pub(crate) fn capture(
     files: &FileImages,
     cfg: &RootCfg,
@@ -122,7 +134,7 @@ pub(crate) fn capture(
         let identity = files
             .images
             .identity_of(&provider.module)
-            .ok_or("configured auth image is not admitted")?;
+            .ok_or_else(|| unadmitted_auth_refusal(cfg, name, &provider.module))?;
         if files
             .images
             .described(&identity)
