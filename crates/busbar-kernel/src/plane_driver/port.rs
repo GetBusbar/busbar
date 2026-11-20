@@ -506,7 +506,7 @@ impl PortDriver {
     ) -> Result<Served, ServeError> {
         // The entry span the route states (D_ROUTE_SPAN), around the whole arrival: its admission
         // and its session, whose `forward` opens beneath it.
-        let entry = self.spans.entry(input.route, input.http.path());
+        let entry = self.spans.entry(input.route);
         self.serve_entered(input, data, ticket)
             .instrument(entry)
             .await
@@ -2271,8 +2271,8 @@ mod forward_span {
     }
 
     /// PROOF-093-F row 388 (DESIGN-REFINE section 14): a route that states D_ROUTE_SPAN opens that
-    /// span around its arrival, its fields the route pattern's placeholders filled from the matched
-    /// path; the unit's `forward` opens beneath it and declares a field per FK_LABEL fact the
+    /// span around its arrival, carrying no field (the route pattern's placeholders are not the span's);
+    /// the unit's `forward` opens beneath it and declares a field per FK_LABEL fact the
     /// plane declared (an unlabelled fact key is not one).
     #[test]
     fn an_arrival_opens_its_claims_span_with_the_units_forward_span_beneath_it() {
@@ -2290,15 +2290,9 @@ mod forward_span {
         assert_eq!(entry.len(), 1, "one entry span per arrival: {closed:?}");
         let (_, parent, fields, declared) = entry[0];
         assert_eq!(*parent, None, "the entry span is the arrival's root");
-        assert_eq!(
-            declared,
-            &["pool"],
-            "its fields are the pattern's placeholders"
-        );
-        assert_eq!(
-            fields.get("pool").map(String::as_str),
-            Some("p1"),
-            "filled from the matched path"
+        assert!(
+            declared.is_empty() && fields.is_empty(),
+            "the entry span carries no field, not the pattern's placeholder: {declared:?} {fields:?}"
         );
         let forward = named(&closed, "forward");
         assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
@@ -2380,7 +2374,7 @@ mod forward_span {
                 .with_filter(tracing::level_filters::LevelFilter::INFO),
         );
         tracing::subscriber::with_default(subscriber, || {
-            assert!(driver.spans.entry(1, "/p1/v1/messages").is_disabled());
+            assert!(driver.spans.entry(1).is_disabled());
             assert!(driver.spans.forward(7).is_disabled());
         });
         assert!(seen.0.lock().unwrap().is_empty());
