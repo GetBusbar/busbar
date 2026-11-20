@@ -94,7 +94,8 @@ fn rate_entry(model: &str) -> String {
 }
 
 /// A keys-chain node over one keyed Anthropic provider at `far_end`, two pools each routing its
-/// own model, an open key and a key scoped to the granted pool, both minted through the admin API.
+/// own model, a key granted every pool (`["*"]`: a mint stating no grant reaches nothing) and a key
+/// scoped to the granted pool, both minted through the admin API. A caller names a pool.
 fn node(tag: &str, far_end: u16) -> (Node, Key, Key) {
     let node = Deployment::new(tag)
         .provider("anth", "anthropic", &format!("http://127.0.0.1:{far_end}"))

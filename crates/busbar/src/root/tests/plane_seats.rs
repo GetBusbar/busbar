@@ -1483,7 +1483,8 @@ fn a_failover_pool_needs_two_members() {
         .expect_err("a one-member pool refuses the boot");
     assert!(refused.starts_with("BUSBAR-3127: "), "{refused}");
     assert!(
-        refused.contains("mcp: /pools/search: a failover pool needs at least TWO members (it has 1)"),
+        refused
+            .contains("mcp: /pools/search: a failover pool needs at least TWO members (it has 1)"),
         "{refused}"
     );
     let none = read_pools("mcp", "pools:\n  search:\n    members: []\n")

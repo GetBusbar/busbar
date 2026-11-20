@@ -738,9 +738,8 @@ fn breaker_of(
     block: &busbar_contract::yaml::Value,
 ) -> Result<busbar_kernel::config::BreakerCfg, String> {
     let breaker: busbar_kernel::config::BreakerCfg =
-        busbar_contract::yaml::from_value(block.clone()).map_err(|e| {
-            plane_pool_invalid(format!("{here}/{SECTION_POOL_BREAKER_KEY}: {e}"))
-        })?;
+        busbar_contract::yaml::from_value(block.clone())
+            .map_err(|e| plane_pool_invalid(format!("{here}/{SECTION_POOL_BREAKER_KEY}: {e}")))?;
     let mut refused = Vec::new();
     busbar_kernel::config_validate::check_pool_breaker(here, &breaker, &mut refused);
     if refused.is_empty() {
