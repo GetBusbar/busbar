@@ -1312,3 +1312,32 @@ async fn malformed_if_match_names_the_generation_etag() {
     headers.clear();
     assert_eq!(if_match_version(&headers).unwrap(), None);
 }
+
+/// `POST /ledger/amend-rate-history` refuses a body without `effective_until` (an absent or null
+/// end is a validation error in the handler), and `docs/admin-api.md` says all three of
+/// `effective_from`, `effective_until` and `reason` are required. The committed document must say
+/// the same, so a generated client sends the end of the window instead of discovering the refusal.
+#[test]
+fn amend_rate_history_request_requires_the_window_end_the_handler_requires() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/v1/json/openapi.json");
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).expect("read the committed openapi.json"))
+            .expect("the committed document parses");
+    let schema = &doc["components"]["schemas"]["AmendRateHistoryReq"];
+    let mut required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("the request schema lists its required members")
+        .iter()
+        .map(|name| name.as_str().expect("a required member name"))
+        .collect();
+    required.sort_unstable();
+    assert_eq!(
+        required,
+        ["effective_from", "effective_until", "reason"],
+        "the committed AmendRateHistoryReq must require exactly what the handler requires"
+    );
+    assert_eq!(
+        schema["properties"]["effective_until"]["type"], "integer",
+        "a required end is a non-null integer: the handler refuses null"
+    );
+}
