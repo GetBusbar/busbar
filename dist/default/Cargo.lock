@@ -955,7 +955,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-store-postgres?rev=99ce11cd9877983fcbf9ebe1c97fd9ffcea2c62c#99ce11cd9877983fcbf9ebe1c97fd9ffcea2c62c"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-store-postgres?rev=af810f4ab8152068aedfc4608f5207aaa826d618#af810f4ab8152068aedfc4608f5207aaa826d618"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -967,6 +967,7 @@ dependencies = [
  "postgres-types",
  "serde_json",
  "stringprep",
+ "unicode-normalization",
  "zeroize",
 ]
 
@@ -3539,12 +3540,12 @@ dependencies = [
 [[package]]
 name = "stringprep"
 version = "0.1.5"
-source = "git+https://github.com/MattJackson/rust-stringprep?rev=e81fc4b8a718e5a80bbdf87e5d183565dd5e66cf#e81fc4b8a718e5a80bbdf87e5d183565dd5e66cf"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4df3d392d81bd458a8a621b8bffbd2302a12ffe288a9d931670948749463b1"
 dependencies = [
  "unicode-bidi",
  "unicode-normalization",
  "unicode-properties",
- "zeroize",
 ]
 
 [[package]]
