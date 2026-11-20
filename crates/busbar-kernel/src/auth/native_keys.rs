@@ -16,9 +16,9 @@
 //!    (`GovState::verify_token_authority`, the verification 1.5.5's `keys` arm ran);
 //! 4. its key stands: not revoked, not held, not expired, enabled, not rotated since the mint;
 //! 5. at the publication gate all of 3 and 4 still hold ([`CoreKey::standing`]);
-//! 6. on an audience-bound plane, a restricted key holds a grant of a kind the route's record
-//!    names ([`holds_record_scope`]); the exact names are judged where they always were (the
-//!    request walk and the plane's selection).
+//! 6. its key holds a grant of a kind the route's record names ([`holds_record_scope`]), on every
+//!    route and whoever minted the credential; the exact names are judged where they always were
+//!    (the request walk and the plane's selection).
 //!
 //! No proof of possession is asked: a core-signed token carries no confirmation claim, and 1.5.5
 //! asked none.
@@ -236,19 +236,20 @@ pub(crate) fn judge(
         .map_err(|_| DataRefused::Capacity)?
 }
 
-/// Whether `key` carries the scope `record` requires at all: an unrestricted key does; a route
-/// whose record states scope none requires none; otherwise a restricted key must hold at least
-/// one grant of a kind the record names (its walk kind or a selected kind). Necessary, never
-/// sufficient: which names the key may use is judged by the walk and the selection.
+/// Whether `key` carries the scope `record` requires at all, judged by the one grant judgement
+/// ([`crate::plane_grants::grant::holds_kind`]): KEY ACCESS IS DENY BY DEFAULT (ARCH-DECISIONS 7),
+/// so the key must hold a grant of a kind the record names (its walk kind or a selected kind). A
+/// key that states no grant list, a key granted only other kinds and an admin key (it carries no
+/// data-plane grant) hold none. A route whose record states scope none requires none, and a
+/// listing reaches no resource: it shows only what the grant reaches, item by item. Necessary,
+/// never sufficient: which names the key may use is judged by the walk and the selection.
 pub(crate) fn holds_record_scope(record: &RouteRecord, key: &VirtualKey) -> bool {
-    let Some(granted) = &key.allowed_scopes else {
-        return true;
-    };
     record.scope.is_none()
+        || record.class == super::route_record::RouteClass::Catalog
         || record
             .scope
             .kinds()
-            .any(|kind| granted.iter().any(|grant| grant.kind == kind))
+            .any(|kind| crate::plane_grants::grant::holds_kind(key, kind))
 }
 
 /// The `WWW-Authenticate` text of a data route's 401, chosen once where the route is bound
