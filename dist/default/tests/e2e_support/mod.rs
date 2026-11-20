@@ -537,6 +537,7 @@ limits:
 {providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
+                public_url = self.public_url(),
                 identities = self.identities,
                 signing = signing.display(),
                 sections = self.sections,
