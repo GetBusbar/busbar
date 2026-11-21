@@ -1450,6 +1450,7 @@ async fn admitted_command_signal_never_falls_back_to_subject_or_instance_broadca
         name: "tool".into(),
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         url: None,
         auth: None,
         tls: UpstreamTls {
