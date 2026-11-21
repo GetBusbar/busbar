@@ -16,9 +16,8 @@ use busbar_kernel::state::App;
 use crate::v1::contract::{
     AdminAuthView, AdminError, AuthView, BuildInfo, ClassUsage, ConfigValidateView,
     EffectiveConfigView, GroupView, HookHealthView, HookTransportView, HookView, InfoCrypto,
-    InfoView, InfoWarning, KeyUsageView, MemberUsageView, ModelView, NamedDefView, Page,
-    PluginView, PoolDetailView, PoolMemberStatusView, PoolMemberView, PoolView, ProviderView,
-    UsageBreakdown, UsageView, UsageWindow,
+    InfoView, InfoWarning, KeyUsageView, MemberUsageView, NamedDefView, Page, PluginView,
+    PoolDetailView, PoolMemberStatusView, ProviderView, UsageBreakdown, UsageView, UsageWindow,
 };
 use busbar_kernel::config::named_map::NamedMapSection;
 use busbar_kernel::config::{HookCfg, HookKind, HookStage, PromptAccess, UserAccess};
@@ -790,15 +789,6 @@ pub(crate) fn validate_hook_settings_size(
     Ok(())
 }
 
-fn lane_model(
-    view: &dyn busbar_kernel::plane_driver::route_tables::EngineTablesView,
-    idx: usize,
-) -> String {
-    view.lane_view(idx)
-        .map(|l| l.model.to_string())
-        .unwrap_or_default()
-}
-
 /// A hook write's surface: the whole hook registry and global wiring the change leaves.
 pub type HookSurface = (HashMap<String, HookCfg>, Vec<String>);
 
@@ -1170,7 +1160,16 @@ pub(crate) async fn build_with_admin_auth(
                 .into(),
         ));
     };
-    auth.admin_auth = admin_auth;
+    auth.admin_auth.clone_from(&admin_auth);
+    // The overlay's root section carries the chain (the one the handler then stores): the disk
+    // candidate applies that root over the file, so a chain an earlier PUT stored never wins
+    // over this one.
+    loaded
+        .overlay_doc
+        .get_or_insert_with(Default::default)
+        .root
+        .get_or_insert_with(Default::default)
+        .admin_auth = Some(admin_auth);
     let mut cfg = loaded.disk_candidate().map_err(AdminError::Validation)?;
     let base_hook_names = loaded.resource_ownership.hook_names().clone();
     let base_group_names = loaded.resource_ownership.group_names().clone();
@@ -1487,6 +1486,8 @@ pub(crate) fn project_hook_view(name: &str, cfg: &HookCfg, global_hooks: &[Strin
             default: cfg.default,
             groups: cfg.groups.clone(),
             attachments: Vec::new(),
+            status: None,
+            health: None,
         }
     }
 }
