@@ -8,7 +8,7 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 #[test]
-#[ignore = "owner: W1-K8 + hook-webrequest P; blocked (re-checked on dev 2026-11-16): hooks are not wired into min3_boot (OUTSTANDING row 8, W2-SW-HOOK), the golden 1.5.5 decision and the byte-equal projection are hook-webrequest's P suite, and the ranking clause needs a hook-ranking fixture; the view builder (plugin-loader hook_door/port.rs) stays private (not widened for a test), its encoding unit-tested in plugin-loader encode/hook.rs"]
+#[ignore = "re-checked 2026-11-20, time-boxed in NO-SKIP-MIN3-g3: no longer blocked. Hooks open through the MIN-3 Registry at boot (crates/busbar/src/root/min3_boot.rs:1205 open_hook_reserved), the webrequest image is dropped into dist/default tests (BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB, tests/e2e_webrequest_hook_serves.rs), and the 1.5.5 golden decisions are in tree (testing/shadow-oracle/golden/1.5.5/cells/webrequest__gate__*.json and hooks__hooked-pool__*_hooks-webrequest.json record the body the gate received). The arm reproduces that deployment (pool cap-pool, model m-cap, group oracle) and compares the gate body byte for byte after the cells placeholders, plus S_STAGE/S_STAGE_MODEL and the hook-ranking clause; owner: W1-K8 follow-up card"]
 fn hook_views_round_trip_the_golden_decision() {
     todo!("blocked: the view builder (plugin-loader hook_door/port.rs C_HAS_* and S_STAGE* code) is private to HookDoor; encoding is unit-tested in plugin-loader encode/hook.rs; the hook-webrequest golden runs in its repo (C-HOOK-PROJECTION)")
 }

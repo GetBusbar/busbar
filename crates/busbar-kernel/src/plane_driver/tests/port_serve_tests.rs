@@ -72,6 +72,8 @@ enum It {
     Usage(&'static str, u64),
     Audit(&'static str),
     Fact(u32, &'static str),
+    /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
+    Conversation(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -107,6 +109,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 source: SRC_REPORTED,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
+            It::Conversation(bytes) => PlaneOut::Conversation(bytes),
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action,
@@ -133,8 +136,13 @@ struct Plane {
     end: Vec<It>,
     fault_pieces: bool,
     piece_log: PieceLog,
-    /// The conversations the plane was asked to rewrite its request to, one entry per call.
+    /// The conversations the plane rewrote its request to, one entry per applied rewrite.
     rewrites: Mutex<Vec<Vec<u8>>>,
+    /// `rewrite` answers R_INVALID: the hook's rewrite does not fit this request (IF 8.6), and the
+    /// plane keeps the original.
+    rewrite_unfit: bool,
+    /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
+    fact_keys: Vec<(u32, u32, Box<str>)>,
 }
 
 fn nope() -> PortError {
@@ -163,6 +171,10 @@ impl Calls for Plane {
 
     fn resource_scoped(&self, _: u32) -> bool {
         self.resource_scoped
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &self.fact_keys
     }
 
     fn request(
@@ -206,6 +218,13 @@ impl Calls for Plane {
         conversation: &[u8],
         _: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        if self.rewrite_unfit {
+            return Err(PortError::Refused {
+                code: busbar_plugin_abi::fail::refused::R_INVALID,
+                text: "the rewrite does not fit the request".into(),
+                error: None,
+            });
+        }
         self.rewrites.lock().unwrap().push(conversation.to_vec());
         Ok(())
     }
@@ -640,6 +659,54 @@ fn the_end_user_a_plane_projects_reaches_the_books() {
     let books = Log::default();
     run(&silent, None, &books).unwrap();
     assert_eq!(*books.0.lock().unwrap(), ["ended End classes=0"]);
+}
+
+/// FK-LABEL-FACTS (D_FACT_KEY, docs/plugin-interface-1.6-growth.md): the label facts of the
+/// plane's request answer reach the session's [`super::Ran`] under the names the plane declared,
+/// in the order stated, so the unit's request-log record can carry them as `attr.<name>`. A fact
+/// whose key is not declared FK_LABEL is not one, and a label stated twice keeps its first value.
+#[test]
+fn the_request_answers_label_facts_reach_the_units_record() {
+    use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+    use busbar_ports::FactVal;
+    let plane = Plane {
+        fact_keys: vec![
+            (0x300, FK_TEXT | FK_LABEL, "ingress".into()),
+            (0x301, FK_TEXT, "unlabelled".into()),
+            (0x302, FK_TEXT | FK_LABEL, "op".into()),
+        ],
+        request: vec![
+            It::Fact(0x302, "chat"),
+            It::Fact(0x301, "kept-out"),
+            It::Fact(0x300, "anthropic"),
+            It::Fact(0x302, "second"),
+            It::Respond(200),
+            It::End,
+        ],
+        ..Plane::default()
+    };
+    let books = Log::default();
+    let ran = run(&plane, None, &books).unwrap();
+    assert_eq!(
+        ran.labels,
+        vec![
+            (Box::<str>::from("op"), FactVal::Text("chat".into())),
+            (
+                Box::<str>::from("ingress"),
+                FactVal::Text("anthropic".into())
+            ),
+        ]
+    );
+
+    let unlabelled = Plane {
+        request: vec![It::Fact(0x300, "anthropic"), It::Respond(200), It::End],
+        ..Plane::default()
+    };
+    let ran = run(&unlabelled, None, &Log::default()).unwrap();
+    assert!(
+        ran.labels.is_empty(),
+        "a plane that declares no label fact has none"
+    );
 }
 
 #[test]
@@ -1605,6 +1672,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
         fallbacks: Vec::new(),
         strategy: Some(Arc::from("cheapest")),
         child_dispatch: None,
+        meter: Default::default(),
     });
     let base = fixture.selected.clone();
     let context = fixture.context.clone();

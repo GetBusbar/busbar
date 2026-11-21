@@ -17,3 +17,17 @@ pub fn signing_preimage(digest_hex: &str) -> Vec<u8> {
     preimage.extend_from_slice(digest_hex.as_bytes());
     preimage
 }
+
+/// The content-field names one access amendment owns: lent by the reader as `fields`, copied once
+/// into the record the amendment persists.
+#[cold]
+pub(crate) fn owned_fields<F>(fields: F) -> Vec<String>
+where
+    F: IntoIterator,
+    F::Item: AsRef<str>,
+{
+    fields
+        .into_iter()
+        .map(|field| field.as_ref().to_owned())
+        .collect()
+}

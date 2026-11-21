@@ -88,13 +88,20 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
         (1, 65_536, 0x400_0000)
     );
     assert_eq!((plane::FK_TEXT, plane::FK_LABEL), (1, 2));
+    // The record-attribute bits are new KeyDeclRec flags: they share none with the bits before.
+    assert_eq!((plane::FK_CORE_SERVED, plane::FK_CORE_NAMED), (4, 8));
     assert_eq!(
         (plane::FACT_KEY_FIRST, plane::FACT_KEY_LAST),
         (0x300, 0x3FF)
     );
     assert_eq!(
-        (plane::W_MEMBER, plane::W_NEEDS, plane::W_STICKY),
-        (0x106, 0x107, 0x108)
+        (
+            plane::W_MEMBER,
+            plane::W_NEEDS,
+            plane::W_STICKY,
+            plane::W_SIGHT
+        ),
+        (0x106, 0x107, 0x108, 0x109)
     );
     assert_eq!((plane::FC_RETRY_ELSEWHERE, plane::FC_MEMBER_DOWN), (11, 12));
     // P_ISSUED is a new FROM_CORE bit: it shares none with the bits before it.
@@ -138,6 +145,7 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
             ("DC_SCHEME", a::DC_SCHEME, 0x0189),
             ("D_SERVE_PUBLIC", a::D_SERVE_PUBLIC, 0x018A),
             ("D_STYLE_SCHEMA", a::D_STYLE_SCHEMA, 0x018B),
+            ("D_JUDGE_CREDENTIAL", a::D_JUDGE_CREDENTIAL, 0x018C),
         ],
     );
     assert_eq!(
@@ -237,6 +245,39 @@ fn plane_route_span() {
     assert!(is_describe(p::D_ROUTE_SPAN) && p::LIST.contains(&p::D_ROUTE_SPAN));
     assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_SPAN));
     assert_ne!(p::D_ROUTE_SPAN, p::LG_CLASS);
+}
+
+/// PS-8 (DECISIONS-LOG 20 Nov 08:40): the retention bound a plane states for its LK_RETAIN records, the next
+/// free number after D_ROUTE_SPAN; LK_RETAIN is the next free LK_* bit.
+#[test]
+fn plane_retain_max() {
+    use plane::tag as p;
+    assert_eq!(p::D_RETAIN_MAX, 0x01AC);
+    assert!(is_describe(p::D_RETAIN_MAX) && p::LIST.contains(&p::D_RETAIN_MAX));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_RETAIN_MAX));
+    assert_eq!(plane::LK_RETAIN, 8);
+    assert_eq!(
+        plane::LK_RETAIN & (plane::LK_PREFIX | plane::LK_CALLER | plane::LK_CHAIN),
+        0
+    );
+}
+
+/// OBS-HEADER-ENTRY: the head-field rules of the entry-span choice, the next free numbers after
+/// D_RETAIN_MAX.
+#[test]
+fn plane_head_span() {
+    use plane::tag as p;
+    for (name, got, frozen) in [
+        ("D_HEAD_SPAN", p::D_HEAD_SPAN, 0x01AD),
+        ("HS_FIELD", p::HS_FIELD, 0x01AE),
+        ("HS_PREFIX", p::HS_PREFIX, 0x01AF),
+        ("HS_SPAN", p::HS_SPAN, 0x01B0),
+        ("HS_ROUTE", p::HS_ROUTE, 0x01B1),
+    ] {
+        assert_eq!(got, frozen, "plane::{name}");
+        assert!(is_describe(got) && p::LIST.contains(&got), "plane::{name}");
+        assert!(!plane::RETIRED_TAGS.contains(&got), "plane::{name}");
+    }
 }
 
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.

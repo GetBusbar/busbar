@@ -269,15 +269,14 @@ impl ProjectedPartition {
     /// The partition's billed classes with a count that is not zero, as the ledger's owned map
     /// keys them.
     pub fn billed_counts(&self) -> BTreeMap<String, Count> {
-        self.classes
-            .iter()
-            .filter_map(|(class, facts)| {
-                facts
-                    .billed
-                    .filter(|quantity| !quantity.count.is_zero())
-                    .map(|quantity| (class.as_str().to_owned(), quantity.count))
-            })
-            .collect()
+        let mut billed = BTreeMap::new();
+        billed.extend(self.classes.iter().filter_map(|(class, facts)| {
+            facts
+                .billed
+                .filter(|quantity| !quantity.count.is_zero())
+                .map(|quantity| (class.as_str().to_owned(), quantity.count))
+        }));
+        billed
     }
 
     /// Whether [`Self::billed_counts`] would hold anything: some class is billed a count that is
@@ -334,19 +333,19 @@ impl ValidatedSelectedCheckpoint<'_> {
             classes: impl Iterator<Item = &'c Text>,
             billed: bool,
         ) -> BTreeMap<Text, ProjectedClass> {
-            classes
-                .map(|name| {
-                    let facts = raw.classes.get(name).cloned().unwrap_or_default();
-                    (
-                        name.clone(),
-                        ProjectedClass {
-                            selected: facts.selected(),
-                            billed: billed.then(|| facts.billable()).flatten(),
-                            rate_high_water: facts.rate_high_water,
-                        },
-                    )
-                })
-                .collect()
+            let mut projected = BTreeMap::new();
+            projected.extend(classes.map(|name| {
+                let facts = raw.classes.get(name).cloned().unwrap_or_default();
+                (
+                    name.clone(),
+                    ProjectedClass {
+                        selected: facts.selected(),
+                        billed: billed.then(|| facts.billable()).flatten(),
+                        rate_high_water: facts.rate_high_water,
+                    },
+                )
+            }));
+            projected
         }
         let mut partitions =
             Vec::with_capacity(usage.attempts.len() + usize::from(usage.session.is_some()));
@@ -655,7 +654,7 @@ impl PartitionedUsageV1 {
     }
 
     /// Restore only captured facts; a process-local rate cell or live dispatch is never recreated.
-    pub(super) fn recover_running(&mut self) {
+    pub(crate) fn recover_running(&mut self) {
         self.fee.recover();
         if self.disposition == Disposition::Running {
             self.disposition = Disposition::RecoveredRunning;
