@@ -1,0 +1,10 @@
+# The operator credential; the service account is a reference the upgrade never reads.
+operator_modules: [admin-tokens]
+env:
+  VERTEX_SA_KEY: "corpus-vertex-sa-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+# 1.5.5 refused this document too: every config.yaml provider had to name a providers.yaml entry
+# ("provider 'gemini-vertex' referenced in config.yaml not found in providers.yaml", v1.5.5
+# crates/busbar/src/config/mod.rs:4114), and its catalog ships the Vertex entry only as a comment.
+# The shipped binary refuses it in the same words, and the pool member over it as unresolvable.
+real_binary_refuses: [BUSBAR-3105, BUSBAR-3128]

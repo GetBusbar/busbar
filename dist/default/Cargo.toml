@@ -221,6 +221,7 @@ auth-admin-tokens = "busbar-auth-admin-tokens"
 auth-header = "busbar-auth-header"
 auth-sigv4 = "busbar-auth-sigv4"
 auth-oauth = "busbar-auth-oauth"
+hooks-ranking = "busbar-hook-ranking"
 
 # Core's source, which this distribution compiles: build.rs, src/main.rs and the root modules.
 [package.metadata.busbar.core]
@@ -267,6 +268,11 @@ plane-llm-door = "busbar-plane-llm"
 plane-mcp-door = "busbar-plane-mcp"
 plane-streaming = "busbar-plane-streaming"
 plane-a2a-door = "busbar-plane-a2a"
+# THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
+# crate's `PLUGIN` header) linked in every build on `min3-images`, the same image a dropped-in hook-ranking admits.
+# 044034749a dropped its door-era row with the `hooks` axis and nothing replaced it, so the default binary admitted
+# no ranking hook and refused every 1.5.5 pool naming a built-in strategy (BUSBAR-3111) that 1.5.5 routed by.
+hooks-ranking = "busbar-hook-ranking"
 
 # What each linked feature's crate registers (keyed by the feature, as the linked row is), axis by axis: `plane` (PLANE_DECLARATION + PLANE_HOOKS, joined
 # kernel-side), `protocols`, `protocol-seams`, `diagnostics`,
@@ -296,6 +302,7 @@ plane-a2a-door = "min3-images"
 secret-env = "min3-images"
 secret-file = "min3-images"
 store-memory = "min3-images"
+hooks-ranking = "min3-images"
 
 # A linked crate whose entry module is not `<crate>::linked`.
 [package.metadata.busbar.linked-entry]
@@ -598,7 +605,7 @@ members = ["."]
 
 [workspace.dependencies]
 busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "5e0afcdeaf1a8e5fd218e1ae122f08e17d5dc3cc" }
-busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "af810f4ab8152068aedfc4608f5207aaa826d618" }
+busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "866ba48118354123b06be367e9fc470b82dd94e0" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "ada0133f45a9a69a71a15615441aa0092038eb29" }
@@ -913,8 +920,6 @@ busbar-plugin-abi = { path = "../../crates/busbar-plugin-abi" }
 [patch.crates-io]
 # Adopted funded TLS output/ticket storage and actual wire provenance.
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "02181ad51e81f9cb33a0648117b03039274716a3" }
-# Dependency patches are effective only at the consuming workspace root.
-postgres-protocol = { git = "https://github.com/MattJackson/rust-postgres", rev = "247b38d60748e6b6157cdd3a8d9ee271fed6b16c" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
 h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
