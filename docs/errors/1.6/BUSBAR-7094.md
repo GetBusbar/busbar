@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-7094: Durable plane demotion record could not be written"
+title: "BUSBAR-7094: Durable plane demotion record could not be written — RETIRED"
 description: "What Busbar error BUSBAR-7094 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-7094
 ---
 
 **Area:** Plane protocols (7xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The durable plane demotion record could NOT be written, so this upstream is demoted only in the current process and a restart will re-open it until the next sweep looks again. Usually a durable store-write outage.
+RETIRED. Nothing emits this code: a plane's quarantine of a counterparty is written to the Store before it applies, and a write that fails refuses the decision to the plane, so nothing is ever demoted only in the current process.
 
 ## How to fix it
 
-Restore the durable governance store's write path so demotions persist across restarts.
+Nothing emits this code. A refused decision names the Store failure to the plane; restore the Store's write path.
 
 ---
 
