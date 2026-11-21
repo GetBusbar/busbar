@@ -24,6 +24,7 @@ pub(crate) fn hook(kind: HookKind, global: bool) -> HookCfg {
         groups: Vec::new(),
         phase: Vec::new(),
         child_dispatch: None,
+        expose_message: false,
     }
 }
 

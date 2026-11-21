@@ -219,7 +219,6 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         }
         None => absent_store::name_the_implied_store(root, template.resolved(), work.report),
     }
-    migrate_1_6::report_absent_auth(template.resolved(), work.report);
     crate::carry_plaintext_listeners(root, template.resolved(), work.report);
     work.catalog = catalog::plan(
         work.path,
