@@ -243,3 +243,63 @@ fn a_native_images_slots_are_the_positions_its_describe_declared() {
     );
     assert!(crate::cold::rows::declared("not a digest", tag::D_SECRET_PATH).is_empty());
 }
+
+/// HOOK-NATIVE-STATUS (#456, DES-NATIVE-HOOKS-PARITY §B.2(8)): an admitted image's settings schema is the live
+/// one its describe declared (D_SCHEMA), not the text its Statement or manifest carries; `GET /hooks/{name}/schema`
+/// and the kind describe read it from the row. An image no admission described keeps the stated schema.
+#[test]
+fn an_admitted_images_row_schema_is_the_schema_its_describe_declared() {
+    let dir = scratch("described-schema");
+    drop_in(
+        &dir,
+        &test_key(),
+        "schemaful.tar.gz",
+        "schemaful",
+        rendering("schemaful", &[], None),
+    );
+    drop_in(
+        &dir,
+        &test_key(),
+        "undescribed.tar.gz",
+        "undescribed",
+        rendering("undescribed", &[], None),
+    );
+    let reg = admitted(&dir, &["schemaful", "undescribed"], &[]);
+    let stated = PluginRows::resolve(&reg, "undescribed")
+        .expect("row")
+        .settings_schema;
+    let sha256 = &crate::PluginRegistry::resolve(&reg, "schemaful")
+        .expect("admitted")
+        .manifest
+        .sha256;
+    let digest: [u8; 32] = hex::decode(sha256)
+        .expect("hex digest")
+        .try_into()
+        .expect("32 bytes");
+    let live = r#"{"type":"object","properties":{"threshold":{"type":"integer"}}}"#;
+    let described = crate::instance::Described {
+        kind: busbar_plugin_abi::types::KindCode::Hook,
+        methods: 0,
+        facts: 0,
+        items: Vec::new(),
+        schema: Some(live.into()),
+        metrics: Vec::new(),
+    };
+    crate::cold::rows::record_declared(&digest, &described);
+    assert_eq!(
+        PluginRows::resolve(&reg, "schemaful")
+            .expect("row")
+            .settings_schema
+            .as_deref(),
+        Some(live),
+        "the admitted describe's D_SCHEMA is the row's schema"
+    );
+    assert_eq!(
+        PluginRows::resolve(&reg, "undescribed")
+            .expect("row")
+            .settings_schema,
+        stated,
+        "an image no admission described keeps its stated schema"
+    );
+    std::fs::remove_dir_all(dir).expect("remove the scratch directory");
+}
