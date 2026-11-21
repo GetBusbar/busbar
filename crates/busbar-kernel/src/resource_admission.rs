@@ -558,13 +558,14 @@ impl FrozenRequest {
                         .filter(|pair| lent(pair.name.get()))
                         .copied()
                         .collect();
+                    let query = crate::plane_driver::port::lent_query(view.query);
                     let input = busbar_ports::plane::PlaneIn {
                         route: self.route,
                         flags: 0,
                         auth: 0,
                         method: view.method,
                         path: view.path,
-                        query: view.query,
+                        query: &query,
                         headers: &headers,
                         identity: &[],
                         request_id: self.invocation.request_id().get(),
@@ -589,13 +590,14 @@ impl FrozenRequest {
             })
             .filter(|pair| pair.as_ref().map_or(true, |pair| lent(pair.name.get())))
             .collect::<Result<_, ResourceError>>()?;
+        let query = crate::plane_driver::port::lent_query(self.query());
         let input = busbar_ports::plane::PlaneIn {
             route: self.route,
             flags: 0,
             auth: 0,
             method: self.method(),
             path: self.path(),
-            query: self.query(),
+            query: &query,
             headers: &headers,
             identity: &[],
             request_id: self.invocation.request_id().get(),
