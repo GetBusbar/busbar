@@ -13,8 +13,8 @@
 //! | the `mcp:` config (`mcp_stdio_serve`, `anonymous_profile`) | `a_1_5_5_mcp_block_boots_migrated_and_its_endpoint_serves` |
 //! | the `tools:` registration shape (`stdio_budget_servers.yaml`) | `a_1_5_5_tools_registration_boots_migrated_and_is_kept` |
 //! | the top-level `tools:` beside `mcp:` (`mcp_sections`) | `a_1_5_5_mcp_block_and_tools_registration_boot_migrated_together` |
-| the FIPS boot-smoke config (busbar-release `ci/build.yml`, DECISIONS-LOG L1060) | `a_1_5_5_boot_smoke_config_boots_migrated_and_serves_healthz` |
-| the smoke's `--providers` flag (1.5.5 had none; refused by design, §A3 1) | `an_unstamped_document_with_providers_flag_is_refused_and_left_untouched` |
+//! | the FIPS boot-smoke config (busbar-release `ci/build.yml`, DECISIONS-LOG L1060) | `a_1_5_5_boot_smoke_config_boots_migrated_and_serves_healthz` |
+//! | the smoke's `--providers` flag (1.5.5 had none; refused by design, §A3 1) | `an_unstamped_document_with_providers_flag_is_refused_and_left_untouched` |
 
 #![cfg(unix)]
 #![cfg(all(linked_section_pools, linked_section_tools))]
@@ -290,9 +290,8 @@ fn a_1_5_5_boot_smoke_config_boots_migrated_and_serves_healthz() {
         data,
         admin,
     };
-    node.ready().unwrap_or_else(|log| {
-        panic!("the 1.5.5 smoke document boots migrated; log:\n{log}")
-    });
+    node.ready()
+        .unwrap_or_else(|log| panic!("the 1.5.5 smoke document boots migrated; log:\n{log}"));
     let migrated = std::fs::read_to_string(&config).expect("config.yaml");
     assert!(
         migrated.contains("config_version"),
