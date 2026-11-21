@@ -66,8 +66,9 @@ impl UpstreamDef {
     }
 }
 
-/// The load-time record of one connection that states its own acceptance (`path` = `providers.<name>`, or the
-/// registration's `<instance>:<name>`): the BUSBAR-3162 line and one `config.insecure_transport_accepted` audit row,
+/// The load-time record of one registration connection that states its own acceptance (`path` = the
+/// registration's `<instance>:<name>`; a `providers.<name>` entry is announced once by
+/// [`crate::config::min3::announce_instances`] as `provider:<name>:accept=<words>`): the BUSBAR-3162 line and one `config.insecure_transport_accepted` audit row,
 /// as the listeners and the plane seats write theirs (TRANSPORT-SECURITY-POLICY §4 "Visibility"). The row names the
 /// connection and the accepted words, never its URL; an empty acceptance writes nothing.
 pub fn audit_connection_acceptance(path: &str, accepted: &crate::config::min3::InsecureTransport) {

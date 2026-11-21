@@ -511,6 +511,7 @@ fn fixture_editing(
             chain,
             keys: Arc::default(),
             routes: Arc::new(RequestRoutes::new("plane/test", None, None, None).unwrap()),
+            listing_kinds: Arc::default(),
         },
     });
     Fixture {
@@ -970,6 +971,23 @@ async fn native_data_publication_before_final_gate_prevents_replay() {
     let pending = f.route.prepare_test(request, selected, cx).await.unwrap();
     handle.swap(app()).await;
     assert!(matches!(pending.complete().await, Err(DataRefused::Policy)));
+    assert_eq!(f.replay.0.load(Ordering::SeqCst), 0);
+}
+
+/// The final gate refuses a request whose deployment epoch is no longer the chain's: that is the
+/// binding's refusal (the request outlived the generation it was prepared under), and the gate
+/// records it as `Binding`, not the `Policy` its closure starts from. Before any replay key is spent.
+#[tokio::test]
+async fn native_data_epoch_mismatch_at_the_final_gate_is_refused_as_binding() {
+    let f = fixture(true);
+    let (request, selected, cx, _owner) = arrival(&f, 1);
+    let deployment = request.binding().app().clone();
+    let pending = f.route.prepare_test(request, selected, cx).await.unwrap();
+    deployment.config_generation.store(8, Ordering::Release);
+    assert!(matches!(
+        pending.complete().await,
+        Err(DataRefused::Binding)
+    ));
     assert_eq!(f.replay.0.load(Ordering::SeqCst), 0);
 }
 
@@ -2370,6 +2388,11 @@ mod audience_bound;
 /// OAUTH-CORE section 3 (OAC-3): a credential core's issuer issued is judged by core alone.
 #[path = "issued_by_core.rs"]
 mod issued_by_core;
+
+/// Approve before the plane: a key holding no grant of a kind the route names is refused 403 on
+/// every route, before its plane is asked and before its body or upgrade request is judged.
+#[path = "kind_before_plane.rs"]
+mod kind_before_plane;
 
 /// KA-F9/F45 (E02): the challenge an auth instance states (`D_CHALLENGE`) is written for the route:
 /// `{public_url}` is core's public base URL, `{mount}` the route's plane mount below it. A text that

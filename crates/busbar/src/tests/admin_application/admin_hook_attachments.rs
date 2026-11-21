@@ -86,7 +86,9 @@ async fn serve(name: &str, require_if_match: bool) -> Served {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([5u8; 32])).unwrap();
     std::fs::write(&operator_token, "admintok").unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key },
@@ -247,6 +249,7 @@ async fn attach_requires_if_match_when_required() {
     let refused = s.attach("h1", "pools", json::json!("last")).await;
     assert_eq!(refused.status().as_u16(), 428);
     let body = json::parse_value(&refused.bytes().await.unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "precondition_required");
     assert_eq!(body["error"]["reason"], "if_match_required");
     let etag = s.get("/hooks").send().await.unwrap().headers()["etag"]
         .to_str()
