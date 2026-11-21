@@ -357,6 +357,9 @@ async fn open_chain_without_operator_still_inserts_default_context() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("normal configured signing key");
 
+    // No operator on the data chain; the admin API still needs its credential in 1.6.0 (the closed
+    // default admin chain over the linked operator, bound before the read).
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
