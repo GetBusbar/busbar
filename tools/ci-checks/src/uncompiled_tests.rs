@@ -8,7 +8,7 @@
 //!
 //! A file counts as compiled when it is:
 //! - a Cargo target: `tests/<name>.rs` or `tests/<dir>/main.rs` of a crate that keeps auto-discovery
-//!   (no `autotests = false`), or a `[[test]]` entry's `path` (default `tests/<name>.rs`);
+//!   (no `autotests = false`), or a `[[test]]` entry's `path` (default `tests/<name>.rs`), or a `[[example]]`, `[[bench]]` or `[[bin]]` path;
 //! - declared as a module, `mod name;` (`name.rs` or `name/mod.rs` beside the declaring file's module
 //!   directory) or `#[path = ".."]`, by a compiled file or by any source file outside a `tests/` tree
 //!   (`src/`, `benches/`, `examples/`, `build.rs`: those are compiled by their own targets); or
@@ -196,15 +196,16 @@ fn auto_discovery_off(manifest: &str) -> bool {
     })
 }
 
-/// The `path` (or default `tests/<name>.rs`) of each `[[test]]` table in a manifest.
+/// The `path` of each `[[test]]`, `[[example]]`, `[[bench]]` and `[[bin]]` table in a manifest. A `[[test]]`
+/// without one defaults to `tests/<name>.rs`; the others are compiled from the path they name.
 fn manifest_test_paths(manifest: &str) -> Vec<String> {
     let mut paths = Vec::new();
-    let mut in_test = false;
+    let mut table: Option<&str> = None;
     let (mut name, mut path): (Option<String>, Option<String>) = (None, None);
-    let mut finish = |name: &mut Option<String>, path: &mut Option<String>| {
+    let mut finish = |table: Option<&str>, name: &mut Option<String>, path: &mut Option<String>| {
         if let Some(path) = path.take() {
             paths.push(path);
-        } else if let Some(name) = name.take() {
+        } else if let (Some("[[test]]"), Some(name)) = (table, name.take()) {
             paths.push(format!("tests/{name}.rs"));
         }
         *name = None;
@@ -212,11 +213,11 @@ fn manifest_test_paths(manifest: &str) -> Vec<String> {
     for line in manifest.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if line.starts_with('[') {
-            if in_test {
-                finish(&mut name, &mut path);
-            }
-            in_test = line == "[[test]]";
-        } else if in_test {
+            finish(table, &mut name, &mut path);
+            table = ["[[test]]", "[[example]]", "[[bench]]", "[[bin]]"]
+                .into_iter()
+                .find(|header| *header == line);
+        } else if table.is_some() {
             if let Some((key, value)) = line.split_once('=') {
                 let value = value.trim().trim_matches('"').to_string();
                 match key.trim() {
@@ -227,9 +228,7 @@ fn manifest_test_paths(manifest: &str) -> Vec<String> {
             }
         }
     }
-    if in_test {
-        finish(&mut name, &mut path);
-    }
+    finish(table, &mut name, &mut path);
     paths
 }
 
