@@ -583,8 +583,7 @@ async fn validate_read(
     let destination_guard = |c: &config::RootCfg| {
         // The composition root's offline rules boot's build runs (public_url among them), so
         // `--validate` refuses what boot refuses.
-        crate::root::off_path::door_steps::offline_root_rules(c)
-            .map_err(|errors| errors.join("\n  - "))?;
+        crate::root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))?;
         crate::root::connector::guard_for(&c.destinations())?;
         crate::root::connector::trust_store_of(&c.outbound_tls)
             .map(|_| ())
