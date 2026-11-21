@@ -799,7 +799,14 @@ fn lane_model(
         .unwrap_or_default()
 }
 
-pub fn build_with_hook(current: &App, name: &str, cfg: HookCfg) -> Result<App, AdminError> {
+/// A hook write's surface: the whole hook registry and global wiring the change leaves.
+pub type HookSurface = (HashMap<String, HookCfg>, Vec<String>);
+
+/// Judge a hook register or replace against the serving App and answer the hook surface it leaves.
+/// It builds nothing: a file-backed busbar publishes the surface only as a fresh configuration
+/// generation ([`build_with_registry`]), never as a clone of the serving App, whose native owners
+/// no other generation may reuse.
+pub fn build_with_hook(current: &App, name: &str, cfg: HookCfg) -> Result<HookSurface, AdminError> {
     if name.trim().is_empty() {
         return Err(AdminError::Validation("hook name must not be empty".into()));
     }
@@ -843,35 +850,45 @@ pub fn build_with_hook(current: &App, name: &str, cfg: HookCfg) -> Result<App, A
         }
     }
 
-    let mut next = current.clone();
-    next.config_version = current.config_version.wrapping_add(1);
+    let mut registry = current.hook_registry.clone();
+    let mut global_hooks = current.global_hooks.clone();
     let is_global = cfg.global;
-    next.hook_registry.insert(name.to_string(), cfg);
+    registry.insert(name.to_string(), cfg);
     if is_global {
-        if !next.global_hooks.iter().any(|n| n == name) {
-            next.global_hooks.push(name.to_string());
+        if !global_hooks.iter().any(|n| n == name) {
+            global_hooks.push(name.to_string());
         }
     } else {
-        next.global_hooks.retain(|n| n != name);
+        global_hooks.retain(|n| n != name);
     }
+    Ok((registry, global_hooks))
+}
+
+/// A hook surface over a busbar started without config files (ephemeral mode), which has no disk
+/// base to build a fresh generation on: the serving App with `surface` installed, judged by the
+/// root's rules exactly as before. A native root refuses it there (its rules reject any copy of
+/// the serving generation), so it never reaches publication.
+pub fn ephemeral_hook_candidate(current: &App, surface: HookSurface) -> Result<App, AdminError> {
+    let mut next = current.clone();
+    next.config_version = current.config_version.wrapping_add(1);
+    (next.hook_registry, next.global_hooks) = surface;
     Arc::clone(&next.root_rules)
         .check_built(&mut next)
         .map_err(AdminError::Validation)?;
     Ok(next)
 }
 
-pub fn build_without_hook(current: &App, name: &str) -> Result<App, AdminError> {
+/// Judge a hook delete against the serving App and answer the hook surface it leaves (built and
+/// published as [`build_with_hook`]'s is).
+pub fn build_without_hook(current: &App, name: &str) -> Result<HookSurface, AdminError> {
     if !current.hook_registry.contains_key(name) {
         return Err(AdminError::not_found(format!("hook `{name}`")));
     }
-    let mut next = current.clone();
-    next.config_version = current.config_version.wrapping_add(1);
-    next.hook_registry.remove(name);
-    next.global_hooks.retain(|n| n != name);
-    Arc::clone(&next.root_rules)
-        .check_built(&mut next)
-        .map_err(AdminError::Validation)?;
-    Ok(next)
+    let mut registry = current.hook_registry.clone();
+    let mut global_hooks = current.global_hooks.clone();
+    registry.remove(name);
+    global_hooks.retain(|n| n != name);
+    Ok((registry, global_hooks))
 }
 
 pub(crate) async fn count_keys_bound_to(app: &App, group: &str) -> Result<usize, AdminError> {
@@ -969,15 +986,49 @@ fn validate_hook_registry(
     Ok(())
 }
 
-/// A config rollback's candidate: the retained hook surface over the current disk documents and
-/// Store overlay, read, resolved, built and judged exactly as a reload is. It is never a clone of
-/// the serving generation: a clone carries that generation's native owners, which the root's rules
-/// refuse for any other version, and it would skip the build's validation of the restored surface
+/// What a hook write answers when the configuration candidate it built was refused
+/// (DES-NATIVE-HOOKS-PARITY r3 B.2(2)): the edited hook's own refused open is `hook_no_ack`
+/// with the hook's words; another instance's refused open is `config_candidate_refused`, cause
+/// `instance_open_failed`, naming it (never blaming the edited hook); any other refusal of the
+/// candidate is `config_candidate_refused`, cause `candidate_invalid`. `edited` is the hook the
+/// write opens (`None` for a delete, which opens nothing of its own). Nothing was committed.
+pub(crate) fn hook_candidate_refusal(edited: Option<&str>, refused: AdminError) -> AdminError {
+    use busbar_kernel::config::open_refusal;
+    let AdminError::Validation(text) = refused else {
+        return refused;
+    };
+    let hook = busbar_plugin_abi::types::KindCode::Hook.word();
+    if let Some(own) = edited.and_then(|name| open_refusal::own(&text, hook, name)) {
+        return AdminError::plugin_text(
+            crate::v1::contract::taxonomy::Cond::HookNoAck,
+            Some(own.to_owned()),
+            None,
+            None,
+        );
+    }
+    match open_refusal::first(&text) {
+        Some(line) => AdminError::CandidateRefused {
+            cause: "instance_open_failed",
+            detail: line.to_owned(),
+        },
+        None => AdminError::CandidateRefused {
+            cause: "candidate_invalid",
+            detail: text,
+        },
+    }
+}
+
+/// A hook surface change's candidate (a config rollback's retained surface; a hook register,
+/// replace, settings edit or delete): the hook surface over the current disk documents and Store
+/// overlay, read, resolved, built and judged exactly as a reload is. It is never a clone of the
+/// serving generation: a clone carries that generation's native owners, which the root's rules
+/// refuse for any other version, and it would skip the build's validation of the new surface
 /// against current reality.
 pub(crate) async fn build_with_registry(
     current: &App,
     registry: std::collections::HashMap<String, HookCfg>,
     global_hooks: Vec<String>,
+    operation: &'static str,
 ) -> Result<
     (
         App,
@@ -990,19 +1041,13 @@ pub(crate) async fn build_with_registry(
     let (Some(config_path), Some(_)) =
         (current.config_path.clone(), current.providers_path.as_ref())
     else {
-        return Err(AdminError::Validation(
-            "this busbar was started without config files (ephemeral mode); a rollback has no \
-             disk base to restore the hook surface onto"
-                .into(),
-        ));
+        return Err(AdminError::Validation(format!(
+            "this busbar was started without config files (ephemeral mode); `{operation}` has \
+             no disk base to build the hook surface's configuration generation on"
+        )));
     };
-    let mut loaded = read_disk_generation(
-        current,
-        &config_path,
-        overlay_anchor(current),
-        "config.rollback",
-    )
-    .await?;
+    let mut loaded =
+        read_disk_generation(current, &config_path, overlay_anchor(current), operation).await?;
     let mut cfg = loaded.disk_candidate().map_err(AdminError::Validation)?;
     let base_hook_names = loaded.resource_ownership.hook_names().clone();
     let base_group_names = loaded.resource_ownership.group_names().clone();

@@ -1023,7 +1023,7 @@ impl BootIdentity {
             .get(KEYSET_SCHEMA, KEYSET_KEY)
             .await
             .map_err(error)?
-            .map(|v| String::from_utf8(v.expose(&crate::seal::lend()).clone()).map_err(error))
+            .map(|v| String::from_utf8(v.into_exposed(&crate::seal::lend())).map_err(error))
             .transpose()
     }
     pub async fn keep_keyset(&self, seed_hex: &str) -> Result<String, String> {
@@ -1107,12 +1107,9 @@ impl BootIdentity {
                     .ok_or("restore band observation missing")?
                     .as_ref(),
             )?;
-            let held_bytes = held
-                .as_ref()
-                .map(|row| row.expose(&crate::seal::lend()).clone());
-            let stored = match &held_bytes {
+            let stored = match &held {
                 None => 0,
-                Some(bytes) => <[u8; 8]>::try_from(bytes.as_slice())
+                Some(row) => <[u8; 8]>::try_from(row.expose(&crate::seal::lend()).as_slice())
                     .map(u64::from_be_bytes)
                     .map_err(|_| "malformed config generation row".to_string())?,
             };
@@ -1127,7 +1124,8 @@ impl BootIdentity {
                     vec![predicate(
                         GENERATION_SCHEMA,
                         GENERATION_KEY.into(),
-                        held_bytes.map(Secret::new),
+                        // The row read stays in its custody as the expected value: no bare copy.
+                        held,
                     )],
                     vec![put(
                         GENERATION_SCHEMA,
