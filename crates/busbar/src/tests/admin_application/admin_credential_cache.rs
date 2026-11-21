@@ -8,7 +8,14 @@ use busbar_contract::json;
 use crate::test_common as common;
 
 const AUDIENCE: &str = "api://admin-cache-flush";
+/// The omitted instance's own issuer: a token it verifies is not the first position's (another
+/// issuer is `NOT_MINE` there), so the admin walk reaches it.
+const OMITTED_ISSUER: &str = "https://omitted-cache.e2e.invalid";
 
+/// `POST /auth/cache/flush` is the instant revocation of the credential cache's allow window
+/// (docs/admin-api.md): it drops the verified identities core's verdict cache holds for the named
+/// identity provider's instance (every instance with no `module`), and answers how many it dropped.
+/// The cached identities are the ones the actual admin chain verified over the served listener.
 #[tokio::test]
 async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     const CHILD: &str = "BUSBAR_ADMIN_CACHE_FLUSH_CHILD";
@@ -37,6 +44,9 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     );
     let mut document = json::json!({
         "providers": {},
+        // The identity providers' key set is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -50,15 +60,18 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
         "settings": common::credentials::settings(AUDIENCE),
         "max_admin_scope": "full",
     });
+    let mut omitted_settings = common::credentials::settings("api://omitted-cache");
+    omitted_settings.insert("issuer".into(), serde_json::json!(OMITTED_ISSUER));
     document["identity-providers"]["omitted"] = json::json!({
         "module": oidc_module,
-        "settings": common::credentials::settings("api://omitted-cache"),
+        "settings": omitted_settings,
         "max_admin_scope": "full",
     });
     document["auth"]["chain"] = json::json!(["test-scope-module"]);
     document["auth"]["admin_auth"] = json::json!(["test-scope-module", "omitted", operator]);
     document["auth"]["role_bindings"] = json::json!({
         "test-scope-module": { "admins": { "admin_scope": "full" }, "viewers": { "admin_scope": "read-only" } },
+        "omitted": { "admins": { "admin_scope": "read-only" } },
     });
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
@@ -69,42 +82,42 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     .await;
 
     let target_token = common::credentials::token_for("cache-target", &["admins"], AUDIENCE);
-    let omitted_token =
-        common::credentials::token_for("cache-omitted", &["admins"], "api://omitted-cache");
+    let omitted_token = common::credentials::token_with_claims(
+        "cache-omitted",
+        &["admins"],
+        "api://omitted-cache",
+        serde_json::json!({ "iss": OMITTED_ISSUER }),
+    );
+    let viewer = common::credentials::token_for("cache-viewer", &["viewers"], AUDIENCE);
 
-    for (name, token) in [
-        ("test-scope-module", &target_token),
-        ("omitted", &omitted_token),
-    ] {
-        let mut request = busbar_contract::auth_calls::VerifyRequest::default();
-        request.credential = Some(busbar_contract::redacted::Secret::new(
-            token.as_bytes().to_vec(),
-        ));
-        request.timestamp = busbar_kernel::store::now();
-        let answer = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            app.admin_modules.modules[name].calls.verify(request),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(
-            answer.verified,
-            busbar_contract::auth_calls::Verified::Identity(_)
-        ));
-    }
     let served = prepared.serve(app).await;
     let (addr, serving, _book) = served.into_parts();
     let client = reqwest::Client::new();
-    let flush = |token: String, body: json::Value| {
+    let flush = |token: &str, body: json::Value| {
         client
             .post(format!("http://{addr}/api/v1/admin/auth/cache/flush"))
-            .header("authorization", format!("Bearer {}", token))
+            .header("authorization", format!("Bearer {token}"))
             .json(&body)
             .send()
     };
-    let viewer = common::credentials::token_for("cache-viewer", &["viewers"], AUDIENCE);
+    let flushed = |answer: reqwest::Response| async move {
+        assert_eq!(answer.status().as_u16(), 200, "the flush is answered");
+        json::parse_value(&answer.bytes().await.unwrap()).unwrap()["flushed"]
+            .as_u64()
+            .expect("the flush answers how many entries it dropped")
+    };
+
+    // The omitted instance verifies its own caller (the first position passes the token on): one
+    // identity cached on `omitted`. That caller is read-only, so it is refused the flush.
+    let warm_omitted = || flush(&omitted_token, json::json!({"module":"omitted"}));
     assert_eq!(
-        flush(viewer, json::json!({"module":"test-scope-module"}))
+        warm_omitted().await.unwrap().status().as_u16(),
+        403,
+        "the omitted instance identified its read-only caller"
+    );
+    // A read-only caller is verified (cached on `test-scope-module`), then refused the flush.
+    assert_eq!(
+        flush(&viewer, json::json!({"module":"test-scope-module"}))
             .await
             .unwrap()
             .status()
@@ -113,48 +126,67 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
         "a read-only caller cannot flush any cache"
     );
 
-    let answer = flush(
-        "admintok".into(),
-        json::json!({"module":"test-scope-module"}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(answer.status().as_u16(), 200);
+    // The caller's own identity is cached by its own request before the flush runs: the named
+    // instance drops the viewer's and the caller's.
     assert_eq!(
-        json::parse_value(&answer.bytes().await.unwrap()).unwrap()["flushed"],
-        3
+        flushed(
+            flush(&target_token, json::json!({"module":"test-scope-module"}))
+                .await
+                .unwrap()
+        )
+        .await,
+        2,
+        "the filtered flush drops exactly the named instance's cached identities"
     );
-    let answer = flush("admintok".into(), json::json!({"module":operator}))
-        .await
-        .unwrap();
-    assert_eq!(answer.status().as_u16(), 200);
     assert_eq!(
-        json::parse_value(&answer.bytes().await.unwrap()).unwrap()["flushed"],
-        0
-    );
-    let answer = flush("admintok".into(), json::json!({"module":"not-configured"}))
-        .await
-        .unwrap();
-    assert_eq!(answer.status().as_u16(), 200);
-    assert_eq!(
-        json::parse_value(&answer.bytes().await.unwrap()).unwrap()["flushed"],
-        0
-    );
-    let answer = flush("admintok".into(), json::json!({})).await.unwrap();
-    assert_eq!(answer.status().as_u16(), 200);
-    assert_eq!(
-        json::parse_value(&answer.bytes().await.unwrap()).unwrap()["flushed"],
-        1,
-        "the filtered flush did not touch the omitted real admin instance"
-    );
-    let answer = flush("admintok".into(), json::json!({})).await.unwrap();
-    assert_eq!(
-        json::parse_value(&answer.bytes().await.unwrap()).unwrap()["flushed"],
+        flushed(
+            flush(&target_token, json::json!({"module":operator}))
+                .await
+                .unwrap()
+        )
+        .await,
         0,
-        "the unfiltered flush reached both chains"
+        "the operator instance verified no credential here"
     );
     assert_eq!(
-        flush("admintok".into(), json::json!({"module":7}))
+        flushed(
+            flush(&target_token, json::json!({"module":"not-configured"}))
+                .await
+                .unwrap()
+        )
+        .await,
+        0,
+        "a module no instance answers flushes nothing"
+    );
+    assert_eq!(
+        flushed(
+            flush(&target_token, json::json!({"module":"omitted"}))
+                .await
+                .unwrap()
+        )
+        .await,
+        1,
+        "the filtered flushes did not touch the omitted real admin instance"
+    );
+
+    // Cache `omitted`'s caller again; the unfiltered flush reaches every instance.
+    assert_eq!(
+        warm_omitted().await.unwrap().status().as_u16(),
+        403,
+        "the omitted instance identified its read-only caller again"
+    );
+    assert_eq!(
+        flushed(flush(&target_token, json::json!({})).await.unwrap()).await,
+        2,
+        "the unfiltered flush reached both instances (the caller's own and the omitted one)"
+    );
+    assert_eq!(
+        flushed(flush(&target_token, json::json!({})).await.unwrap()).await,
+        1,
+        "only the caller's own identity, verified again by this request, was cached anew"
+    );
+    assert_eq!(
+        flush(&target_token, json::json!({"module":7}))
             .await
             .unwrap()
             .status()
