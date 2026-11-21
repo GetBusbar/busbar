@@ -6,3 +6,8 @@ env:
   BUSBAR_ADMIN_TOKEN: corpus-admin-token
   BUSBAR_LISTEN: "127.0.0.1:8080"
   BUSBAR_STATE: /var/lib/busbar
+# 1.5.5 refused this document too: a present rate_card must price every configured model
+# ("rate_card is present but 2 configured models have no rate entry", v1.5.5
+# crates/busbar/src/config_validate/mod.rs:1583-1614); this one prices only sonnet. The shipped
+# binary refuses each unpriced model in its own words.
+real_binary_refuses: [BUSBAR-3118]
