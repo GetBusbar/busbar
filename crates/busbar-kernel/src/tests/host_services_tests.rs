@@ -2020,6 +2020,95 @@ fn dest_judge_refuses_the_operator_infrastructure_class() {
     }
 }
 
+/// BUSBAR-6014 (issue #108 finding 8): an egress class outside the defined `EGRESS_*` set fails
+/// CLOSED. The guard refuses private addresses only for the classes it knows, so an undefined class
+/// with `DEST_RESOLVE` on an internal name would hand back its private addresses: the kernel
+/// refuses before the guard is asked and returns no address. Every defined class is judged as
+/// before.
+#[test]
+fn dest_judge_refuses_an_undefined_egress_class() {
+    use busbar_contract::conn::codes::{
+        EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_PROVIDER,
+    };
+    let guard = Arc::new(FakeGuard::default());
+    let s = KernelServices::new().with_dest_judge(guard.clone());
+    for class in [5, 6, u32::MAX] {
+        for flags in [
+            svc::DEST_RESOLVE,
+            svc::DEST_RESOLVE | svc::DEST_EXPLAIN,
+            0,
+            svc::DEST_PLAINTEXT_INTENT,
+        ] {
+            let (slot, later) = recorder();
+            let got = verdict_now(s.dest_judge("https://db.internal/", class, flags, Some(later)));
+            assert_eq!(got.outcome, Outcome::Refused, "class {class} flags {flags}");
+            assert!(got.error.starts_with("BUSBAR-6014: "), "{}", got.error);
+            assert!(got.error.contains("egress class"), "{}", got.error);
+            assert!(
+                got.bytes.is_empty(),
+                "class {class}: no address is returned"
+            );
+            assert!(slot.lock().unwrap().is_none(), "nothing pends");
+        }
+        assert_eq!(
+            s.judge_destination(
+                Destination {
+                    authority: "db.internal:443",
+                    secure: true,
+                    egress_class: class,
+                },
+                Box::new(|_| panic!("refused before the guard")),
+            ),
+            Some(Err(svc::DEST_NO_HOST)),
+            "class {class}"
+        );
+        for dest in ["https://db.internal/", "db.internal:443"] {
+            assert_eq!(
+                s.judge_dial(
+                    dest,
+                    class,
+                    Box::new(|_| panic!("refused before the guard"))
+                ),
+                Some(Err(svc::DEST_NO_HOST)),
+                "class {class} {dest}"
+            );
+        }
+    }
+    assert!(
+        guard.names.lock().unwrap().is_empty(),
+        "the guard is never asked a name"
+    );
+    assert!(
+        guard.targets.lock().unwrap().is_empty(),
+        "the guard is never asked a target"
+    );
+    for class in [
+        EGRESS_DEFAULT,
+        EGRESS_PROVIDER,
+        EGRESS_OPEN_WEB,
+        EGRESS_LOOPBACK_ALLOWED,
+    ] {
+        let (_, later) = recorder();
+        let got = verdict_now(s.dest_judge(
+            "https://api.example.com/",
+            class,
+            svc::DEST_RESOLVE,
+            Some(later),
+        ));
+        assert_eq!(got.value, svc::DEST_ALLOWED, "class {class}");
+        assert_eq!(got.bytes, b"93.184.216.34", "class {class}");
+        assert_eq!(
+            s.judge_dial(
+                "https://api.example.com/",
+                class,
+                Box::new(|_| panic!("no pend"))
+            ),
+            Some(Ok("93.184.216.34:443".parse().unwrap())),
+            "class {class}"
+        );
+    }
+}
+
 #[test]
 fn dest_judge_answers_the_installed_guard_admission() {
     let guard = Arc::new(FakeGuard::default());
