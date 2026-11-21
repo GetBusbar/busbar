@@ -3,7 +3,7 @@
 
 #[macro_use]
 #[path = "rig.rs"]
-mod rig;
+pub(crate) mod rig;
 
 #[path = "stdio_boot.rs"]
 mod stdio_boot;

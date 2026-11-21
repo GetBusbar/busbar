@@ -38,6 +38,14 @@ use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission}
 /// assembled over it (what the files it was started from say, a section it serves).
 type Edit = Box<dyn FnOnce(&mut busbar_kernel::state::App)>;
 
+/// A wrapper over the root rules the served App is published with (a test that observes or
+/// shapes one rule's answer while every other rule is the deployment's own).
+type WrapRules = Box<
+    dyn FnOnce(
+        Arc<dyn busbar_kernel::appbuild::RootRules>,
+    ) -> Arc<dyn busbar_kernel::appbuild::RootRules>,
+>;
+
 /// What a test serves: its whole configuration document and plugin policy, and the boot inputs
 /// the production boot derives from the files it was started from.
 pub(crate) struct AdminServing {
@@ -53,7 +61,10 @@ pub(crate) struct AdminServing {
     /// instead of a fresh loopback port.
     configured_binds: bool,
     edits: Vec<Edit>,
+<<<<<<< HEAD
     route_edits: Vec<Edit>,
+=======
+    wrap_rules: Option<WrapRules>,
 }
 
 impl AdminServing {
@@ -78,7 +89,10 @@ impl AdminServing {
             book: true,
             configured_binds: false,
             edits: Vec::new(),
+<<<<<<< HEAD
             route_edits: Vec::new(),
+=======
+            wrap_rules: None,
         }
     }
 
@@ -186,6 +200,21 @@ impl AdminServing {
         edit: impl FnOnce(&mut busbar_kernel::state::App) + 'static,
     ) -> Self {
         self.route_edits.push(Box::new(edit));
+        self
+    }
+
+    /// Publish the served App with its root rules wrapped by `wrap`: [`Prepared::serve`] hands
+    /// it the deployment's own rules (already over the native listeners and candidate factory)
+    /// and installs what it returns. The wrapper must forward every rule it does not shape.
+    #[must_use]
+    pub(crate) fn wrap_rules(
+        mut self,
+        wrap: impl FnOnce(
+                Arc<dyn busbar_kernel::appbuild::RootRules>,
+            ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+            + 'static,
+    ) -> Self {
+        self.wrap_rules = Some(Box::new(wrap));
         self
     }
 }
@@ -396,10 +425,13 @@ pub(crate) struct Prepared {
     /// The limits still to confirm: only when the test binds the rate-card history itself.
     limits: Option<busbar_kernel::InstalledLimits>,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
+<<<<<<< HEAD
     /// The edits applied once the export routes are assembled ([`AdminServing::edit_routes`]).
     route_edits: Vec<Edit>,
     /// Bind at the document's configured addresses ([`AdminServing::at_configured_binds`]).
     configured_binds: bool,
+=======
+    wrap_rules: Option<WrapRules>,
 }
 
 /// The deployment's one document as boot read it, its provider catalog and the admitted planes'
@@ -554,7 +586,10 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         book,
         configured_binds,
         edits,
+<<<<<<< HEAD
         route_edits,
+=======
+        wrap_rules,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -718,8 +753,11 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             book,
             limits,
             wrap_admin: None,
+<<<<<<< HEAD
             route_edits,
             configured_binds,
+=======
+            wrap_rules,
         },
     )
 }
@@ -761,8 +799,11 @@ impl Prepared {
             book,
             limits,
             wrap_admin,
+<<<<<<< HEAD
             route_edits,
             configured_binds,
+=======
+            wrap_rules,
         } = self;
         // A test that bound the rate-card history itself still serves over a money book: the
         // native listener answers nothing without the book's response-intent signer, and the admin
@@ -889,11 +930,15 @@ impl Prepared {
                 .kernel()
                 .expect("the serving kernel the admin trust verbs decide in"),
         );
-        app.root_rules = Arc::new(
+        let native_rules = Arc::new(
             rules
                 .with_native_listeners(Arc::clone(&plan))
                 .with_native_candidate(factory),
         ) as Arc<dyn busbar_kernel::appbuild::RootRules>;
+        app.root_rules = match wrap_rules {
+            Some(wrap) => wrap(native_rules),
+            None => native_rules,
+        };
         let owners = crate::root::min3_physical::SlotOwners {
             auth: Arc::clone(&native.auth),
             epoch,
