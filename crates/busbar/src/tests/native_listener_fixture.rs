@@ -274,6 +274,8 @@ fn in_own_process() -> bool {
         output.contains(WITNESS),
         "the fixture child did not complete its exercise: {output}"
     );
+    // What the child printed (a gate's measured counts) reaches the calling test's output.
+    print!("{output}");
     false
 }
 
