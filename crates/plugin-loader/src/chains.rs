@@ -1862,45 +1862,6 @@ mod tests {
         assert_eq!(plan, [(1, Rest), (0, Rest)]);
     }
 
-    /// A binder that binds nothing: `max_out_of` never reaches it.
-    struct NoBinder;
-    impl ConfigBinder for NoBinder {
-        fn bind(
-            &self,
-            _: u64,
-            config: &[u8],
-            _: &[&str],
-            _: &[&str],
-            _: &[&str],
-            _: &[&str],
-        ) -> Result<Vec<u8>, BindError> {
-            Ok(config.to_vec())
-        }
-        fn resolve_refs<'a>(
-            &'a self,
-            _: u64,
-            _: u32,
-            bound: Vec<u8>,
-            _: &'a dyn RefSource,
-        ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<SecureVec, BindError>>
-        {
-            Box::pin(async move { Ok(SecureVec::from(bound)) })
-        }
-        fn unbind(&self, _: u64) {}
-        fn unbind_refs(&self, _: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
-            Ok(bound.to_vec())
-        }
-        fn secret(&self, _: u64, _: u32) -> Option<busbar_contract::secret_ref::SecretRef> {
-            None
-        }
-        fn trust(&self, _: u64, _: u32) -> Option<Arc<busbar_ports::binder::TrustAnchor>> {
-            None
-        }
-        fn dest(&self, _: u64, _: u32) -> Option<Arc<busbar_ports::binder::DestDef>> {
-            None
-        }
-    }
-
     fn registry_over(ceilings: crate::instance::Ceilings) -> Registry {
         let images = crate::instance::ImagesBuilder::new(
             &busbar_plugin_abi::host_side::host_vt::HOST,
@@ -1910,7 +1871,7 @@ mod tests {
         .finish();
         Registry::new(
             images,
-            Arc::new(NoBinder),
+            Arc::new(crate::test_host::PlainBinder),
             Arc::new(crate::process::InstanceIds::default()),
         )
     }
