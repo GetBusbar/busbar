@@ -39,7 +39,7 @@ mechanism! {
 
 /// One step request. Body = NeedRec, then arg0..arg3 bytes back to back (lengths in `lens`).
 /// `secret` = a SecretHandle (SECRET; the client cert for OPEN/STARTTLS/FETCH with TLS_MUTUAL), 0 = none.
-/// `trust` = a TrustHandle (OPEN/STARTTLS/FETCH: an operator CA added to policy roots), 0 = none.
+/// `trust` = a TrustHandle (OPEN/STARTTLS/FETCH: an operator CA, the dial's only root), 0 = none.
 /// Both are indices into the *calling instance's own* binding table (§12.7); there is no other way to name one.
 /// `flags` bits 16..=19 (OPEN, FETCH only; round 7) = the egress class the plugin states for this destination
 /// (`egress::*`, today's per-need `egress_class`, same numbers); zero on every other op. A value > 4 is INVALID.
