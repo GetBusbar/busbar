@@ -318,3 +318,23 @@ fn the_agent_trust_verbs_refuse_a_caller_holding_no_admin_token_or_the_wrong_one
     assert_eq!(status, 200, "the operator approves: {body}");
     assert_eq!(connect(&node, AGENT), (fingerprint, "approved".to_owned()));
 }
+
+/// R305 DIAGNOSTIC PROBE (removed with the fix): which trust keys the book lists after both agents connect.
+#[test]
+fn r305_probe_which_keys_the_book_lists_after_connect() {
+    let agent = Scripted::start(200, &signed_card("1"));
+    let unpinned = Scripted::start(200, &card("1"));
+    let node = boot(&agent, &unpinned);
+    let _ = connect(&node, AGENT);
+    let _ = connect(&node, UNPINNED);
+    let listed = book(&node);
+    let keys: Vec<String> = listed["items"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| row["key"].as_str().unwrap_or("?").to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    panic!("P305 keys: {}", keys.join(" "));
+}
