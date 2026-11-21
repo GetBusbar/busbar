@@ -261,6 +261,25 @@ fn a_chain_module_a_native_image_answers_opens_no_door_instance() {
     assert!(chain.chain.is_empty());
 }
 
+/// A data chain that names only a native auth image's position holds no verifier of its own, so
+/// it is never an open relay: only the native data chain admits a credential for that position
+/// (BA-F-9: one walk; a request with no native admission is refused, `one_authn_tests.rs`).
+#[test]
+fn a_chain_naming_only_a_native_image_is_never_open() {
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_auth: Some(|module| module == "native-op"),
+        ..Default::default()
+    });
+    let mut entry = AuthChainEntry::bare("native-op");
+    entry.name = "aws".into();
+    let chain = AuthMiddleware::new(&chain_of(vec![entry]), &registry(), &secrets())
+        .expect("a natively answered chain module builds");
+    assert!(
+        !chain.is_open(),
+        "a chain naming a native verifier is not an open relay"
+    );
+}
+
 /// SIGV4-ISSUE-SHAPES: the data chain carries the issued shapes the admitted auth images declare
 /// (the root's `native_issued`), whatever the chain names: a mint naming the kind mints with the
 /// declared shape, and a kind no image declares stays unissued.
