@@ -309,6 +309,22 @@ impl Shell {
             }
             "curl" => self.curl(rest),
             "jq" => jq(rest, stdin.unwrap_or("")),
+            // `printf %s "$X"`: the argument, no newline.
+            "printf" if rest.first().map(String::as_str) == Some("%s") => rest[1..].concat(),
+            // `openssl dgst -sha256 -r`: the digest of standard input, `<hex> *stdin`.
+            "openssl"
+                if rest
+                    .iter()
+                    .map(String::as_str)
+                    .eq(["dgst", "-sha256", "-r"]) =>
+            {
+                format!(
+                    "{} *stdin\n",
+                    busbar_contract::redacted::sha256_hex(stdin.unwrap_or("").as_bytes())
+                )
+            }
+            // `cut -d<c> -f<n>`: the n-th field of each line.
+            "cut" => cut(rest, stdin.unwrap_or("")),
             "./busbar" if rest.is_empty() => {
                 self.serve(&env);
                 String::new()
@@ -578,6 +594,26 @@ impl Shell {
 enum Word {
     Text(String),
     Pipe,
+}
+
+/// `cut -d<c> -f<n>` for the one form the page prints.
+fn cut(args: &[String], stdin: &str) -> String {
+    let delimiter = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("-d"))
+        .and_then(|d| d.chars().next())
+        .unwrap_or_else(|| panic!("a cut call the test does not know: {args:?}"));
+    let field: usize = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("-f"))
+        .and_then(|n| n.parse().ok())
+        .filter(|n| *n >= 1)
+        .unwrap_or_else(|| panic!("a cut call the test does not know: {args:?}"));
+    assert_eq!(args.len(), 2, "a cut call the test does not know: {args:?}");
+    stdin
+        .lines()
+        .map(|line| format!("{}\n", line.split(delimiter).nth(field - 1).unwrap_or(line)))
+        .collect()
 }
 
 /// `NAME=VALUE` as a shell assignment word: the name and the value.
