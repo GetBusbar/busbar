@@ -35,6 +35,8 @@
 //! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
+//! - `no-stubs`: no `todo!(` or `unimplemented!(` in crates/ or tools/, no `#[ignore` in crates/ beyond the named
+//!   cost-measurement tests (RULES A.5/A.6, busbar#284; `no_stubs.rs`).
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
 //!   `plugin-rules` and `c-alias`, run from a plugin repo's CI against the repo or its files.
@@ -60,13 +62,15 @@ mod migrate;
 mod migrate_overlay;
 mod migrate_size;
 mod no_serde_json;
+mod no_stubs;
 mod record_op_source;
 mod spdx;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 19] = [
+const CHECKS: [&str; 20] = [
     "no-getrandom",
     "no-known-red",
+    "no-stubs",
     "spdx-headers",
     "no-serde-json",
     "crypto-graph",
@@ -144,6 +148,7 @@ fn main() -> ExitCode {
         let outcome = match name {
             "no-getrandom" => no_getrandom(&root),
             "no-known-red" => known_red::no_known_red(&root),
+            "no-stubs" => no_stubs::no_stubs(&root),
             "spdx-headers" => spdx::spdx_headers(&root),
             "no-serde-json" => no_serde_json::no_serde_json(&root),
             "crypto-graph" => crypto_graph(&root),
@@ -790,6 +795,9 @@ mod spdx_tests;
 
 #[cfg(test)]
 mod known_red_tests;
+
+#[cfg(test)]
+mod no_stubs_tests;
 
 #[cfg(test)]
 mod record_op_source_tests;
