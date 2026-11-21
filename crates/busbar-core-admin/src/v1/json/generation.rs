@@ -170,6 +170,17 @@ fn refusal(status: u16, code: &str, reason: &str, message: &str) -> Response {
     )
 }
 
+/// A DELETE of a hook the base config file owns is refused with a terminal `conflict` whatever the
+/// `If-Match` says: no fresher ETag makes it deletable, so the retryable stale-ETag answer must not
+/// outrank it. The handler judges the ownership first and the version after.
+fn base_owned_hook_delete(method: &Method, rel: &str, app: &App) -> bool {
+    *method == Method::DELETE
+        && rel
+            .strip_prefix(crate::v1::contract::PATH_HOOKS)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .is_some_and(|name| app.base_hook_names.contains(name))
+}
+
 /// Compares `If-Match` to the config generation. A match is rewritten to the process-local
 /// `config_version` the handlers still compare, so their own check cannot fail on the same read.
 fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Response>> {
@@ -200,12 +211,10 @@ fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Res
         )));
     }
     let current = config_etag(app);
-    // A write to a resource the base config file owns is refused by its handler with the terminal
-    // base-defined conflict whatever the precondition says: retrying with a fresh ETag can never
-    // succeed, so a stale `If-Match` must not answer the retryable `version_conflict` first. The
-    // base names are fixed at boot, so the handler's refusal is certain; the precondition is
-    // translated as a match would be and the handler refuses (and audits) the write.
-    if bare != current && !base_owned_target(app, rel) {
+    if bare != current {
+        if base_owned_hook_delete(req.method(), rel, app) {
+            return Ok(());
+        }
         return Err(Box::new(err_json_cond(
             &AdminError::VersionConflict(format!(
                 "If-Match {bare} is stale (current is {current})"
@@ -222,22 +231,6 @@ fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Res
     busbar_kernel::inbound::http_projection::replace_if_match(req, &formatted[..written])
         .map_err(|error| Box::new(error.into_response()))?;
     Ok(())
-}
-
-/// Whether `rel` names a hook (or one of its sub-resources) or a group the base config file
-/// defines: every write handler under it refuses with the base-defined conflict.
-fn base_owned_target(app: &App, rel: &str) -> bool {
-    let named = |root: &str| {
-        rel.strip_prefix(root)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .map(|rest| rest.split('/').next().unwrap_or(rest))
-            .filter(|name| !name.is_empty())
-    };
-    named("/hooks").is_some_and(|name| app.base_hook_names.contains(name))
-        || rel
-            .strip_prefix("/groups/")
-            .filter(|name| !name.is_empty() && !name.contains('/'))
-            .is_some_and(|name| app.base_group_names.contains(name))
 }
 
 fn check_new_dispatch(
