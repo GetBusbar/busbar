@@ -692,7 +692,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9325a2fda51411ff2773af17fb89c8981fc0fc6e" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header. bbaca1a (card/A2A-SIGHT-REBASE on
 # the line pin c283684) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "bbaca1afc829418a4cb5e361c0a6b2407d16d55b" }
+busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "e68c42cb4953c2a6d6c7a9e49cd38b75a11b0ffb" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2c8bb0839f676c9921c9a5ee802ac026e552b4ba" }
