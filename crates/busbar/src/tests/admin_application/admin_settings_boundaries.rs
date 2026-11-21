@@ -272,8 +272,10 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
         "the DELETED observability section must be rejected, never silently ignored"
     );
 
-    // `advanced.response_headers.route_policy` was removed in 1.6.0 (DES-NATIVE-HOOKS-PARITY r3 §C):
-    // an admin write naming it is refused as an unknown field, never stored.
+    // `advanced.response_headers.route_policy` is the opt-in `x-busbar-route-policy` /
+    // `x-busbar-route-target` toggle 1.6.0 keeps (UD-34, docs/configuration.md "Response headers
+    // moved"): it is a known key, applied at boot like `server_timing`, so it is accepted and
+    // flagged reload-to-apply.
     let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
         .body(
@@ -286,8 +288,12 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
     let status = put.status().as_u16();
     let text = put.text().await.unwrap();
     assert_eq!(
-        status, 400,
-        "the removed route_policy key is refused: {text}"
+        status, 200,
+        "the route_policy toggle is a known key: {text}"
+    );
+    assert!(
+        text.contains("advanced.response_headers"),
+        "the boot-scoped toggle is flagged reload-to-apply: {text}"
     );
 
     handle.abort();
