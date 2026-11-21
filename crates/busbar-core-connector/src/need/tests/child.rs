@@ -158,6 +158,7 @@ fn caller(name: &'static str, kind: KindCode, deadline: Instant) -> Caller<'stat
         deadline,
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }

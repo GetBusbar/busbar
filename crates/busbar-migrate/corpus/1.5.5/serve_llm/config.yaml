@@ -1,0 +1,26 @@
+# 1.5.5: one OpenAI-protocol provider at the operator's own endpoint, signed keys, a priced pool.
+# Ports and the state directory come from the launcher's environment, as 1.5.5 interpolated them.
+listen: "127.0.0.1:${CORPUS_DATA_PORT}"
+admin_listen: "127.0.0.1:${CORPUS_ADMIN_PORT}"
+admin_require_mtls: false
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+auth:
+  chain: [keys]
+  signing_key: { file: "${CORPUS_STATE}/signing.key" }
+  admin_auth: [admin-tokens]
+providers:
+  mock:
+    base_url: "http://127.0.0.1:${CORPUS_UPSTREAM_PORT}"
+    api_key: { env: MOCK_KEY }
+models:
+  test-model:
+    provider: mock
+pools:
+  priced:
+    members:
+      - model: test-model
+rate_card:
+  test-model: { input_utok: 2000, output_utok: 8000 }
+per_request_fee: 0
+store: { module: memory }

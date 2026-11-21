@@ -39,6 +39,53 @@ async fn split_binding_retains_the_verified_immutable_deployment_public_history(
     assert_eq!(bound.verification_keys.keys(), &[original]);
 }
 
+/// Production seals live pages under a fresh per-boot key, never the deployment key: the
+/// Bootstrap grant holds the verified deployment key, the notary grant another key each boot.
+#[tokio::test]
+async fn production_binding_seals_live_pages_under_a_per_boot_delegated_key() {
+    use busbar_kernel_audit::{BootstrapSigner, Notary};
+    let core = crate::root::real_store::core().await;
+    let identity = BootIdentity::new(core.clone()).unwrap();
+    let mut first = node(core.clone(), None).await;
+    let (_, bound) = bind_split(&mut first, &identity, &token(), StepName::Meter, NOW)
+        .await
+        .unwrap();
+    let deployment = bound.verification_keys.keys()[0].clone();
+    let bootstrap = BootstrapSigner::new(bound.bootstrap);
+    let live = Notary::new(bound.notary);
+    assert_eq!(bootstrap.key_id(), deployment.key_id());
+    assert_ne!(
+        live.key_id(),
+        deployment.key_id(),
+        "live pages must not be signed by the deployment key"
+    );
+    assert!(bound.verification_keys.get(live.key_id()).is_none());
+    let first_live = live.key_id().to_owned();
+    drained(&first).await;
+    drop(first);
+    let mut restarted = node(core, None).await;
+    let (_, bound) = bind_split(
+        &mut restarted,
+        &identity,
+        &token(),
+        StepName::Meter,
+        NOW + 1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        BootstrapSigner::new(bound.bootstrap).key_id(),
+        deployment.key_id()
+    );
+    let second_live = Notary::new(bound.notary);
+    assert_ne!(second_live.key_id(), deployment.key_id());
+    assert_ne!(
+        second_live.key_id(),
+        first_live,
+        "each boot certifies a fresh live key"
+    );
+}
+
 fn token() -> Grant<DurableWrite> {
     crate::root::kernel::new_kernel().durability_token()
 }
@@ -214,6 +261,33 @@ async fn the_first_boot_with_a_data_dir_keeps_its_keyset_in_the_store_and_seals_
     );
     assert_eq!(durability.record.signing_key_id(), Some(stored.key_id()));
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+/// C-DEPLOYMENT-ID (ABI-MIN3-INTERFACE §14 round 28): the deployment id `Host::deployment` publishes is its own
+/// kept random row (`busbar.deployment.v1`/`id`), never material of the deployment keyset: over one store the
+/// boot keeps a keyset seed and an id, and the id equals no run of 16 bytes of the seed, at any offset. A
+/// second keep answers the same id (keep-once), so the published id is the stored one.
+#[tokio::test]
+async fn the_id_never_equals_a_run_of_the_keyset_seed() {
+    let slots = crate::root::real_store::core().await;
+    let dir = Scratch::new("keyset-deployment-id");
+    let (_durability, bound) = boot(&slots, &dir.0).await;
+    assert_eq!(bound, Ok(KeysetSource::Stored));
+    let identity = BootIdentity::new(slots.clone()).unwrap();
+    let kept = identity.keep_deployment_id().await.unwrap();
+    assert_eq!(
+        identity.keep_deployment_id().await.unwrap(),
+        kept,
+        "the id is kept once and read back"
+    );
+    let id = crate::root::boot::walk::deployment_bytes(&kept).expect("the kept id decodes");
+    assert_ne!(id, [0; 16], "an all-zero id is not a deployment id");
+    let seed = identity.stored_keyset().await.unwrap().unwrap();
+    let seed = hex::decode(seed.as_bytes()).expect("the stored keyset seed is hex");
+    assert!(seed.len() >= 16, "the keyset seed is at least 16 bytes");
+    for (at, run) in seed.windows(16).enumerate() {
+        assert_ne!(run, id.as_slice(), "the id equals the seed's run at {at}");
+    }
 }
 
 #[tokio::test]

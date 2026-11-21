@@ -1022,6 +1022,146 @@ impl InsecureTransport {
     }
 }
 
+/// One instance acceptance as a generation build announces it (policy §4 "Visibility"): its BUSBAR-3162 line
+/// and the resource of its `config.insecure_transport_accepted` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announced {
+    /// `<kind>:<instance>:accept=<words>`, as a plane seat's row is `plane:<instance>:accept=<words>`.
+    pub resource: String,
+    /// The BUSBAR-3162 warning line ([`InsecureTransport::warning_line`]).
+    pub line: String,
+}
+
+/// The section words whose acceptances [`instance_acceptances`] announces, each with the kind word its audit
+/// row names. A plane's section word is its instance name, so a plane is never one of these: its seat
+/// announces it with the upstreams it dials (`plane_seats::audit_acceptance`).
+const ANNOUNCED_SECTIONS: [(&str, &str); 6] = [
+    ("store", "store"),
+    ("secrets", "secret"),
+    ("identity-providers", "identity-provider"),
+    ("hooks", "hook"),
+    ("export", "export"),
+    (PROVIDERS_SECTION, "provider"),
+];
+
+/// Every acceptance of a store, secret, identity-provider, hook, export or provider instance in `cfg`, in key
+/// order. The destinations are what the instance declares at check (its ENDPOINT records, judged there); a
+/// provider's is its token endpoint, never printed as a URL.
+#[must_use]
+pub fn instance_acceptances(cfg: &super::RootCfg) -> Vec<Announced> {
+    const DECLARED: &str = "every destination the instance declares";
+    const UNKNOWN: &str = "unknown";
+    cfg.min3
+        .insecure_transport
+        .iter()
+        .filter_map(|((section, name), accepted)| {
+            let (_, kind) = ANNOUNCED_SECTIONS
+                .iter()
+                .find(|(word, _)| *word == &**section)?;
+            let name = &**name;
+            let (path, module, dests) = match *kind {
+                "store" => (
+                    "store".to_owned(),
+                    cfg.store.as_ref().map(|store| store.module.as_str()),
+                    DECLARED,
+                ),
+                "secret" => (
+                    format!("secrets.{name}"),
+                    cfg.secrets.get(name).map(|secret| secret.module.as_str()),
+                    DECLARED,
+                ),
+                "identity-provider" => (
+                    format!("identity-providers.{name}"),
+                    cfg.identity_providers
+                        .get(name)
+                        .map(|provider| provider.module.as_str()),
+                    DECLARED,
+                ),
+                "hook" => (
+                    format!("hooks.{name}"),
+                    cfg.hooks.get(name).map(|hook| hook.plugin.as_str()),
+                    DECLARED,
+                ),
+                "export" => (
+                    format!("export.{name}"),
+                    cfg.export_defs.get(name).map(|def| def.module.as_str()),
+                    DECLARED,
+                ),
+                _ => (
+                    format!("providers.{name}"),
+                    cfg.providers
+                        .get(name)
+                        .and_then(|provider| provider.auth.as_ref())
+                        .map(super::providers::ProviderAuth::as_str),
+                    "the provider's token endpoint (token_url)",
+                ),
+            };
+            Some(Announced {
+                resource: format!("{kind}:{name}:accept={}", accepted.accept_words().join(",")),
+                line: accepted.warning_line(&path, module.unwrap_or(UNKNOWN), &[dests.to_owned()]),
+            })
+        })
+        .collect()
+}
+
+impl Announced {
+    /// `<kind>:<instance>`: which instance's acceptance this is, whatever it accepts.
+    #[must_use]
+    pub fn instance_key(&self) -> &str {
+        self.resource
+            .split_once(":accept=")
+            .map_or(self.resource.as_str(), |(key, _)| key)
+    }
+}
+
+/// The `<kind>:<instance>` of every acceptance the last generation build of this process announced.
+static IN_FORCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// The `<kind>:<instance>` keys of `previous` (the acceptances in force at the last generation build) that
+/// `now` no longer carries: each was removed by the configuration `now` was built from, in key order.
+#[must_use]
+pub fn removed_acceptances(previous: &BTreeSet<String>, now: &[Announced]) -> Vec<String> {
+    let kept: BTreeSet<&str> = now.iter().map(Announced::instance_key).collect();
+    previous
+        .iter()
+        .filter(|key| !kept.contains(key.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// A generation build (every boot and every kept reload): each [`instance_acceptances`] row is logged as its
+/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is; an
+/// acceptance the last build carried and this one does not is audited `config.insecure_transport_removed`
+/// (resource `<kind>:<instance>`, TRANSPORT-SECURITY-POLICY §4 "Visibility").
+pub fn announce_instances(cfg: &super::RootCfg) {
+    let rows = instance_acceptances(cfg);
+    for one in &rows {
+        tracing::warn!("{}", one.line);
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_ACCEPTED,
+            &one.resource,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    let mut in_force = IN_FORCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for key in removed_acceptances(&in_force, &rows) {
+        tracing::info!("{key}: its insecure_transport acceptance was removed");
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_REMOVED,
+            &key,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    *in_force = rows
+        .iter()
+        .map(|one| one.instance_key().to_owned())
+        .collect();
+}
+
 /// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook
 /// attachment table (DESIGN-REVIEW M4).
 pub type RegistrationHooks = BTreeMap<String, Vec<String>>;
