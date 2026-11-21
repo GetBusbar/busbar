@@ -1487,6 +1487,8 @@ pub(crate) fn project_hook_view(name: &str, cfg: &HookCfg, global_hooks: &[Strin
             default: cfg.default,
             groups: cfg.groups.clone(),
             attachments: Vec::new(),
+            status: None,
+            health: None,
         }
     }
 }
