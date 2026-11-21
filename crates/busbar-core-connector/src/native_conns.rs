@@ -50,7 +50,7 @@ mod again;
 mod messages;
 // Many requests on one connection, owned by one core.
 #[path = "native_conns/shared.rs"]
-mod shared;
+pub(crate) mod shared;
 // The plaintext rule for a credential, both ways.
 #[cfg(test)]
 #[path = "native_conns/plaintext_loopback_tests.rs"]
@@ -86,8 +86,8 @@ pub(crate) struct NativeNeed {
 
 /// Where a target goes, as a need's entry locates it.
 pub(crate) struct Placed {
-    /// `host:port`.
-    pub(crate) authority: String,
+    /// `host:port`, held inline (no allocation to place a target).
+    pub(crate) authority: super::native_dial::Authority,
     pub(crate) secure: bool,
 }
 
@@ -438,7 +438,7 @@ pub(crate) fn dial_at(
     } = dial;
     if !class_admits(egress_class, located.secure, plain, &within, addr) {
         crate::conns::egress_audit::dial_refused(
-            &located.authority,
+            located.authority.as_str(),
             Some(egress_class),
             "plaintext",
             None,
@@ -451,7 +451,7 @@ pub(crate) fn dial_at(
     if let Some(owner) = credential_in_clear {
         if !loopback_clear(addr, &also) {
             crate::conns::egress_audit::dial_refused(
-                &located.authority,
+                located.authority.as_str(),
                 Some(egress_class),
                 "plaintext",
                 None,
@@ -460,7 +460,7 @@ pub(crate) fn dial_at(
             *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
             return Err(ConnError::AuthRefused);
         }
-        credential_in_clear_audited(owner, &located.authority, addr);
+        credential_in_clear_audited(owner, located.authority.as_str(), addr);
     }
     // The other addresses are tried only where the same rule admits them.
     let mut also = also;
@@ -495,7 +495,7 @@ pub(crate) fn dial_at(
 /// ([`loopback_clear`] judges a direct dial only), nothing shown to the proxy.
 fn proxied_credential_refused(dial: &PendingDial, why: &mut Option<NeedRefusal>) -> ConnError {
     crate::conns::egress_audit::dial_refused(
-        &dial.located.authority,
+        dial.located.authority.as_str(),
         Some(dial.egress_class),
         "plaintext",
         None,
@@ -603,7 +603,7 @@ impl Exchange {
             _ => match verdict {
                 Err(v) => {
                     crate::conns::egress_audit::dial_refused(
-                        &dial.located.authority,
+                        dial.located.authority.as_str(),
                         Some(dial.egress_class),
                         crate::conns::egress_audit::verdict_name(v),
                         None,
@@ -626,7 +626,7 @@ impl Exchange {
                 if let Some(NeedRefusal::ProxyPolicy(_) | NeedRefusal::ProxyUnreached(_)) = &why {
                     self.cause = Some(ConnCause {
                         stage: stage::PROXY,
-                        text: route::text::PROXY_UNREACHED.to_owned(),
+                        text: std::borrow::Cow::Borrowed(route::text::PROXY_UNREACHED),
                         outbound: false,
                     });
                     self.evidence
@@ -647,7 +647,9 @@ impl Exchange {
         let failure = NativeFailure {
             cause: ConnCause {
                 stage: stage::DEADLINE,
-                text: "the dial's bound passed before its destination was judged".to_owned(),
+                text: std::borrow::Cow::Borrowed(
+                    "the dial's bound passed before its destination was judged",
+                ),
                 outbound: false,
             },
         };
@@ -915,7 +917,7 @@ impl Default for Idle {
     fn default() -> Self {
         Self {
             cores: std::sync::OnceLock::new(),
-            epoch: Instant::now(),
+            epoch: crate::clock::now(),
         }
     }
 }
@@ -943,9 +945,7 @@ impl Idle {
         if !matches!(&exchange.state, State::Dialled(conn) if conn.multiplexes()) {
             return;
         }
-        let cores = self
-            .cores
-            .get_or_init(|| crate::off_path::conns::idle_cores(super::pool::shard_count()));
+        let cores = self.made_cores();
         if let Some(held) = cores.get(core) {
             let mut set = held.in_use.lock().expect("native connections in use");
             // Read with the set locked, so no lend moves the set past it before the connection goes in.
@@ -957,7 +957,7 @@ impl Idle {
             exchange.share(&mut set);
             // One pass over the core's shared connections, at a promotion (rare, never per request):
             // those that failed, drained, or idled past the timeout leave the set and are closed.
-            let now = Instant::now();
+            let now = crate::clock::now();
             set.sweep(|conn| {
                 !conn.in_use().finished() && !conn.idle_past(now, posture.idle_timeout)
             });
@@ -1022,9 +1022,7 @@ impl Idle {
         posture: PoolPosture,
     ) {
         let conn = conn.into();
-        let cores = self
-            .cores
-            .get_or_init(|| crate::off_path::conns::idle_cores(super::pool::shard_count()));
+        let cores = self.made_cores();
         let Some(held) = cores.get(core) else {
             conn.close();
             return;
@@ -1097,7 +1095,7 @@ impl super::Connector {
         (
             Option<Arc<crate::tls::client::Sealed>>,
             String,
-            Option<String>,
+            Option<Arc<str>>,
         ),
         ConnError,
     > {
@@ -1107,12 +1105,14 @@ impl super::Connector {
                     .lock()
                     .expect("anchors")
                     .get(caller, need, member)
-                    .filter(|(at, _)| *at == authority)
-                    .map(|(_, sealed)| sealed.clone())
+                    .filter(|(at, _, _)| *at == authority)
+                    .map(|(_, sealed, name)| (sealed.clone(), Arc::clone(name)))
             })
             .flatten();
 
-        let anchored_as = own.is_some().then(|| crate::off_path::conns::owned(member));
+        // The registration's name, shared from its seal: no copy per open.
+        let (own, anchored_as) =
+            own.map_or((None, None), |(sealed, name)| (Some(sealed), Some(name)));
 
         // The lowered authority keys the anchor books here and the pool below: it is made once,
         // lent to the books' key and taken back.
@@ -1208,7 +1208,9 @@ impl super::Connector {
         }
         if let Some(declared) = declared_target {
             let pinned = super::native_dial::locate(declared).map_err(|_| ConnError::Refused)?;
-            if !pinned.authority.eq_ignore_ascii_case(&located.authority)
+            if !pinned
+                .authority
+                .eq_ignore_ascii_case(located.authority.as_str())
                 || pinned.secure != located.secure
             {
                 return Err(ConnError::Refused);
@@ -1237,7 +1239,7 @@ impl super::Connector {
             caller,
             need,
             desc.member,
-            crate::off_path::conns::lowered(&located.authority),
+            crate::off_path::conns::lowered(located.authority.as_str()),
             (native.tls.is_some(), native.tls_policy.as_ref()),
         )?;
         if anchors.as_ref().is_some_and(|a| {
@@ -1252,7 +1254,7 @@ impl super::Connector {
                 .expect("reach")
                 .get(caller, need, desc.member)
                 .is_some_and(|(at, secure)| {
-                    at.eq_ignore_ascii_case(&located.authority) && *secure == located.secure
+                    at.eq_ignore_ascii_case(located.authority.as_str()) && *secure == located.secure
                 });
         let judged_class = crate::conns::guard::judged_class(
             native.egress_class,
@@ -1270,7 +1272,7 @@ impl super::Connector {
                 door: Arc::as_ptr(&carrier.port).cast::<()>() as usize,
                 authority,
                 secure: located.secure,
-                name: crate::off_path::conns::owned_name(located.name.as_deref()),
+                name: crate::off_path::conns::owned_name(located.name()),
                 class: (judged_class, native.egress_class),
                 reach,
                 anchored_as,
@@ -1279,8 +1281,8 @@ impl super::Connector {
                 hash: 0,
             })
         });
-        let plain =
-            self.plaintext_accepted(caller, desc) || self.plaintext_admitted(&located.authority);
+        let plain = self.plaintext_accepted(caller, desc)
+            || self.plaintext_admitted(located.authority.as_str());
         // A message-framing upstream (its transport declares it): the open is the upgrade; after its 101 the
         // exchange carries messages both ways and its connection is never kept or shared.
         let upgraded = carrier.messages;
@@ -1290,10 +1292,11 @@ impl super::Connector {
                 target: crate::off_path::conns::owned_bytes(desc.head_target),
                 fields: super::opening_fields(desc.fields, owned),
                 body_len: (!desc.body.is_empty()).then(|| desc.body.len() as u64),
-                budget: (desc.timeout_ms != 0).then(|| Duration::from_millis(desc.timeout_ms)),
+                budget: (desc.timeout_ms != 0)
+                    .then(|| started + Duration::from_millis(desc.timeout_ms)),
                 // A sealed value crosses a connection that is not secured only by the destination's own
                 // acceptance, never the owner-wide one.
-                sealed_in_clear: self.sealed_in_clear(desc, &located.authority),
+                sealed_in_clear: self.sealed_in_clear(desc, located.authority.as_str()),
             }),
             body: desc.body.clone(),
             sent: 0,
@@ -1369,7 +1372,7 @@ impl super::Connector {
         }
         let answer: Answer = Arc::new(Mutex::new((None, None, Vec::new())));
         let judged = self.judge_into(
-            &dial.located.authority,
+            dial.located.authority.as_str(),
             secure,
             judged_class,
             reach,
@@ -1380,7 +1383,7 @@ impl super::Connector {
         // is never shown to the proxy.
         let via = match &judged {
             Some(Err(_)) => None,
-            _ => self.via_for(secure, &dial.located.authority)?,
+            _ => self.via_for(secure, dial.located.authority.as_str())?,
         };
         if via.is_some() && dial.credential_in_clear.is_some() {
             return Err(proxied_credential_refused(&dial, why));
@@ -1394,7 +1397,7 @@ impl super::Connector {
             },
             (Some(Err(v)), _) => {
                 crate::conns::egress_audit::dial_refused(
-                    &dial.located.authority,
+                    dial.located.authority.as_str(),
                     Some(dial.egress_class),
                     crate::conns::egress_audit::verdict_name(v),
                     None,
@@ -1582,21 +1585,6 @@ impl super::Connector {
         refused
     }
 
-    /// The facts of a native entry's connection, once it exists.
-    pub(crate) fn native_facts(
-        native: &NativeHeld,
-    ) -> Result<busbar_contract::transport::ConnFacts, ConnError> {
-        let Some(exchange) = native.begin(Waker::noop()) else {
-            return Err(ConnError::Pending);
-        };
-        let facts = exchange
-            .connection()
-            .map(crate::off_path::conns::native_facts)
-            .ok_or(ConnError::Pending);
-        native.end(exchange);
-        facts
-    }
-
     /// THE NATIVE CLOSE: the connection goes back to its core's idle set when its answer was read whole and it can
     /// carry another exchange; otherwise its unfinished stream is reset and it is closed. No lock is held while it
     /// writes.
@@ -1608,7 +1596,7 @@ impl super::Connector {
         match exchange.release() {
             Ok((key, conn)) => {
                 // The close's one clock reading: when the connection began to idle.
-                let now = Instant::now();
+                let now = crate::clock::now();
                 self.native_idle.put(
                     native.core,
                     key,

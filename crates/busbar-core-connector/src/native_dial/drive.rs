@@ -83,18 +83,14 @@ impl Tunnel {
     }
 
     /// The CONNECT names the target by name (`outbound.proxy_resolution: proxy`, the operator's
-    /// deliberate choice).
+    /// deliberate choice). The judged `authority` is moved in, not copied.
     #[must_use]
     pub fn to_name(
         hop: std::sync::Arc<crate::proxy_route::ProxyHop>,
-        authority: &str,
+        authority: String,
         trust: Option<std::sync::Arc<rustls::ClientConfig>>,
     ) -> Self {
-        Self::planned(
-            hop,
-            crate::outbound::tunnel::Target::Name(authority.to_owned()),
-            trust,
-        )
+        Self::planned(hop, crate::outbound::tunnel::Target::Name(authority), trust)
     }
 
     pub(crate) fn planned(
@@ -131,20 +127,14 @@ pub(super) fn proxy_failure(failure: ProxyFailure) -> NativeFailure {
 }
 
 /// A fault of the transport's answer, in words for the cause (no value, no length of a value).
-fn fault_text(fault: Fault) -> String {
+/// The words that name a value of the fault are spelled out of line (`cold::conns`), only as the
+/// connection fails.
+fn fault_text(fault: Fault) -> std::borrow::Cow<'static, str> {
     match fault {
-        Fault::Output(breach) => format!(
-            "the transport broke rule {} of its output and was charged",
-            breach.rule()
-        ),
-        Fault::Sealed(breach) => {
-            format!("the transport broke the sealed-value grammar ({breach:?}) and was charged")
+        Fault::Queue => {
+            std::borrow::Cow::Borrowed("the write buffer refused the transport's output")
         }
-        Fault::Window(overrun) => {
-            format!("the transport overran a window it stated ({overrun:?}) and was charged")
-        }
-        Fault::Order(what) => format!("the transport's answer is out of order ({what})"),
-        Fault::Queue => "the write buffer refused the transport's output".to_owned(),
+        fault => crate::cold::conns::transport_fault(fault),
     }
 }
 
@@ -282,7 +272,7 @@ impl NativeConnection {
                     } else {
                         stage::CONNECT
                     };
-                    return Err(NativeFailure::at(stage, error.to_string()));
+                    return Err(crate::cold::conns::native_failed(stage, &error));
                 }
             }
         }
@@ -428,7 +418,7 @@ impl NativeConnection {
         };
         self.dialling
             .drain_target(tls, &mut self.out)
-            .map_err(|error| NativeFailure::at(stage::SECURITY, error.to_string()))
+            .map_err(|error| crate::cold::conns::native_failed(stage::SECURITY, &error))
     }
 
     /// CALLED in `fail`: the delivery verdict of every open request is frozen with the reason the
@@ -519,20 +509,25 @@ impl NativeConnection {
         slots
             .admit(self.tls.is_some(), destination_accepts)
             .map_err(NativeFailure::outbound)?;
-        let records = self.head_records_with(head, &slots)?;
+        // What remains of the request's deadline as the head goes, on this drive's one clock reading.
+        let budget = head
+            .budget
+            .map(|deadline| deadline.saturating_duration_since(self.now().0));
+        let records = self.head_records_with(head, &slots, budget)?;
         self.wire.offer(slots);
         Ok(records)
     }
 
     /// `head_records` with the sealed records: the existing sizing and writing, plus one
     /// `H_SEALED_PAIR` or `H_SEALED_QUERY` per slot, in slot order, after the pairs and before
-    /// `H_BODY_LEN` / `H_BUDGET_NS`.
+    /// `H_BUDGET_NS` / `H_BODY_LEN`.
     fn head_records_with(
         &self,
         head: &NativeHead,
         slots: &Slots,
+        budget: Option<Duration>,
     ) -> Result<SecureVec, NativeFailure> {
-        let plain = self.head_records(head)?;
+        let plain = self.head_records(head, budget)?;
         if slots.is_empty() {
             return Ok(plain);
         }
@@ -545,7 +540,7 @@ impl NativeConnection {
         }
         let extent = extent
             .ok_or_else(|| NativeFailure::outbound("the request head is too large to encode"))?;
-        // The engine's own two records (`H_BODY_LEN`, `H_BUDGET_NS`) end the head: the sealed
+        // The engine's own two records (`H_BUDGET_NS`, `H_BODY_LEN`) end the head: the sealed
         // records go before them. `head_records` wrote them last, so the head is re-encoded with
         // the sealed records in their place.
         let tail = self.own_records_len(head)?;
@@ -577,8 +572,8 @@ impl NativeConnection {
         Ok(records)
     }
 
-    /// The encoded length of the engine's own trailing records of `head` (`H_BODY_LEN`,
-    /// `H_BUDGET_NS`), as `head_records` writes them.
+    /// The encoded length of the engine's own trailing records of `head` (`H_BUDGET_NS`,
+    /// `H_BODY_LEN`), as `head_records` writes them.
     fn own_records_len(&self, head: &NativeHead) -> Result<usize, NativeFailure> {
         let pod = record_size(std::mem::size_of::<busbar_plugin_abi::records::U64Rec>())
             .ok_or_else(|| NativeFailure::outbound("the request head is too large to encode"))?;
@@ -767,7 +762,7 @@ mod tests {
         NativeFailure {
             cause: ConnCause {
                 stage,
-                text: String::new(),
+                text: std::borrow::Cow::Borrowed(""),
                 outbound,
             },
         }

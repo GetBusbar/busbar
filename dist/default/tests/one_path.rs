@@ -206,8 +206,15 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
     let mut approvals = String::new();
     for d in shape.tools {
         tools.push_str(&registration("  ", d, "/mcp"));
+        // The MCP plane's own word for how the far end is known (docs/mcp.md `pin.mechanism`, required and never
+        // inferred); the key itself is core's `tls.pin_spki` above.
+        let mechanism = if d.pin.is_some() {
+            "cert_spki"
+        } else {
+            "unpinned"
+        };
         tools.push_str(&format!(
-            "    verify_ttl: \"0s\"\n    tools_allow:\n      {TOOL}:\n        description: \"{TOOL_DESCRIPTION}\"\n"
+            "    pin: {{ mechanism: {mechanism} }}\n    verify_ttl: \"0s\"\n    tools_allow:\n      {TOOL}:\n        description: \"{TOOL_DESCRIPTION}\"\n"
         ));
         // `UNAPPROVED` is configured and never approved: core's trust holds no approval for it.
         if d.name != UNAPPROVED {
@@ -847,7 +854,8 @@ fn grant_items(plane: &str) -> &'static str {
 fn root_terms(node: &Node) -> Vec<(&'static str, String)> {
     let reply = node.operator("GET", "/api/v1/admin/kinds?category=plane");
     assert_eq!(reply.status, 200, "the kinds: {}", reply.text());
-    let page: Value = serde_json::from_str(&reply.text()).expect("the kinds are JSON");
+    let page: Value =
+        busbar_contract::json::parse_value(reply.text().as_bytes()).expect("the kinds are JSON");
     let rows = page["items"].as_array().cloned().unwrap_or_default();
     PLANES
         .iter()

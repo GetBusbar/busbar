@@ -236,9 +236,11 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     if plane.member_paths.is_empty() {
         return Ok(own);
     }
-    let Some(block) = deploy.instance_sections.get(plane.instance.as_str()) else {
+    // Core's words (`hooks`, `upstream_credentials`, `pools`) are off the plane's bag: core's view.
+    let Some(block) = deploy.core_section(plane.instance.as_str()) else {
         return Ok(own);
     };
+    let block = &block;
     let key = section_key(deploy, plane);
     let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
     let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
@@ -624,6 +626,15 @@ pub fn resolve(
     let mut catalogs = BTreeMap::new();
     for schema in &schemas {
         let plane = schema.plane;
+        // LAW 7 (ONE-PATH.md:26-28): a plane whose section the document does not write is not
+        // opened, so it has no catalog for a request to select.
+        if !deploy
+            .instance_sections
+            .get(plane.instance.as_str())
+            .is_some_and(|section| !section.is_null())
+        {
+            continue;
+        }
         let mut plan = CatalogPlan {
             instance: plane.instance.clone(),
             image: plane.image.clone(),

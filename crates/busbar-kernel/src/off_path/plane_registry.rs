@@ -6,7 +6,10 @@
 //! generation), and the config- and schema-time hook types and the door's stated admin schemas
 //! (once per configuration or OpenAPI document build).
 
-use crate::plane_driver::registry::{PlaneDecl, PlaneDeclaration};
+use crate::plane_driver::registry::{
+    BillableClass, DescribedPlane, PlaneDecl, PlaneDeclaration, PlaneHooks, PER_REQUEST,
+    PER_SESSION,
+};
 
 /// THE CONFIG-TIME VALIDATE HOOK's shape ([`PlaneDecl::config_validate`]): one raw named-definition
 /// document, judged on an admin write.
@@ -136,4 +139,120 @@ pub fn build_dispatch(
         }
     }
     Ok(dispatch)
+}
+
+/// The published key of every plane in `decls` that declares a signing domain, by plane key:
+/// `publish(domain, kid_prefix)` is the deployment's public half for that domain (`None` = no
+/// signing key is configured, and no plane gets a row). A plane that declares none gets no row.
+/// Off the request path: built once at boot (`crate::boot`) into the boot context.
+pub fn published_keys_for(
+    decls: &[&'static PlaneDecl],
+    publish: impl Fn(&str, &str) -> Option<crate::plane_driver::registry::PublishedKey>,
+) -> std::collections::BTreeMap<&'static str, crate::plane_driver::registry::PublishedKey> {
+    decls
+        .iter()
+        .filter_map(|d| {
+            let domain = d.signing_domain?;
+            let prefix = d.signing_kid_prefix?;
+            Some((d.key, publish(domain, prefix)?))
+        })
+        .collect()
+}
+
+fn leaked(text: &str) -> &'static str {
+    Box::leak(Box::from(text))
+}
+
+/// [`DescribedPlane`]'s registry row, made once per admitted plane image at start. The row's hooks
+/// are inert: a described plane is served through its port seat, never through a registry hook.
+/// The noun one registration is called by (in a not-found answer, an audit action and resource)
+/// is the plane's first declared scope kind, else its section. Every declared usage class is a
+/// billable class of the row (its `rate_card` units are judged against them like any plane's), and
+/// of them the fee units core counts (`per_request`, `per_session`) are its fee units. Off the
+/// request path: the start stage (`busbar::root::boot::images`) calls it once per admitted image.
+#[must_use]
+pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
+    let noun = leaked(plane.kinds.first().copied().unwrap_or(plane.section));
+    let fee_units: &'static [&'static str] = [PER_REQUEST, PER_SESSION]
+        .into_iter()
+        .filter(|unit| plane.classes.iter().any(|(class, _)| class == unit))
+        .collect::<Vec<_>>()
+        .leak();
+    let billable_classes: &'static [BillableClass] = plane
+        .classes
+        .iter()
+        .map(|(class, family)| BillableClass {
+            class: leaked(class),
+            family: leaked(family),
+        })
+        .collect::<Vec<_>>()
+        .leak();
+    let scope_kinds: &'static [&'static str] = plane
+        .kinds
+        .iter()
+        .map(|kind| leaked(kind))
+        .collect::<Vec<_>>()
+        .leak();
+    let required_config_sections: &'static [&'static str] = plane
+        .required_sections
+        .iter()
+        .map(|section| leaked(section))
+        .collect::<Vec<_>>()
+        .leak();
+    let record_attributes: &'static [busbar_contract::plane::RecordAttribute] = plane
+        .record_attributes
+        .iter()
+        .map(|&(name, source)| busbar_contract::plane::RecordAttribute {
+            name: leaked(name),
+            source,
+        })
+        .collect::<Vec<_>>()
+        .leak();
+    let declaration = PlaneDeclaration {
+        key: leaked(plane.instance),
+        fallback: plane.legacy,
+        config_section: leaked(plane.section),
+        scope_kinds,
+        subject_noun: noun,
+        admin_noun: noun,
+        audit_kind: noun,
+        signing_domain: None,
+        signing_kid_prefix: None,
+        owned_config_sections: &[],
+        billable_classes,
+        class_parents: &[],
+        fee_units,
+        metric_families: &[],
+        record_kinds: &[],
+        required_config_sections,
+        trust_keys: &[],
+        caller_credential_refusal: None,
+        served_op_classes: &[],
+        record_attributes,
+    };
+    let hooks = PlaneHooks {
+        wire_format_names: |_| &[],
+        provider_dialects: |_| &[],
+        claims: |_| Vec::new(),
+        admission: |_| None,
+        build: |_, _| None,
+        routes: None,
+        openapi: None,
+        hydrate: None,
+        start: None,
+        config_validate: None,
+        named_def_list: None,
+        named_def_get: None,
+        registry_contains: None,
+        openapi_schemas: None,
+        on_swap: None,
+        parse_section: None,
+        parse_endpoint: None,
+        lower_endpoint: None,
+        build_runtime: None,
+        viewer: None,
+        retain_verify_gates: None,
+        default_section: None,
+    };
+    Box::leak(Box::new(PlaneDecl::assemble(declaration, hooks)))
 }

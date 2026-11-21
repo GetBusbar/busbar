@@ -758,24 +758,22 @@ fn insecure_transport_of(path: &str, value: &YamlValue) -> Result<InsecureTransp
 }
 
 /// The section word a provider's own `insecure_transport` is keyed by in [`InsecureTransportMap`]: (`providers`,
-/// `<p>`), the acceptance of the outbound auth binding core opens for provider `<p>` (`<p>-outbound`).
+/// `<p>`), the acceptance of that connection (PV-2): every dial to the provider's own destination is judged by it
+/// (never another provider's of the same plane), and so is the outbound auth binding core opens for provider `<p>`
+/// (`<p>-outbound`) toward its token endpoint.
 pub const PROVIDERS_SECTION: &str = "providers";
 
-/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` unless the provider's effective
-/// `token_url` (the entry's own over its catalog's) names a loopback host. The acceptance exists for a token
-/// endpoint served in plaintext on the node's own host; plaintext toward any other host is never accepted for
-/// it, whatever the entry says (docs/configuration.md "The plaintext rule"). Loopback is a loopback address
-/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges
-/// the located address again at every dial and sends the credential in clear to loopback alone.
+/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` when the provider's effective `token_url`
+/// (the entry's own over its catalog's) names a host that is not loopback. The acceptance is the connection's own
+/// (PV-2); where the provider also has a token endpoint, that endpoint takes the same acceptance, and plaintext
+/// toward a token endpoint on any other host is never accepted, whatever the entry says (docs/configuration.md
+/// "The plaintext rule"). A provider with no `token_url` is not refused here. Loopback is a loopback address
+/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges the
+/// located address again at every dial and sends a credential in clear to loopback alone (LOOPBACK-PLAINTEXT).
 #[must_use]
 pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
     let at = format!("providers.{name}.insecure_transport");
-    let Some(url) = token_url else {
-        return Some(format!(
-            "BUSBAR-3163: {at} is set, but the provider has no token_url: the acceptance is only for the \
-             provider's own token endpoint on a loopback host. Remove {at}"
-        ));
-    };
+    let url = token_url?;
     let loopback = busbar_contract::net::url_host(url).is_some_and(|host| {
         let host = host.strip_suffix('.').unwrap_or(&host);
         host.eq_ignore_ascii_case("localhost")
@@ -1024,6 +1022,146 @@ impl InsecureTransport {
     }
 }
 
+/// One instance acceptance as a generation build announces it (policy §4 "Visibility"): its BUSBAR-3162 line
+/// and the resource of its `config.insecure_transport_accepted` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announced {
+    /// `<kind>:<instance>:accept=<words>`, as a plane seat's row is `plane:<instance>:accept=<words>`.
+    pub resource: String,
+    /// The BUSBAR-3162 warning line ([`InsecureTransport::warning_line`]).
+    pub line: String,
+}
+
+/// The section words whose acceptances [`instance_acceptances`] announces, each with the kind word its audit
+/// row names. A plane's section word is its instance name, so a plane is never one of these: its seat
+/// announces it with the upstreams it dials (`plane_seats::audit_acceptance`).
+const ANNOUNCED_SECTIONS: [(&str, &str); 6] = [
+    ("store", "store"),
+    ("secrets", "secret"),
+    ("identity-providers", "identity-provider"),
+    ("hooks", "hook"),
+    ("export", "export"),
+    (PROVIDERS_SECTION, "provider"),
+];
+
+/// Every acceptance of a store, secret, identity-provider, hook, export or provider instance in `cfg`, in key
+/// order. The destinations are what the instance declares at check (its ENDPOINT records, judged there); a
+/// provider's is its token endpoint, never printed as a URL.
+#[must_use]
+pub fn instance_acceptances(cfg: &super::RootCfg) -> Vec<Announced> {
+    const DECLARED: &str = "every destination the instance declares";
+    const UNKNOWN: &str = "unknown";
+    cfg.min3
+        .insecure_transport
+        .iter()
+        .filter_map(|((section, name), accepted)| {
+            let (_, kind) = ANNOUNCED_SECTIONS
+                .iter()
+                .find(|(word, _)| *word == &**section)?;
+            let name = &**name;
+            let (path, module, dests) = match *kind {
+                "store" => (
+                    "store".to_owned(),
+                    cfg.store.as_ref().map(|store| store.module.as_str()),
+                    DECLARED,
+                ),
+                "secret" => (
+                    format!("secrets.{name}"),
+                    cfg.secrets.get(name).map(|secret| secret.module.as_str()),
+                    DECLARED,
+                ),
+                "identity-provider" => (
+                    format!("identity-providers.{name}"),
+                    cfg.identity_providers
+                        .get(name)
+                        .map(|provider| provider.module.as_str()),
+                    DECLARED,
+                ),
+                "hook" => (
+                    format!("hooks.{name}"),
+                    cfg.hooks.get(name).map(|hook| hook.plugin.as_str()),
+                    DECLARED,
+                ),
+                "export" => (
+                    format!("export.{name}"),
+                    cfg.export_defs.get(name).map(|def| def.module.as_str()),
+                    DECLARED,
+                ),
+                _ => (
+                    format!("providers.{name}"),
+                    cfg.providers
+                        .get(name)
+                        .and_then(|provider| provider.auth.as_ref())
+                        .map(super::providers::ProviderAuth::as_str),
+                    "the provider's token endpoint (token_url)",
+                ),
+            };
+            Some(Announced {
+                resource: format!("{kind}:{name}:accept={}", accepted.accept_words().join(",")),
+                line: accepted.warning_line(&path, module.unwrap_or(UNKNOWN), &[dests.to_owned()]),
+            })
+        })
+        .collect()
+}
+
+impl Announced {
+    /// `<kind>:<instance>`: which instance's acceptance this is, whatever it accepts.
+    #[must_use]
+    pub fn instance_key(&self) -> &str {
+        self.resource
+            .split_once(":accept=")
+            .map_or(self.resource.as_str(), |(key, _)| key)
+    }
+}
+
+/// The `<kind>:<instance>` of every acceptance the last generation build of this process announced.
+static IN_FORCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// The `<kind>:<instance>` keys of `previous` (the acceptances in force at the last generation build) that
+/// `now` no longer carries: each was removed by the configuration `now` was built from, in key order.
+#[must_use]
+pub fn removed_acceptances(previous: &BTreeSet<String>, now: &[Announced]) -> Vec<String> {
+    let kept: BTreeSet<&str> = now.iter().map(Announced::instance_key).collect();
+    previous
+        .iter()
+        .filter(|key| !kept.contains(key.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// A generation build (every boot and every kept reload): each [`instance_acceptances`] row is logged as its
+/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is; an
+/// acceptance the last build carried and this one does not is audited `config.insecure_transport_removed`
+/// (resource `<kind>:<instance>`, TRANSPORT-SECURITY-POLICY §4 "Visibility").
+pub fn announce_instances(cfg: &super::RootCfg) {
+    let rows = instance_acceptances(cfg);
+    for one in &rows {
+        tracing::warn!("{}", one.line);
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_ACCEPTED,
+            &one.resource,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    let mut in_force = IN_FORCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for key in removed_acceptances(&in_force, &rows) {
+        tracing::info!("{key}: its insecure_transport acceptance was removed");
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_REMOVED,
+            &key,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    *in_force = rows
+        .iter()
+        .map(|one| one.instance_key().to_owned())
+        .collect();
+}
+
 /// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook
 /// attachment table (DESIGN-REVIEW M4).
 pub type RegistrationHooks = BTreeMap<String, Vec<String>>;
@@ -1089,10 +1227,15 @@ pub fn lift_registration_hooks(
                 }
             }
             let key = format!("{term}/{member}");
-            if attached.contains_key(&key) {
-                refused.push(format!("{at}: `{member}` is registered twice in `{term}`"));
-            } else if ok && !names.is_empty() {
-                attached.insert(key, names);
+            match attached.entry(key) {
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    refused.push(format!("{at}: `{member}` is registered twice in `{term}`"));
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    if ok && !names.is_empty() {
+                        slot.insert(names);
+                    }
+                }
             }
         }
     }

@@ -11,7 +11,13 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct AuditEntry {
-    /// Monotonic sequence number (1-based). It continues across restart: the chain is one durable log.
+    /// The chain this record belongs to: the node id of the node that wrote it (`node_<16 hex>`), or
+    /// `admin` for the deployment's single chain from before per-node chains (1.5.5 and earlier
+    /// 1.6 builds; closed, never appended to by a node). Every node writes its own chain; `seq` and
+    /// `prev_hash` are positions within this chain only.
+    #[serde(default = "audit_chain_default")]
+    pub chain: String,
+    /// Monotonic sequence number within `chain` (1-based).
     pub seq: u64,
     /// Unix seconds when the mutation was attempted.
     pub ts: u64,
@@ -139,9 +145,118 @@ fn audit_severity_default() -> String {
     SEVERITIES[0].to_string()
 }
 
+/// The deployment's single admin chain from before per-node chains: read in place, never appended
+/// to by a node.
+pub const AUDIT_CHAIN_SINGLE: &str = "admin";
+
+fn audit_chain_default() -> String {
+    AUDIT_CHAIN_SINGLE.to_string()
+}
+
+/// Where a record sits in the fleet view: its chain's running instant in milliseconds (the latest
+/// `at_ms`, or `ts * 1000`, of it and of every earlier record of its chain), then its chain, then its
+/// place in that chain. The fleet view of every node's chain is ordered by this; one chain alone is
+/// ordered by `seq`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AuditPosition {
+    pub at_ms: u64,
+    pub chain: String,
+    pub seq: u64,
+}
+
+impl AuditPosition {
+    /// The cursor key: `<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("{:020}.{}.{:020}", self.at_ms, self.chain, self.seq)
+    }
+
+    /// The position a [`Self::key`] names; `None` for anything else.
+    #[must_use]
+    pub fn parse(key: &str) -> Option<Self> {
+        let (at_ms, rest) = key.split_once('.')?;
+        let (chain, seq) = rest.rsplit_once('.')?;
+        let digits = |s: &str| s.len() == 20 && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(at_ms) || !digits(seq) {
+            return None;
+        }
+        Some(Self {
+            at_ms: at_ms.parse().ok()?,
+            chain: chain.to_owned(),
+            seq: seq.parse().ok()?,
+        })
+    }
+
+    /// The position just before this one in its own chain: reading strictly after it starts at
+    /// this record.
+    #[must_use]
+    pub fn before(&self) -> Self {
+        Self {
+            seq: self.seq.saturating_sub(1),
+            ..self.clone()
+        }
+    }
+}
+
+impl AuditEntry {
+    /// The instant the fleet view orders this record by, in milliseconds.
+    #[must_use]
+    pub fn order_ms(&self) -> u64 {
+        self.at_ms.unwrap_or(self.ts.saturating_mul(1000))
+    }
+}
+
+/// One chain as a page observed it: what is retained of it and its newest record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct AuditChainSpan {
+    /// The chain (see `AuditEntry::chain`).
+    pub chain: String,
+    /// Lowest and highest retained `seq` of the chain, as decimal strings.
+    pub retained_from: String,
+    pub retained_to: String,
+    /// How many of the chain's records are retained, as a decimal string. Less than
+    /// `retained_to - retained_from + 1` means records are missing inside the retained range.
+    pub retained_count: String,
+    /// The `hash` of the chain's newest retained record.
+    pub head_hash: String,
+}
+
+/// Every chain among `entries`, by chain id.
+#[must_use]
+pub fn chain_spans<'a>(entries: impl IntoIterator<Item = &'a AuditEntry>) -> Vec<AuditChainSpan> {
+    let mut spans: std::collections::BTreeMap<&str, (u64, u64, u64, &str)> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        let span = spans.entry(entry.chain.as_str()).or_insert((
+            entry.seq,
+            entry.seq,
+            0,
+            entry.hash.as_str(),
+        ));
+        span.0 = span.0.min(entry.seq);
+        if entry.seq >= span.1 {
+            span.1 = entry.seq;
+            span.3 = entry.hash.as_str();
+        }
+        span.2 += 1;
+    }
+    spans
+        .into_iter()
+        .map(|(chain, (from, to, count, head))| AuditChainSpan {
+            chain: chain.to_owned(),
+            retained_from: from.to_string(),
+            retained_to: to.to_string(),
+            retained_count: count.to_string(),
+            head_hash: head.to_owned(),
+        })
+        .collect()
+}
+
 impl Default for AuditEntry {
     fn default() -> Self {
         Self {
+            chain: audit_chain_default(),
             seq: 0,
             ts: 0,
             action: String::new(),
@@ -275,15 +390,31 @@ pub static AUDIT: AuditLog = AuditLog { _private: () };
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct AuditPage {
     pub items: Vec<AuditEntry>,
-    /// Actual lowest/highest returned sequence, null for an empty page.
+    /// The `seq` of the first/last returned record (in its own chain), null for an empty page.
     pub returned_from: Option<String>,
     pub returned_to: Option<String>,
-    /// Lowest/highest sequence in the unfiltered ring under the same lock as items.
+    /// The `seq` of the oldest/newest record of the unfiltered view (in its own chain), observed
+    /// with the items. Per-chain bounds are in `chains`.
     pub retained_from: Option<String>,
     pub retained_to: Option<String>,
+    /// Every chain the unfiltered view holds (one per node that wrote, plus `admin` when the
+    /// deployment's single pre-node chain is retained), by chain id.
+    pub chains: Vec<AuditChainSpan>,
+    /// The position of the last returned row: the next page resumes strictly after it.
+    #[serde(skip)]
+    pub last_position: Option<AuditPosition>,
+    /// The position of each returned row, in `items` order: what a live stream names each row's
+    /// event by, so a reader resumes strictly after the last row it read.
+    #[serde(skip)]
+    pub positions: Vec<AuditPosition>,
+    /// The newest position of the unfiltered view in its order: an ascending feed with no matching
+    /// row resumes past it.
+    #[serde(skip)]
+    pub scanned_to: Option<AuditPosition>,
     pub retention_limit: String,
     /// `live_offset` (legacy): concurrent appends/evictions may duplicate or skip rows across pages.
-    /// `keyset`: a page resumes strictly after the last `seq`, so no row is duplicated or skipped.
+    /// `keyset`: a page resumes strictly after the last row's position (its `seq` when one `chain`
+    /// is read, its fleet position otherwise), so no retained row is duplicated.
     pub semantics: String,
     /// Always false: this live filtered inventory does not prove complete audit coverage.
     pub complete: bool,

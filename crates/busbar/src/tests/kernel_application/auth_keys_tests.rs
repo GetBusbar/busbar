@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::JsonValueTrait as _;
-use busbar_kernel::auth::ChainVerdict;
 use busbar_kernel::governance::NewKeySpec;
 use std::sync::Arc;
 
@@ -31,13 +30,14 @@ async fn test_1_5_2_keys_arm_resolves_the_vkey() {
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
+    // A `keys` chain mints only through an admin credential: the operator with its `settings`.
     let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
+        crate::root::test_plugins::with_operator(serde_json::json!({
             "providers": {},
             "auth": { "chain": ["keys"], "signing_key": { "file": signing } },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
-        }),
+        })),
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the product deployment parses");
@@ -76,12 +76,13 @@ async fn test_1_5_2_keys_arm_resolves_the_vkey() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    let app = Arc::new(app);
+    // The keys arm is a member of the native data chain (BA-F-9), as root installs it.
+    let app = super::auth_admit_tests::with_data_chain(app, &["keys"]).await;
     let gov = app
         .governance
         .as_ref()
         .expect("the real store supplies governance");
-    let (_key, secret) = gov
+    let (key, secret) = gov
         .mint_signed_async(
             NewKeySpec {
                 name: "ce".to_string(),
@@ -95,17 +96,26 @@ async fn test_1_5_2_keys_arm_resolves_the_vkey() {
         )
         .await
         .unwrap();
-    let secret = secret.expose(&busbar_kernel::seal::lend()).as_str();
-    let now = busbar_kernel::store::now();
-    let verdict = app.auth.run_chain_with(Some(secret), Some(gov), now, None);
-    assert!(
-        matches!(
-            verdict,
-            ChainVerdict::Identified {
-                resolved: Some(_),
-                ..
-            }
+    let (principal, context) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        busbar_kernel::auth::admit::admit_session(
+            Arc::clone(&app),
+            super::auth_admit_tests::lease(),
+            Some(busbar_contract::secure::SecureString::from(
+                secret.expose(&busbar_kernel::seal::lend()).as_str(),
+            )),
+            None,
         ),
-        "the keys arm must resolve the vkey"
+    )
+    .await
+    .expect("actual session admission is bounded")
+    .expect("the keys arm admits the minted key");
+    assert_eq!(principal.actor_id(), key.id);
+    assert_eq!(
+        context
+            .key()
+            .expect("the keys arm must resolve the vkey")
+            .id,
+        key.id
     );
 }

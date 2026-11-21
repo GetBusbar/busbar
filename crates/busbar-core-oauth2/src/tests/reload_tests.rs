@@ -54,7 +54,7 @@ async fn a_reload_carries_the_servers_records_sessions_and_key() {
         .await
         .expect("the store keeps the session");
     first
-        .stake(&session, "request-1".to_string(), true)
+        .stake(&session, crate::consent::Key::of("request-1"), true)
         .await
         .expect("the store keeps the answer");
     let key = first.server().jwks();
@@ -91,7 +91,9 @@ async fn a_reload_carries_the_servers_records_sessions_and_key() {
         );
     }
     assert!(
-        second.is_staked(&session, "request-1").await,
+        second
+            .is_staked(&session, &crate::consent::Key::of("request-1"))
+            .await,
         "the operator's consent session and its staked answer survive the reload"
     );
     assert_eq!(
@@ -141,30 +143,60 @@ async fn a_dormant_generation_carries_the_state_to_the_next_that_wakes() {
 }
 
 /// #140: the admin listener is bound once at boot and the approval pages are published at its
-/// address, so an apply that names another one (a changed `admin_listen` or `admin_tls`) never
-/// moves what is published: the boot address stays until a restart.
+/// address, so an apply that names another one (a changed `admin_listen` or `admin_tls`) is
+/// refused while the issuer publishes them: the refusal names the keys and the address bound at
+/// boot, and a restart moves it. A deployment that issues nothing published no page, so its
+/// change waits for a restart as any bound listener's does.
 #[tokio::test]
-async fn a_reload_that_moves_the_admin_listener_keeps_the_bound_address() {
+async fn a_reload_that_moves_the_admin_listener_is_refused() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let boot = generation(None).await;
-    let moved = crate::testkit::generation(IssuerBuild {
-        admin_origin: Ok("https://127.0.0.1:8081".to_string()),
-        ..crate::testkit::awake(
-            None,
-            vec![crate::testkit::RESOURCE.to_string()],
-            Some(Arc::clone(&boot)),
-            crate::testkit::memory_store().await,
-        )
-    })
-    .await;
-    let issuer = crate::testkit::serving_of(&moved);
-    assert_eq!(issuer.admin_origin(), Some(crate::testkit::ADMIN_ORIGIN));
-    assert_eq!(
-        issuer.consent_url().as_deref(),
-        Some(format!("{}/oauth/consent", crate::testkit::ADMIN_ORIGIN).as_str())
-    );
+    let moved = |block: Option<&crate::config::OauthAsCfg>, prior: &IssuerHandle, store| {
+        crate::testkit::built(IssuerBuild {
+            admin_origin: Ok("https://127.0.0.1:8081".to_string()),
+            ..crate::testkit::awake(
+                block,
+                vec![crate::testkit::RESOURCE.to_string()],
+                Some(Arc::clone(prior)),
+                store,
+            )
+        })
+    };
+    let refused_with = |refused: &str| {
+        assert!(
+            refused.contains("Restart busbar")
+                && refused.contains("admin_listen")
+                && refused.contains(crate::testkit::ADMIN_ORIGIN),
+            "{refused}"
+        );
+    };
 
-    // Nor does a reload wake approval flows a non-loopback boot could not publish.
+    // A written block, serving.
+    let boot = generation(None).await;
+    let Err(refused) = moved(
+        Some(&crate::config::OauthAsCfg::default()),
+        &boot,
+        crate::testkit::memory_store().await,
+    )
+    .await
+    else {
+        panic!("a generation that moves the admin origin must not build");
+    };
+    refused_with(&refused);
+
+    // No block, serving under public_url: its pages are published the same.
+    let unwritten = crate::testkit::generation(crate::testkit::awake(
+        None,
+        vec![crate::testkit::RESOURCE.to_string()],
+        None,
+        crate::testkit::memory_store().await,
+    ))
+    .await;
+    let Err(refused) = moved(None, &unwritten, crate::testkit::memory_store().await).await else {
+        panic!("a serving issuer's admin origin does not move on a reload");
+    };
+    refused_with(&refused);
+
+    // Nor does a reload publish approval pages a non-loopback boot could not publish.
     let unknown = crate::testkit::generation(IssuerBuild {
         admin_origin: Err("not loopback".to_string()),
         ..crate::testkit::awake(
@@ -175,6 +207,44 @@ async fn a_reload_that_moves_the_admin_listener_keeps_the_bound_address() {
         )
     })
     .await;
-    let reloaded = generation(Some(&unknown)).await;
-    assert_eq!(crate::testkit::serving_of(&reloaded).admin_origin(), None);
+    assert_eq!(crate::testkit::serving_of(&unknown).admin_origin(), None);
+    let Err(refused) = crate::testkit::built(crate::testkit::awake(
+        Some(&crate::config::OauthAsCfg::default()),
+        vec![crate::testkit::RESOURCE.to_string()],
+        Some(Arc::clone(&unknown)),
+        crate::testkit::memory_store().await,
+    ))
+    .await
+    else {
+        panic!("a reload does not publish an admin origin the boot could not");
+    };
+    assert!(
+        refused.contains("Restart busbar") && refused.contains("admin_listen"),
+        "{refused}"
+    );
+
+    // A deployment that issues nothing: the change builds, dormant, keeping the boot address.
+    let dormant = crate::testkit::generation(IssuerBuild {
+        public_url: None,
+        ..crate::testkit::awake(
+            None,
+            vec![crate::testkit::RESOURCE.to_string()],
+            None,
+            crate::testkit::memory_store().await,
+        )
+    })
+    .await;
+    let still = crate::testkit::built(IssuerBuild {
+        public_url: None,
+        admin_origin: Ok("https://127.0.0.1:8081".to_string()),
+        ..crate::testkit::awake(
+            None,
+            vec![crate::testkit::RESOURCE.to_string()],
+            Some(Arc::clone(&dormant)),
+            crate::testkit::memory_store().await,
+        )
+    })
+    .await
+    .expect("a deployment that issues nothing is not refused for its admin listener");
+    assert!(crate::issuer::serving(&still).is_none());
 }

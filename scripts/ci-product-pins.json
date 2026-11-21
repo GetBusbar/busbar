@@ -95,13 +95,13 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "ada0133f45a9a69a71a15615441aa0092038eb29",
+      "commit": "b4e585d207c957f610482b4b3bd31ad63c441aed",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
       "image": "libbusbar_plane_llm_plugin.so",
       "declares": "plane-llm/declares.json",
-      "lock_sha256": "59cd0a9cde50a7eb75ade833c734dc9b313e6780f6c20edb440385bbd0112076"
+      "lock_sha256": "4236b5ba7764fb89a23d0b6168b37eb59dde6cbd95d0d481e93f33ff81c0d159"
     },
     {
       "repo": "busbar-secret-env",
@@ -222,7 +222,7 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "3096e58272140bebf2307107d55603bab5e50d20",
+      "commit": "b8262d61503086355aa25169906c9c279cbe77d5",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
@@ -272,7 +272,7 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "51d391a5f9155d2ab28f0f9835ba4558a792b946",
+      "commit": "1cf5f9894f42f0f539d869238add3d29d36aea1c",
       "package": "busbar-plane-a2a-plugin",
       "kind": "plane",
       "alias": "a2a",
@@ -283,35 +283,35 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "cdac0da081687340e258c055cee9ffdc1ab00df1",
+      "commit": "2c8bb0839f676c9921c9a5ee802ac026e552b4ba",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
       "image": "libbusbar_plane_decisions_plugin.so",
       "declares": "plane-decisions/declares.json",
-      "lock_sha256": "fba53f80846b8df6da46173dbadcef548e5ac83df488187326c5802ccba5b605"
+      "lock_sha256": "714cd57be322c64d2dff296a970672a032bf00b2a45dd99e3aae209bf724830a"
     },
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "e3340fe243ac6c84d159f5d0cb452e83d6ca8fab",
+      "commit": "bbaca1afc829418a4cb5e361c0a6b2407d16d55b",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
       "image": "libbusbar_plane_mcp_plugin.so",
       "declares": "plane-mcp/declares.json",
-      "lock_sha256": "2f1f5b833e056779090d341cc811744f2ac26db19499f19e4e8be809bd07cc28"
+      "lock_sha256": "2a086fafe51ff9988d3e0ade2713338a228987e64261ebb4f3318d40487e6cb9"
     },
     {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
-      "commit": "25c8fe4f8a5ce7aeca9e19c1a1f658ff16e91b37",
+      "commit": "471e9d74a209655317f7f9e664c4f3711b4e6fca",
       "package": "busbar-plane-streaming-plugin",
       "kind": "plane",
       "alias": "streaming",
       "image": "libbusbar_plane_streaming_plugin.so",
       "declares": "plane-streaming/declares.json",
-      "lock_sha256": "64e09afad3a23a5ed631ac9ef01b18c53ff022e64ce428a4a478ad8430e80d8a"
+      "lock_sha256": "d2164e17c00777ed9f1a0bf8b233660a6804a44d78d618b6b1b40ca27f1c3679"
     },
     {
       "repo": "busbar-secret-vault",
@@ -344,13 +344,13 @@
     {
       "repo": "busbar-store-postgres",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
-      "commit": "99ce11cd9877983fcbf9ebe1c97fd9ffcea2c62c",
+      "commit": "866ba48118354123b06be367e9fc470b82dd94e0",
       "package": "busbar-store-postgres-plugin",
       "kind": "store",
       "alias": "postgres",
       "image": "libbusbar_store_postgres_plugin.so",
       "declares": "store-postgres/declares.json",
-      "lock_sha256": "bbc4ae79f5723b2e661455489eab730791eb8c442e945303d88015ca7908d858",
+      "lock_sha256": "7675fd6202f6f699c49698ee8f9fa3d19fe64e9ce015b113a58a04d0d76734a7",
       "former_names": [
         "busbar-store-postgres-plugin"
       ]

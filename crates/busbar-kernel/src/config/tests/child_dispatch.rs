@@ -6,7 +6,7 @@
 //! selects no route or two, and a binding that is no member of the route, each naming the hook.
 
 use super::*;
-use crate::hook_child::{check_grant, Grant, ServingPlanes};
+use crate::hook_child::{check_grant, Grant, ServedGrant};
 
 /// The hook README's configuration block, with `plane` the serving plane's root term (section 23).
 const README_BLOCK: &str = "\
@@ -63,32 +63,37 @@ fn readme_grant() -> Grant {
 
 /// Planes as declared: (root term, [(operation, target, members)]). A target is served by a route
 /// whose pattern is that exact path or ends in `/*` over it.
-struct Declared(
-    Vec<(
-        &'static str,
-        Vec<(&'static str, &'static str, Vec<&'static str>)>,
-    )>,
-);
+type DeclaredRoute = (&'static str, &'static str, Vec<&'static str>);
+struct Declared(Vec<(&'static str, Vec<DeclaredRoute>)>);
 
-impl ServingPlanes for Declared {
-    fn declares_term(&self, term: &str) -> bool {
-        self.0.iter().any(|(t, _)| *t == term)
+impl Declared {
+    /// What these planes declare for `grant`, as the serving generation fills it.
+    fn served(&self, grant: &Grant) -> ServedGrant {
+        let term = grant.plane.as_str();
+        let (operation, target) = (grant.operation.as_str(), grant.target.as_str());
+        ServedGrant {
+            declares_term: self.0.iter().any(|(t, _)| *t == term),
+            routes: self
+                .0
+                .iter()
+                .filter(|(t, _)| *t == term)
+                .flat_map(|(_, routes)| routes.iter())
+                .filter(|(verb, pattern, _)| {
+                    *verb == operation
+                        && (*pattern == target
+                            || pattern
+                                .strip_suffix("/*")
+                                .is_some_and(|prefix| target.starts_with(prefix)))
+                })
+                .map(|(_, _, members)| members.iter().any(|m| *m == grant.target_binding))
+                .collect(),
+        }
     }
-    fn routes_serving(&self, term: &str, operation: &str, target: &str, member: &str) -> Vec<bool> {
-        self.0
-            .iter()
-            .filter(|(t, _)| *t == term)
-            .flat_map(|(_, routes)| routes.iter())
-            .filter(|(verb, pattern, _)| {
-                *verb == operation
-                    && (*pattern == target
-                        || pattern
-                            .strip_suffix("/*")
-                            .is_some_and(|prefix| target.starts_with(prefix)))
-            })
-            .map(|(_, _, members)| members.iter().any(|m| *m == member))
-            .collect()
-    }
+}
+
+/// [`check_grant`] over what `planes` declare for `grant`.
+fn check(hook: &str, grant: &Grant, planes: &Declared) -> Result<(), String> {
+    check_grant(hook, grant, &planes.served(grant))
 }
 
 fn decisions() -> Declared {
@@ -122,7 +127,7 @@ fn need_child_the_readme_block_loads_and_its_grant_is_admitted() {
         Some(readme_grant()),
         "the runtime hook keeps the grant"
     );
-    check_grant("complexity", &readme_grant(), &decisions()).expect("the README grant is admitted");
+    check("complexity", &readme_grant(), &decisions()).expect("the README grant is admitted");
 }
 
 #[test]
@@ -147,7 +152,7 @@ fn need_child_an_unknown_plane_term_is_refused_naming_the_hook() {
         plane: "classifier".into(),
         ..readme_grant()
     };
-    let err = check_grant("complexity", &grant, &decisions()).expect_err("refused");
+    let err = check("complexity", &grant, &decisions()).expect_err("refused");
     assert!(err.contains("hooks.complexity.child_dispatch"), "{err}");
     assert!(err.contains("`classifier`"), "{err}");
 }
@@ -158,7 +163,7 @@ fn need_child_a_target_selecting_no_route_is_refused() {
         target: "/rank".into(),
         ..readme_grant()
     };
-    let err = check_grant("complexity", &grant, &decisions()).expect_err("refused");
+    let err = check("complexity", &grant, &decisions()).expect_err("refused");
     assert!(err.contains("hooks.complexity.child_dispatch"), "{err}");
     assert!(err.contains("selects 0 routes"), "{err}");
     // The plane's routes are its own: another plane's route never satisfies the grant.
@@ -166,7 +171,7 @@ fn need_child_a_target_selecting_no_route_is_refused() {
         target: "/v1/chat/completions".into(),
         ..readme_grant()
     };
-    assert!(check_grant("complexity", &other, &decisions()).is_err());
+    assert!(check("complexity", &other, &decisions()).is_err());
 }
 
 #[test]
@@ -178,7 +183,7 @@ fn need_child_a_target_selecting_two_routes_is_refused() {
             ("POST", "/*", vec!["classifier"]),
         ],
     )]);
-    let err = check_grant("complexity", &readme_grant(), &planes).expect_err("refused");
+    let err = check("complexity", &readme_grant(), &planes).expect_err("refused");
     assert!(err.contains("hooks.complexity.child_dispatch"), "{err}");
     assert!(err.contains("selects 2 routes"), "{err}");
 }
@@ -189,7 +194,7 @@ fn need_child_a_binding_that_is_no_member_is_refused() {
         target_binding: "large".into(),
         ..readme_grant()
     };
-    let err = check_grant("complexity", &grant, &decisions()).expect_err("refused");
+    let err = check("complexity", &grant, &decisions()).expect_err("refused");
     assert!(
         err.contains("hooks.complexity.child_dispatch.target_binding"),
         "{err}"
@@ -217,7 +222,7 @@ fn need_child_a_grant_outside_its_bounds_is_refused_naming_the_hook() {
             ..readme_grant()
         },
     ] {
-        let err = check_grant("complexity", &grant, &decisions()).expect_err("refused");
+        let err = check("complexity", &grant, &decisions()).expect_err("refused");
         assert!(err.starts_with("hooks.complexity.child_dispatch"), "{err}");
     }
 }
