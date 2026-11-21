@@ -60,11 +60,25 @@ pub(crate) enum PageDelivery {
 struct Binding {
     journal: Arc<RuntimeJournal>,
     key: AuditVerifyingKey,
+    /// The key is a delegated per-boot key: pages verify only under its confirmed certificate.
+    delegated: bool,
+    /// The WAL `node_seq` of that confirmed certificate; 0 for the Bootstrap key itself.
+    key_cert: u64,
     baseline: u64,
     tail: Head,
     receiver: Option<Weak<RetainedBook>>,
     exited: Option<Arc<AtomicBool>>,
     retention_bytes: Option<usize>,
+}
+
+impl Binding {
+    /// The page names exactly the bound key's certificate (0 for the Bootstrap key; a confirmed
+    /// certificate for a delegated key, never 0) and verifies under the bound key.
+    fn signs(&self, stamp: &Stamp) -> bool {
+        stamp.key_cert == self.key_cert
+            && self.delegated == (self.key_cert != 0)
+            && stamp.verify(&self.key).is_ok()
+    }
 }
 
 #[derive(Default)]
@@ -184,6 +198,7 @@ impl OriginalChain {
         journal: Arc<RuntimeJournal>,
         key: AuditVerifyingKey,
         head: Head,
+        delegated: bool,
     ) -> Result<(), &'static str> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.invalid || state.binding.is_some() {
@@ -192,12 +207,43 @@ impl OriginalChain {
         state.binding = Some(Binding {
             journal,
             key,
+            delegated,
+            key_cert: 0,
             baseline: head.seq,
             tail: head,
             receiver: None,
             exited: None,
             retention_bytes: None,
         });
+        Ok(())
+    }
+
+    /// THIS BOOT'S CERTIFICATE IS CONFIRMED: record its WAL position so certified pages verify.
+    /// Nothing to do for an unbound chain or a Bootstrap-keyed binding. A certificate for any
+    /// other key, a second certificate, or position 0 invalidates the chain (fail closed).
+    pub(in crate::root::durability) fn certify(
+        &self,
+        key_cert: u64,
+        record: &busbar_kernel_audit::notary_key::NotaryKeyRecord,
+    ) -> Result<(), &'static str> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let state = &mut *guard;
+        let Some(binding) = state.binding.as_mut() else {
+            return Ok(());
+        };
+        if !binding.delegated {
+            return Ok(());
+        }
+        let matches = key_cert != 0
+            && binding.key_cert == 0
+            && record.node == binding.journal.node()
+            && record.certificate.key_id == binding.key.key_id()
+            && hex::encode(&record.certificate.public_key) == binding.key.public_key_hex();
+        if !matches || state.invalid {
+            state.invalid = true;
+            return Err("the confirmed certificate does not certify the bound live key");
+        }
+        binding.key_cert = key_cert;
         Ok(())
     }
 
@@ -381,13 +427,12 @@ impl OriginalChain {
             && stamp.node == binding.journal.node()
             && stamp.sealer == stamp.node
             && stamp.kind == StampKind::Live
-            && stamp.key_cert == 0
+            && binding.signs(stamp)
             && stamp.from == target.from
             && stamp.to == target.to.seq
             && stamp.fingerprint.0 == target.to.fp
             && stamp.down_from_ms == 0
             && stamp.down_to_ms == 0
-            && stamp.verify(&binding.key).is_ok()
     }
 
     pub(super) fn applied(
@@ -427,11 +472,10 @@ impl OriginalChain {
                 stamp.node == binding.journal.node()
                     && stamp.sealer == stamp.node
                     && stamp.kind == StampKind::Live
-                    && stamp.key_cert == 0
+                    && binding.signs(&stamp)
                     && stamp.from == target.from
                     && stamp.to == target.to.seq
                     && stamp.fingerprint.0 == target.to.fp
-                    && stamp.verify(&binding.key).is_ok()
             });
         if !valid {
             return Err(credit);
