@@ -259,6 +259,8 @@ GET /api/v1/admin/openapi.json
 
 The OpenAPI 3.1 schema of the whole surface: generate a client, or point tooling at it. Every path it lists resolves (a node serves it unfiltered — see below); its known error-code enum covers the envelope above (clients tolerate future strings); every operation is annotated with `x-busbar-required-scope` from the same matrix the middleware enforces (all three are test-locked). Browse it rendered, endpoint by endpoint, in the [API reference](https://getbusbar.com/docs/api/).
 
+A loaded plane's own admin routes (for example the llm plane's pools and models reads) are in the served document too: each plane's declared OpenAPI fragment is added to the core document, its paths under `/api/v1/admin`, every one of its operations marked `x-busbar-plane` with the plane instance that answers it, and its schemas under `components.schemas`. A path or schema the core document names stays the core one. With no plane admin routes loaded the served document is the core document exactly. The same routes are listed in the plane's `/kinds` row, `runtime.plane.routes` (`route`, `path`, `methods`).
+
 ### The API revision: `GET /info` `api_revision`
 
 `version` names the release and does not change between builds of one release, so two engines that both report `1.6.0` can serve different admin API documents. `api_revision` (an integer, `1` or more) tells them apart: the engine raises it by one every time its admin API document changes shape (an operation, parameter, header, response member, schema member, type or enum value is added; from 1.6.0 on the API is frozen against removing or renaming anything, so a change is always an addition). Description-only changes do not raise it. The 1.6.0 release serves revision **9**; revisions 1 to 8 were only ever reported by 1.6.0 pre-release builds, and some of them removed members that revision 9 no longer carries. A test pins the revision to a digest of the committed document's structure, so the document cannot change shape without the revision moving.
@@ -274,7 +276,7 @@ What a client does with it:
 |---|---|
 | 1 | `GET /info` `api_revision` and `build` (`{auth_modules, hook_plugins, weighted_floor}`); the `Idempotency-Key` header declared on `POST /trust/approve` and `POST /trust/revoke`; `provider` on each row of the `core/routing` view `pools` |
 | 2 | The enum values of `OperationState` (the `state` of `GET /operations/{key}`) are now `applied`, `rejected` and `in_flight`. Revision 1 documents listed them as `__applied`, `__rejected` and `__in_flight`, by mistake: the engine has always sent `applied`, `rejected` and `in_flight`, and the wire did not change. A client that saw revision 1 treats `__applied`, `__rejected` and `__in_flight` as the same states as `applied`, `rejected` and `in_flight` |
-| 3 | (pre-release) `POST /agents/{name}/approve`, replaced at revision 7 |
+| 3 | Only in 1.6 pre-release builds: `POST /agents/{name}/approve`, replaced at revision 7 |
 | 4 | `delivery` on each `GET /records` unit record |
 | 5 | `issue` on `POST /keys` and `issued` on its answer (replacing the 1.5.5 `issue_aws_credential`); the `egress.*` audit actions |
 | 6 | `by_member` on `GET /usage` (replacing the 1.5.5 per-model rows and `tokens_*` fields) |

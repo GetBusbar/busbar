@@ -804,6 +804,11 @@ impl RequestBinding {
     pub async fn cancelled(&self) {
         self.state.cancelled.cancelled().await;
     }
+    /// The request's cancellation, for a task that outlives this borrow (its plane session): fired
+    /// at the same moment [`Self::cancelled`] wakes. Observing it grants nothing.
+    pub fn cancellation(&self) -> CancellationToken {
+        self.state.cancelled.clone()
+    }
     /// Neither cancelled nor refusing, under the phase lock.
     fn check_not_cancelled(&self) -> Result<(), ArrivalRefusal> {
         if matches!(
