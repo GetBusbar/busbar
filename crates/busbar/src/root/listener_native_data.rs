@@ -53,6 +53,10 @@ pub(super) struct DataSettlement {
     authority: Arc<NativeDataPending>,
     billing: PortBilling,
     work: Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>>,
+    /// The unit's cut, the one its session watches (the sink's [`ClientSink::cut`]): fired by
+    /// the request's core-decided end, and here once the answer's delivery failed, so a far end
+    /// that holds its reply open is let go when the client is gone, not when it next speaks.
+    cut: tokio_util::sync::CancellationToken,
     retirement: Option<NativeTaskRetirement>,
     ran: bool,
     status: u16,
@@ -196,6 +200,11 @@ impl DataSettlement {
         delivery: &RegisteredDelivery,
         snapshot: &DeliverySnapshot,
     ) -> Result<(), InputError> {
+        // The client is gone (the delivery's verdict is final and failed): nothing more reaches it,
+        // so its session lets the far end go now rather than wait on a silent one.
+        if matches!(snapshot.terminal, Some(DeliveryTerminal::Failed(_))) {
+            self.cut.cancel();
+        }
         let work_failed = if let Some(work) = self.work.take() {
             match work.await {
                 Ok(Ok(served)) => {
@@ -947,9 +956,14 @@ pub(super) async fn prepare_for(
     let mut allocation = NativeDataAllocation::register(authorized)
         .map_err(|_| InputError::Invalid)?
         .with_downgrades(billing.governance());
+    // BUDGET-FLEET-CAP: on a shared store, top up this node's fleet credit before admission.
+    allocation.prepare_fleet_caps().await;
     let classes = seat.driver.usage_classes();
-    let fee_units = seat.driver.fee_units();
-    let (native_node, unit, ordinary) = node
+    // The unit's fee units and counts are those its route charges (DESIGN-REFINE
+    // MONEY-DECLARED-UNITS): a counted unit reports none, so it settles at nothing.
+    let charges = data_route.record().charges.clone();
+    let fee_units = seat.driver.fee_units_charged(&charges);
+    let (native_node, mut unit, ordinary) = node
         .install_native(
             &mut allocation,
             stream_owner,
@@ -961,6 +975,7 @@ pub(super) async fn prepare_for(
             Some(handle) => DataPrepareError::HeldNode { error, handle },
             None => DataPrepareError::Input(error),
         })?;
+    unit.money.bind_charges(charges);
     // The id the unit's sealed record carries: every answer of this unit is stamped with it.
     let unit_id = node.unit_id(unit.ctx.key);
     let result: Result<DataResponse, InputError> = async {
@@ -1033,6 +1048,9 @@ pub(super) async fn prepare_for(
         let (head_tx, mut head_rx) = oneshot::channel();
         let (body_tx, body_rx) = mpsc::channel(1);
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The unit's own cut under the request's: the request's end fires it, and so does a failed
+        // delivery (`DataSettlement::finish`) without ending the request's other waiters.
+        let cut = binding.cancellation().child_token();
         let sink = Arc::new(Sink {
             source: lease.storage().clone(),
             state: Mutex::new(SinkState {
@@ -1044,7 +1062,7 @@ pub(super) async fn prepare_for(
             fault: plane_fault(&seat),
             // A cut core decides (revoked, disabled, rotated or expired key, drain) lets the
             // session's far end go at once, so the unit settles at the cut.
-            cut: Some(binding.cancellation()),
+            cut: Some(cut.clone()),
         });
         // An upgrade request's caller side: this same sink until the plane commits with a 101, the
         // session's messages after it (`listener_native_handover.rs`).
@@ -1221,6 +1239,7 @@ pub(super) async fn prepare_for(
                 authority: pending,
                 billing,
                 work,
+                cut,
                 retirement,
                 ran,
                 status,

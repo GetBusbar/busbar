@@ -232,6 +232,17 @@ impl Node {
             arrived,
             owner.context().origin,
         );
+        // OAUTH-CORE S14: the unit's record names the client core's issuer minted its credential
+        // for, when it did.
+        if let Some((issuer, client)) = allocation.minted_via() {
+            native.post.minted_via(
+                key,
+                busbar_kernel_audit::MintedVia {
+                    issuer: issuer.to_owned(),
+                    client: client.to_owned(),
+                },
+            );
+        }
         Ok((handle, unit, ordinary))
     }
 }
@@ -563,8 +574,16 @@ impl NativeUnit {
             return None;
         };
         let classes = self.ordinary.ordinary_classes()?;
+        // The fee's one result: until every participant ended it is not known, and the line
+        // waits for the next pulse rather than freeze a fee it cannot state.
+        let (fee, fee_count) = self.ordinary.ordinary_fee()?;
+        let fee_count = fee_count?;
         let mut usage_units = std::collections::BTreeMap::new();
         for (class, sum) in usage.by_class() {
+            // A fee unit is the fee charged at admission, counted below, never a usage line.
+            if fee.is_fee(class) {
+                continue;
+            }
             let Some(name) = classes.get(class as usize) else {
                 continue;
             };
@@ -579,8 +598,7 @@ impl NativeUnit {
         }
         Some(super::Report {
             usage: busbar_contract::billing::ExactUsage { usage_units },
-            // The native ordinary route admits with no plane fee units.
-            fee_count: 0,
+            fee_count,
             lane,
             attribution,
         })
@@ -827,7 +845,7 @@ impl Node {
             if native
                 .terminal
                 .as_mut()
-                .is_none_or(|terminal| terminal.complete(&self.gauge).is_err())
+                .is_none_or(|terminal| terminal.complete(&self.inflight, &self.gauge).is_err())
             {
                 return false;
             }

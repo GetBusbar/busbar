@@ -907,6 +907,31 @@ crate::kind! {
             HS_PREFIX = 0x01AF;
             HS_SPAN = 0x01B0;
             HS_ROUTE = 0x01B1;
+            /// 1.6 growth, describe: a top-level config section this plane requires a document to carry
+            /// (TEXT, `[a-z][a-z0-9_]{0,31}`, a core section's key such as `providers` or another plane's
+            /// root term; none twice). A document that omits it is refused at read with the config
+            /// grammar's own missing-field text for it (`PlaneDeclaration::required_config_sections`).
+            /// The next free number after HS_ROUTE. A describe written without it still loads and
+            /// requires nothing.
+            D_REQUIRES_SECTION = 0x01B2;
+            /// 1.6 growth (DESIGN-REFINE MONEY-DECLARED-UNITS), describe: the money units one route may
+            /// charge. Body: the D_ROUTE id (u32 little-endian), then each name as one length byte and its
+            /// text, every name one of this plane's D_USAGE_CLASS names, none twice. Valid only on a route
+            /// whose D_ROUTE_ADMISSION states MONEY_UNIT; at most one per route (`vocab::route1::charges`).
+            /// Absent on a MONEY_UNIT route: the route charges every declared class (fails closed). Present
+            /// with no name: a counted unit, judged by grant, rate limits and audit, never priced, never
+            /// refused for a budget and settled at exactly nothing. A describe written without it loads.
+            D_ROUTE_CHARGES = 0x01B3;
+            /// 1.6 growth (D6), describe, additive, at most once: the plane's mount, the path below core's
+            /// `public_url` at which this plane instance is one protected resource. TEXT, 2..=128 bytes: `/`
+            /// then one or more `/`-separated segments of RFC 3986 unreserved characters
+            /// (`[A-Za-z0-9._~-]`), none empty, `.` or `..`, no trailing `/`. Core binds every route of the
+            /// instance to the RFC 8707 resource indicator `<public_url><mount>` unless the operator wrote
+            /// the instance's audience, and writes the mount for `{mount}` in a bound auth instance's
+            /// D_CHALLENGE. With no `public_url` configured no resource can be named, and a route that
+            /// reads a caller's credential is not mounted: it is never served unbound. Absent: the plane
+            /// states no resource. A describe written without it still loads.
+            D_MOUNT = 0x01B4;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.

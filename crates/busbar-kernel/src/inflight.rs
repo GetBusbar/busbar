@@ -452,6 +452,29 @@ impl InFlight {
         removed
     }
 
+    /// Remove exactly this slot: a different slot that holds an equal key stays where it is.
+    pub fn remove_slot(&self, slot: &Arc<UnitSlot>) -> bool {
+        let mut shard = self
+            .shard(slot.key)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !shard
+            .get(&slot.key)
+            .is_some_and(|held| Arc::ptr_eq(held, slot))
+        {
+            return false;
+        }
+        shard.remove(&slot.key);
+        drop(shard);
+        let held = if slot.counted {
+            &self.count
+        } else {
+            &self.exempt
+        };
+        held.fetch_sub(1, Ordering::AcqRel);
+        true
+    }
+
     pub fn snapshot(&self) -> Snapshot<'_, UnitSlot> {
         gather(&self.shards, &self.scratch)
     }
