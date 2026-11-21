@@ -86,10 +86,6 @@ notes = "ANSI style constants under annotate-snippets (serde-saphyr's error rend
 version = "1.9.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.arrayvec]]
-version = "0.7.8"
-criteria = "safe-to-deploy"
-
 [[exemptions.asn1-rs]]
 version = "0.7.2"
 criteria = "safe-to-deploy"
@@ -228,10 +224,6 @@ notes = "Proc-macro derives for der (x509-cert's ASN.1 types); no imported audit
 
 [[exemptions.digest]]
 version = "0.11.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.dimpl]]
-version = "0.7.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.displaydoc]]
@@ -495,10 +487,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.nohash-hasher]]
 version = "0.2.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.nom]]
-version = "8.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.num]]

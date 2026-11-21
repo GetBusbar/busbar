@@ -46,6 +46,7 @@ pub(crate) use base::{count_walk_restart, WALK_RESTART_LIMIT};
 pub use base::{
     journal_walk_restarts, AuditTail, NodeRecords, Pin, CUT_BATCH, KEEP_MAX, RETAIN_TAIL,
 };
+pub(crate) mod audit_heads;
 pub mod head_cell;
 pub mod runtime;
 pub(crate) mod tail;
@@ -497,13 +498,25 @@ impl<'a> StoreJournal<'a> {
         self.append_runs(previous, &[records]).await
     }
 
-    /// Append contiguous runs as ONE candidate. The claim digest and candidate
-    /// are byte-identical to `append` over the runs concatenated in order, so a
-    /// group commit need not copy every record into one joined slice.
+    #[cfg(test)]
     pub(crate) async fn append_runs(
         &self,
         previous: &VerifiedHead,
         runs: &[&[Record]],
+    ) -> Result<WriteResult> {
+        self.append_runs_with(previous, runs, None).await
+    }
+
+    /// Append contiguous runs as ONE candidate. The claim digest and candidate
+    /// are byte-identical to `append` over the runs concatenated in order, so a
+    /// group commit need not copy every record into one joined slice. `heads` is
+    /// the retained audit head change those records carry (audit_heads): it rides
+    /// in the same candidate, so the rows and their anchors commit together.
+    pub(crate) async fn append_runs_with(
+        &self,
+        previous: &VerifiedHead,
+        runs: &[&[Record]],
+        heads: Option<&audit_heads::Advance>,
     ) -> Result<WriteResult> {
         if previous.dataset != self.store.info().dataset || previous.node != self.node {
             return Err(Error::Authority);
@@ -549,7 +562,7 @@ impl<'a> StoreJournal<'a> {
             }
             LogicalClaim::Busy => return Ok(WriteResult::Busy),
         };
-        let candidate = self.prepare_append(previous, runs, None)?;
+        let candidate = self.prepare_append(previous, runs, None, heads)?;
         Ok(WriteResult::Submitted(permit.submit(candidate).await?))
     }
 
@@ -561,6 +574,7 @@ impl<'a> StoreJournal<'a> {
         previous: &VerifiedHead,
         runs: &[&[Record]],
         participant: Option<super::scoped::PreparedRows>,
+        heads: Option<&audit_heads::Advance>,
     ) -> Result<PreparedCandidate> {
         if previous.dataset != self.store.info().dataset || previous.node != self.node {
             return Err(Error::Authority);
@@ -622,6 +636,11 @@ impl<'a> StoreJournal<'a> {
             address: self.address(b'H', 0),
             value: head.encode(),
         });
+        if let Some(heads) = heads {
+            let (extra_predicates, extra_mutations) = heads.parts()?;
+            predicates.extend(extra_predicates);
+            mutations.extend(extra_mutations);
+        }
         if let Some(participant) = participant {
             let (extra_predicates, extra_mutations) =
                 participant
