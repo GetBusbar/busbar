@@ -140,6 +140,11 @@ pub(crate) struct SeatShared {
     /// Each instance's registration auth bindings, by the registration's destination: the binding
     /// its `auth:` names, opened in this generation's auth set. A registration with none is absent.
     pub(crate) registration_auth: BTreeMap<String, Arc<RegistrationAuth>>,
+    /// The seat's caller-mode presentation over its own caller connections (`SeatGrants`): what each
+    /// caller-mode registration's route asks for the walk's verified subject's own grant. `None` = the
+    /// seat holds no caller connections (no `public_url`, signing key or auth set): such a registration's
+    /// route presents nothing and is never dialled.
+    pub(crate) caller_grants: Option<Arc<dyn busbar_kernel::connections::CallerGrants>>,
 }
 
 /// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
@@ -1621,6 +1626,29 @@ pub(crate) fn compose(
                 format!("plane {instance}: a registration auth binding has no registration route")
             })?
             .auth = Some(binding.clone());
+    }
+    // Each caller-mode registration (its style is STYLE_CALLER) presents the walk's verified
+    // subject's own connection through this seat's caller connections, never a shared credential;
+    // with none held the exchange fails connect-required with core's consent address.
+    if let Some(grants) = &shared.caller_grants {
+        for member in &registration.members {
+            let caller = upstreams
+                .get(&member.upstream)
+                .and_then(|def| def.auth.clone())
+                .is_some_and(|auth| auth.caller);
+            if let Some(route) = registration
+                .routes
+                .get_mut(&member.destination)
+                .filter(|_| caller)
+            {
+                route.auth = Some(busbar_kernel::plane_driver::AuthBinding::Caller(
+                    busbar_kernel::auth_bindings::native::CallerRouteBinding {
+                        upstream: member.upstream.clone(),
+                        grants: Arc::clone(grants),
+                    },
+                ));
+            }
+        }
     }
     for member in &registration.members {
         let shared_binding = upstreams
