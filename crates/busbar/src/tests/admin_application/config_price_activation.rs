@@ -32,6 +32,18 @@ fn price_edit(fee: i64) -> json::Value {
         "/limits/request_body_max_bytes": CANDIDATE_BODY_CAP,
     }}})
 }
+/// Diagnostic: the operator log lines a handler on this thread writes while `body` runs.
+#[derive(Clone)]
+struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 async fn put(addr: std::net::SocketAddr, fee: i64) -> reqwest::Response {
     crate::root::test_plugins::operator_client()
         .put(format!("http://{addr}/api/v1/admin/config/settings"))
@@ -152,7 +164,23 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     let handle = Arc::clone(served.handle());
     let (addr, server, _served) = served.into_parts();
     let before = handle.load();
-    assert_eq!(put(addr, BASE_FEE).await.status(), StatusCode::OK);
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = LogCapture(Arc::clone(&log));
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let first = put(addr, BASE_FEE).await;
+    let first_status = first.status();
+    assert_eq!(
+        first_status,
+        StatusCode::OK,
+        "{:?} <- operator log of the refused settings PUT",
+        String::from_utf8_lossy(&log.lock().unwrap())
+    );
     assert!(!Arc::ptr_eq(&handle.load(), &before));
     assert_eq!(stored_fee(&overlay, &config_path).await, Some(BASE_FEE));
     assert_eq!(
