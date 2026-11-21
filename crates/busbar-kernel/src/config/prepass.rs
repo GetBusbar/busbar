@@ -6,7 +6,9 @@
 //! Core configuration fields are parsed directly by their current schema. A key that no core field
 //! owns but an admitted plane instance is named by is that plane's section: its core-owned
 //! `rate_card` and `fees` are lifted into core pricing keyed by instance name, its core-owned
-//! `insecure_transport` is lifted for [`super::min3::parse_min3`], and the remainder is carried raw. Any other key is refused (WP1-GAP-plane-sections r3). Reading the original event
+//! `insecure_transport` is lifted for [`super::min3::parse_min3`], its `routes` and its section words
+//! ([`PLANE_SECTION_CORE_WORDS`]) are lifted into core's view, and the remainder, each plane key in
+//! its written order, is carried raw as the plane's bag. Any other key is refused (WP1-GAP-plane-sections r3). Reading the original event
 //! stream preserves source locations and duplicate-field errors.
 
 use std::fmt;
@@ -29,6 +31,8 @@ pub(crate) struct Lifted {
     plane_fees: super::PlaneFeesMap,
     plane_insecure_transport: super::PlaneInsecureTransport,
     plane_routes: super::PlaneRoutes,
+    /// Each plane section's top-level core words ([`PLANE_SECTION_CORE_WORDS`]), by instance.
+    plane_reserved: super::PlaneReserved,
     /// Each registration's own `hooks:`, taken off at the registration pointers its plane declares.
     plane_registration_hooks: super::PlaneRegistrationHooks,
     /// Each recognized plane section, by instance name, minus the core words lifted off it.
@@ -44,6 +48,7 @@ impl Lifted {
         deploy.plane_fees = self.plane_fees;
         deploy.plane_insecure_transport = self.plane_insecure_transport;
         deploy.plane_routes = self.plane_routes;
+        deploy.plane_reserved = self.plane_reserved;
         deploy.plane_registration_hooks = self.plane_registration_hooks;
         deploy.instance_sections = self.instance_sections;
     }
@@ -159,9 +164,11 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
     let [card_key, fees_key] = PLANE_CARD_KEYS;
     let mut section = crate::config_validate::deal::read_section(de, section_key, noun)?;
     let mut map = busbar_contract::yaml::ValueExt::as_mapping_mut(&mut section);
+    // Each core word leaves its place and the plane's keys keep their written order.
     let mut take = |key: &str| {
-        map.as_mut()
-            .and_then(|m| busbar_contract::yaml::MappingExt::remove_key(&mut **m, key))
+        let pairs = map.as_mut()?;
+        let at = busbar_contract::yaml::Index::position(key, &**pairs)?;
+        Some(pairs.remove(at).1)
     };
     let fail = |key: &str, e: busbar_contract::yaml::Error| {
         D::Error::custom(format!("{section_key}.{key}: {e}"))
@@ -191,7 +198,62 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
     if let Some(routes) = take(PLANE_ROUTES_KEY) {
         lifted.plane_routes.insert(plane.to_string(), routes);
     }
+    let mut reserved = busbar_contract::yaml::Pairs::new();
+    for &word in section_core_words(section_key) {
+        if let Some(value) = take(word) {
+            reserved.push((word.into(), value));
+        }
+    }
+    if !reserved.is_empty() {
+        lifted.plane_reserved.insert(
+            plane.to_string(),
+            busbar_contract::yaml::Value::Map(reserved),
+        );
+    }
     Ok(section)
+}
+
+/// The words at the top of a plane block that core owns and reads itself (`docs/configuration.md`,
+/// "Reserved at the top of every plane section" and "Reserved settings Busbar owns"; ARCH-PLAN
+/// D1): the all-section `hooks` attach list, the `upstream_credentials` default, the
+/// `usage_observations` accounting policy, the section's `pools` and its `work` bounds. Lifted
+/// off the plane's bag into [`super::DeployCfg::plane_reserved`], beside the card, fees, transport
+/// acceptance and routes: a plane is handed none of them. A block written under core's own word
+/// `pools` (the root term of a plane whose block IS its pools) has its pools at its top, so there
+/// only the three section words are core's, as the validator's deal reads it.
+pub const PLANE_SECTION_CORE_WORDS: [&str; 5] = [
+    busbar_contract::section::REGISTRATION_HOOKS_KEY,
+    busbar_contract::section::UPSTREAM_CREDENTIALS_KEY,
+    busbar_contract::section::USAGE_OBSERVATIONS_KEY,
+    busbar_contract::section::RESERVED_POOLS_KEY,
+    busbar_contract::section::RESERVED_WORK_KEY,
+];
+
+/// [`PLANE_SECTION_CORE_WORDS`] as they apply to the block written under `section_key`.
+#[must_use]
+pub fn section_core_words(section_key: &str) -> &'static [&'static str] {
+    if section_key == busbar_contract::section::RESERVED_POOLS_KEY {
+        busbar_contract::section::RESERVED_SECTION_KEYS
+    } else {
+        &PLANE_SECTION_CORE_WORDS
+    }
+}
+
+/// The block a plane is handed: `section` (core's view of it) less every word of
+/// [`section_core_words`], each plane key in its written order.
+#[must_use]
+pub fn plane_bag(
+    section_key: &str,
+    section: &busbar_contract::yaml::Value,
+) -> busbar_contract::yaml::Value {
+    let mut bag = section.clone();
+    if let Some(pairs) = busbar_contract::yaml::ValueExt::as_mapping_mut(&mut bag) {
+        let words = section_core_words(section_key);
+        pairs.retain(|(key, _)| {
+            !matches!(busbar_contract::yaml::ValueExt::as_str(key), Some(key) if words.contains(&key))
+        });
+    }
+    bag
 }
 
 enum KeyOutcome<V, S> {
