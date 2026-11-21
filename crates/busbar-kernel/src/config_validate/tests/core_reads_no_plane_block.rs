@@ -27,3 +27,32 @@ fn core_validation_parses_no_auth_credential_format() {
         );
     }
 }
+
+/// E08 (core validates only core): one `context_max` per model across pools is the llm plane's check over its own block
+/// (plane-llm `exchange/settings.rs`, `pools_block::the_plane_refuses_what_core_refused`, BUSBAR-3102),
+/// run on the root's validate path. `context_max` is a key of one plane's member entry; core's group
+/// grammar names no such key, so the refusal is never stated twice.
+#[test]
+fn core_group_grammar_judges_no_member_context_max() {
+    const GROUPS: &str = include_str!("../catalog_groups.rs");
+    assert!(
+        !GROUPS.contains("context_max"),
+        "config_validate/catalog_groups.rs judges `context_max`; that check is the llm plane's"
+    );
+}
+
+/// KR-I28 (E08): the bootstrap selection proof takes no provider destinations. No implementation read
+/// them since every plugin is a MIN-3 image, and core hands no provider URL list to admission.
+#[test]
+fn admission_bootstrap_probe_takes_no_destinations() {
+    const ADMISSION: &str = include_str!("../../admission.rs");
+    let probe = ADMISSION
+        .split("fn bootstrap_probe_selected(")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .expect("admission.rs declares bootstrap_probe_selected");
+    assert!(
+        !probe.contains("destinations"),
+        "bootstrap_probe_selected still takes a destinations list: {probe}"
+    );
+}
