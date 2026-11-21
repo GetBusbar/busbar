@@ -198,7 +198,12 @@ fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
     }
     // Core reads no other key: not even the audience a plane's block used to carry (D6).
     assert!(
-        recognizer::plane_audiences(&deploy.instance_sections, |_| true).is_empty(),
+        recognizer::plane_audiences(
+            &deploy.instance_sections,
+            &crate::config::min3::RouteAudiences::new(),
+            |_| true
+        )
+        .is_empty(),
         "core read `canonical_uri` out of the plane's block"
     );
 }
