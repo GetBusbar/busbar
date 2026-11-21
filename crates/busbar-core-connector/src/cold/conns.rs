@@ -73,3 +73,78 @@ pub(crate) fn no_native_carrier(carrier: u32) {
         "an upstream dial was refused: this build assigns no transport image the destination's carrier"
     );
 }
+
+/// The far end reset a native stream with `code`: written only as the stream fails.
+#[cold]
+pub(crate) fn native_reset(code: u32) -> crate::native_dial::NativeFailure {
+    crate::native_dial::NativeFailure::at(
+        crate::native_dial::stage::FRAMER,
+        format!("the far end reset the stream (code {code})"),
+    )
+}
+
+/// A native session that ended on a fault, a port error or core's own misuse, in its own words:
+/// written only as the connection fails.
+#[cold]
+pub(crate) fn session_ended(
+    ended: &crate::framed_stream::session::Ended,
+) -> crate::native_dial::NativeFailure {
+    use crate::framed_stream::session::Ended;
+    let text = match ended {
+        Ended::Capacity => {
+            return crate::native_dial::NativeFailure::at(
+                crate::native_dial::stage::FRAMER,
+                "the framer's answer exceeded the connection's storage account",
+            )
+        }
+        Ended::Fault(reason) => {
+            format!("the transport broke its answer grammar ({reason:?}) and was charged")
+        }
+        Ended::Port(error) => format!("{error:?}"),
+        Ended::Misuse(what) => format!("core misused the session: {what}"),
+    };
+    crate::native_dial::NativeFailure::at(crate::native_dial::stage::FRAMER, text)
+}
+
+/// A fault of the transport's answer, in words for the cause (no value, no length of a value):
+/// written only as the connection fails.
+#[cold]
+pub(crate) fn transport_fault(
+    fault: crate::outbound::wire::Fault,
+) -> std::borrow::Cow<'static, str> {
+    use crate::outbound::wire::Fault;
+    use std::borrow::Cow;
+    match fault {
+        Fault::Output(breach) => Cow::Owned(format!(
+            "the transport broke rule {} of its output and was charged",
+            breach.rule()
+        )),
+        Fault::Sealed(breach) => Cow::Owned(format!(
+            "the transport broke the sealed-value grammar ({breach:?}) and was charged"
+        )),
+        Fault::Window(overrun) => Cow::Owned(format!(
+            "the transport overran a window it stated ({overrun:?}) and was charged"
+        )),
+        Fault::Order(what) => {
+            Cow::Owned(format!("the transport's answer is out of order ({what})"))
+        }
+        Fault::Queue => Cow::Borrowed("the write buffer refused the transport's output"),
+    }
+}
+
+/// The secured destination's host is not a server name rustls offers: written only as the dial is
+/// refused.
+#[cold]
+pub(crate) fn not_server_name(error: &dyn Display) -> crate::native_dial::NativeFailure {
+    crate::native_dial::NativeFailure::at(
+        crate::native_dial::stage::SECURITY,
+        format!("the name offered is not a server name: {error}"),
+    )
+}
+
+/// A native dial's failure at `stage`, its cause the error's own words: written only as the
+/// connection fails.
+#[cold]
+pub(crate) fn native_failed(stage: u64, error: &dyn Display) -> crate::native_dial::NativeFailure {
+    crate::native_dial::NativeFailure::at(stage, format!("{error}"))
+}

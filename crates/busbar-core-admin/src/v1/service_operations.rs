@@ -19,6 +19,15 @@ pub(super) fn resolve_admission(
         .ok_or_else(|| "no plugin trust policy is installed (the composition root's)".to_string())
 }
 
+/// An upload's admission refusal. An archive that does not unpack, or states no complete manifest,
+/// is the declared `not_loadable`; any other refusal keeps its own reason.
+fn upload_refused(refusal: Refusal) -> AdminError {
+    match refusal {
+        Refusal::Validation(m) => AdminError::Validation(m).declared(Cond::NotLoadable),
+        other => refused(other),
+    }
+}
+
 pub(crate) fn refused(refusal: Refusal) -> AdminError {
     match refusal {
         Refusal::Validation(m) => AdminError::Validation(m),
@@ -114,11 +123,36 @@ impl AdminService {
         if busbar_kernel::appbuild::booted_with_ignore_overlay() {
             warnings.push(InfoWarning {
                 code: "overlay_ignored",
-                message: "booted with --ignore-overlay: the persisted config overlay was not \
+                message: "booted with --config-only: the persisted config overlay was not \
                           merged; a later reload or apply re-merges it",
                 since_ms: started_at_ms.unwrap_or(0),
             });
         }
+        let deployment_id = live.map(|l| l.deployment_id().to_string());
+        let node_id = live.map(|l| l.node_id());
+        let incarnation =
+            busbar_kernel::snapshot::process_generation().map(|(nonce, _)| nonce.to_string());
+        let engine_identity = match (self.app.governance.as_deref(), incarnation.as_deref()) {
+            (Some(gov), Some(incarnation)) => {
+                let observed_at_ms = busbar_kernel::store::now_ms();
+                let statement = crate::v1::contract::engine_identity_statement(
+                    deployment_id.as_deref(),
+                    node_id.as_deref(),
+                    incarnation,
+                    observed_at_ms,
+                );
+                gov.sign_engine_identity(statement.as_bytes())
+                    .map(
+                        |(public_key, signature)| crate::v1::contract::EngineIdentityProof {
+                            identity: hex::encode(busbar_contract::digest::sha256(&public_key)),
+                            public_key: hex::encode(public_key),
+                            observed_at_ms,
+                            signature: hex::encode(signature),
+                        },
+                    )
+            }
+            _ => None,
+        };
         Ok(InfoView {
             version: env!("CARGO_PKG_VERSION"),
             api_revision: crate::v1::contract::ADMIN_API_REVISION,
@@ -134,42 +168,22 @@ impl AdminService {
                     .collect(),
                 weighted_floor: true,
             },
-            deployment_id: live.map(|l| l.deployment_id().to_string()),
-            node_id: live.map(|l| l.node_id()),
-            incarnation: busbar_kernel::snapshot::process_generation()
-                .map(|(nonce, _)| nonce.to_string()),
+            deployment_id,
+            node_id,
+            incarnation,
             started_at_ms,
             config_generation: self
                 .app
                 .config_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             warnings,
             crypto: InfoCrypto {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
                 validation: busbar_contract::crypto::VALIDATION,
             },
+            engine_identity,
         })
-    }
-
-    pub(crate) async fn list_pools(&self) -> Result<Page<PoolView>, AdminError> {
-        let view = self.app.engine_tables_view();
-        let mut pool_views: Vec<PoolView> = view
-            .pools()
-            .iter()
-            .map(|(name, _)| PoolView {
-                name: name.to_string(),
-                members: view
-                    .pool_members(name)
-                    .iter()
-                    .map(|&(idx, weight)| PoolMemberView {
-                        model: lane_model(view, idx),
-                        weight,
-                    })
-                    .collect(),
-            })
-            .collect();
-        pool_views.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Page::single(pool_views))
     }
 
     fn pool_detail(&self, name: &str, members: &[(usize, u32)]) -> PoolDetailView {
@@ -222,20 +236,6 @@ impl AdminService {
             .collect();
         pool_views.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Page::single(pool_views))
-    }
-
-    pub(crate) async fn list_models(&self) -> Result<Page<ModelView>, AdminError> {
-        let view = self.app.engine_tables_view();
-        let mut models: Vec<ModelView> = (0..view.lane_count())
-            .filter_map(|i| {
-                view.lane_view(i).map(|l| ModelView {
-                    model: l.model.to_string(),
-                    upstream: l.provider.to_string(),
-                })
-            })
-            .collect();
-        models.sort_by(|a, b| a.model.cmp(&b.model));
-        Ok(Page::single(models))
     }
 
     pub(crate) async fn list_providers(&self) -> Result<Page<ProviderView>, AdminError> {
@@ -534,13 +534,9 @@ impl AdminService {
                 plugins.append(&mut dynamic_auth);
             }
             PluginQuery::Hooks => {
-                plugins.push(PluginView::basic(
-                    "weighted".to_string(),
-                    "hooks",
-                    "compiled-in",
-                    None,
-                    None,
-                ));
+                // 1.6.0: hooks are native images and nothing links one in, so no hook is listed
+                // `compiled-in`. `weighted` is a reserved on_error/on_empty terminal and the
+                // default pool ordering strategy, not a hook plugin; it has no catalog row.
                 let mut externals: Vec<PluginView> = self
                     .app
                     .hook_registry
@@ -850,7 +846,7 @@ impl AdminService {
         let admission = admission(&self.app).map_err(AdminError::Validation)?;
         let admitted = admission
             .admit_upload(&self.app.plugins_dir, &file, tarball, &self.app.plugins_cfg)
-            .map_err(refused)?;
+            .map_err(upload_refused)?;
         let manifest = &admitted.stated;
         let (verdict, publisher) = match &admitted.judged {
             Judged::Trusted { publisher } => ("trusted", Some(publisher.clone())),
@@ -859,7 +855,8 @@ impl AdminService {
             Judged::Rejected { reason } => {
                 return Err(AdminError::Conflict(format!(
                     "plugin rejected by the trust policy: {reason}"
-                )));
+                ))
+                .declared(Cond::UntrustedUpload));
             }
         };
         let trust = crate::v1::contract::PluginTrustView::from_verification(
@@ -1125,7 +1122,6 @@ impl AdminService {
         let data_dir = busbar_kernel::preflight::fleet_data_dir();
         let rows = build(
             busbar_kernel::preflight::RegistryIn {
-                linked: busbar_kernel::preflight::linked_rows(),
                 plugins: Some(&loaded.deploy.plugins),
                 data_dir: data_dir.as_deref(),
 
@@ -1141,14 +1137,7 @@ impl AdminService {
         let dependencies = busbar_kernel::appbuild::bootstrap_dependency_names(&cfg, rows.as_ref());
         let selected_early_plugin = matches!(manifest.kind.as_str(), "transport" | "plane")
             && admission
-                .bootstrap_probe_selected(
-                    bytes,
-                    config_path,
-                    &cfg.providers
-                        .values()
-                        .map(|provider| provider.base_url.clone())
-                        .collect::<Vec<_>>(),
-                )
+                .bootstrap_probe_selected(bytes, config_path)
                 .map_err(refused)?;
         if dependencies.contains(&manifest.name)
             || dependencies.contains(&manifest.alias)
@@ -1189,9 +1178,9 @@ impl AdminService {
                 .app
                 .config_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             auth: self.get_auth().await?,
-            pools: self.list_pools().await?.items,
-            models: self.list_models().await?.items,
+            planes: crate::v1::json::kinds::plane_configs(&self.app)?,
             providers: self.list_providers().await?.items,
             hooks: self.list_hooks().await?.items,
             global_hooks: self.app.global_hooks.clone(),
@@ -2591,6 +2580,7 @@ fn read_guarded_archive(
     let missing = || {
         if expected.is_some() {
             AdminError::Conflict("plugin archive preimage changed or is missing".into())
+                .declared(Cond::ArchiveChanged)
         } else {
             AdminError::not_found(format!("plugin `{file}`"))
         }
@@ -2628,9 +2618,10 @@ fn plugin_path_refused(file: &str, error: ConfinedPathError) -> AdminError {
 
 fn check_archive_preimage(expected: Option<&str>, bytes: &[u8]) -> Result<(), AdminError> {
     if expected.is_some_and(|expected| expected != busbar_contract::redacted::sha256_hex(bytes)) {
-        return Err(AdminError::Conflict(
-            "plugin archive preimage changed or is missing".into(),
-        ));
+        return Err(
+            AdminError::Conflict("plugin archive preimage changed or is missing".into())
+                .declared(Cond::ArchiveChanged),
+        );
     }
     Ok(())
 }
@@ -2751,11 +2742,13 @@ mod linked_store_rows_tests {
                         identity: "busbar-store-memory".into(),
                         alias: "memory".into(),
                         kind: "store",
+                        former_names: Vec::new(),
                     },
                     busbar_kernel::preflight::LinkedImage {
                         identity: "busbar-plane-llm".into(),
                         alias: "llm".into(),
                         kind: "plane",
+                        former_names: Vec::new(),
                     },
                 ]
             });

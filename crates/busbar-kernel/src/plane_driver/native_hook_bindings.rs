@@ -148,10 +148,10 @@ impl Bindings {
                 .rate_headroom(&self.cost, key, Some(&self.billing_pool), input.now_s)
         });
         let amendments = self.amendments.clone();
-        let reads: HookRead = Arc::new(move |names, principal, dialect, identity| {
+        let reads: HookRead = Arc::new(move |names, principal, dialect, access| {
             let amendments = amendments.clone();
             Box::pin(async move {
-                crate::audit::amend::hook_reads(&amendments, names, principal, dialect, identity)
+                crate::audit::amend::hook_reads(&amendments, names, principal, dialect, access)
                     .await
             })
         });

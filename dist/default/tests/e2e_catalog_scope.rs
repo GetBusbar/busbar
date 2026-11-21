@@ -7,7 +7,9 @@
 //! three catalog routes (`GET /v1/models`, `GET /v1beta/models`, `GET /v1/models/{id}`); every
 //! name it is shown is one it can call, and every name it is not shown is refused before a far
 //! end is dialled. An open key, on the same node, sees the withheld names: their absence from the
-//! scoped listing is the scope's doing, not the deployment's.
+//! scoped listing is the scope's doing, not the deployment's. A key that holds no pool grant at all
+//! (no grant, or only other planes' grants) is refused 403 on every catalog route: a listing's walk
+//! kind is judged before the plane renders, as on every kinded route (deny by default).
 
 #![cfg(unix)]
 #![cfg(all(
@@ -263,36 +265,83 @@ mod e2e_catalog_scope {
         );
     }
 
-    #[test]
-    fn a_key_minted_with_no_grant_is_shown_nothing_on_any_catalog_route() {
-        let upstream = Scripted::start(200, &chat_answer(1, 1));
-        let (node, _, _) = scoped_node("catalog-ungranted", &upstream);
-        let ungranted = node.mint(&json!({ "name": "catalog-ungranted" }));
-
-        for path in ["/v1/models", "/v1beta/models"] {
-            let reply = list(&node, path, &ungranted.token);
+    /// A key that holds no grant of the listing's kind is refused 403 at Approve on every catalog
+    /// route and shown no name (KEY ACCESS = DENY BY DEFAULT: one judgement, the listing's walk
+    /// kind judged before the plane renders, as on every kinded route).
+    fn refused_every_catalog_route(node: &Node, token: &str, who: &str) {
+        let paths = [
+            "/v1/models".to_owned(),
+            "/v1beta/models".to_owned(),
+            format!("/v1/models/{GRANTED_POOL}"),
+            format!("/v1/models/{WITHHELD_POOL}"),
+            format!("/v1/models/{WITHHELD_MODEL}"),
+        ];
+        for path in &paths {
+            let reply = list(node, path, token);
+            assert_eq!(
+                reply.status,
+                403,
+                "{who} is refused GET {path} for want of the grant: {}",
+                reply.text()
+            );
             for name in [GRANTED_POOL, GRANTED_MODEL, WITHHELD_POOL, WITHHELD_MODEL] {
                 assert!(
                     !reply.text().contains(name),
-                    "a key with no grant is shown no `{name}` on {path}: {} {}",
-                    reply.status,
+                    "{who} is shown no `{name}` on {path}: {}",
                     reply.text()
                 );
             }
         }
-        assert!(
-            openai_ids(&listing(&node, "/v1/models", &ungranted.token)).is_empty(),
-            "a key with no grant lists nothing"
+    }
+
+    #[test]
+    fn a_key_minted_with_no_grant_is_refused_403_on_every_catalog_route() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let (node, _, _) = scoped_node("catalog-ungranted", &upstream);
+        let ungranted = node.mint(&json!({ "name": "catalog-ungranted" }));
+
+        refused_every_catalog_route(&node, &ungranted.token, "a key with no grant");
+        assert_eq!(
+            upstream.posts("chat/completions"),
+            0,
+            "listing dials no far end"
         );
-        for name in [GRANTED_POOL, WITHHELD_POOL, WITHHELD_MODEL] {
-            let one = list(&node, &format!("/v1/models/{name}"), &ungranted.token);
-            assert_eq!(
-                one.status,
-                404,
-                "a key with no grant does not find /v1/models/{name}: {}",
-                one.text()
-            );
-        }
+    }
+
+    /// The card's case (AUTHZ-CATALOG-403): an engine-minted key granted every item of other
+    /// kinds and no pool is refused 403 on the pool listing, never served a 200 empty list.
+    #[test]
+    fn a_key_granted_only_other_kinds_is_refused_403_on_every_catalog_route() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let (node, _, _) = scoped_node("catalog-other-kinds", &upstream);
+        // Every other plane's grant, the root terms read from the running node (`/kinds`), so the
+        // test names no term of its own beside the pool plane's.
+        let kinds = node.operator("GET", "/api/v1/admin/kinds?category=plane", None);
+        assert_eq!(kinds.status, 200, "the kinds: {}", kinds.text());
+        let page = kinds.json();
+        let others: Vec<String> = page["items"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| row["root_term"].as_str().map(str::to_owned))
+                    .filter(|term| term != "pools")
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            !others.is_empty(),
+            "a linked plane other than the pool plane declares a root term: {}",
+            kinds.text()
+        );
+        let grants: String = others
+            .iter()
+            .map(|term| format!(r#","allowed_{term}":["*"]"#))
+            .collect();
+        let spec = format!(r#"{{"name":"catalog-other-kinds"{grants}}}"#);
+        let spec = busbar_contract::json::parse_value(spec.as_bytes()).expect("the mint is JSON");
+        let other = node.mint(&spec);
+
+        refused_every_catalog_route(&node, &other.token, "a key granted only other kinds");
         assert_eq!(
             upstream.posts("chat/completions"),
             0,

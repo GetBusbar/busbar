@@ -16,8 +16,6 @@ pub struct Linked {
 
     pub protocol_seams: &'static [fn()],
 
-    pub diagnostics: &'static [&'static [&'static busbar_contract::diagnostic::Diagnostic]],
-
     pub on_host: &'static [fn(&Arc<dyn EngineHost>)],
 
     pub compose: &'static [fn(&busbar_kernel::config::RootCfg) -> Option<Compose>],
@@ -93,6 +91,7 @@ pub fn register_stores() {
 
         in_process_auth: None,
         native_auth: Some(crate::root::native_operator::answers_auth),
+        native_issued: Some(crate::root::native_operator::issued_shapes),
         config_projection: Some(crate::root::door_steps::door_config),
         admitted_grammar: Some(crate::root::boot::admitted_grammar),
     });
@@ -106,7 +105,7 @@ pub(crate) fn disk_lane() -> std::sync::Arc<busbar_kernel::host_disk::DiskLane> 
 }
 
 /// Hold the start scan's registry of `plugins.dir` for the readers that answer from it (the export
-/// axis's secret and reference fields, the diagnostics catalogue).
+/// axis's secret and reference fields).
 pub(crate) fn register_dropped(dropped: Option<&'static crate::root::loader::PluginRegistry>) {
     if let Some(registry) = dropped {
         let _ = DROPPED.set(registry);
@@ -120,123 +119,11 @@ pub(crate) fn dropped() -> Option<&'static crate::root::loader::PluginRegistry> 
 static DROPPED: std::sync::OnceLock<&'static crate::root::loader::PluginRegistry> =
     std::sync::OnceLock::new();
 
-/// The diagnostics catalogue: the host's codes, each linked crate's `diagnostics` axis, and the codes
-/// a first-party dropped-in plugin declares.
-pub fn register_diagnostics(linked: &Linked) -> busbar_kernel::diagnostics::Catalogue {
-    // Compiled in or dropped in is the same to core: a linked code joins the catalogue under the
-    // same rule as a declared one (no code the catalogue already holds), and refuses the same way.
-    let mut installed = match linked_diagnostics(linked.diagnostics) {
-        Ok(installed) => installed,
-        Err(refusal) => {
-            eprintln!("busbar: {refusal}");
-            crate::root::exit::exit(2);
-        }
-    };
-    if let Some(registry) = DROPPED.get().copied() {
-        match declared_diagnostics(registry, &installed) {
-            Ok(declared) => installed.extend(declared),
-            Err(refusal) => {
-                eprintln!("busbar: {refusal}");
-                crate::root::exit::exit(2);
-            }
-        }
-    }
-    busbar_kernel::diagnostics::Catalogue::lent(installed.leak())
-}
-
-/// The codes the linked crates' `diagnostics` axis adds, judged as a dropped-in plugin's declared
-/// codes are: a code the host's registry or an earlier entry already holds is refused.
-pub(crate) fn linked_diagnostics(
-    axis: &[&'static [&'static busbar_contract::diagnostic::Diagnostic]],
-) -> Result<Vec<&'static busbar_contract::diagnostic::Diagnostic>, String> {
-    use busbar_kernel::diagnostics::REGISTRY;
-    let mut joined: Vec<&'static busbar_contract::diagnostic::Diagnostic> = Vec::new();
-    for d in axis.iter().flat_map(|diags| diags.iter().copied()) {
-        if REGISTRY
-            .iter()
-            .chain(&joined)
-            .any(|held| held.code == d.code)
-        {
-            return Err(format!(
-                "a linked plugin declares BUSBAR-{:04}: the catalogue already holds that code",
-                d.code
-            ));
-        }
-        joined.push(d);
-    }
-    Ok(joined)
-}
-
-pub(crate) fn declared_diagnostics(
-    registry: &crate::root::loader::PluginRegistry,
-    taken: &[&'static busbar_contract::diagnostic::Diagnostic],
-) -> Result<Vec<&'static busbar_contract::diagnostic::Diagnostic>, String> {
-    let mut declared = Vec::new();
-    for p in registry.loadable() {
-        let name = p.key();
-        let declarations = p.declarations().map_err(|e| {
-            format!("plugin '{name}' states a `declares` section that does not read: {e}")
-        })?;
-        let decls = &declarations.diagnostics;
-        if !decls.is_empty() && !p.first_party() {
-            return Err(format!(
-                "plugin '{name}' declares diagnostics but is not first-party; only a first-party \
-                 plugin's codes join the catalogue"
-            ));
-        }
-        let held: Vec<_> = taken.iter().chain(&declared).copied().collect();
-        declared.extend(catalogue_entries(name, decls, &held)?);
-    }
-    Ok(declared)
-}
-
-fn catalogue_entries(
-    name: &str,
-    decls: &[crate::root::loader::sign::DiagnosticDecl],
-    held_already: &[&'static busbar_contract::diagnostic::Diagnostic],
-) -> Result<Vec<&'static busbar_contract::diagnostic::Diagnostic>, String> {
-    use busbar_contract::diagnostic::{Class, Diagnostic, Severity};
-    use busbar_kernel::diagnostics::REGISTRY;
-    let taken = held_already;
-    let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
-    let mut declared: Vec<&'static Diagnostic> = Vec::new();
-    for d in decls {
-        let refuse = |why: &str| {
-            Err(format!(
-                "plugin '{name}' declares BUSBAR-{:04}: {why}",
-                d.code
-            ))
-        };
-        let class = Class::ALL
-            .into_iter()
-            .find(|c| c.ordinal() == d.code / 1000);
-        let severity = [
-            Severity::BenignRecurring,
-            Severity::Actionable,
-            Severity::Fatal,
-        ]
-        .into_iter()
-        .find(|s| s.as_str() == d.severity);
-        let held = REGISTRY.iter().chain(taken).chain(&declared);
-        let (Some(class), Some(severity)) = (class, severity) else {
-            return refuse("its class or severity is not the host's");
-        };
-        if held.map(|h| h.code).any(|code| code == d.code) {
-            return refuse("the catalogue already holds that code");
-        }
-        declared.push(Box::leak(Box::new(Diagnostic {
-            code: d.code,
-            class,
-            slug: leak(&d.slug),
-            title: leak(&d.title),
-            severity,
-            summary: leak(&d.summary),
-            action: leak(&d.action),
-            since: leak(&d.since),
-            retired: false,
-        })));
-    }
-    Ok(declared)
+/// The diagnostics catalogue: the host's own codes. A plugin's codes are numbers it declares and core
+/// renders as `BUSBAR-<plugin>-NNNN` from the name it loaded the plugin under (`PluginCode`); they never
+/// join this `BUSBAR-NNNN` catalogue, so no plugin declaration can refuse the boot.
+pub fn register_diagnostics() -> busbar_kernel::diagnostics::Catalogue {
+    busbar_kernel::diagnostics::Catalogue::lent(&[])
 }
 
 pub fn seal(units: &[&RootUnit]) {
@@ -268,6 +155,13 @@ fn linked_images() -> &'static [busbar_kernel::preflight::LinkedImage] {
                     identity: admitted.identity().to_owned(),
                     alias: row.alias.to_owned(),
                     kind: crate::root::loader::admit::kind_word(admitted.kind()),
+                    former_names: admitted
+                        .plugin()
+                        .former_names()
+                        .split(',')
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                 })
             })
             .collect()

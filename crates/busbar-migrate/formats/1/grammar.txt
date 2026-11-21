@@ -41,12 +41,8 @@ auth.policy.binding_modes: list
 auth.policy.binding_modes[]: one of time-bound | user-bound | both
 auth.policy.max_ttl: string
 auth.policy.mint_ceilings: map
-auth.policy.mint_ceilings.*: struct, closed
-auth.policy.mint_ceilings.*.max_ttl: string
-auth.policy.mint_ceilings.*.allowed_pools: list
-auth.policy.mint_ceilings.*.allowed_pools[]: string
-auth.policy.mint_ceilings.*.binding_modes: list
-auth.policy.mint_ceilings.*.binding_modes[]: one of time-bound | user-bound | both
+auth.policy.mint_ceilings.*: map
+auth.policy.mint_ceilings.*.*: any
 auth.login_limits: struct, closed
 auth.login_limits.per_account: struct, closed
 auth.login_limits.per_account.max_failures: integer
@@ -92,21 +88,6 @@ identity-providers.*.issued_kinds[]: any
 providers: map
 providers.*: map
 providers.*.*: any
-models: map
-models.*: struct, closed
-models.*.resource: string
-models.*.max_requests: integer
-models.*.provider: string
-models.*.dialect: string
-models.*.protocol: string
-models.*.max_concurrent: integer
-models.*.default_max_tokens: integer
-models.*.upstream_model: string
-models.*.attempt_timeout_ms: integer
-models.*.reasoning: bool
-models.*.prompt_caching: bool
-pools: map
-pools.*: any
 hooks: map
 hooks.*: struct, closed
 hooks.*.module: string
@@ -145,15 +126,6 @@ groups.*.limits[]: any
 groups.*.child_default: struct, closed
 groups.*.child_default.limits: list
 groups.*.child_default.limits[]: any
-rate_card: map
-rate_card.*: struct, closed
-rate_card.*.input_utok: number
-rate_card.*.output_utok: number
-rate_card.*.cache_read_utok: number
-rate_card.*.cache_write_utok: number
-rate_card.*.units: map
-rate_card.*.units.*: any
-per_request_fee: integer
 store: any
 secrets: map
 secrets.*: any
@@ -265,12 +237,6 @@ limits.upstream_error_body_max_bytes: integer
 limits.tls_handshake_timeout_secs: integer
 limits.request_body_read_timeout_secs: integer
 limits.max_honored_retry_after_secs: integer
-limits.default_max_tokens: integer
-limits.reasoning_effort_budgets: struct, open
-limits.reasoning_effort_budgets.minimal: integer
-limits.reasoning_effort_budgets.low: integer
-limits.reasoning_effort_budgets.medium: integer
-limits.reasoning_effort_budgets.high: integer
 health: struct, closed
 health.default_probe_interval_secs: integer
 health.default_probe_timeout_secs: integer

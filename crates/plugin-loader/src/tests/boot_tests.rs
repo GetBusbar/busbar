@@ -811,8 +811,7 @@ fn a_plane_config_does_not_use_is_never_opened() {
     #[cfg(target_os = "linux")]
     {
         let refused = crate::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
-            .err()
-            .expect("bytes that are not an image are never admitted");
+            .expect_err("bytes that are not an image are never admitted");
         assert_eq!(
             refused.code,
             crate::refusal::RefusalCode::StampMissing,
