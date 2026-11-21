@@ -1174,7 +1174,7 @@ pub(crate) async fn list(
     let rows: Vec<Value> = kinds_of(&instances)
         .into_iter()
         .filter(|(_, c)| category.is_none_or(|wanted| wanted == *c))
-        .map(|(kind, category)| kind_row(&kind, category, &instances))
+        .map(|(kind, category)| kind_row(&app, &kind, category, &instances))
         .collect();
     let paged = super::cursor::keyset(
         rows,
@@ -1200,8 +1200,20 @@ pub(crate) async fn list(
     send(&page(paged.items, paged.next_cursor), Some(&revision))
 }
 
+/// What a plane kind's `/kinds` row says of its plane: the root term the image declared and
+/// whether the document writes that section (`served`). A linked plane whose section is absent is
+/// not opened (LAW 7); discovery still lists it, `served: false`.
+pub(crate) fn plane_row_members(
+    row: &mut Map,
+    decl: &busbar_kernel::plane_driver::registry::PlaneDeclaration,
+    configured: bool,
+) {
+    row.insert("root_term", Value::from(decl.config_section));
+    row.insert("served", Value::from(configured));
+}
+
 /// One `/kinds` row (§5.2).
-fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value {
+fn kind_row(app: &App, kind: &str, category: &'static str, instances: &[Instance]) -> Value {
     let mine: Vec<&Instance> = instances.iter().filter(|i| i.kind == kind).collect();
     let mut display = Map::new();
     display.insert("label", Value::from(kind));
@@ -1220,7 +1232,7 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
         .iter()
         .find(|decl| plane_kind(decl.key) == kind);
     if let Some(decl) = decl {
-        row.insert("root_term", Value::from(decl.config_section));
+        plane_row_members(&mut row, decl, app.plane_configured(decl));
     }
     row.insert("display", Value::from(display));
     row.insert("instance_count", Value::from(mine.len()));
