@@ -137,11 +137,14 @@ fn the_roots_fetch_names_a_userinfo_refusal_and_never_shows_the_password() {
 
 #[test]
 fn to_policy_floor_distinguishes_automatic_from_explicit_downgrade() {
-    use crate::root::loader::sign::{evaluate, sign, Manifest, SigningKey, Verdict};
+    use crate::root::loader::sign::{evaluate, Manifest, SigningKey, Verdict};
+    // A first-party artifact carries a release seal rooted at the embedded key: the verifier refuses
+    // a bare manifest signature from the reserved publisher.
+    use busbar_plugin_loader::sign::seal_test_artifact;
 
     let release = SigningKey::from_bytes(&[7u8; 32]);
     let artifact = b"\x7fELF old first-party build";
-    let old = sign(
+    let old = seal_test_artifact(
         &release,
         Manifest {
             name: "busbar-store-kv-plugin".into(),
@@ -200,7 +203,7 @@ fn to_policy_floor_distinguishes_automatic_from_explicit_downgrade() {
         "an explicit rollback floor admits the prior first-party artifact"
     );
 
-    let older = sign(
+    let older = seal_test_artifact(
         &release,
         Manifest {
             name: "busbar-store-kv-plugin".into(),
@@ -658,6 +661,8 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
         &std::env::var("BUSBAR_GOVERNANCE_TEST_STORE_SETTINGS").unwrap_or_else(|_| "{}".into()),
     )
     .unwrap();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),

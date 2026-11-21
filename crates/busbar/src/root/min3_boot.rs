@@ -860,6 +860,129 @@ pub(crate) fn declared_planes(
     Ok(declarations)
 }
 
+/// The route auth facts core writes at each plane instance's D_ROUTE_AUTH_PATH (1.6 growth), by
+/// instance name, for every plane instance whose image declares that position
+/// ([`busbar_kernel::auth::route_auth_facts`]): read from the configuration and the admitted
+/// describes before any instance opens. The auth instances a route's chain may be chosen from are the
+/// listener's ([`super::min3_listener_plan::route_readers`]): never one configured for the admin chain
+/// alone. Field names, scheme words and the images' own challenge texts only: no setting, secret or
+/// credential reaches a plane through it.
+///
+/// # Errors
+/// A declaring plane or a configured auth instance whose admitted describe cannot be read, the `keys`
+/// carriers refused, or a chain member core holds no facts for.
+pub(crate) fn route_auth(
+    cfg: &RootCfg,
+    registry: &MinRegistry,
+    instances: &[Configured],
+) -> Result<std::collections::BTreeMap<String, busbar_contract::json::Value>, String> {
+    use busbar_kernel::auth::route_auth_facts::{
+        keys_member, route_auth_facts, with_cred_headers, MemberFacts, PlaneRoute,
+    };
+    use busbar_kernel::auth::route_chain::ConfiguredAuth;
+    let mut out = std::collections::BTreeMap::new();
+    let mut planes = Vec::new();
+    for one in instances.iter().filter(|one| one.kind == KindCode::Plane) {
+        // An image no admitted entry answers to is refused by its own open.
+        let Some(described) = registry.described(&one.identity) else {
+            continue;
+        };
+        if described
+            .paths(busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH)
+            .next()
+            .is_none()
+        {
+            continue;
+        }
+        let plane = described
+            .plane_describe()
+            .ok_or_else(|| format!("{}: the admitted plane describe does not decode", one.name))?;
+        planes.push((one, plane));
+    }
+    if planes.is_empty() {
+        return Ok(out);
+    }
+    let auth = cfg.auth.as_ref();
+    let data_chain: Vec<&str> = auth
+        .into_iter()
+        .flat_map(|auth| &auth.chain)
+        .map(|entry| entry.name.as_str())
+        .collect();
+    let admin_chain: Vec<&str> = auth
+        .into_iter()
+        .flat_map(|auth| &auth.admin_auth)
+        .map(|entry| entry.name.as_str())
+        .collect();
+    let explicit = &cfg.min3.route_auth_instances;
+    let mut stated = Vec::new();
+    for one in instances.iter().filter(|one| one.kind == KindCode::Auth) {
+        let facts = registry
+            .described(&one.identity)
+            .and_then(|described| described.auth_stated())
+            .ok_or_else(|| format!("{}: the admitted auth describe does not decode", one.name))?;
+        stated.push((one.name.as_str(), facts));
+    }
+    let listed = |name: &str, list: &[&str]| list.iter().any(|entry| *entry == name);
+    let configured: Vec<ConfiguredAuth<'_>> = stated
+        .iter()
+        .filter(|(name, _)| {
+            let name: &str = name;
+            !listed(name, &admin_chain)
+                || listed(name, &data_chain)
+                || explicit
+                    .values()
+                    .any(|bound| bound.iter().any(|entry| &**entry == name))
+        })
+        .map(|(name, facts)| ConfiguredAuth {
+            name,
+            cred_headers: &facts.cred_headers,
+        })
+        .collect();
+    let mut members: Vec<MemberFacts<'_>> = stated
+        .iter()
+        .map(|(name, facts)| MemberFacts {
+            name,
+            carriers: with_cred_headers(facts.carriers.to_vec(), &facts.cred_headers),
+            challenge: facts.challenge.as_deref(),
+        })
+        .collect();
+    let key_carriers = auth
+        .map(|auth| auth.key_carriers())
+        .transpose()?
+        .unwrap_or_default();
+    for entry in auth
+        .into_iter()
+        .flat_map(|auth| &auth.chain)
+        .filter(|entry| entry.module == busbar_kernel::config::KEYS_MODULE)
+    {
+        members.push(keys_member(&entry.name, &key_carriers));
+    }
+    for (one, plane) in &planes {
+        let routes: Vec<PlaneRoute<'_>> = plane
+            .routes
+            .iter()
+            .map(|route| PlaneRoute {
+                id: route.route,
+                admin: route.flags & busbar_plugin_abi::plane::ROUTE_ADMIN != 0,
+                signed: plane.route_callers.iter().any(|(id, class)| {
+                    *id == route.route && *class == busbar_plugin_abi::plane::CALLER_SIGNED
+                }),
+                cred_header: route.cred_header.as_deref(),
+            })
+            .collect();
+        let facts = route_auth_facts(
+            &one.name,
+            &routes,
+            explicit,
+            &configured,
+            &data_chain,
+            &members,
+        )?;
+        out.insert(one.name.clone(), facts);
+    }
+    Ok(out)
+}
+
 /// The `providers:` connection library a plane registration resolves against (ARCH-PLAN D2a): every entry the
 /// operator's document states, laid over its catalog definition as the load resolved it, and every admitted plane
 /// with the config block it is written in and the dialect words it declares (D_DIALECT). A registration writing
@@ -1250,7 +1373,8 @@ fn build(
     let binder = super::min3_candidate_secrets::new_binder(cfg.grammar().map_err(|error| error.0)?);
     // The process's one secret kind, built over the binder and kept for the life of the process.
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
-    let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()));
+    let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
+        .with_plane_max_out(cfg.limits.request_body_max_bytes);
     // The process's one plugin metrics recorder: every instance opened from here on records its declared
     // METRIC observations into it, and `/metrics/hooks` serves its hooks scope (#456). Installed once.
     busbar_ports::metric::install(Arc::new(busbar_kernel::recorder::ProcessSinks));
@@ -1349,6 +1473,7 @@ impl BootSteps for BootstrapSteps<'_> {
                     limits: spec.limits,
                     public_url: spec.public_url,
                     caller_upstreams: spec.caller_upstreams,
+                    route_auth: spec.route_auth,
                 };
                 let needs = self.built.bootstrap_needs_for(self.prefix());
                 let opened = self
@@ -1729,14 +1854,15 @@ impl Steps<'_> {
             ),
             services.standing(),
         ));
-        // The audience the seat is bound to: the one the operator wrote, else the one the plane's own
-        // routes declare ([`declared_audience`]). A plane that declares a protected resource is never
-        // served unbound to it.
-        let audience = match self.audiences.get(spec.name) {
-            Some(written) => Some(written.clone()),
-            None => declared_audience(driver.routes(), spec.public_url)
-                .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?,
-        };
+        // The audience the seat is bound to ([`seat_audience`]). A plane that states a protected
+        // resource is never served unbound to it.
+        let audience = seat_audience(
+            self.audiences.get(spec.name).map(String::as_str),
+            driver.port().mount(),
+            driver.routes(),
+            spec.public_url,
+        )
+        .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?;
         self.seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1849,6 +1975,42 @@ fn with_route_audiences(
         }
     }
     Ok(audiences)
+}
+
+/// The audience a plane instance's seat is bound to (D6): the one the operator wrote; else the
+/// resource the plane states it is (D_MOUNT `mount`): `<public_url><mount>`, an RFC 8707 resource
+/// indicator; else the one its routes' challenge declares ([`declared_audience`]). A route
+/// challenge naming a resource other than the mount's refuses the instance: its seat has one
+/// audience. `Ok(None)` with a stated mount: no public URL is configured, so no resource can be
+/// named, and no route of the instance that reads a credential is mounted
+/// (`NativeDataRoute::admits`).
+pub(crate) fn seat_audience(
+    written: Option<&str>,
+    mount: Option<&str>,
+    routes: &busbar_kernel::plane_driver::port_routes::PortRoutes,
+    public_url: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(written) = written {
+        return Ok(Some(written.to_owned()));
+    }
+    let declared = declared_audience(routes, public_url)?;
+    let (Some(mount), Some(public_url)) = (mount, public_url) else {
+        return Ok(declared);
+    };
+    let resource = format!("{}{mount}", public_url.trim_end_matches('/'));
+    if !resource_indicator(&resource) {
+        return Err(format!(
+            "its mount `{mount}` under `public_url` names `{resource}`, which is not an absolute \
+             http(s) URI naming a host with no fragment (RFC 8707 section 2)"
+        ));
+    }
+    match declared {
+        Some(challenged) if challenged != resource => Err(format!(
+            "it states the mount `{mount}`, the protected resource `{resource}`, and a route \
+             challenge naming `{challenged}`: one plane instance is bound to one audience"
+        )),
+        _ => Ok(Some(resource)),
+    }
 }
 
 /// RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
@@ -2251,6 +2413,8 @@ pub(crate) struct ServingReady {
     /// Each plane instance's audience its written route audiences bind, by instance name
     /// ([`with_route_audiences`]); the settled ones are folded in before any seat is composed.
     audiences: std::collections::BTreeMap<String, String>,
+    /// The route auth facts written at each declaring plane instance's D_ROUTE_AUTH_PATH ([`route_auth`]).
+    route_auth: std::collections::BTreeMap<String, busbar_contract::json::Value>,
     _bootstrap_registry: Arc<MinRegistry>,
 }
 
@@ -2331,7 +2495,14 @@ pub(crate) async fn prepare_bootstrap(
             &transport_images,
         )?);
     }
-    let specs = specifications(&instances, cfg.public_url.as_deref(), converting);
+    // Bootstrap opens no plane: no route auth facts are written here.
+    let no_route_auth = std::collections::BTreeMap::new();
+    let specs = specifications(
+        &instances,
+        cfg.public_url.as_deref(),
+        &no_route_auth,
+        converting,
+    );
     let mut core_modules = busbar_kernel::appbuild::core_secret_modules(cfg);
     core_modules.extend(
         instances
@@ -2404,6 +2575,7 @@ pub(crate) async fn prepare_bootstrap(
 fn specifications<'a>(
     instances: &'a [Configured],
     public_url: Option<&'a str>,
+    route_auth: &'a std::collections::BTreeMap<String, busbar_contract::json::Value>,
     converting: bool,
 ) -> Vec<(KindCode, InstanceSpec<'a>)> {
     instances
@@ -2424,6 +2596,9 @@ fn specifications<'a>(
                     limits: one.limits,
                     public_url,
                     caller_upstreams: &[],
+                    route_auth: route_auth
+                        .get(&one.name)
+                        .filter(|_| one.kind == KindCode::Plane),
                 },
             )
         })
@@ -2627,7 +2802,13 @@ fn prepare_serving_owned(
         .filter(|one| one.kind == KindCode::Secret)
         .map(|one| one.name.as_str())
         .collect();
-    let specs = specifications(&instances, cfg.public_url.as_deref(), converting);
+    let route_facts = route_auth(cfg, &registry, &instances)?;
+    let specs = specifications(
+        &instances,
+        cfg.public_url.as_deref(),
+        &route_facts,
+        converting,
+    );
     let plan = registry
         .boot_plan_with_core(&specs, &sugars, &core_names)
         .map_err(|error| format!("{error:?}"))?;
@@ -2762,6 +2943,7 @@ fn prepare_serving_owned(
         normalization_source,
         section_pools,
         audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
+        route_auth: route_facts,
         _bootstrap_registry: Arc::clone(&sources.registry),
     })
 }
@@ -2890,6 +3072,7 @@ pub(super) async fn finish_with_store(
         normalization_source,
         section_pools,
         audiences,
+        route_auth,
     } = ready;
     let selected_policy = match (selected_policy, environment.as_ref()) {
         (Some(policy), Some(environment)) => Some(
@@ -2911,7 +3094,7 @@ pub(super) async fn finish_with_store(
     if let Some(hooks) = hooks {
         hooks.check_pools(&instances)?;
     }
-    let specs = specifications(&instances, public_url.as_deref(), converting);
+    let specs = specifications(&instances, public_url.as_deref(), &route_auth, converting);
     let records = Arc::new(StoreRecords::new(Arc::clone(&core)));
     let super::provisioning::PreparedProvisioning {
         directory,
@@ -3300,6 +3483,7 @@ pub(super) async fn finish_with_store(
                     &mut authored,
                     spec.public_url,
                     spec.caller_upstreams,
+                    spec.route_auth,
                     spec.name,
                 )
                 .map_err(|error| format!("CONFIG: {error:?}"))?;
@@ -3310,6 +3494,7 @@ pub(super) async fn finish_with_store(
                     &mut settled,
                     spec.public_url,
                     spec.caller_upstreams,
+                    spec.route_auth,
                     spec.name,
                 )
                 .map_err(|_| refused())?;
@@ -3647,6 +3832,10 @@ mod refusal_text_tests;
 #[path = "tests/plane_instances_tests.rs"]
 mod plane_instances_tests;
 
+#[cfg(test)]
+#[path = "tests/seat_mount.rs"]
+mod seat_mount;
+
 /// The transport arm (W2-SW-TRANSPORT): every admitted MIN-3 transport image opened through
 /// `Registry::open_transport` and published for the connector.
 #[path = "min3_transports.rs"]
@@ -3785,6 +3974,7 @@ impl ValidateOpened {
                 limits: one.limits,
                 public_url: None,
                 caller_upstreams: &[],
+                route_auth: None,
             };
             let refused = |error: OpenError| {
                 format!(
@@ -3898,6 +4088,9 @@ impl ValidateOpened {
                 limits: one.limits,
                 public_url: cfg.public_url.as_deref(),
                 caller_upstreams: &[],
+                // The route auth facts name the auth instances a boot opens, which this plane-only
+                // dry run does not read: the plane is checked with its D_ROUTE_AUTH_PATH unwritten.
+                route_auth: None,
             };
             if let Err(error) = registry.check(&spec).await {
                 let section = section_of(&one.name);
@@ -3945,6 +4138,7 @@ impl ValidateOpened {
                 limits: instance_limits(cfg, "export", name),
                 public_url: None,
                 caller_upstreams: &[],
+                route_auth: None,
             };
             if let Err(error) = registry.check(&spec).await {
                 refusals.push(format!(
@@ -4042,6 +4236,7 @@ impl ValidateOpened {
                 limits: super::min3_provider_plan::implicit_limits(cfg, implicit),
                 public_url: None,
                 caller_upstreams: &[],
+                route_auth: None,
             };
             let described = cfg.grammar().map_or_else(
                 |_| provider.api_key.describe(),
