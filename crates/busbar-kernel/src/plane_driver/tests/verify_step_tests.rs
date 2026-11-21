@@ -64,6 +64,7 @@ fn configured(names: &[&str]) -> Table {
                     name: (*name).into(),
                     resource: None,
                     allow_private: false,
+                    insecure_transport: None,
                     url: Some(format!("https://{name}.example/").into()),
                     command: None,
                     tls: UpstreamTls {

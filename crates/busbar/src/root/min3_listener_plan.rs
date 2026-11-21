@@ -226,6 +226,8 @@ pub(crate) fn core_lines(app: &App, served: &Served) -> Vec<(String, RouteMethod
         core.extend(super::provisioning::route_lines(&native.provisioning));
         core.extend(super::connect_mount::route_lines(&native.connects));
     }
+    // The protected-resource metadata of every seat bound to a resource under its public URL.
+    core.extend(super::resource_metadata_mount::route_lines(&served.ports));
     core.extend(super::min3_physical::data_export_lines(app));
     core
 }

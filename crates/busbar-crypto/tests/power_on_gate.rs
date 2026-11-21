@@ -6,15 +6,14 @@
 //! can reach the backend holds its caller at `crate::power_on::gate()` as its first statement; the
 //! few that cannot are named here, each with its reason.
 
-const SOURCES: [(&str, &str); 4] = [
+const SOURCES: [(&str, &str); 3] = [
     ("src/lib.rs", include_str!("../src/lib.rs")),
     ("src/tls.rs", include_str!("../src/tls.rs")),
-    ("src/dtls.rs", include_str!("../src/dtls.rs")),
     ("src/tls/tickets.rs", include_str!("../src/tls/tickets.rs")),
 ];
 
 /// Functions that reach no backend primitive, so need no gate.
-const UNGATED: [(&str, &str); 7] = [
+const UNGATED: [(&str, &str); 5] = [
     ("module_version", "a constant string"),
     ("supports", "a table of algorithm names"),
     (
@@ -22,11 +21,6 @@ const UNGATED: [(&str, &str); 7] = [
         "the self-test itself, run by power_on's own thread",
     ),
     ("ca_used_as_end_entity", "matches a rustls error value"),
-    ("der", "an accessor of bytes already made behind the gate"),
-    (
-        "handle",
-        "an accessor of bytes already made behind the gate",
-    ),
     (
         "install",
         "moves a ticketer made behind the gate into a config",
