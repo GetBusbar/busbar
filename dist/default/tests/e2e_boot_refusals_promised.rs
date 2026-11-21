@@ -415,6 +415,7 @@ fn config_mutations(
                 "config": {
                     "module": "webrequest",
                     "kind": "gate",
+                    "insecure_transport": { "accept": "plaintext", "reason": "loopback scripted gate" },
                     "prompt": "ro",
                     "timeout_ms": 2000,
                     "on_error": "reject",
