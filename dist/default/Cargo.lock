@@ -502,7 +502,6 @@ name = "busbar-crypto"
 version = "1.6.0"
 dependencies = [
  "busbar-crypto-backend",
- "dimpl",
  "rustls",
  "rustls-pki-types",
  "tracing",
@@ -516,7 +515,6 @@ version = "1.6.0"
 dependencies = [
  "aws-lc-rs",
  "curve25519-dalek",
- "dimpl",
  "md-5",
  "rcgen",
  "rustls",
@@ -791,7 +789,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=ada0133f45a9a69a71a15615441aa0092038eb29#ada0133f45a9a69a71a15615441aa0092038eb29"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=b4e585d207c957f610482b4b3bd31ad63c441aed#b4e585d207c957f610482b4b3bd31ad63c441aed"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
