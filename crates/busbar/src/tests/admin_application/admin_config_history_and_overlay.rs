@@ -141,7 +141,7 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
 
     let body = json::json!({
         "name": "rbk",
-        "config": {"kind": "tap", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook"}, "settings": {"url":"http://127.0.0.1:1/"}}
+        "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}}
     });
     let created = admin(client.post(format!("http://{addr}/api/v1/admin/hooks")))
         .header("content-type", "application/json")
@@ -399,7 +399,7 @@ async fn test_admin_v1_config_plane_golden_path() {
         .header("content-type", "application/json")
         .body(
             json::json!({"name": name, "config":
-                    {"kind": "gate", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook"}, "settings": {"url":"http://127.0.0.1:1/"}, "global": true}})
+                    {"kind": "gate", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "global": true}})
             .to_string(),
         )
         .send()
