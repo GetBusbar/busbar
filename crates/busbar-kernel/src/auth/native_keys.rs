@@ -240,12 +240,12 @@ pub(crate) fn judge(
 /// ([`crate::plane_grants::grant::holds_kind`]): KEY ACCESS IS DENY BY DEFAULT (ARCH-DECISIONS 7),
 /// so the key must hold a grant of a kind the record names (its walk kind or a selected kind). A
 /// key that states no grant list, a key granted only other kinds and an admin key (it carries no
-/// data-plane grant) hold none. A route whose record states scope none requires none, and a
-/// listing reaches no resource: it shows only what the grant reaches, item by item. Necessary,
-/// never sufficient: which names the key may use is judged by the walk and the selection.
+/// data-plane grant) hold none. A route whose record states scope none requires none. A listing
+/// names its walk kind and is judged like every other route: a key that holds no grant of that
+/// kind is refused (403), never shown an empty list. Necessary, never sufficient: which names the
+/// key may use is judged by the walk and the selection.
 pub(crate) fn holds_record_scope(record: &RouteRecord, key: &VirtualKey) -> bool {
     record.scope.is_none()
-        || record.class == super::route_record::RouteClass::Catalog
         || record
             .scope
             .kinds()
