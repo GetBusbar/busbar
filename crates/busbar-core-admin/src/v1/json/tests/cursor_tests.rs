@@ -168,3 +168,75 @@ fn every_current_operation_and_filter_binding_round_trips() {
         }
     }
 }
+
+/// ADMIN-CURSOR-BOUND: rows inserted between pages, behind and ahead of the cursor, neither
+/// repeat a row already served nor skip a row that was there when the walk began.
+#[test]
+fn keyset_no_skip_no_repeat_on_insert() {
+    let before: Vec<String> = ["a", "c", "e"].map(String::from).to_vec();
+    let w = window(&q(&[("limit", "2")]), "groups", "", 200)
+        .ok()
+        .unwrap();
+    let p1 = keyset(before, &w, "groups", "", |s| s.clone(), false);
+    assert_eq!(names(&p1), vec!["a", "c"]);
+    let cursor = p1.next_cursor.expect("more rows remain");
+    // `b` lands behind the cursor and `d` ahead of it before the next page is read.
+    let after: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+    let w2 = window(
+        &q(&[("limit", "2"), ("cursor", cursor.as_str())]),
+        "groups",
+        "",
+        200,
+    )
+    .ok()
+    .unwrap();
+    let p2 = keyset(after, &w2, "groups", "", |s| s.clone(), false);
+    assert_eq!(
+        names(&p2),
+        vec!["d", "e"],
+        "nothing served twice, nothing that was there skipped; a row behind the cursor waits for \
+         the next walk"
+    );
+    assert!(p2.next_cursor.is_none());
+}
+
+/// ADMIN-CURSOR-BOUND: one `limit` rule on every list. Absent is the list's default; a decimal
+/// integer is clamped to 1..=1000; anything else is 400 `invalid_query_value`, never a default.
+#[tokio::test]
+async fn limit_has_one_rule() {
+    let parsed = |raw: Option<&str>| {
+        let query = match raw {
+            Some(raw) => q(&[("limit", raw)]),
+            None => q(&[]),
+        };
+        window(&query, "groups", "", 100)
+            .map(|w| w.limit)
+            .map_err(|_| ())
+    };
+    assert_eq!(parsed(None), Ok(100));
+    assert_eq!(parsed(Some("5")), Ok(5));
+    assert_eq!(parsed(Some("0")), Ok(1));
+    assert_eq!(parsed(Some("5000")), Ok(1000));
+    assert_eq!(parsed(Some("99999999999999999999999")), Ok(1000));
+    for bad in ["abc", "-1", "2.5", "", "+5", " 5", "5 ", "1e3", "0x10"] {
+        assert!(parsed(Some(bad)).is_err(), "`{bad}` is refused");
+        for op in [
+            "groups",
+            "hooks",
+            "plugins",
+            "audit",
+            "config_versions",
+            "trust",
+            "kinds",
+        ] {
+            let (status, body) = refusal(
+                *window(&q(&[("limit", bad)]), op, "", 200)
+                    .err()
+                    .unwrap_or_else(|| panic!("{op}: limit=`{bad}` is refused")),
+            )
+            .await;
+            assert_eq!(status, 400, "{op} {bad}");
+            assert!(body.contains("invalid_query_value"), "{op} {bad}: {body}");
+        }
+    }
+}
