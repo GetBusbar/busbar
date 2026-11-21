@@ -307,7 +307,7 @@ fn judge_with_plugins(
 
     for (hook_name, hook) in &cfg.hooks {
         let mut visited: Vec<&str> = vec![hook_name.as_str()];
-        let mut current: &str = hook.on_error.as_str();
+        let mut current: &str = hook.on_error();
         loop {
             if crate::config::on_error_terminal(current).is_some() {
                 break;
@@ -353,7 +353,7 @@ fn judge_with_plugins(
                 break;
             }
             visited.push(current);
-            current = next.on_error.as_str();
+            current = next.on_error();
         }
     }
 
@@ -1752,7 +1752,7 @@ pub use instance_ids::{instance_id_collisions, CORE_INSTANCES};
 
 pub(crate) mod secret_refs;
 mod undeclared_secret_refs;
-pub use secret_refs::builtins_resolve;
+pub use secret_refs::{builtins_resolve, unresolved_refs};
 pub(crate) use secret_refs::{keyless_credential_allowed, secret_refs};
 pub(crate) use undeclared_secret_refs::undeclared_secret_refs;
 
