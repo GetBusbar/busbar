@@ -533,12 +533,15 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 )?;
             }
         }
-        let kept = constraint
-            .enforce(
+        // One kept list for both reconciliations: the second's is the walk's own.
+        let mut kept = Vec::new();
+        constraint
+            .enforce_into(
                 stage
                     .candidates
                     .iter()
                     .map(|c| (c.facts.idx, c.facts.tags.as_slice())),
+                &mut kept,
             )
             .map_err(|_| unavailable())?;
         stage.candidates.keep_only(&kept);
@@ -573,12 +576,13 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 )?;
             }
         }
-        let kept = constraint
-            .enforce(
+        constraint
+            .enforce_into(
                 stage
                     .candidates
                     .iter()
                     .map(|c| (c.facts.idx, c.facts.tags.as_slice())),
+                &mut kept,
             )
             .map_err(|_| unavailable())?;
         if !constraint.restricts.is_empty() {
