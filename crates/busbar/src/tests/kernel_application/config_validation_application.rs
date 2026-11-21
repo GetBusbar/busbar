@@ -326,7 +326,7 @@ impl Doc {
         let serde_json::Value::Object(root) = serde_json::json!({
             "listen_insecure_transport": plaintext,
             "admin_listen_insecure_transport": plaintext,
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": store },
         }) else {
             unreachable!("a JSON object literal")
@@ -2867,6 +2867,9 @@ fn cost_cfg(model_names: &[&str]) -> RootCfg {
 
 /// The llm plane as the registry declares it: the classes its card prices.
 fn llm_plane() -> &'static busbar_kernel::plane_driver::registry::PlaneDecl {
+    // The registry holds the admitted plane images' rows only once the start stage has published
+    // them: a test whose first read is this one installs the distribution first.
+    crate::dist_root_install::install();
     busbar_kernel::plane_driver::registry::plane_decl_for(
         busbar_kernel::plane_driver::dispatch::fallback_key(),
     )

@@ -695,15 +695,15 @@ Inside a section that registers named entries (`<kind>s:` — the root term each
 **What to do:** Rename the registration; any name not on the list works. Then run `busbar --validate`. The reserved names and what each is for are tabled in docs/configuration.md (Reserved names).
 
 <a id="config-model-invalid"></a>
-### BUSBAR-3102 — A model definition is invalid
+### BUSBAR-3102 — A model definition is invalid — RETIRED *(retired)*
 
 - **Severity:** fatal
 - **Since:** 1.6.0
 - **Slug:** `config-model-invalid`
 
-An entry under `models:` names a provider that is not defined, or sets a per-model value outside its range: `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` that two pools declare differently. The message names the model and the field.
+RETIRED. Core no longer emits this code: it does not judge a model's values. The llm plane refuses its own block (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.
 
-**What to do:** Fix the named field under `models.<name>:`: point `provider:` at a provider defined in providers.yaml or `providers:`, use a positive value, or omit the field to take its default. Then run `busbar --validate`.
+**What to do:** Fix the model field the llm plane's message names, then run `busbar --validate`.
 
 <a id="config-name-reserved-route"></a>
 ### BUSBAR-3103 — A model, pool or provider is named after a reserved route prefix
@@ -893,15 +893,15 @@ A group under `groups:` sets a limit of 0, which rejects every request through t
 **What to do:** Use a positive limit, or remove the limit to leave that dimension unbounded.
 
 <a id="config-store-invalid"></a>
-### BUSBAR-3120 — The store block is missing or names no module
+### BUSBAR-3120 — A feature needs a store the config does not name, or the store block names no module
 
 - **Severity:** fatal
 - **Since:** 1.6.0
 - **Slug:** `config-store-invalid`
 
-Busbar keeps keys, budgets, audit and configuration overlays in the store named by top-level `store:`. The block is missing or its `module:` is empty. 1.6.0 has no default store: a 1.5.5 config.yaml with no `store:` block ran on the store built into 1.5.5, and the one-time upgrade writes that block into it, so a config.yaml stamped `config_version: 1` must name its store itself.
+Busbar keeps keys minted by the admin API, group budgets and spend, priced usage, the core OAuth issuer's records and the admin configuration overlay in the store named by top-level `store:`. Config is literal: a config with no `store:` block has no store and boots without one, but each feature that keeps such records is refused by name when no store is named, and a `store:` block that is written must name its `module:`.
 
-**What to do:** Add `store: { module: <store plugin> }` (naming a store module and its `settings:`; see that plugin's own documentation). For what 1.5.5 did with no block (state kept in RAM, lost on restart), name the compiled-in `memory` store.
+**What to do:** Add `store: { module: <store plugin> }` (naming a store module and its `settings:`; see that plugin's own documentation), or remove the feature the refusal names. For what 1.5.5 did with no block (state kept in RAM, lost on restart), name the compiled-in `memory` store: the one-time upgrade of a 1.5.5 config.yaml with no block writes exactly that.
 
 <a id="config-secret-reference-invalid"></a>
 ### BUSBAR-3121 — A secret reference or secret module setting is invalid
@@ -1339,7 +1339,7 @@ RETIRED. Nothing emits this code. Key access is deny by default: a key or role b
 - **Since:** 1.6.0
 - **Slug:** `migrate-ungoverned-binding-added`
 
-1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (401). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `"*": { allowed_pools: ["*"] }`: every pool, no group, no budget.
+1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (403 `insufficient_scope`). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `"*": { allowed_pools: ["*"] }`: every pool, no group, no budget.
 
 **What to do:** Tighten the named binding (allowed_pools, a group with limits) or remove it to refuse those principals.
 
@@ -2927,15 +2927,15 @@ A plane member's upstream credential is no longer presented, so every hop on the
 **What to do:** For revoked-at-source, this is expected after deleting the secret or removing busbar's access to it; restore it to resume. For lease-expired, see the BUSBAR-8026 lines for the member: they name the source and the error. A longer lease_ttl_ms rides out longer outages; a shorter one revokes faster.
 
 <a id="plugin-credential-rotation-failed"></a>
-### BUSBAR-8028 — A plugin's rotated credential could not be applied — RETIRED *(retired)*
+### BUSBAR-8028 — A plugin's rotated credential could not be applied
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plugin-credential-rotation-failed`
 
-RETIRED. Nothing emits this code: busbar does not poll the secret references a secret or auth plugin instance was opened with, so there is no in-place rotation that can fail. A changed reference takes effect when the configuration is reloaded or busbar restarts; a plugin that refreshes its own credential reports its failures under its own `BUSBAR-<plugin>-NNNN` codes.
+busbar re-reads every secret reference a running plugin instance has resolved through its secret handles every 30 seconds (a value with a lease renews at its lease end instead). When the source answers different bytes (a rotated token file, for example a workload-identity token), the instance's next request takes the new value with no reload, and the value it replaced stays masked in its logs. This failed: the reference could not be re-read (cause unresolvable). The running instance keeps the value it holds and the change is retried on the next poll. Reported at most once a minute per instance and audited as plugin.credential.rotate, degraded; an applied change, and the first good poll after a failure, are audited as applied.
 
-**What to do:** Nothing emits this code.
+**What to do:** Check the reference and the error field: the source (the file, the variable or the backend) could not be read. Fix it at the source. If the old material expires first, the plugin's own calls fail until the new material is read.
 
 <a id="plugin-tick-failed"></a>
 ### BUSBAR-8029 — A plugin instance's scheduled tick failed — RETIRED *(retired)*

@@ -445,8 +445,8 @@ pub struct RootCfg {
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
     pub plane_fees: PlaneFeesMap,
-    /// The `store:` block as configured; `None` = the block was ABSENT, which `--validate` and boot
-    /// refuse ([`store_required`], Q-STORE = (B)).
+    /// The `store:` block as configured; `None` = the block was ABSENT: no store (UD-09, config is
+    /// literal), and every feature that keeps records is refused by name at `--validate` and boot.
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name (the top-level
     /// `secrets:` block). Empty = every secret plugin opens with `{}` (the prior behavior). The
@@ -811,6 +811,13 @@ pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_cont
 /// sees them, and judged by [`min3::parse_min3`].
 pub type PlaneRoutes = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
 
+/// Each plane section's top-level core words as written, by instance name: its `hooks`,
+/// `upstream_credentials`, `usage_observations`, `pools` and `work`
+/// ([`prepass::PLANE_SECTION_CORE_WORDS`]), each a mapping of the words the section wrote. Lifted off
+/// the section by the pre-pass so the plane never sees them (ARCH-PLAN D1); core reads them through
+/// [`DeployCfg::core_sections`].
+pub type PlaneReserved = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
+
 /// Each registration's own `hooks:` attach list, by instance name and then `<term>/<member>`
 /// ([`min3::RegistrationHooks`]): lifted off every registration at the pointers the plane declares
 /// (`D_UPSTREAM_PATH`) by the pre-pass, so the plane never sees the word, and judged by [`resolve`]
@@ -976,19 +983,24 @@ pub struct DeployCfg {
     /// `insecure_transport`. [`min3::parse_min3`] judges it into [`RootCfg::min3`].
     #[serde(skip)]
     pub plane_routes: PlaneRoutes,
+    /// Every plane section's top-level core words ([`PlaneReserved`]): core's, lifted off that
+    /// section like its `routes`, so the plane never sees them.
+    #[serde(skip)]
+    pub plane_reserved: PlaneReserved,
     /// Every registration's own `hooks` (DESIGN-REVIEW M4): core's word, lifted off each
     /// registration of a plane section like the section's `routes`. [`resolve`] judges each name.
     #[serde(skip)]
     pub plane_registration_hooks: PlaneRegistrationHooks,
     /// THE RECOGNIZER MAP: each admitted plane instance's section by instance name
-    /// ([`recognizer`], WP1-GAP-plane-sections r3), with its core-owned `rate_card`, `fees` and
-    /// `insecure_transport` lifted off into [`DeployCfg::plane_rate_cards`],
-    /// [`DeployCfg::plane_fees`] and [`DeployCfg::plane_insecure_transport`]. The
-    /// remainder is carried RAW for the plane to read over the ABI.
+    /// ([`recognizer`], WP1-GAP-plane-sections r3), with its core-owned `rate_card`, `fees`,
+    /// `insecure_transport`, `routes` and section words lifted off into
+    /// [`DeployCfg::plane_rate_cards`], [`DeployCfg::plane_fees`],
+    /// [`DeployCfg::plane_insecure_transport`], [`DeployCfg::plane_routes`] and
+    /// [`DeployCfg::plane_reserved`]. The remainder is the plane's bag, carried RAW for the plane to
+    /// read over the ABI; core's view of a section is [`DeployCfg::core_sections`].
     #[serde(skip)]
     pub instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
-    /// The durable store as `{ module, settings }`. Required: absent is refused at validation
-    /// ([`store_required`], Q-STORE = (B)).
+    /// The durable store as `{ module, settings }`. Absent = no store (UD-09, config is literal).
     #[serde(default)]
     pub store: Option<StoreCfg>,
     /// Module-level `open()` config for `kind: secret` plugins, keyed by module name — the delivery
@@ -1213,6 +1225,57 @@ impl DeployCfg {
             .collect()
     }
 
+    /// Core's view of each plane section by instance name: the plane's bag with the section's
+    /// core words ([`DeployCfg::plane_reserved`]) set back beside the plane's keys. What core reads
+    /// its own words from (the section `hooks`, pools, work bounds, the provider catalog's credential
+    /// default); never what a plane is handed ([`DeployCfg::door_sections`]).
+    #[must_use]
+    pub fn core_sections(
+        &self,
+    ) -> std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value> {
+        self.instance_sections
+            .iter()
+            .map(|(instance, bag)| (*instance, self.core_section_of(instance, bag)))
+            .collect()
+    }
+
+    /// Core's view of the one section `instance` ([`DeployCfg::core_sections`]), if it is written.
+    #[must_use]
+    pub fn core_section(&self, instance: &str) -> Option<busbar_contract::yaml::Value> {
+        self.instance_sections
+            .get(instance)
+            .map(|bag| self.core_section_of(instance, bag))
+    }
+
+    /// Core's view of the one section `instance`, whose bag is `bag` ([`DeployCfg::core_sections`]).
+    fn core_section_of(
+        &self,
+        instance: &str,
+        bag: &busbar_contract::yaml::Value,
+    ) -> busbar_contract::yaml::Value {
+        use busbar_contract::yaml::{MappingExt as _, ValueExt as _};
+        let Some(reserved) = self
+            .plane_reserved
+            .get(instance)
+            .and_then(|words| words.as_mapping())
+        else {
+            return bag.clone();
+        };
+        let mut whole = if bag.is_null() {
+            busbar_contract::yaml::Value::Map(Vec::new())
+        } else {
+            bag.clone()
+        };
+        if let Some(pairs) = whole.as_mapping_mut() {
+            for (word, value) in reserved {
+                if let Some(word) = word.as_str() {
+                    pairs.insert_key(word, value.clone());
+                }
+            }
+        }
+        whole
+    }
+
     pub fn providers_file(&self) -> Option<&str> {
         self.providers_file.as_deref()
     }
@@ -1302,7 +1365,7 @@ pub struct PluginsCfg {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum PluginFetch {
-    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }`
+    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)
     Github(GithubFetch),
     /// `- { url: "https://host/plugin.tar.gz", sha256?: "…" }`
     Url(UrlFetch),
@@ -1380,6 +1443,14 @@ pub struct FetchTarget {
     pub filename: String,
 }
 
+/// Where GetBusbar serves a plugin pack: `https://getbusbar.com/download/<project>/<tag>/<file>`.
+/// The project is the repo name of a `github: "org/repo@tag"` pin. `org` stays in the shorthand so
+/// 1.5.5 configs keep parsing; it is not part of the URL (signature verification is the trust gate).
+#[must_use]
+pub fn plugin_pack_url(project: &str, tag: &str, filename: &str) -> String {
+    format!("https://getbusbar.com/download/{project}/{tag}/{filename}")
+}
+
 fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
     match f {
         PluginFetch::Github(g) => {
@@ -1402,7 +1473,7 @@ fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
                 ));
             }
             let filename = format!("{repo}.tar.gz");
-            let url = format!("https://github.com/{org}/{repo}/releases/download/{tag}/{filename}");
+            let url = plugin_pack_url(repo, tag, &filename);
             Ok(FetchTarget {
                 url,
                 sha256: g.sha256.clone(),
@@ -1582,6 +1653,10 @@ pub struct ExportCfg {
     /// ([`crate::export::plugin::register_module`]) — a plugin sink, compiled in or dropped in — in
     /// config order. Opened once at boot ([`crate::export::plugin::open_prepared`]).
     pub plugins: Vec<PluginExportSettings>,
+    /// One line per instance no installed plugin answers to that its `uninstalled` acceptance lets
+    /// the configuration skip (it is not opened and exports nothing). Said where the configuration
+    /// is resolved ([`resolve_with_provider_planes`]), once per boot and per apply.
+    pub skipped: Vec<String>,
     /// The prepared read this configuration was admitted under: every recorder-honour question at open is
     /// judged under it (DES-NATIVE-FIRST-PARTY r3 §3.1).
     pub read: ExportRead,
@@ -1666,6 +1741,27 @@ pub fn resolve_export_in(
         let module = def.module.trim();
 
         let axis = crate::export::plugin::probe(name, module, &def.settings, out.read.get());
+        if let Some(accepted) = &def.uninstalled {
+            let at = format!("export.{name}.uninstalled");
+            match accepted.reason_at(&at) {
+                Err(error) => {
+                    errors.push(coded::config_export_invalid(error).into());
+                    continue;
+                }
+                // No installed plugin answers to the word (the same judgement as the
+                // unknown-exporter refusal): the acceptance skips the instance.
+                Ok(reason) if axis.is_none() => {
+                    out.skipped.push(format!(
+                        "export.{name}: no installed export plugin answers to `{module}`, so the \
+                         instance is skipped and exports nothing ({at} accepts it: {reason}). \
+                         Install the export plugin that answers to `{module}` (its identity or a \
+                         former name), then remove the acceptance"
+                    ));
+                    continue;
+                }
+                Ok(_) => {}
+            }
+        }
         let declared = axis.as_ref().and_then(|(streams, _, _)| streams.as_deref());
         let projection = crate::export::projection::resolve_projection(
             name,
@@ -1840,6 +1936,9 @@ pub fn resolve_with_provider_planes(
         &mut errors,
         ExportRead(deploy.grammar.read_context()),
     );
+    for line in &export.skipped {
+        tracing::warn!("{line}");
+    }
 
     let mut resolved_providers = ResolvedProviders::default();
 
@@ -1909,7 +2008,9 @@ pub fn resolve_with_provider_planes(
         }
     }
     let instance_names: Vec<&'static str> = deploy.instance_sections.keys().copied().collect();
-    for (instance, written) in &deploy.instance_sections {
+    // The section `hooks` is core's word, lifted off the plane's bag: judged from core's view.
+    let core_sections = deploy.core_sections();
+    for (instance, written) in &core_sections {
         let Some(listed) = busbar_contract::yaml::ValueExt::get(written, "hooks") else {
             continue;
         };
@@ -1942,6 +2043,49 @@ pub fn resolve_with_provider_planes(
             Err(e) => errors.push(
                 coded::config_section_invalid(format!(
                     "`{section}.hooks:` must be a list of hook names: {e}"
+                ))
+                .into(),
+            ),
+        }
+    }
+    // A section's `upstream_credentials` default is core's word, lifted off the plane's bag: core
+    // applies it to the members its provider catalog serves of that plane (the catalog judges it
+    // there), and to nothing else. On a plane whose catalog serves none, any mode but the default
+    // `own` would be honoured by nothing, so it is refused, never dropped: a `passthrough` the
+    // plane itself refused when it was handed the word stays refused.
+    for (instance, words) in &deploy.plane_reserved {
+        let Some(mode) = busbar_contract::yaml::ValueExt::get(
+            words,
+            busbar_contract::section::UPSTREAM_CREDENTIALS_KEY,
+        )
+        .filter(|mode| !mode.is_null()) else {
+            continue;
+        };
+        if planes
+            .iter()
+            .any(|plane| plane.instance == *instance && !plane.member_paths.is_empty())
+        {
+            continue;
+        }
+        let section = deploy.grammar.get().map_or(instance.as_str(), |grammar| {
+            grammar.section_key_of(instance)
+        });
+        let key = busbar_contract::section::UPSTREAM_CREDENTIALS_KEY;
+        match busbar_contract::yaml::from_value::<busbar_contract::config::UpstreamCreds>(
+            mode.clone(),
+        ) {
+            Ok(busbar_contract::config::UpstreamCreds::Own) => {}
+            Ok(_) => errors.push(
+                coded::config_section_invalid(format!(
+                    "`{section}.{key}`: a section credential default applies only to the members \
+                     busbar's provider catalog serves, and `{section}` has none, so it would be \
+                     honoured by nothing. Remove it, or state the mode on each registration."
+                ))
+                .into(),
+            ),
+            Err(_) => errors.push(
+                coded::config_section_invalid(format!(
+                    "`{section}.{key}` must be `own`, `passthrough` or `connection`"
                 ))
                 .into(),
             ),
@@ -2088,11 +2232,9 @@ pub fn resolve_with_provider_planes(
         std::sync::Arc<dyn std::any::Any + Send + Sync>,
     > = std::collections::HashMap::new();
 
-    for (&section, value) in deploy
-        .instance_sections
-        .iter()
-        .filter(|(_, v)| !v.is_null())
-    {
+    // The generation carries core's view of each section; a plane is handed its bag of it
+    // (`prepass::plane_bag`).
+    for (&section, value) in core_sections.iter().filter(|(_, v)| !v.is_null()) {
         plane_sections.insert(section);
         let raw: std::sync::Arc<dyn std::any::Any + Send + Sync> =
             std::sync::Arc::new((section, value.clone()));
@@ -2477,6 +2619,7 @@ impl std::fmt::Debug for DeployCfg {
             .field("plane_fees", &self.plane_fees)
             .field("plane_insecure_transport", &self.plane_insecure_transport)
             .field("plane_routes", &self.plane_routes)
+            .field("plane_reserved", &self.plane_reserved)
             .field("plane_registration_hooks", &self.plane_registration_hooks)
             .field("instance_sections", &self.instance_sections)
             .field("store", &self.store)

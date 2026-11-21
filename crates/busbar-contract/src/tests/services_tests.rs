@@ -61,3 +61,53 @@ fn a_chain_key_is_its_scope_and_its_sequence_and_reads_back() {
         "key order is sequence order"
     );
 }
+
+#[test]
+fn door_hook_services_are_gone() {
+    // The door hook host services (content scan, hook call) had no production caller; the old
+    // interface is deleted, not kept dark. No source of the services' two halves names them.
+    let sources = [
+        (
+            "abi/host/service.rs",
+            include_str!("../abi/host/service.rs"),
+        ),
+        ("services.rs", include_str!("../services.rs")),
+        (
+            "kernel host_services.rs",
+            include_str!("../../../busbar-kernel/src/host_services.rs"),
+        ),
+        (
+            "kernel host_units.rs",
+            include_str!("../../../busbar-kernel/src/host_units.rs"),
+        ),
+    ];
+    for (file, text) in sources {
+        for needle in [
+            "CONTENT_SCAN",
+            "HOOK_CALL",
+            "content_scan",
+            "hook_call",
+            "HookAsk",
+            "StageAnswer",
+            "StageDone",
+            "UnitHookStage",
+            "stage_of",
+            "STAGE_ANSWERED_AMISS",
+            "CONTENT_PASS",
+            "CONTENT_BLOCK",
+        ] {
+            assert!(!text.contains(needle), "{file} still names `{needle}`");
+        }
+    }
+}
+
+#[test]
+fn retired_door_hook_op_ids_stay_reserved() {
+    use crate::abi::host::service::{op, SERVICES};
+    // Retiring ops 15 and 16 renumbers nothing: the ids are never reused. (The old table struct
+    // is gone with the old door; the op numbers are what remains of the layout.)
+    assert_eq!(SERVICES, 44);
+    assert_eq!(op::VERIFY_STORE, 14);
+    assert_eq!(op::RANDOM_FILL, 17);
+    assert_eq!(op::MIGRATE_ADMIT, 43);
+}

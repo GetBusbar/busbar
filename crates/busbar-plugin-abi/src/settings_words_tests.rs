@@ -4,6 +4,7 @@
 //! #448: `settings_words` keeps the parser's words and never the bag.
 
 use super::settings_words;
+use std::borrow::Cow;
 
 #[test]
 fn a_position_only_refusal_loses_its_position() {
@@ -66,5 +67,130 @@ fn a_fragment_holding_a_credential_never_reaches_the_words() {
     let words = settings_words(&text, 1, 31);
     assert_eq!(words, "invalid escape");
     assert!(!words.contains(credential));
-    assert!(text.starts_with(words), "a borrowed prefix, never a copy");
+    assert!(text.starts_with(&*words), "a borrowed prefix, never a copy");
+}
+
+// SETTINGS-VALUE-ECHO: serde's "invalid type"/"invalid value"/"unknown variant" texts quote the offending value
+// itself, so a credential typed into the wrong field would reach the refusal and the log. The words keep the
+// type words and drop the value.
+
+const CREDENTIAL: &str = "sk-live-0123456789";
+
+#[test]
+fn a_credential_in_a_wrong_typed_field_is_not_echoed() {
+    // serde_json: `{"port": "sk-live-0123456789"}` into a `u16`.
+    let text = format!("invalid type: string \"{CREDENTIAL}\", expected u16 at line 1 column 29");
+    let words = settings_words(&text, 1, 29);
+    assert_eq!(words, "invalid type: string, expected u16");
+    assert!(!words.contains(CREDENTIAL));
+}
+
+#[test]
+fn a_credential_in_a_sonic_rs_type_error_is_not_echoed_by_value_or_fragment() {
+    let text = format!(
+        "invalid type: string \"{CREDENTIAL}\", expected u16 at line 1 column 29\n\n\t{{\"port\": \"{CREDENTIAL}\"}}\n\t.........^......."
+    );
+    let words = settings_words(&text, 1, 29);
+    assert_eq!(words, "invalid type: string, expected u16");
+    assert!(!words.contains(CREDENTIAL));
+}
+
+#[test]
+fn a_credential_in_an_invalid_value_error_is_not_echoed() {
+    let text = format!("invalid value: string \"{CREDENTIAL}\", expected a URL");
+    let words = settings_words(&text, 0, 0);
+    assert_eq!(words, "invalid value: string, expected a URL");
+    assert!(!words.contains(CREDENTIAL));
+}
+
+#[test]
+fn every_value_kind_keeps_its_kind_word_only() {
+    for (text, words) in [
+        (
+            "invalid type: integer `4839201755`, expected a string",
+            "invalid type: integer, expected a string",
+        ),
+        (
+            "invalid type: floating point `4839.5`, expected a string",
+            "invalid type: floating point, expected a string",
+        ),
+        (
+            "invalid type: boolean `true`, expected a string",
+            "invalid type: boolean, expected a string",
+        ),
+        (
+            "invalid type: character `k`, expected a string",
+            "invalid type: character, expected a string",
+        ),
+        (
+            "invalid value: integer `-48392`, expected a port",
+            "invalid value: integer, expected a port",
+        ),
+    ] {
+        assert_eq!(settings_words(text, 0, 0), words, "{text}");
+    }
+}
+
+#[test]
+fn a_credential_in_an_unknown_variant_is_not_echoed() {
+    let text =
+        format!("unknown variant `{CREDENTIAL}`, expected `basic` or `bearer` at line 1 column 30");
+    let words = settings_words(&text, 1, 30);
+    assert_eq!(words, "unknown variant, expected `basic` or `bearer`");
+    assert!(!words.contains(CREDENTIAL));
+    let none = format!("unknown variant `{CREDENTIAL}`, there are no variants");
+    assert_eq!(
+        settings_words(&none, 0, 0),
+        "unknown variant, there are no variants"
+    );
+}
+
+#[test]
+fn a_credential_spelling_the_expected_words_is_still_not_echoed() {
+    // serde quotes a string with `{:?}`, so its own `"` is escaped; the value may still spell `, expected `.
+    let text = format!("invalid type: string \"{CREDENTIAL}\\\", expected u8\", expected u16");
+    let words = settings_words(&text, 0, 0);
+    assert_eq!(words, "invalid type: string, expected u16");
+    assert!(!words.contains(CREDENTIAL));
+    let variant = format!("unknown variant `{CREDENTIAL}`, expected `a``, expected `basic`");
+    let words = settings_words(&variant, 0, 0);
+    assert_eq!(words, "unknown variant, expected `basic`");
+    assert!(!words.contains(CREDENTIAL));
+}
+
+#[test]
+fn a_path_prefixed_type_error_keeps_its_path() {
+    let text = format!("auth.token: invalid type: string \"{CREDENTIAL}\", expected a map");
+    assert_eq!(
+        settings_words(&text, 0, 0),
+        "auth.token: invalid type: string, expected a map"
+    );
+}
+
+#[test]
+fn an_unrecognised_unexpected_is_dropped_whole() {
+    // `Unexpected::Other` is free text a Deserialize impl chose; it may be the value.
+    let text = format!("invalid value: {CREDENTIAL}, expected a duration");
+    let words = settings_words(&text, 0, 0);
+    assert_eq!(words, "invalid value, expected a duration");
+    let bare = format!("invalid type: {CREDENTIAL}");
+    assert_eq!(settings_words(&bare, 0, 0), "invalid type");
+}
+
+#[test]
+fn value_free_type_errors_are_kept_verbatim() {
+    for text in [
+        "invalid type: map, expected a string",
+        "invalid type: sequence, expected u16",
+        "invalid type: null, expected a string",
+        "invalid type: unit value, expected a string",
+        "invalid length 3, expected a pair",
+        "missing field `url`",
+    ] {
+        assert_eq!(settings_words(text, 0, 0), text);
+        assert!(
+            matches!(settings_words(text, 0, 0), Cow::Borrowed(_)),
+            "nothing dropped, nothing copied: {text}"
+        );
+    }
 }
