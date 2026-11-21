@@ -875,8 +875,8 @@ crate::kind! {
             LG_CLASS = 0x01AA;
             /// 1.6 growth (DESIGN-REFINE section 14), describe: RouteHeaderRec (route, 0) + TEXT name
             /// `[a-z][a-z0-9_]{0,31}`: the entry span core opens around an arrival on that route. Core builds
-            /// one callsite per stated name when it binds the routes, its fields the route pattern's own
-            /// placeholders; it reads no word of the name. At most one per route; the route must be a declared
+            /// one callsite per stated name when it binds the routes, with no field (the route pattern's
+            /// placeholders are not the span's); it reads no word of the name. At most one per route; the route must be a declared
             /// D_ROUTE; `forward` and `forward_once` are core's own spans and are DescribeInvalid. Absent: the
             /// route opens no entry span (core's `forward` alone). A describe written without it still loads.
             D_ROUTE_SPAN = 0x01AB;
@@ -1501,9 +1501,10 @@ crate::kind! {
             /// method takes `&mut self`, and its `Drop` is the only cancel (busbar-ffi's `Session`), so a cancel cannot
             /// race a method and two entries on one token need two `&mut` borrows, which the borrow checker refuses (I6).
             #[cfg(feature = "host")]
+            /// Field order is drop order: the session cancels while `inst` still holds its instance and slot.
             pub struct SessionHandle {
-                inst: std::sync::Arc<crate::host_side::driver::Instance>,
                 session: busbar_ffi::host::Session<Marker>,
+                inst: std::sync::Arc<crate::host_side::driver::Instance>,
             }
 
             #[cfg(feature = "host")]

@@ -40,6 +40,30 @@ pub(crate) fn record_declared(sha256: &[u8; 32], described: &crate::instance::De
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(*sha256, positions);
+    let mut schemas = SCHEMAS.lock().unwrap_or_else(PoisonError::into_inner);
+    match described.schema.as_deref() {
+        Some(schema) => schemas.insert(*sha256, schema.to_owned()),
+        None => schemas.remove(sha256),
+    };
+}
+
+/// The settings schema each admitted native image declared in its describe (D_SCHEMA, already held to the
+/// authoritative-schema rules at admission), by the SHA-256 of its bytes. This is the instance's live schema
+/// (DES-NATIVE-HOOKS-PARITY §B.2(8)): a row answers it before any schema its Statement or manifest states.
+static SCHEMAS: Mutex<BTreeMap<[u8; 32], String>> = Mutex::new(BTreeMap::new());
+
+/// The D_SCHEMA the admitted native image whose manifest digest is `sha256_hex` declared; `None` for an image no
+/// admission described, or one that declared no schema.
+#[cold]
+pub(crate) fn declared_schema(sha256_hex: &str) -> Option<String> {
+    let digest = hex::decode(sha256_hex)
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())?;
+    SCHEMAS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&digest)
+        .cloned()
 }
 
 /// The settings paths the native image whose manifest digest is `sha256_hex` declared under `wanted`
@@ -130,7 +154,8 @@ pub(crate) fn row(p: &LoadablePlugin) -> Row {
         linked: false,
         needs_prompt: m.needs.prompt,
         needs_user: m.needs.user,
-        settings_schema: p.settings_schema.clone(),
+        // The admitted describe's D_SCHEMA is the live schema; the stated one serves an image no admission described.
+        settings_schema: declared_schema(&m.sha256).or_else(|| p.settings_schema.clone()),
     }
 }
 

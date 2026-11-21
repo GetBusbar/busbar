@@ -106,6 +106,9 @@ impl AdmittedRequest {
                     .and_then(|name| routes.command_registration(name))
                     .is_some_and(|definition| Arc::ptr_eq(selected, &definition));
         }
-        self.accepts_route(routes, member)
+        self.accepts_route(
+            routes,
+            crate::plane_driver::port_upstream::walk_selector(member, upstream),
+        )
     }
 }
