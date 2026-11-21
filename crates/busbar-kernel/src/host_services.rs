@@ -979,7 +979,7 @@ pub struct KernelServices {
 
     mono_ns: Option<MonoNs>,
     instances: Mutex<HashMap<Arc<str>, Arc<InstanceFacts>>>,
-    native_invocations: Mutex<std::collections::HashSet<busbar_contract::services::Incarnation>>,
+    native_invocations: Mutex<foldhash::HashSet<busbar_contract::services::Incarnation>>,
     pub(crate) trust_decisions: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
     record_bootstrap: Mutex<Option<crate::host_record_bootstrap::Bootstrap>>,
     pub(crate) native_record_bootstrap:
@@ -1093,10 +1093,57 @@ impl TrustDecision {
     }
 }
 
-pub(crate) fn trust_key(instance: &str, counterparty: &str, item: Option<&str>) -> String {
-    match item {
-        Some(item) => format!("{instance}/{counterparty}/{item}"),
-        None => format!("{instance}/{counterparty}"),
+/// A trust row's flattened key, `instance/counterparty[/item]`: written straight into the audit
+/// row that names it, and compared piece by piece, never spelled into a String of its own.
+#[derive(Clone, Copy)]
+pub(crate) struct TrustKey<'a> {
+    instance: &'a str,
+    counterparty: &'a str,
+    item: Option<&'a str>,
+}
+
+pub(crate) fn trust_key<'a>(
+    instance: &'a str,
+    counterparty: &'a str,
+    item: Option<&'a str>,
+) -> TrustKey<'a> {
+    TrustKey {
+        instance,
+        counterparty,
+        item,
+    }
+}
+
+impl TrustKey<'_> {
+    /// Whether `key` is exactly this key's text.
+    fn is(&self, key: &str) -> bool {
+        let Some(rest) = key
+            .strip_prefix(self.instance)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| rest.strip_prefix(self.counterparty))
+        else {
+            return false;
+        };
+        match self.item {
+            Some(item) => rest.strip_prefix('/') == Some(item),
+            None => rest.is_empty(),
+        }
+    }
+}
+
+impl std::fmt::Display for TrustKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.instance, self.counterparty)?;
+        if let Some(item) = self.item {
+            write!(f, "/{item}")?;
+        }
+        Ok(())
+    }
+}
+
+impl serde::Serialize for TrustKey<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
@@ -1945,7 +1992,7 @@ impl KernelServices {
             return Resolution::Unknown;
         };
         let Some(row) = kept.rulings.into_iter().find(|row| {
-            trust_key(&row.instance, &row.counterparty, row.item.as_deref()) == key
+            trust_key(&row.instance, &row.counterparty, row.item.as_deref()).is(key)
                 && row.decided_at == Some(decided_at)
                 && row.operation.as_deref() == operation
                 && !row.demoted
