@@ -418,12 +418,13 @@ async fn invoke(
     answer
 }
 
+/// The record of one call's answer. A REWRITE is only a request until the plane applies it, so it
+/// is recorded `pass` here; `stage::enforce` marks it `modify` once the plane has applied it, and
+/// failed when the plane could not (DES-a2a-rq C2).
 pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
     let head = match answer.map(|answer| answer.verb) {
         Some(abi::VERB_REJECT) => HookHead::Veto,
-        Some(abi::VERB_REWRITE | abi::VERB_PREFER | abi::VERB_PRIORITIZE | abi::VERB_RESTRICT) => {
-            HookHead::Modify
-        }
+        Some(abi::VERB_PREFER | abi::VERB_PRIORITIZE | abi::VERB_RESTRICT) => HookHead::Modify,
         _ => HookHead::Pass,
     };
     // The row shares the call's own configured key: a refcount, never a copy.
@@ -434,6 +435,95 @@ pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
     }
 }
 
+/// The keys inside a fault window: the first fault of a window warns, the rest log at debug, and
+/// the key's next good answer closes it. A key is two configured names (a hook and `""`, or a
+/// policy and its pool), so the list stays as small as the config and no key is built per
+/// request; `any` keeps the good path to one relaxed load while no window is open.
+pub(super) struct Windows {
+    any: std::sync::atomic::AtomicBool,
+    open: std::sync::Mutex<Vec<(Box<str>, Box<str>)>>,
+}
+
+impl Windows {
+    pub(super) const fn new() -> Self {
+        Self {
+            any: std::sync::atomic::AtomicBool::new(false),
+            open: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Opens the window of (`name`, `scope`): `true` when it was closed, so this fault is the one
+    /// that warns.
+    pub(super) fn open(&self, name: &str, scope: &str) -> bool {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if open
+            .iter()
+            .any(|(held, within)| **held == *name && **within == *scope)
+        {
+            return false;
+        }
+        open.push((name.into(), scope.into()));
+        self.any.store(true, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
+    /// Closes the window of (`name`, `scope`), if one is open.
+    pub(super) fn close(&self, name: &str, scope: &str) {
+        if !self.any.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        open.retain(|(held, within)| !(**held == *name && **within == *scope));
+        if open.is_empty() {
+            self.any.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// The routing hooks (gates and pool policies, and their fallbacks) inside a fault window.
+static ROUTE_FAULTS: Windows = Windows::new();
+
+/// A routing hook that failed or timed out (BUSBAR-5005/5006 for the hook itself, 5008/5009 for
+/// one of its fallbacks): warned once per fault window, at debug after that.
+fn route_hook_failed(primary: &Call, attempted: &Call, timed_out: bool) {
+    use crate::diagnostics::{
+        ON_ERROR_FALLBACK_DEADLINE_EXCEEDED, ON_ERROR_FALLBACK_HOOK_FAILED,
+        ROUTING_POLICY_DEADLINE_EXCEEDED, ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK,
+    };
+    let fallback = !std::ptr::eq(primary, attempted);
+    let diagnostic = match (fallback, timed_out) {
+        (false, false) => &ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK,
+        (false, true) => &ROUTING_POLICY_DEADLINE_EXCEEDED,
+        (true, false) => &ON_ERROR_FALLBACK_HOOK_FAILED,
+        (true, true) => &ON_ERROR_FALLBACK_DEADLINE_EXCEEDED,
+    };
+    let hook = &*attempted.name;
+    let gate = &*primary.name;
+    if ROUTE_FAULTS.open(hook, "") {
+        crate::diag_warn!(
+            diagnostic,
+            hook,
+            gate,
+            timed_out,
+            "a routing hook failed; its fallbacks and then on_error decide the request"
+        );
+    } else {
+        crate::diag_debug!(
+            diagnostic,
+            hook,
+            gate,
+            timed_out,
+            "a routing hook failed; its fallbacks and then on_error decide the request"
+        );
+    }
+}
+
 /// `ran` takes one record per call attempted: the stage's own list, or a gate's few in its frame.
 pub(super) async fn chain(
     call: &Arc<Call>,
@@ -441,17 +531,34 @@ pub(super) async fn chain(
     input: &Input<'_>,
     ran: &mut impl Extend<HookApplied>,
 ) -> Result<(Arc<Call>, Reply), Failed> {
+    let routing = point == abi::POINT_ROUTE;
     for attempted in std::iter::once(call).chain(call.fallbacks.iter()) {
+        // Only a routing hook's failure is told apart as a timeout, so only it reads the clock.
+        let started = routing.then(Instant::now);
         let answer = one(attempted, point, input).await;
         ran.extend(std::iter::once(record(
             attempted,
             answer.as_ref().ok().map(|reply| &**reply),
         )));
         if let Ok(answer) = answer {
+            if routing {
+                ROUTE_FAULTS.close(&attempted.name, "");
+                if !Arc::ptr_eq(call, attempted) {
+                    crate::diag_debug!(
+                        crate::diagnostics::ON_ERROR_FALLBACK_ANSWERED,
+                        hook = &*attempted.name,
+                        gate = &*call.name,
+                        "an on_error fallback hook answered for the failed routing hook"
+                    );
+                }
+            }
             return Ok((Arc::clone(attempted), answer));
         }
         if let Err(error @ (Failed::Unconfirmed | Failed::Unprojected)) = answer {
             return Err(error);
+        }
+        if let Some(started) = started {
+            route_hook_failed(call, attempted, started.elapsed() >= attempted.timeout);
         }
     }
     let (verb, order) = match call.on_error {

@@ -3,10 +3,6 @@
 
 //! TICKETS, WAKES AND COMPLETION HANDLES — how a call that cannot finish now says so without
 
-use crate::abi::host::conn::connector::ConnectorSlots;
-use crate::abi::host::io::IoSlots;
-use crate::abi::host::service::HostSlots;
-
 /// A ticket: `(slot, generation)`. UNIQUE PER INSTANCE across all workers, so a plugin may key its
 /// per-ticket state by the whole `Ticket`. The encoding of `slot` is HOST-PRIVATE (a host may pack a
 /// worker and an index into it); a plugin never decodes it.
@@ -84,32 +80,4 @@ impl HostCtx {
     pub const fn is_none(self) -> bool {
         self.handle == 0
     }
-}
-
-/// `host.wake(ctx, ticket)`: callable from any thread, never blocks, never fails. A wake for a
-pub type WakeFn = extern "C" fn(ctx: HostCtx, ticket: Ticket);
-
-/// The host tables handed to `open`: the mechanism's own services and the shared host tables
-/// (`abi/host/`).
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct HostTables {
-    /// `size_of::<HostTables>()` at construction.
-    pub size: u32,
-    /// Alignment padding.
-    pub _reserved: u32,
-    /// The context every host call is made with.
-    pub ctx: HostCtx,
-    /// The wake.
-    pub wake: Option<WakeFn>,
-    /// The connector table (`abi/host/conn/connector.rs`), every slot `extern "C"`; NULL when the
-    /// instance declared no need.
-    pub conns: *const ConnectorSlots,
-    /// The host services table (`abi/host/service.rs`), every slot `extern "C"`; NULL when the
-    /// host offers none.
-    pub services: *const HostSlots,
-    /// THE HOST'S I/O TABLE (`abi/host/io.rs`, `io.*`): the primitives a carrier moves bytes with
-    /// over handles the host owns, every slot a C-ABI fn; NULL when the host offers none.
-    /// Appended: a reader checks `size` covers it before it reads it.
-    pub io: *const IoSlots,
 }
