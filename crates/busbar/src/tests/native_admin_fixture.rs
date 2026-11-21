@@ -53,6 +53,7 @@ pub(crate) struct AdminServing {
     /// instead of a fresh loopback port.
     configured_binds: bool,
     edits: Vec<Edit>,
+    route_edits: Vec<Edit>,
 }
 
 impl AdminServing {
@@ -75,6 +76,7 @@ impl AdminServing {
             book: true,
             configured_binds: false,
             edits: Vec::new(),
+            route_edits: Vec::new(),
         }
     }
 
@@ -170,6 +172,18 @@ impl AdminServing {
         edit: impl FnOnce(&mut busbar_kernel::state::App) + 'static,
     ) -> Self {
         self.edits.push(Box::new(edit));
+        self
+    }
+
+    /// Apply `edit` to the App once its export routes are assembled (`assemble_routes`, which
+    /// rebuilds the route table from the opened export instances): a route the test states as an
+    /// admitted export instance would declare it.
+    #[must_use]
+    pub(crate) fn edit_routes(
+        mut self,
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + 'static,
+    ) -> Self {
+        self.route_edits.push(Box::new(edit));
         self
     }
 }
@@ -351,6 +365,8 @@ pub(crate) struct Prepared {
     /// The limits still to confirm: only when the test binds the rate-card history itself.
     limits: Option<busbar_kernel::InstalledLimits>,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
+    /// The edits applied once the export routes are assembled ([`AdminServing::edit_routes`]).
+    route_edits: Vec<Edit>,
     /// Bind at the document's configured addresses ([`AdminServing::at_configured_binds`]).
     configured_binds: bool,
 }
@@ -454,6 +470,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         book,
         configured_binds,
         edits,
+        route_edits,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -611,6 +628,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             book,
             limits,
             wrap_admin: None,
+            route_edits,
             configured_binds,
         },
     )
@@ -653,6 +671,7 @@ impl Prepared {
             book,
             limits,
             wrap_admin,
+            route_edits,
             configured_binds,
         } = self;
         // A test that bound the rate-card history itself still serves over a money book: the
@@ -761,6 +780,9 @@ impl Prepared {
             export_registry,
         )
         .expect("assemble the deployment's routes");
+        for edit in route_edits {
+            edit(&mut app);
+        }
 
         let served = served_over(&native, &app, &node);
         // Every admin apply prepares its next generation through the native candidate factory over
