@@ -166,7 +166,7 @@ impl PhysicalPlan {
     pub fn routes(&self) -> &[Arc<RouteBinding>] {
         &self.routes
     }
-    fn route(&self, head: &Head) -> Result<Arc<RouteBinding>, ArrivalRefusal> {
+    fn route(&self, head: &Head, app: &App) -> Result<Arc<RouteBinding>, ArrivalRefusal> {
         // The head's fields as borrowed pairs, on the stack for any ordinary head (as the framed
         // path lends them): the route match reads them and keeps nothing.
         let mut fields: smallvec::SmallVec<[(&str, &[u8]); 32]> = smallvec::SmallVec::new();
@@ -184,13 +184,24 @@ impl PhysicalPlan {
             Matched::MethodMiss(_) => return Err(ArrivalRefusal::Method),
             Matched::NoRoute => return Err(ArrivalRefusal::NoRoute),
         };
-        self.guests
+        let binding = self
+            .guests
             .lines()
             .iter()
             .position(|candidate| std::ptr::eq(candidate, line))
             .and_then(|at| self.routes.get(at))
             .cloned()
-            .ok_or(ArrivalRefusal::Binding(BindError::Routes))
+            .ok_or(ArrivalRefusal::Binding(BindError::Routes))?;
+        // The issuer's routes are mounted at fixed paths on every boot. Where this generation's
+        // issuer serves nothing at a path, the head is bound as no route: judged as an unknown
+        // path is (the one 401 to a caller that has not authenticated), so the route table tells
+        // nobody which paths are the issuer's.
+        if let (RouteTarget::Core(_), Some(unrouted)) = (binding.target(), &self.unrouted) {
+            if crate::issuer::seam::no_route(app.issuer(), &binding.line.route.path) {
+                return Ok(Arc::clone(unrouted));
+            }
+        }
+        Ok(binding)
     }
 }
 
@@ -473,7 +484,7 @@ impl PhysicalConnection {
             .physical
             .as_ref()
             .ok_or(ArrivalRefusal::Binding(BindError::Missing))?;
-        let route = plan.route(&head)?;
+        let route = plan.route(&head, &app)?;
         let bytes = head_size(&head).ok_or(ArrivalRefusal::Capacity)?;
         let credit = request
             .try_reserve(bytes)
@@ -804,6 +815,11 @@ impl RequestBinding {
     pub async fn cancelled(&self) {
         self.state.cancelled.cancelled().await;
     }
+    /// The request's cancellation, for a task that outlives this borrow (its plane session): fired
+    /// at the same moment [`Self::cancelled`] wakes. Observing it grants nothing.
+    pub fn cancellation(&self) -> CancellationToken {
+        self.state.cancelled.clone()
+    }
     /// Neither cancelled nor refusing, under the phase lock.
     fn check_not_cancelled(&self) -> Result<(), ArrivalRefusal> {
         if matches!(
@@ -820,7 +836,9 @@ impl RequestBinding {
     }
     pub fn check_live(&self) -> Result<(), ArrivalRefusal> {
         self.check_not_cancelled()?;
-        if self.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())
@@ -831,7 +849,7 @@ impl RequestBinding {
     /// never across an await, and never for a check that sits behind a lock or other work.
     pub fn check_live_now(&self) -> Result<Instant, ArrivalRefusal> {
         self.check_not_cancelled()?;
-        let now = Instant::now();
+        let now = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns());
         if self.deadline.is_some_and(|at| now >= at) {
             return Err(ArrivalRefusal::Deadline);
         }
@@ -847,7 +865,9 @@ impl RequestBinding {
         let Phase::Executing { deadline } = *phase else {
             return Err(ArrivalRefusal::Cancelled);
         };
-        if deadline.is_some_and(|at| Instant::now() >= at) {
+        if deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())
@@ -974,7 +994,9 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -1045,7 +1067,7 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if Instant::now() >= deadline {
+            if busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= deadline {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -1090,7 +1112,9 @@ impl CompletingPhysicalRequest {
             {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Admitted;
@@ -1380,7 +1404,9 @@ impl PhysicalExecutionOwner {
         if *phase != Phase::Admitted {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         *phase = Phase::Executing {

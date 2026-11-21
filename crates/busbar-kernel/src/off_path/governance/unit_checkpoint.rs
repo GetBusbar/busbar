@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `governance::unit_checkpoint` off-path code (see `crate::off_path::governance`): the unit
-//! checkpoint sink's boot attach, the background flusher's batch (persist, terminal selection,
-//! raw recovery drive, recovered-target reload, removal) and the book's flush-order and exit
-//! walks. None of it runs per request: its callers are boot (`attach_unit_checkpoint_sink`, from
-//! the root's boot), `flush_unit_checkpoints_until` (the budget flusher's tick, drain, shutdown
-//! and the upgrade candidate) and the non-retired exit's custody classification.
-
-use std::collections::BTreeMap;
-use std::sync::Arc;
+//! `governance::unit_checkpoint` off-path code (see `crate::off_path::governance`): the background
+//! flusher's batch (persist, terminal selection, raw recovery drive, recovered-target reload,
+//! removal) and the book's flush-order and exit walks. None of it runs per request: its callers
+//! are `flush_unit_checkpoints_until` (the budget flusher's tick, drain, shutdown, boot attach and
+//! the upgrade candidate) and the non-retired exit's custody classification. The sink's boot
+//! attach stays beside the sink slot it fills (`governance::unit_checkpoint`), where the frozen
+//! late-binding seam (W3.11) is counted.
 
 use crate::governance::recovery::{RecoveryEvent, RecoveryState};
 use crate::governance::unit_checkpoint::book::{Pending, PendingGuard};
@@ -21,86 +19,6 @@ use crate::governance::{
 };
 
 impl GovState {
-    /// Bind after usage recovery is attached and before admitting any units. A recovered running
-    /// unit ends at its last confirmed report, without reconstructing an admission or a fee. Off the
-    /// request path: called once at boot (the root's `boot`), before any unit is admitted.
-    pub async fn attach_unit_checkpoint_sink(
-        &self,
-        sink: Arc<dyn UnitCheckpointSink>,
-    ) -> RecordStoreResult<()> {
-        if !self.recovery_enabled() {
-            return Err(error("running unit custody requires usage recovery"));
-        }
-        let mut recovered = sink.replay().await?;
-        let persisted_versions: BTreeMap<_, _> = recovered
-            .iter()
-            .map(|snapshot| (snapshot.id, snapshot.revision))
-            .collect();
-        for snapshot in &mut recovered {
-            snapshot.validate()?;
-            if let Some(partitions) = &mut snapshot.partitions {
-                if !snapshot.ended || partitions.fee.pending() {
-                    partitions.recover_running();
-                    snapshot.ended = true;
-                    snapshot.revision = snapshot
-                        .revision
-                        .checked_add(1)
-                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                }
-            }
-            if snapshot.partitions.is_some() && snapshot.terminal.is_none() {
-                snapshot.terminal = Some(self.unit_terminal_events(snapshot)?);
-                snapshot.revision = snapshot
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                snapshot.validate()?;
-            }
-            self.validate_selected_terminal(snapshot)?;
-            sink.recover_audit(snapshot).await?;
-        }
-        self.unit_checkpoints
-            .sink
-            .set(sink)
-            .map_err(|_| error("unit checkpoint sink already attached"))?;
-        {
-            let mut pending = self.unit_checkpoints.pending.lock();
-            for mut snapshot in recovered {
-                // A selected running recovery was advanced before audit reconstruction above;
-                // its recovered disposition must still be published, not treated as an ACK.
-                let persisted = persisted_versions.get(&snapshot.id).copied();
-                if !snapshot.ended {
-                    snapshot.ended = true;
-                    snapshot.revision = snapshot
-                        .revision
-                        .checked_add(1)
-                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                }
-                if pending
-                    .insert(snapshot.id, Pending::recovered(snapshot, persisted))
-                    .is_some()
-                {
-                    return Err(error("duplicate running unit checkpoint"));
-                }
-            }
-        }
-        if let Err(failed) = self.flush_unit_checkpoints().await {
-            let owned = self.unit_checkpoints.pending.lock().all(|entry| {
-                entry.persisted() == Some(entry.snapshot().revision)
-                    && entry.snapshot().terminal.as_ref().is_some_and(|events| {
-                        events
-                            .iter()
-                            .all(|event| self.recovery_event(event.operation_id).is_some())
-                    })
-            });
-            if !owned {
-                return Err(failed);
-            }
-            tracing::warn!(error = %failed, "recovered unit targets remain admission-blocked while durable usage custody awaits resolution");
-        }
-        Ok(())
-    }
-
     /// One batch through the phases (SHUTDOWN-HANG F3.3): P for every item that moved, then T
     /// (every terminal operation selected before any is driven), then V-K2 (each operation driven
     /// to Settled), then R (one removal per settled unit, carrying its audit hint). Per-item order
@@ -113,6 +31,7 @@ impl GovState {
         sink: &dyn UnitCheckpointSink,
         ids: &[[u8; 16]],
     ) -> Vec<([u8; 16], RecordStoreError)> {
+        let mut mark = heap_mark();
         let mut failed = Vec::new();
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
@@ -122,6 +41,7 @@ impl GovState {
                 Err(why) => failed.push((*id, why)),
             }
         }
+        heap_step(1, &mut mark);
 
         // P: persist every item whose revision is not yet persisted.
         let moved: Vec<usize> = (0..items.len())
@@ -145,6 +65,7 @@ impl GovState {
                 }
             }
         }
+        heap_step(2, &mut mark);
         // A running item is done once persisted; a failed one leaves the batch.
         items.retain_mut(|item| match item.failed.take() {
             Some(why) => {
@@ -180,6 +101,7 @@ impl GovState {
                 }
             }
         }
+        heap_step(3, &mut mark);
         // V-K2: drive every selected operation of the batch to Settled, in lockstep.
         let mut operations: Vec<(usize, [u8; 16])> = Vec::new();
         for (at, item) in items.iter().enumerate() {
@@ -212,6 +134,7 @@ impl GovState {
                 }
             }
         }
+        heap_step(4, &mut mark);
         // R: recovered targets refreshed, then one removal per settled unit.
         for item in &mut items {
             if item.failed.is_none() && item.recovered {
@@ -220,6 +143,7 @@ impl GovState {
                 }
             }
         }
+        heap_step(5, &mut mark);
         items.retain_mut(|item| match item.failed.take() {
             Some(why) => {
                 failed.push((item.id, why));
@@ -240,6 +164,7 @@ impl GovState {
                 .collect();
             sink.remove_batch(&removals).await
         };
+        heap_step(6, &mut mark);
         let mut results = results.into_iter();
         for item in &items {
             match results.next() {
@@ -260,9 +185,11 @@ impl GovState {
                     }
                     pending.remove(&item.id);
                     drop(pending);
+                    heap_step(7, &mut mark);
                     for event in item.snapshot.terminal.iter().flatten() {
                         self.forget_confirmed_recovery(event.operation_id);
                     }
+                    heap_step(8, &mut mark);
                 }
                 Some(Err(why)) => failed.push((item.id, why)),
                 None => failed.push((item.id, error("unit checkpoint batch result missing"))),
@@ -503,4 +430,24 @@ fn same_checkpoint_cell(a: Option<&BudgetCell>, b: Option<&BudgetCell>) -> bool 
         }
         _ => false,
     }
+}
+
+/// DIAGNOSTIC (RSS-PER-CALL, removed before landing): the live heap now, in a test-support build.
+fn heap_mark() -> i128 {
+    #[cfg(feature = "test-support")]
+    let mark = crate::heap_probe::at();
+    #[cfg(not(feature = "test-support"))]
+    let mark = 0;
+    mark
+}
+
+/// DIAGNOSTIC (RSS-PER-CALL, removed before landing): the heap grown since `mark`, added to
+/// `phase`.
+fn heap_step(phase: usize, mark: &mut i128) {
+    #[cfg(feature = "test-support")]
+    {
+        *mark = crate::heap_probe::add(phase, *mark);
+    }
+    #[cfg(not(feature = "test-support"))]
+    let _ = (phase, mark);
 }

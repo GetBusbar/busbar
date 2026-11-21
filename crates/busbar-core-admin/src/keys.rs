@@ -112,18 +112,22 @@ impl CreateKeyReq {
         !self.issue.is_empty()
     }
 
-    /// The one issued kind this mint asks for, judged against the kind the admitted auth plugins
-    /// declare (`admitted`, their `D_ISSUED_KIND`). `Ok(None)`: no issued credential asked.
-    /// Refused: more than one kind, or a kind no admitted plugin declares.
-    fn issued_kind<'a>(&self, admitted: Option<&'a str>) -> Result<Option<&'a str>, String> {
+    /// The one issued kind this mint asks for and the shape it mints with, judged against the
+    /// kinds the admitted auth plugins declare (`admitted`, their `D_ISSUED_KIND` and
+    /// `D_ISSUED_SHAPE`). `Ok(None)`: no issued credential asked. Refused: more than one kind, or
+    /// a kind no admitted plugin declares.
+    fn issued_kind(
+        &self,
+        admitted: &busbar_kernel::issued::IssuedShapes,
+    ) -> Result<Option<(String, busbar_contract::auth_calls::IssuedShape)>, String> {
         let want = match self.issue.as_slice() {
             [] => return Ok(None),
             [one] => one.as_str(),
             _ => return Err("`issue` names more than one kind; a mint issues at most one".into()),
         };
-        match admitted {
-            Some(kind) if want == kind => Ok(Some(kind)),
-            _ => Err(format!(
+        match issued_shape(admitted, want) {
+            Ok(shape) => Ok(Some((want.to_owned(), shape))),
+            Err(_) => Err(format!(
                 "`issue` names `{want}`, which no admitted auth plugin declares as its issued kind"
             )),
         }
@@ -301,6 +305,25 @@ pub(crate) const KEY_RESOURCE_NONE: &str = "key:-";
 fn key_err(who: KeyAudit<'_>, e: &AdminError, cond: Cond) -> Response {
     record_key_refusal(who);
     crate::v1::json::err_json_cond(e, cond)
+}
+
+/// A mint's group auto-provision refusal. A `parent` no group of the tree answers is the declared
+/// `invalid_tree`; any other refusal keeps its own reason.
+fn mint_group_refusal(
+    current: &busbar_kernel::state::App,
+    parent: Option<&str>,
+    error: busbar_kernel::config::transaction::TxnError,
+) -> AdminError {
+    use busbar_kernel::governance::group_provision::MAX_GROUP_NAME_LEN;
+    let error = AdminError::from(error);
+    let dangling = parent.is_some_and(|parent| {
+        parent.len() <= MAX_GROUP_NAME_LEN && current.cost.group_named(parent).is_none()
+    });
+    if dangling && matches!(error, AdminError::Validation(_)) {
+        error.declared(Cond::InvalidTree)
+    } else {
+        error
+    }
 }
 
 fn record_key_refusal(who: KeyAudit<'_>) {
@@ -697,10 +720,10 @@ impl KeyFilter {
             && self
                 .expires_before
                 .is_none_or(|before| k.expires_at.is_some_and(|at| at < before))
-            && self
-                .grant
-                .as_ref()
-                .is_none_or(|(kind, value)| k.scope_allowed(kind, value))
+            && self.grant.as_ref().is_none_or(|(kind, value)| {
+                // Listed exactly when the one Approve judgement says the key reaches it.
+                busbar_kernel::plane_grants::grant::Grants::of(k).permits(kind, value)
+            })
             && self.admin.is_none_or(|want| k.admin.is_some() == want)
             && self
                 .minted_via
@@ -768,6 +791,31 @@ fn join_error(op: &str, e: &tokio::task::JoinError) -> Response {
 }
 
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+
+/// The mint's or rotate's `Idempotency-Key`, judged by THE ONE predicate
+/// ([`crate::valid_idempotency_key`]) before anything is done. A header that is present but
+/// malformed (empty, not ASCII, outside the alphabet or over 128) is refused: ignoring it would
+/// run the credential effect unbound, so the caller's retry would mint or rotate a second time.
+#[allow(clippy::result_large_err)]
+fn key_idempotency_header(
+    who: KeyAudit<'_>,
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<String>, Response> {
+    let Some(raw) = headers.get(IDEMPOTENCY_KEY_HEADER) else {
+        return Ok(None);
+    };
+    match raw.to_str() {
+        Ok(key) if crate::valid_idempotency_key(key) => Ok(Some(key.to_string())),
+        _ => Err(key_err(
+            who,
+            &AdminError::Validation(
+                "Idempotency-Key must be 1 to 128 characters of A-Z a-z 0-9 . _ : -; nothing was done"
+                    .into(),
+            ),
+            Cond::MalformedIdempotencyKey,
+        )),
+    }
+}
 
 /// Idempotency-Key replays of a mint or rotate. The answer carries the once-shown token, so it
 /// is held only as the exact response bytes in wiped custody: eviction, replacement, expiry and
@@ -880,7 +928,12 @@ async fn claim_in_store(
     key: (String, String),
     fingerprint: [u8; 32],
 ) -> Result<Result<Claim, Refused>, crate::idempotency::BindingMismatch> {
-    durable::claim_bound(&store, &key, fingerprint, busbar_kernel::store::now()).await
+    // The replay window is the store's clock, shared by every node (DES-345 §1), never this node's.
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    durable::claim_bound(&store, &key, fingerprint, now).await
 }
 
 async fn settle_in_store(
@@ -891,7 +944,11 @@ async fn settle_in_store(
     let Some(claim) = claim else {
         return;
     };
-    if let Err(why) = durable::settle(&store, &claim, busbar_kernel::store::now(), &settled).await {
+    let outcome = match durable::store_now(&store).await {
+        Ok(now) => durable::settle(&store, &claim, now, &settled).await,
+        Err(why) => Err(format!("{why:?}")),
+    };
+    if let Err(why) = outcome {
         diag_error!(ADMIN_STORE_OPERATION_FAILED, operation = "idempotency.settle", error = %why, "the store did not keep an Idempotency-Key's outcome; a retry is refused as in flight until the claim lapses");
     }
 }
@@ -1065,11 +1122,10 @@ async fn create_key_owned(
         actor: &actor,
     };
 
-    let idem_key = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
+    let idem_key = match key_idempotency_header(who, &headers) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
 
     let idem_ckey: Option<(String, String)> = idem_key
         .as_ref()
@@ -1099,6 +1155,16 @@ async fn create_key_owned(
     let Some(gov) = &app.governance else {
         return disabled_write(who);
     };
+    // UD-09: with no `store:` a minted key would be kept nowhere past this process.
+    if gov.is_storeless() {
+        return key_err(
+            who,
+            &AdminError::Conflict(
+                busbar_kernel::persistence::unpersisted::STORELESS_REFUSAL.into(),
+            ),
+            Cond::GovernanceOff,
+        );
+    }
 
     let parsed = busbar_kernel::json::parse::<Value>(&body)
         .ok()
@@ -1137,10 +1203,8 @@ async fn create_key_owned(
     }
 
     // The issued credential this mint asks for: the kind and shape an admitted auth plugin declares.
-    let admitted_issued = app.auth.issued_credential();
-    let issued = match req.issued_kind(admitted_issued.as_ref().map(|(kind, _)| kind.as_str())) {
-        Ok(None) => None,
-        Ok(Some(_)) => admitted_issued,
+    let issued = match req.issued_kind(app.auth.issued_shapes()) {
+        Ok(issued) => issued,
         Err(message) => {
             return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
         }
@@ -1328,7 +1392,8 @@ async fn create_key_owned(
                     group,
                     want_parent.as_deref(),
                     &txn_actor,
-                )?
+                )
+                .map_err(|error| mint_group_refusal(current, want_parent.as_deref(), error))?
             }
             None => None,
         };
@@ -1538,8 +1603,8 @@ async fn create_key_owned(
 }
 
 /// Partial update to an existing key. Keys are PURE AUTH (1.5.0), so the mutable surface is
-/// auth-shaped only. Every field is optional; only the present ones change. The credential, name,
-/// allowed-pools, and labels are immutable here (rotate/recreate for those).
+/// auth-shaped only. Every field is optional; only the present ones change. The credential and name are
+/// immutable here (rotate/recreate for those); grants, labels and expiry are replaced in place.
 ///
 /// `group` is THREE-STATE via serde double-option (`Option<Option<String>>`):
 /// - absent (`#[serde(default)]` -> outer `None`): leave the binding unchanged.
@@ -1560,6 +1625,53 @@ pub(crate) struct UpdateKeyReq {
     #[serde(default, deserialize_with = "double_option")]
     #[cfg_attr(feature = "openapi-schema", schemars(with = "Option<String>"))]
     group: Option<Option<String>>,
+    /// Replace the key's pool grant, by the mint's rules: a list = those pools, `["*"]` alone =
+    /// every pool, `[]` = none. Each `allowed_<root term>` a loaded plane declares replaces that
+    /// kind's grant the same way; a kind not stated keeps its grant, except on a key minted with
+    /// no grant at all, which is then held deny-by-default like a mint stating only these kinds.
+    #[serde(default)]
+    allowed_pools: Option<Vec<String>>,
+    /// Replace the key's labels (the whole map), by the mint's label rules.
+    #[serde(default)]
+    labels: Option<std::collections::BTreeMap<String, String>>,
+    /// The key's hard expiry, Unix seconds, in the future; `null` clears it; absent = unchanged.
+    /// A token never outlives its own signed `exp`.
+    #[serde(default, deserialize_with = "double_option")]
+    #[cfg_attr(feature = "openapi-schema", schemars(with = "Option<u64>"))]
+    expires_at: Option<Option<u64>>,
+}
+
+/// The grant kinds a PATCH body states (a non-null `allowed_pools` or plane `allowed_<term>`),
+/// each to be replaced whole, an empty list included.
+fn stated_grant_kinds(body: &Value) -> Vec<String> {
+    let Value::Object(fields) = body else {
+        return Vec::new();
+    };
+    let mut kinds = Vec::new();
+    for (field, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
+        if field == "allowed_pools" {
+            kinds.push("pool".to_string());
+        } else if let Some(plane) = busbar_kernel::governance::plane_grant_kinds(field) {
+            kinds.extend(plane);
+        }
+    }
+    kinds
+}
+
+/// A key's grants, labels and expiry as its view states them: what a `key.patch` audit row
+/// carries before and after.
+fn grant_view(k: &VirtualKey) -> Value {
+    let Value::Object(basis) = etag_basis(k) else {
+        return Value::Null;
+    };
+    Value::Object(
+        basis
+            .into_iter()
+            .filter(|(field, _)| {
+                field.starts_with("allowed_") || field == "labels" || field == "expires_at"
+            })
+            .collect(),
+    )
 }
 
 pub(crate) async fn update_key(
@@ -1606,9 +1718,20 @@ async fn update_key_owned(
         Err(resp) => return resp,
     };
 
-    let req: UpdateKeyReq = match busbar_kernel::json::parse(&body) {
-        Ok(req) => req,
-        Err(_) => {
+    let parsed = busbar_kernel::json::parse::<Value>(&body)
+        .ok()
+        .and_then(|value| {
+            let stated = stated_grant_kinds(&value);
+            lift_plane_grants(value).map(|(rest, plane)| (rest, plane, stated))
+        })
+        .and_then(|(rest, plane, stated)| {
+            serde_json::from_value::<UpdateKeyReq>(rest)
+                .ok()
+                .map(|req| (req, plane, stated))
+        });
+    let (req, plane_scopes, stated_kinds) = match parsed {
+        Some(parsed) => parsed,
+        None => {
             diag_debug!(
                 ADMIN_UPDATEKEY_MALFORMED_BODY,
                 "update_key: {}",
@@ -1624,7 +1747,13 @@ async fn update_key_owned(
 
     enum UpdateOutcome {
         Applied,
-        Updated(Box<busbar_kernel::governance::VirtualKey>),
+        /// The key before and after the patch (the audit row carries both).
+        Updated(
+            Box<(
+                busbar_kernel::governance::VirtualKey,
+                busbar_kernel::governance::VirtualKey,
+            )>,
+        ),
         NotFound,
         EtagStale,
 
@@ -1635,7 +1764,31 @@ async fn update_key_owned(
         },
         /// Refused: the request would re-enable a revoked key (the coded message).
         Revoked(String),
+        /// Refused: the patched grant is one no mint could hold (an admin key's, or past the
+        /// caller's mint-policy ceiling).
+        Refused(String, Cond),
     }
+    if let Some(message) = wildcard_refusal(req.allowed_pools.as_deref(), plane_scopes.as_deref()) {
+        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+    }
+    if let Some(Err(msg)) = req.labels.as_ref().map(validate_mint_labels) {
+        return key_err(who, &AdminError::Validation(msg), Cond::InvalidLabels);
+    }
+    if req
+        .expires_at
+        .flatten()
+        .is_some_and(|at| at <= busbar_kernel::store::now())
+    {
+        return key_err(
+            who,
+            &AdminError::Validation("expires_at is in the past".into()),
+            Cond::KeyExpiryFields,
+        );
+    }
+    let roles: Vec<String> = principal
+        .0
+        .as_ref()
+        .map_or_else(Vec::new, |p| p.roles.clone());
     let effect_context = busbar_kernel::auth::effect::current();
     let res = crate::v1::json::config_transaction(&handle, move |txn| {
         let current = txn.app();
@@ -1647,17 +1800,25 @@ async fn update_key_owned(
                 "governance is not enabled on this server; enable `governance:` in config.yaml to \
                  manage virtual keys"
                     .into(),
-            ));
+            )
+            .declared(Cond::GovernanceOff));
         };
         if let Some(Some(group)) = req.group.as_ref() {
             if !current.groups_registry.contains_key(group.as_str()) {
                 return Err(AdminError::Validation(format!(
                     "group '{group}' does not exist in the top-level groups block; configure it \
                      first (e.g. {group}: {{ limits: [ {{ budget: 0, per: month }} ] }})"
-                )));
+                ))
+                .declared(Cond::RebindTargetMissing));
             }
         }
-        let (enabled, group) = (req.enabled, req.group);
+        let UpdateKeyReq {
+            enabled,
+            group,
+            allowed_pools,
+            labels,
+            expires_at,
+        } = req;
 
         let cap = current.max_keys_per_principal;
         Ok(txn.store_write_async(async move {
@@ -1713,11 +1874,46 @@ async fn update_key_owned(
                         return Ok(UpdateOutcome::AtCap { group: g, n, cap });
                     }
                 }
-                Ok(match gov.update_key_outcome_claimed_async(&id, enabled, group, &identity_guard).await {
+                // Each stated kind's grant is replaced whole; the kinds not stated keep theirs.
+                let allowed_scopes = (!stated_kinds.is_empty()).then(|| {
+                    let mut list: Vec<busbar_contract::records::ScopeRef> = before
+                        .allowed_scopes
+                        .iter()
+                        .flatten()
+                        .filter(|scope| !stated_kinds.contains(&scope.kind))
+                        .cloned()
+                        .collect();
+                    list.extend(
+                        busbar_kernel::governance::grant_scopes(allowed_pools, plane_scopes)
+                            .into_iter()
+                            .flatten(),
+                    );
+                    list
+                });
+                if let Some(list) = allowed_scopes.as_deref() {
+                    if before.admin.is_some() && !list.is_empty() {
+                        return Ok(UpdateOutcome::Refused(
+                            "an `admin` key carries no other grant: no pool or plane grant".into(),
+                            Cond::MalformedBody,
+                        ));
+                    }
+                    let mint_req = MintRequest::new(&roles, Some(list), 0, false, None);
+                    if let Err(message) = effect_app.mint_policy.check_mint(&mint_req) {
+                        return Ok(UpdateOutcome::Refused(message, Cond::KeyExpiryFields));
+                    }
+                }
+                let edit = busbar_kernel::governance::KeyEdit {
+                    enabled,
+                    group,
+                    allowed_scopes: allowed_scopes.map(Some),
+                    labels,
+                    expires_at,
+                };
+                Ok(match gov.edit_key_outcome_claimed_async(&id, edit, &identity_guard).await {
                     Err(busbar_kernel::governance::KeyMutationError::Applied { .. }) => UpdateOutcome::Applied,
                     Err(busbar_kernel::governance::KeyMutationError::Store(error)) => return Err(error),
                     Err(revoked @ busbar_kernel::governance::KeyMutationError::Revoked { .. }) => UpdateOutcome::Revoked(revoked.to_string()),
-                    Ok(Some(key)) => UpdateOutcome::Updated(Box::new(key)),
+                    Ok(Some(key)) => UpdateOutcome::Updated(Box::new((before, key))),
                     Ok(None) => UpdateOutcome::NotFound,
                 })
             }.await;
@@ -1734,8 +1930,17 @@ async fn update_key_owned(
             audit::AUDIT.record_by("key.patch", &resource, audit::OUTCOME_APPLIED, &actor);
             applied_mutation("key.patch", &resource)
         }
-        Ok(UpdateOutcome::Updated(key)) => {
-            audit::AUDIT.record_by("key.patch", &resource, audit::OUTCOME_APPLIED, &actor);
+        Ok(UpdateOutcome::Updated(edited)) => {
+            let (before, key) = *edited;
+            let change = json!({ "before": grant_view(&before), "after": grant_view(&key) });
+            audit::AUDIT.record_row(busbar_kernel::audit::auditlog::AuditRowInput {
+                action: "key.patch".into(),
+                resource: resource.clone(),
+                outcome: audit::OUTCOME_APPLIED.into(),
+                principal: actor.clone(),
+                data: audit::AuditData::from_json(&change.to_string()).unwrap_or_default(),
+                ..Default::default()
+            });
             match key_view_of(&handle, &key).await {
                 Ok(body) => json_response(StatusCode::OK, body),
                 Err(response) => *response,
@@ -1765,6 +1970,9 @@ async fn update_key_owned(
         }
         Ok(UpdateOutcome::Revoked(message)) => {
             key_err(who, &AdminError::Conflict(message), Cond::KeyRevoked)
+        }
+        Ok(UpdateOutcome::Refused(message, cond)) => {
+            key_err(who, &AdminError::Validation(message), cond)
         }
 
 
@@ -1798,21 +2006,16 @@ pub(crate) async fn list_keys(
 
     let group = q.get("group").cloned();
 
-    let limit = match q.get("limit") {
-        None => crate::v1::contract::LIST_LIMIT_DEFAULT,
-        Some(v) => match v.parse::<usize>() {
-            Ok(n) => n.clamp(1, crate::v1::contract::LIST_LIMIT_MAX),
-            Err(_) => {
-                return key_err(
-                    KeyAudit::Read,
-                    &AdminError::Validation(format!(
-                        "invalid `limit`: expected an integer (max {})",
-                        crate::v1::contract::LIST_LIMIT_MAX
-                    )),
-                    Cond::InvalidQueryValue,
-                )
-            }
-        },
+    // The one `limit` rule of every list, refused here (before the cursor) so the read is audited.
+    let limit = match crate::v1::json::cursor::limit(&q, crate::v1::contract::LIST_LIMIT_DEFAULT) {
+        Ok(limit) => limit,
+        Err(why) => {
+            return key_err(
+                KeyAudit::Read,
+                &AdminError::Validation(why),
+                Cond::InvalidQueryValue,
+            )
+        }
     };
     let digest = crate::v1::json::cursor::filter_digest_of_pairs(&pairs);
     let window = match crate::v1::json::cursor::window(&q, "keys", &digest, limit) {
@@ -1967,11 +2170,15 @@ async fn rotate_key_owned(
         return resp;
     }
 
-    let idem_ckey: Option<(String, String)> = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(|k| (actor.clone(), crate::idempotency::rotate_replay_key(&id, k)));
+    let idem_ckey: Option<(String, String)> = match key_idempotency_header(who, &headers) {
+        Ok(key) => key.map(|k| {
+            (
+                actor.clone(),
+                crate::idempotency::rotate_replay_key(&id, &k),
+            )
+        }),
+        Err(response) => return response,
+    };
     let fingerprint = busbar_contract::digest::sha256(&body);
     let mut idem_reservation: Option<crate::idempotency::Reservation<'_, SecureVec>> = None;
     if let Some(ref ck) = idem_ckey {

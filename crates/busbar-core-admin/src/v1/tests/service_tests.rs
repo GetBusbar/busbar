@@ -12,7 +12,7 @@ pub(crate) fn hook(kind: HookKind, global: bool) -> HookCfg {
         kind,
         plugin: "test-hook".to_string(),
         timeout_ms: 5,
-        on_error: "weighted".to_string(),
+        on_error: Some("weighted".to_string()),
         prompt: PromptAccess::No,
         user: UserAccess::No,
         priority: 0,
@@ -1740,6 +1740,7 @@ static CLASS_PARENT_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
             required_config_sections: &[],
             trust_keys: &[],
             served_op_classes: &[],
+            record_attributes: &[],
             caller_credential_refusal: None,
         },
         wire_format_names: |_| &[],
@@ -2122,4 +2123,54 @@ fn a_stable_catalog_scans_once() {
     let (_, unproven) =
         consistent_scan(7, || Err(std::io::Error::other("unreadable")), || ()).unwrap();
     assert_eq!(unproven, None);
+}
+
+/// DES-NATIVE-HOOKS-PARITY r3 B.2(2), B.4(3-4): a hook write's refused candidate answers the edited
+/// hook's own refused open as `hook_no_ack` with the hook's words, another instance's refused open
+/// as `config_candidate_refused` naming that instance (never the edited hook), and any other
+/// refusal of the candidate as `config_candidate_refused`, cause `candidate_invalid`.
+#[test]
+fn a_hook_writes_refused_candidate_names_whose_open_refused_it() {
+    use busbar_kernel::config::open_refusal::line;
+    let refused = |text: String| AdminError::Validation(text);
+    let own = refused(line("hook", "cell", "serving hook 3: config 5: bad url"));
+    match hook_candidate_refusal(Some("cell"), own) {
+        AdminError::PluginText { cond, text, .. } => {
+            assert_eq!(cond, crate::v1::contract::taxonomy::Cond::HookNoAck);
+            assert_eq!(text.as_deref(), Some("serving hook 3: config 5: bad url"));
+        }
+        other => panic!("the edited hook's refused open is hook_no_ack: {other:?}"),
+    }
+
+    let other = refused(line("hook", "ranker", "serving hook 4: failed 9: down"));
+    match hook_candidate_refusal(Some("cell"), other) {
+        AdminError::CandidateRefused { cause, detail } => {
+            assert_eq!(cause, "instance_open_failed");
+            assert_eq!(detail, "hook `ranker`: serving hook 4: failed 9: down");
+        }
+        other => panic!("another hook's refused open is config_candidate_refused: {other:?}"),
+    }
+    let deleted = refused(line("hook", "cell", "serving hook 3: failed 1: x"));
+    assert!(
+        matches!(
+            hook_candidate_refusal(None, deleted),
+            AdminError::CandidateRefused {
+                cause: "instance_open_failed",
+                ..
+            }
+        ),
+        "a delete opens nothing of its own: any open refused is another instance's"
+    );
+
+    match hook_candidate_refusal(Some("cell"), refused("config errors:\n  - x".into())) {
+        AdminError::CandidateRefused { cause, detail } => {
+            assert_eq!(cause, "candidate_invalid");
+            assert_eq!(detail, "config errors:\n  - x");
+        }
+        other => panic!("a refused build is candidate_invalid: {other:?}"),
+    }
+    assert!(matches!(
+        hook_candidate_refusal(Some("cell"), AdminError::Internal),
+        AdminError::Internal
+    ));
 }

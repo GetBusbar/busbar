@@ -72,6 +72,8 @@ enum It {
     Usage(&'static str, u64),
     Audit(&'static str),
     Fact(u32, &'static str),
+    /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
+    Conversation(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -107,6 +109,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 source: SRC_REPORTED,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
+            It::Conversation(bytes) => PlaneOut::Conversation(bytes),
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action,
@@ -133,8 +136,11 @@ struct Plane {
     end: Vec<It>,
     fault_pieces: bool,
     piece_log: PieceLog,
-    /// The conversations the plane was asked to rewrite its request to, one entry per call.
+    /// The conversations the plane rewrote its request to, one entry per applied rewrite.
     rewrites: Mutex<Vec<Vec<u8>>>,
+    /// `rewrite` answers R_INVALID: the hook's rewrite does not fit this request (IF 8.6), and the
+    /// plane keeps the original.
+    rewrite_unfit: bool,
     /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
     fact_keys: Vec<(u32, u32, Box<str>)>,
 }
@@ -212,6 +218,13 @@ impl Calls for Plane {
         conversation: &[u8],
         _: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        if self.rewrite_unfit {
+            return Err(PortError::Refused {
+                code: busbar_plugin_abi::fail::refused::R_INVALID,
+                text: "the rewrite does not fit the request".into(),
+                error: None,
+            });
+        }
         self.rewrites.lock().unwrap().push(conversation.to_vec());
         Ok(())
     }
@@ -729,6 +742,43 @@ fn intents_resolve_before_the_forward_is_walked() {
     let log = plane.piece_log.lock().unwrap().clone();
     assert_eq!((log[0].0, log[0].2), (FROM_CORE, P_LOOKUP));
     assert_eq!(statuses(&ran.client), ["head 200", "body hi", "end"]);
+}
+
+#[test]
+fn intents_a_plane_states_on_the_upstream_reply_are_resolved_before_the_reply_goes_on() {
+    use busbar_plugin_abi::plane::{FROM_UPSTREAM, P_BODY, P_END, P_HEAD};
+    let plane = forwarding();
+    // The plane reads a record before it writes the client's head (a pinned agent's trust check, say): its
+    // answer to the far end's HEAD states only the read; the head comes on the answer to the read's result.
+    *plane.pieces.lock().unwrap() = VecDeque::from([
+        vec![It::Lookup(b"card")],
+        vec![It::Respond(200)],
+        vec![It::Body(b"hi")],
+        vec![It::End],
+    ]);
+    let mut walk = Walk {
+        queue: VecDeque::from([candidate()]),
+        ..Walk::default()
+    };
+    let ran = run(&plane, Some(&mut walk), &Log::default()).unwrap();
+    let log: Vec<(u32, u32)> = plane
+        .piece_log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(from, _, flags, _)| (*from, *flags))
+        .collect();
+    assert_eq!(
+        log,
+        [
+            (FROM_UPSTREAM, P_HEAD),
+            (FROM_CORE, P_LOOKUP),
+            (FROM_UPSTREAM, P_BODY),
+            (FROM_UPSTREAM, P_END),
+        ]
+    );
+    assert_eq!(statuses(&ran.client), ["head 200", "body hi", "end"]);
+    assert_eq!(walk.served, ["m1"]);
 }
 
 #[test]
@@ -1659,6 +1709,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
         fallbacks: Vec::new(),
         strategy: Some(Arc::from("cheapest")),
         child_dispatch: None,
+        meter: Default::default(),
     });
     let base = fixture.selected.clone();
     let context = fixture.context.clone();
