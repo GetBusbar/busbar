@@ -99,6 +99,8 @@ async fn original_receipt_requires_exact_signed_run_applied_and_retains_credit()
     let mut credit = StorageSource::new(account.clone())
         .try_reserve(bytes)
         .unwrap();
+    // The book's own boot commits came before; the stamp run's publication is counted from here.
+    let before = fixture.faults.requests.lock().unwrap().len();
     let run = fixture
         .journal
         .stage_run(&[Entry::new(
@@ -144,7 +146,8 @@ async fn original_receipt_requires_exact_signed_run_applied_and_retains_credit()
     drop(line);
     assert_eq!(account.0.load(Ordering::Acquire), 0);
     {
-        let requests = fixture.faults.requests.lock().unwrap();
+        let held = fixture.faults.requests.lock().unwrap();
+        let requests = &held[before..];
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].candidate().id, requests[1].candidate().id);
         assert_eq!(requests[0].fingerprint(), requests[1].fingerprint());

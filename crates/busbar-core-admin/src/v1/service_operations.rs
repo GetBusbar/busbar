@@ -114,11 +114,36 @@ impl AdminService {
         if busbar_kernel::appbuild::booted_with_ignore_overlay() {
             warnings.push(InfoWarning {
                 code: "overlay_ignored",
-                message: "booted with --ignore-overlay: the persisted config overlay was not \
+                message: "booted with --config-only: the persisted config overlay was not \
                           merged; a later reload or apply re-merges it",
                 since_ms: started_at_ms.unwrap_or(0),
             });
         }
+        let deployment_id = live.map(|l| l.deployment_id().to_string());
+        let node_id = live.map(|l| l.node_id());
+        let incarnation =
+            busbar_kernel::snapshot::process_generation().map(|(nonce, _)| nonce.to_string());
+        let engine_identity = match (self.app.governance.as_deref(), incarnation.as_deref()) {
+            (Some(gov), Some(incarnation)) => {
+                let observed_at_ms = busbar_kernel::store::now_ms();
+                let statement = crate::v1::contract::engine_identity_statement(
+                    deployment_id.as_deref(),
+                    node_id.as_deref(),
+                    incarnation,
+                    observed_at_ms,
+                );
+                gov.sign_engine_identity(statement.as_bytes())
+                    .map(
+                        |(public_key, signature)| crate::v1::contract::EngineIdentityProof {
+                            identity: hex::encode(busbar_contract::digest::sha256(&public_key)),
+                            public_key: hex::encode(public_key),
+                            observed_at_ms,
+                            signature: hex::encode(signature),
+                        },
+                    )
+            }
+            _ => None,
+        };
         Ok(InfoView {
             version: env!("CARGO_PKG_VERSION"),
             api_revision: crate::v1::contract::ADMIN_API_REVISION,
@@ -134,10 +159,9 @@ impl AdminService {
                     .collect(),
                 weighted_floor: true,
             },
-            deployment_id: live.map(|l| l.deployment_id().to_string()),
-            node_id: live.map(|l| l.node_id()),
-            incarnation: busbar_kernel::snapshot::process_generation()
-                .map(|(nonce, _)| nonce.to_string()),
+            deployment_id,
+            node_id,
+            incarnation,
             started_at_ms,
             config_generation: self
                 .app
@@ -148,6 +172,7 @@ impl AdminService {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
                 validation: busbar_contract::crypto::VALIDATION,
             },
+            engine_identity,
         })
     }
 
@@ -534,13 +559,9 @@ impl AdminService {
                 plugins.append(&mut dynamic_auth);
             }
             PluginQuery::Hooks => {
-                plugins.push(PluginView::basic(
-                    "weighted".to_string(),
-                    "hooks",
-                    "compiled-in",
-                    None,
-                    None,
-                ));
+                // 1.6.0: hooks are native images and nothing links one in, so no hook is listed
+                // `compiled-in`. `weighted` is a reserved on_error/on_empty terminal and the
+                // default pool ordering strategy, not a hook plugin; it has no catalog row.
                 let mut externals: Vec<PluginView> = self
                     .app
                     .hook_registry

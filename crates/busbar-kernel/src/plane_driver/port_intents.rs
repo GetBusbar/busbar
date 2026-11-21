@@ -986,7 +986,12 @@ impl<'h> Resolver<'h> {
                 Intent::ChReady { exchange, tail } => {
                     if let Some(channel) = held.get_mut(exchange) {
                         if let Err(denied) = channel.ready(lent.bytes(*tail)) {
-                            tracing::warn!(?denied, "a channel ready tail was not kept");
+                            // The tail was not kept, so no later attacher of this generation would ever see
+                            // one: answer the exchange with the refusal and drop the channel, which detaches
+                            // it and hands the greet to the next attacher (IF §8.6).
+                            tracing::warn!(?denied, exchange, "a channel ready tail was not kept");
+                            held.remove(exchange);
+                            channel_pieces.push(channel_ready_refused(*exchange, &denied));
                         }
                     }
                 }
@@ -1674,6 +1679,30 @@ fn store_failed(key: &[u8]) -> Piece<'_> {
         exchange: 0,
         flags: P_STORE_FAILED,
         bytes: PieceBytes::Lent(key),
+    }
+}
+
+/// The P_ERROR a refused CH_READY tail ends its exchange with: Invalid/TooLarge (over `frame::MAX_MESSAGE`) is a
+/// 400, Quota 429, Unavailable (beyond the unit storage budget) 502.
+fn channel_ready_refused<'i>(exchange: u32, denied: &RecordsDenied) -> Piece<'i> {
+    let (status, code, text) = match denied {
+        RecordsDenied::Invalid | RecordsDenied::TooLarge => {
+            (400, R_INVALID, "the channel ready tail was refused")
+        }
+        RecordsDenied::Quota => (
+            429,
+            R_RATE_LIMITED,
+            "the channel ready tail limit is reached",
+        ),
+        RecordsDenied::Unavailable => (502, F_UNAVAILABLE, "the channel ready tail was not kept"),
+    };
+    let mut reply = Reply::new();
+    let put = encode_refusal(&mut reply, status, code, text);
+    debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
+    Piece {
+        exchange,
+        flags: P_ERROR,
+        bytes: PieceBytes::Records(reply),
     }
 }
 
