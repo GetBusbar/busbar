@@ -276,10 +276,15 @@ async fn build_application(
     if let Some(deployment) = oauth_as {
         document["public_url"] = serde_json::json!(deployment.public_url);
         // The protected resource the issuer issues for (its audience): the MCP plane instance
-        // (its section is `tools:`) at the issuer's origin. With no protected resource the
-        // issuer issues nothing and serves nothing.
+        // (its section is `tools:`) with its route bound to the issuer's origin. Core reads only
+        // the settled `routes.<id>.audience` (a plane's `canonical_uri` lands there for the NEXT
+        // boot), so the route states it. With no protected resource the issuer issues nothing and
+        // serves nothing.
         if document.get("tools").is_none() {
-            document["tools"] = serde_json::json!({ "canonical_uri": deployment.public_url });
+            document["tools"] = serde_json::json!({
+                "canonical_uri": deployment.public_url,
+                "routes": { "2": { "audience": deployment.public_url } },
+            });
         }
         document["oauth_as"] =
             serde_json::to_value(deployment.block.authoring(&busbar_kernel::seal::acquire()))
