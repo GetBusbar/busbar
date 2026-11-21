@@ -573,8 +573,8 @@ fn a_partial_read_needs_more_and_an_unknown_algorithm_is_unsupported() {
     assert_eq!(journal.walk(), WalkOutcome::Unsupported);
 }
 
-/// A stamp signed under a certified notary key (`key_cert` != 0) cannot be resolved by this build
-/// (no `notary_key` line exists), so it never anchors a restart page.
+/// A stamp signed under a certified notary key (`key_cert` != 0) whose certificate line is not in the
+/// journal cannot be shown genuine, so it never anchors a restart page.
 #[test]
 fn a_certified_key_stamp_never_anchors() {
     let (_, all) = lines(6);
@@ -588,4 +588,180 @@ fn a_certified_key_stamp_never_anchors() {
         .lines(&all[4..]);
     let at = expect_break(journal.walk());
     assert_eq!((at.reason, at.last_good), (BreakReason::Stamp, 0));
+}
+
+/// A node's journal under a delegated live key (delegated audit certificate v2): lines 1-3, the
+/// certificate line 4 the `bootstrap_seed` key signs, lines 5-6, one live page over 1-6 under the
+/// certified key naming the certificate's WAL position, then the crash leftover, lines 7-8.
+/// `between` puts a second certificate (a later boot's) between the first and the page.
+fn certified_journal(bootstrap_seed: &str, between: bool) -> (Vec<TailItem>, Vec<AuditRecord>) {
+    use busbar_contract::crypto::DelegatedSigner;
+    let (notary, _) = AuditSigningKey::from_hex_seed(SEED)
+        .expect("hex seed")
+        .into_grants(LiveSigner::Delegated(Box::new(
+            DelegatedSigner::generate().expect("a delegated key"),
+        )))
+        .expect("the software backend approves both signers");
+    let notary = Notary::new(notary);
+    let (_, bootstrap) = signers(bootstrap_seed);
+    let mut chain = AuditChain::new().sealing_as(NODE);
+    let mut items = Vec::new();
+    let mut wal = 0;
+    let mut next = || {
+        wal += 1;
+        wal
+    };
+    let mut certify = |chain: &mut AuditChain, at: u64| {
+        let seq = chain.next_seq();
+        let prev = Fingerprint::from_hex(chain.head()).expect("a linked tail");
+        let certificate = bootstrap
+            .sign_notary_key(NODE, seq, prev, notary.public_key())
+            .expect("the Bootstrap signer certifies the live key");
+        let linked = chain
+            .link_notary_key(
+                AuditChain::prepare_notary_key(NODE, seq, prev, certificate),
+                at,
+                &pass(),
+            )
+            .expect("the certificate links over the tail");
+        chain.advance_notary_key(&linked).expect("advances");
+        linked.into_record()
+    };
+    let mut lines = link_at(&mut chain, 1, &[T0 + 1, T0 + 2, T0 + 3]);
+    for record in &lines {
+        items.push(TailItem::Line {
+            record: Box::new(record.clone()),
+            node_seq: next(),
+        });
+    }
+    let cert_at = next();
+    items.push(TailItem::Certificate {
+        record: certify(&mut chain, T0 + 4),
+        node_seq: cert_at,
+    });
+    let mut covered = link_at(&mut chain, 10, &[T0 + 5]);
+    if between {
+        let later = next();
+        items.push(TailItem::Line {
+            record: Box::new(covered[0].clone()),
+            node_seq: later,
+        });
+        let second = certify(&mut chain, T0 + 5);
+        items.push(TailItem::Certificate {
+            record: second,
+            node_seq: next(),
+        });
+    } else {
+        items.push(TailItem::Line {
+            record: Box::new(covered[0].clone()),
+            node_seq: next(),
+        });
+    }
+    let more = link_at(&mut chain, 11, &[T0 + 6]);
+    for record in &more {
+        items.push(TailItem::Line {
+            record: Box::new(record.clone()),
+            node_seq: next(),
+        });
+    }
+    covered.extend(more);
+    let last = covered.last().expect("covered lines");
+    let page = notary
+        .sign_stamp(Stamp {
+            node: NODE,
+            from: 1,
+            to: last.seq,
+            fingerprint: Fingerprint::from_hex(&last.hash).expect("a link line's hash"),
+            kind: StampKind::Live,
+            sealer: NODE,
+            host: HOST.into(),
+            every: 1,
+            stamped_ms: T0 + 7,
+            down_from_ms: 0,
+            down_to_ms: 0,
+            crypto: String::new(),
+            sig_alg: String::new(),
+            key_id: String::new(),
+            key_cert: cert_at,
+            signature: Vec::new(),
+        })
+        .expect("the delegated key signs live pages");
+    items.push(TailItem::Stamp {
+        stamp: page,
+        node_seq: next(),
+    });
+    let leftover = link_at(&mut chain, 12, &[T0 + 8, T0 + 9]);
+    for record in &leftover {
+        items.push(TailItem::Line {
+            record: Box::new(record.clone()),
+            node_seq: next(),
+        });
+    }
+    lines.extend(covered);
+    lines.extend(leftover);
+    (items, lines)
+}
+
+/// The own-node walk (`walk_tail`) and the predecessor's batched backward walk, which must agree.
+fn walk_certified(items: &[TailItem]) -> WalkOutcome {
+    let key = public();
+    let cx = WalkContext {
+        node: NODE,
+        host: HOST,
+        key: &key,
+        complete: true,
+    };
+    let own = walk_tail(items, &cx);
+    let mut backward = busbar_kernel_audit::restart::BackwardWalk::default();
+    let mut outcome = WalkOutcome::NeedMore;
+    for item in items.iter().rev() {
+        outcome = backward.push(item, &cx);
+        if outcome != WalkOutcome::NeedMore {
+            break;
+        }
+    }
+    if outcome == WalkOutcome::NeedMore {
+        outcome = backward.finish(&cx);
+    }
+    assert_eq!(own, outcome, "the own-node and backward walks agree");
+    own
+}
+
+/// Production signs live pages under a per-boot key the Bootstrap key certifies: such a page,
+/// with its certificate line in the walked journal, anchors the crash leftover after it.
+#[test]
+fn a_page_under_a_certified_live_key_anchors_through_its_certificate_line() {
+    let (items, lines) = certified_journal(SEED, false);
+    let tail = lines.last().expect("lines");
+    let tail_wal = items.len() as u64;
+    match walk_certified(&items) {
+        WalkOutcome::Clean {
+            from,
+            to,
+            to_node_seq,
+            fingerprint,
+            every,
+            down_from_ms,
+            ..
+        } => {
+            assert_eq!((from, to), (tail.seq - 1, tail.seq));
+            assert_eq!(to_node_seq, tail_wal);
+            assert_eq!(Some(fingerprint), Fingerprint::from_hex(&tail.hash));
+            assert_eq!(every, 1);
+            assert_eq!(down_from_ms, tail.linked_ms);
+        }
+        other => panic!("expected the certified page to anchor a clean tail, got {other:?}"),
+    }
+}
+
+/// A certificate the bound Bootstrap key did not sign certifies nothing, and a page naming a
+/// certificate a later one superseded is not under the current key: neither anchors.
+#[test]
+fn a_foreign_or_superseded_certificate_never_anchors() {
+    let (items, _) = certified_journal(OTHER_SEED, false);
+    let at = expect_break(walk_certified(&items));
+    assert_eq!(at.reason, BreakReason::Stamp);
+    let (items, _) = certified_journal(SEED, true);
+    let at = expect_break(walk_certified(&items));
+    assert_eq!(at.reason, BreakReason::Stamp);
 }

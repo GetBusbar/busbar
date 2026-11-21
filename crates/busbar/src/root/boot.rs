@@ -334,7 +334,6 @@ pub(crate) fn registry_rows(
     i: RegistryIn<'_>,
     note: &mut dyn FnMut(BuildNote<'_>),
 ) -> Result<Arc<dyn PluginRows>, String> {
-    // The kernel's linked rows are the old interface's linked auth doors: no registry row reads them.
     let registry = registry_with_floor(i.plugins, !i.inventory_only, &mut |n| match n {
         Note::FloorUnreadable(detail) => note(BuildNote::FloorUnreadable(detail)),
         Note::Off => note(BuildNote::Off),
@@ -1753,13 +1752,15 @@ impl BookPreparation {
         )
         .await?;
         // Preserve the genuinely verified Bootstrap public half before transferring signing
-        // authority. The exact live Notary key selects it; no active-key/cardinality fallback.
+        // authority. The exact Bootstrap signer key selects it; no active-key/cardinality
+        // fallback. The live Notary holds this boot's delegated key, certified by that signer.
         let notary = busbar_kernel_audit::Notary::new(bound.notary);
+        let bootstrap = busbar_kernel_audit::BootstrapSigner::new(bound.bootstrap);
         let trusted_bootstrap_key = bound
             .verification_keys
-            .get(notary.key_id())
+            .get(bootstrap.key_id())
             .cloned()
-            .ok_or("the live Notary has no verified Bootstrap public key")?;
+            .ok_or("the Bootstrap signer has no verified Bootstrap public key")?;
         // Signer threads may serve boot recovery; the live notary baseline is bound only
         // after all recovery appends below and before NodeBook can be published.
         super::durability::response_intent::verify_history(
@@ -1771,7 +1772,7 @@ impl BookPreparation {
             let durability = self.durability.as_ref().unwrap();
             let (services, checkpoint) = super::durability::audit_services::AuditServices::spawn(
                 notary,
-                busbar_kernel_audit::BootstrapSigner::new(bound.bootstrap),
+                bootstrap,
                 durability.record.node(),
                 durability.journal.clone(),
                 Arc::clone(&durability.head),
@@ -2009,10 +2010,11 @@ fn locate_provider_destination_with(
     carriers
         .get(located.carrier)
         .map_err(|refused| format!("the destination's carrier: {refused}"))?;
+    let name = located.name().map(str::to_owned);
     Ok(busbar_kernel::config_validate::ProviderDestination {
-        authority: located.authority,
+        authority: located.authority.as_str().to_owned(),
         secure: located.secure,
-        name: located.name,
+        name,
     })
 }
 
