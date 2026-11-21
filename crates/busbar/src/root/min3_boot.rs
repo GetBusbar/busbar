@@ -587,7 +587,7 @@ pub(super) fn plane_instances(
         // The section reaches the plane as written but for core's words
         // (`plane_seats::plane_section`: the section's `hooks:` and `usage_observations:`,
         // a pool's `breaker:` and a member's tier): the plane owns and validates the rest of its documented block,
-        // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
+        // `canonical_uri` included (the plane settles it onto core's route audiences, [`settled_route_audiences`]).
         // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
         // the plane is handed a handle at a position it declared and never the bytes (F:154).
         // The fill is recorded under the section's document key, which is the instance name
@@ -1162,7 +1162,8 @@ struct Steps<'r> {
     seat: SeatShared,
     /// Dormant probes prepared while opening seats, consumed only at publication.
     probes: Mutex<Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
-    /// Each plane instance's audience ([`plane_audiences`]): what its seat is bound to.
+    /// Each plane instance's audience: the route audiences its written and settled block binds
+    /// ([`with_route_audiences`], [`settled_route_audiences`]): what its seat is bound to.
     audiences: std::collections::BTreeMap<String, String>,
     /// The generation's `trust:` approvals by plane section key ([`busbar_kernel::config::min3::Min3Config::trust`]):
     /// what [`Steps::admit_trust`] admits each instance's counterparties with.
@@ -1236,7 +1237,10 @@ impl Steps<'_> {
         let approvals = self.trust_approvals.get(section);
         let counterparties = match self.seat.upstreams.get(instance) {
             Some(upstreams) => {
-                super::min3_trust::counterparties(section, upstreams.names(), approvals)?
+                let parties =
+                    super::min3_trust::counterparties(section, upstreams.names(), approvals)?;
+                super::min3_trust::unrooted_items(section, &**upstreams, approvals)?;
+                parties
             }
             None => super::min3_trust::counterparties(section, std::iter::empty(), approvals)?,
         };
@@ -1487,35 +1491,64 @@ impl Steps<'_> {
     }
 }
 
-/// A plane section's core-owned audience word: the RFC 8707 resource indicator the plane's routes and
-/// line session are bound to (MCP's documented `mcp.canonical_uri`, docs/mcp.md). Core reads it
-/// ([`plane_audiences`]); the section, key included, still reaches the plane unchanged
-/// ([`plane_instances`]), which validates its own block.
-const AUDIENCE_KEY: &str = "canonical_uri";
-
-/// Each plane section's audience, by instance name. A written audience that is not an absolute
-/// http(s) URI naming an authority, or that carries a fragment (RFC 8707 §2), refuses the boot: a
-/// plane is never served bound to an audience no token can name, nor silently unbound.
-fn plane_audiences(
-    sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
-) -> Result<std::collections::BTreeMap<String, String>, String> {
-    use busbar_contract::yaml::ValueExt as _;
-    let mut audiences = std::collections::BTreeMap::new();
-    for (instance, section) in sections {
-        let Some(written) = section.get(AUDIENCE_KEY) else {
+/// The route audiences (D6 `<term>.routes.<id>.audience`) each plane instance's settled block binds,
+/// by instance name (`plane_of` names the plane instance a settled answer's index is, `None` for any
+/// other kind). Core reads an audience only there (CC-53): a plane's own audience word (MCP's
+/// `canonical_uri`) is the plane's to settle onto its routes, so the boot that first reads a block
+/// still stating it serves the seat bound to what the plane settled (the write-back lands it for the
+/// next boot), and core never reads the word. A settled audience that is not an absolute http(s) URI
+/// naming a host, or carries a fragment (RFC 8707 §2), or sits under a key that is not a route
+/// number, refuses the boot: a plane is never served bound to an audience no token can name, nor
+/// silently unbound.
+fn settled_route_audiences<'i>(
+    settled: &[busbar_migrate::Settled],
+    plane_of: impl Fn(u32) -> Option<&'i str>,
+) -> Result<busbar_kernel::config::min3::RouteAudiences, String> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_kernel::config::prepass::{
+        is_resource_indicator, PLANE_ROUTES_KEY, PLANE_ROUTE_AUDIENCE_KEY,
+    };
+    let mut audiences = busbar_kernel::config::min3::RouteAudiences::new();
+    for answer in settled {
+        let Some(instance) = plane_of(answer.index) else {
             continue;
         };
-        let audience = written
-            .as_str()
-            .filter(|uri| resource_indicator(uri))
-            .ok_or_else(|| {
+        let Some(settings) = answer.settings.as_ref() else {
+            continue;
+        };
+        let bag = busbar_contract::json::parse_value(settings.as_str().as_bytes())
+            .map_err(|_| format!("CONFIG: plane `{instance}` settled invalid settings"))?;
+        let Some(routes) = bag.get(PLANE_ROUTES_KEY).filter(|routes| !routes.is_null()) else {
+            continue;
+        };
+        let routes = routes.as_object().ok_or_else(|| {
+            format!("plane `{instance}`: the settled `{PLANE_ROUTES_KEY}` is not a mapping")
+        })?;
+        for (key, route) in routes.iter() {
+            let id = key.parse::<u32>().map_err(|_| {
                 format!(
-                    "`{instance}.{AUDIENCE_KEY}` must be an absolute http(s) URI naming a host, with \
-                     no fragment (RFC 8707 section 2): it is the audience every token presented to \
-                     `{instance}` must carry"
+                    "plane `{instance}`: the settled `{instance}.{PLANE_ROUTES_KEY}.{key}` is not a \
+                     route number"
                 )
             })?;
-        audiences.insert((*instance).to_owned(), audience.to_owned());
+            let Some(written) = route
+                .get(PLANE_ROUTE_AUDIENCE_KEY)
+                .filter(|audience| !audience.is_null())
+            else {
+                continue;
+            };
+            let audience = written
+                .as_str()
+                .filter(|uri| is_resource_indicator(uri))
+                .ok_or_else(|| {
+                    format!(
+                        "`{instance}.{PLANE_ROUTES_KEY}.{id}.{PLANE_ROUTE_AUDIENCE_KEY}` must be an \
+                         absolute http(s) URI naming a host, with no fragment (RFC 8707 section 2): \
+                         it is the audience every token presented to `{instance}` must carry"
+                    )
+                })?;
+            audiences.insert((Box::from(instance), id), Box::from(audience));
+        }
     }
     Ok(audiences)
 }
@@ -1523,7 +1556,7 @@ fn plane_audiences(
 /// Each plane instance's audience with the route audiences its block binds (D6
 /// `<term>.routes.<id>.audience`, read and checked by `config::min3`) folded in. A seat has one
 /// audience: two routes of one instance bound to two resources, or a route resource beside a different
-/// written section audience, refuse the boot rather than serve one of them unbound.
+/// one already bound, refuse the boot rather than serve one of them unbound.
 fn with_route_audiences(
     mut audiences: std::collections::BTreeMap<String, String>,
     routes: &busbar_kernel::config::min3::RouteAudiences,
@@ -1919,7 +1952,8 @@ pub(crate) struct ServingReady {
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
     /// Each plane section's `pools:`, walked natively (#108, route-classes K2 amendment).
     section_pools: super::plane_seats::SectionPoolsByInstance,
-    /// Each plane section's audience, by instance name ([`plane_audiences`]).
+    /// Each plane instance's audience its written route audiences bind, by instance name
+    /// ([`with_route_audiences`]); the settled ones are folded in before any seat is composed.
     audiences: std::collections::BTreeMap<String, String>,
     _bootstrap_registry: Arc<MinRegistry>,
 }
@@ -2426,10 +2460,7 @@ fn prepare_serving_owned(
         converting,
         normalization_source,
         section_pools,
-        audiences: with_route_audiences(
-            plane_audiences(&cfg.instance_sections())?,
-            &cfg.min3.route_audiences,
-        )?,
+        audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
         _bootstrap_registry: Arc::clone(&sources.registry),
     })
 }
@@ -2965,6 +2996,16 @@ pub(super) async fn finish_with_store(
     // the normalization files it at `trust.<section>.<upstream>` (refusing one that differs from an
     // approval the operator holds), and this boot admits those counterparties with it.
     let settled_approvals = super::min3_trust::settled_approvals(&normalized)?;
+    // CC-53: a plane settles its own audience word onto core's route audiences; this boot binds each
+    // seat to them (the write-back files them for the next), so a plane is never served unbound.
+    let settled_audiences = settled_route_audiences(&normalized, |index| {
+        instances
+            .get(index as usize)
+            .filter(|instance| instance.kind == KindCode::Plane)
+            .map(|instance| instance.name.as_str())
+    })?;
+    steps.audiences =
+        with_route_audiences(std::mem::take(&mut steps.audiences), &settled_audiences)?;
     super::migrate::normalize_settled(
         normalization_source,
         normalized,
@@ -3464,11 +3505,13 @@ impl ValidateOpened {
         // plane does not configure refuses here as it refuses the boot.
         for (name, split) in &declared {
             let section = section_of(name);
-            if let Err(refused) = super::min3_trust::counterparties(
-                &section,
-                split.definitions.names(),
-                cfg.min3.trust.get(&section),
-            ) {
+            let approvals = cfg.min3.trust.get(&section);
+            if let Err(refused) =
+                super::min3_trust::counterparties(&section, split.definitions.names(), approvals)
+                    .and_then(|_| {
+                        super::min3_trust::unrooted_items(&section, &split.definitions, approvals)
+                    })
+            {
                 refusals.push(refused);
             }
         }

@@ -72,6 +72,8 @@ enum It {
     Usage(&'static str, u64),
     Audit(&'static str),
     Fact(u32, &'static str),
+    /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
+    Conversation(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -107,6 +109,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 source: SRC_REPORTED,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
+            It::Conversation(bytes) => PlaneOut::Conversation(bytes),
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action,
@@ -133,8 +136,11 @@ struct Plane {
     end: Vec<It>,
     fault_pieces: bool,
     piece_log: PieceLog,
-    /// The conversations the plane was asked to rewrite its request to, one entry per call.
+    /// The conversations the plane rewrote its request to, one entry per applied rewrite.
     rewrites: Mutex<Vec<Vec<u8>>>,
+    /// `rewrite` answers R_INVALID: the hook's rewrite does not fit this request (IF 8.6), and the
+    /// plane keeps the original.
+    rewrite_unfit: bool,
     /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
     fact_keys: Vec<(u32, u32, Box<str>)>,
 }
@@ -212,6 +218,13 @@ impl Calls for Plane {
         conversation: &[u8],
         _: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        if self.rewrite_unfit {
+            return Err(PortError::Refused {
+                code: busbar_plugin_abi::fail::refused::R_INVALID,
+                text: "the rewrite does not fit the request".into(),
+                error: None,
+            });
+        }
         self.rewrites.lock().unwrap().push(conversation.to_vec());
         Ok(())
     }
