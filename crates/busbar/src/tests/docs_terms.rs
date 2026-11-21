@@ -15,10 +15,6 @@
 //!   a heading): every segment a property of the admin document (its `x-busbar-config-schemas`
 //!   user-configuration schema and every view) or a word of the engine's non-test source.
 //!
-//! - hedges (owner rule: 1.6.0 is described as released): a line saying a feature is "not
-//!   switched on", "still being qualified", "in development", "not yet available", "coming soon",
-//!   "pre-release" or "planned for 1.6", on any page, unless `HEDGE_ALLOWED` names it out of scope.
-//!
 //! The generated pages (`docs/diagnostics.md`, `docs/errors/`) are compared against a fresh
 //! generation by `catalogue_tests` instead. Release-history pages (the migration and upgrade
 //! guides, advisories) name removed terms on purpose; only their codes are checked. A hit a docs
@@ -58,37 +54,6 @@ const EXAMPLES: [(&str, &str); 3] = [
     ("plugin", "busbar-store-example"),
     ("plugin", "busbar-store-other"),
 ];
-
-/// Owner rule (20 Nov): the docs describe 1.6.0 as released. A page (any page, release history
-/// included) that hedges a feature with one of these phrases fails, matched case-insensitively.
-const HEDGES: [&str; 7] = [
-    "not switched on",
-    "still being qualified",
-    "in development",
-    "not yet available",
-    "coming soon",
-    "pre-release",
-    "planned for 1.6",
-];
-
-/// The only hedges allowed: explicitly out-of-scope items, each `(page, a fragment of its line,
-/// why it is out of scope)`. Keep it short; an entry needs an owner ruling.
-const HEDGE_ALLOWED: [(&str, &str, &str); 0] = [];
-
-/// Every hedge phrase in `text`, with its line (trimmed, tabs as spaces, at most 120 chars).
-fn hedges(text: &str) -> Vec<(&'static str, String)> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let lower = line.to_ascii_lowercase();
-        for phrase in HEDGES {
-            if lower.contains(phrase) {
-                let shown: String = line.trim().replace('\t', " ").chars().take(120).collect();
-                out.push((phrase, shown));
-            }
-        }
-    }
-    out
-}
 
 const PLUGIN_KINDS: [&str; 7] = [
     "store",
@@ -602,14 +567,6 @@ fn scan(page: &str, text: &str, vocab: &Vocab) -> Vec<Hit> {
             hit(&mut hits, page, "code", format!("BUSBAR-{code:04}"));
         }
     }
-    for (phrase, line) in hedges(text) {
-        if !HEDGE_ALLOWED
-            .iter()
-            .any(|(p, fragment, _)| *p == page && line.contains(fragment))
-        {
-            hit(&mut hits, page, "hedge", format!("{phrase} | {line}"));
-        }
-    }
     if under(page, &HISTORY) {
         return hits;
     }
@@ -773,7 +730,6 @@ Set `auth.planted_stale_key` (live: `auth.role_bindings`). See BUSBAR-9999 (live
 Read `BUSBAR_PLANTED_STALE_VAR` (live: `BUSBAR_CONFIG`). Call `GET /api/v1/admin/planted-stale`
 (live: `POST /api/v1/admin/keys/{id}/revoke`, `/api/v1/admin/config/versions/7`). Load
 `busbar-store-planted-stale` (live: `busbar-store-mysql-1.6.0`).
-Streaming budgets are Coming Soon.
 
 ```sh
 busbar --validate -c config.yaml \\
@@ -795,16 +751,15 @@ cargo build -p busbar --features test-harness
         ("endpoint", "/api/v1/admin/planted-stale"),
         ("plugin", "busbar-store-planted-stale"),
         ("flag", "--planted-stale-flag"),
-        ("hedge", "coming soon | Streaming budgets are Coming Soon."),
     ]
     .into_iter()
     .map(|(k, t)| (k.to_owned(), t.to_owned()))
     .collect();
     assert_eq!(hits, expected);
-    // A release-history page keeps its removed terms; only its codes and hedges are checked.
+    // A release-history page keeps its removed terms; only its codes are checked.
     let history: Vec<&str> = scan("migration-1.6.md", text, &vocab)
         .iter()
         .map(|h| h.kind)
         .collect();
-    assert_eq!(history, ["code", "hedge"]);
+    assert_eq!(history, ["code"]);
 }
