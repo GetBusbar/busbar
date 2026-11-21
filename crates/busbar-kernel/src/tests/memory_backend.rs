@@ -49,11 +49,11 @@ fn identity(role: u8) -> [u8; 16] {
 }
 
 #[derive(Default)]
-struct State {
-    rows: BTreeMap<Address, Secret<Vec<u8>>>,
-    generations: HashMap<[u8; 16], u64>,
+pub(super) struct State {
+    pub(super) rows: BTreeMap<Address, Secret<Vec<u8>>>,
+    pub(super) generations: HashMap<[u8; 16], u64>,
     /// Each writer's slot rows, by slot: the last evaluated sequence and its verdict.
-    slots: HashMap<[u8; 16], BTreeMap<u32, SlotRow>>,
+    pub(super) slots: HashMap<[u8; 16], BTreeMap<u32, SlotRow>>,
 }
 
 impl State {
@@ -76,7 +76,7 @@ impl State {
 /// One ephemeral dataset.
 pub(crate) struct MemoryBackend {
     info: BackendInfo,
-    state: Mutex<State>,
+    pub(super) state: Mutex<State>,
     /// Seconds the store clock runs ahead of the system clock (a conformance clock jump).
     skew: AtomicU64,
 }
@@ -318,32 +318,6 @@ impl PersistenceBackend for MemoryBackend {
 
     fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
         Box::pin(async move { self.commit_now(&prepared, key) })
-    }
-}
-
-/// A consistent point-in-time copy of the whole dataset, as a backend's own backup tooling takes
-/// it: every row, every generation record and every writer's slot rows. The dataset identity and
-/// the store clock are not in it, exactly as a real restore keeps the database and its clock.
-pub(crate) struct Backup(State);
-
-impl MemoryBackend {
-    /// Take a [`Backup`] of the dataset as it stands now.
-    pub(crate) fn backup(&self) -> Backup {
-        let state = self.state();
-        Backup(State {
-            rows: state.rows.clone(),
-            generations: state.generations.clone(),
-            slots: state.slots.clone(),
-        })
-    }
-
-    /// Restore `backup` over the dataset, off-node, as an operator does with the backend's own
-    /// tooling: everything written after the backup is gone.
-    pub(crate) fn restore(&self, backup: &Backup) {
-        let mut state = self.state();
-        state.rows = backup.0.rows.clone();
-        state.generations = backup.0.generations.clone();
-        state.slots = backup.0.slots.clone();
     }
 }
 
