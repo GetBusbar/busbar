@@ -195,7 +195,9 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "unexpected admin reply: {body}");
     assert_eq!(
         store
             .list_keys_calls
@@ -386,7 +388,9 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status().as_u16(), 200);
+    let status = resp.status().as_u16();
+    let body = resp.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "unexpected admin reply: {body}");
     assert_eq!(
         store
             .list_keys_calls
