@@ -177,11 +177,23 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
 
+    // The App is started from config files, as a writable deployment is: a group or section
+    // change builds its next generation on the disk base, and refuses without one.
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        json::to_vec_pretty(&document).expect("the document serialises"),
+    )
+    .expect("write config");
+    std::fs::write(&providers_path, b"{}").expect("write providers");
     let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .base_groups(std::collections::HashSet::from(["team".to_string()]))
+        .config_paths(Some(config_path.clone()), Some(providers_path)),
     )
     .await;
     if shape.probe_plane {
@@ -192,12 +204,7 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     if shape.broken_disk {
         // The files the App was started from, edited on disk into a document that cannot be
         // read: what a reload reads is this, not the serving generation.
-        let config_path = directory.join("config.yaml");
-        let providers_path = directory.join("providers.yaml");
         std::fs::write(&config_path, "this: [is not: valid: yaml\n").expect("write config");
-        std::fs::write(&providers_path, "providers: {}\n").expect("write providers");
-        app.config_path = Some(config_path);
-        app.providers_path = Some(providers_path);
     }
     let served = prepared.serve(app).await;
     let (addr, handle, kept) = served.into_parts();
