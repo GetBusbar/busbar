@@ -1,6 +1,6 @@
 # A 1.5.x-style config that names NO billing/limits knobs at all. Its resolved billing/limits
-# surface is therefore ENTIRELY the hardcoded defaults — the case that pins the default
-# `limits.default_max_tokens`, the default `reasoning_effort_budgets` ladder, a 0 per_request_fee,
+# surface is therefore ENTIRELY the defaults — the case that pins an unwritten `pools.limits`
+# (the llm plane applies its own defaults), a 0 per_request_fee,
 # and an ABSENT rate_card (token pricing 0 for every model). If M3's eviction changed any default,
 # this is the config that catches it with no operator input to hide behind.
 # ROOT-TERM-CUT: written in the 1.6.0 shape the upgrade moves it to: the 1.5.x root `models:` sits

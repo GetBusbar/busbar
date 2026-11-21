@@ -76,8 +76,9 @@ pub trait Books: Sync {
     }
 
     /// The session refused a USAGE the plane stated (`why`); the refused report is never billed and is
-    /// audited. Called before the session's `Failed` end. Default: kept nowhere.
-    fn refused(&self, _why: UsageInvalid) {}
+    /// audited (a class the plane did not declare once, as `usage`'s [`SessionUsage::undeclared`] names
+    /// it). Called before the session's `Failed` end. Default: kept nowhere.
+    fn refused(&self, _why: UsageInvalid, _usage: &SessionUsage) {}
 
     /// The session's far end is being dialled: the unit has run. Default: kept nowhere.
     fn dialled(&self) {}
@@ -124,8 +125,8 @@ impl Books for UnitBooks<'_> {
             .ended_taken(self.ctx, ending, usage, taken, self.principal);
     }
 
-    fn refused(&self, why: UsageInvalid) {
-        self.money.refused(self.ctx, why, self.principal);
+    fn refused(&self, why: UsageInvalid, usage: &SessionUsage) {
+        self.money.refused(self.ctx, why, usage, self.principal);
     }
 
     fn dialled(&self) {
@@ -351,6 +352,39 @@ pub struct Ran {
     pub detach: Option<Detach>,
     /// The plane answered FINISH.
     pub finished: bool,
+    /// The label facts of the session's request answer ([`labels_of`]): what core copies, opaque,
+    /// into the unit's request-log record as `attr.<name>`.
+    pub labels: Labels,
+}
+
+/// A unit's label facts: each FK_LABEL fact (D_FACT_KEY) its plane stated, under the name the
+/// plane declared for its key, in the order stated. Core reads no word of a name or a value
+/// (docs/plugin-interface-1.6-growth.md, `D_FACT_KEY`: "core may copy it, opaque, into
+/// audit/usage/export attributes `attr.<name>`").
+pub type Labels = Vec<(Box<str>, FactVal)>;
+
+/// The label facts among `facts`, by the plane's declared `keys` (key, FK_* flags, name): a fact
+/// whose key is not declared FK_LABEL is not one, and a key stated twice keeps its first value. A
+/// plane that declares no label fact costs one pass over its keys and nothing else.
+pub(super) fn labels_of(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVal)]) -> Labels {
+    use busbar_plugin_abi::plane::FK_LABEL;
+    let mut labels = Labels::new();
+    if facts.is_empty() || keys.iter().all(|(_, flags, _)| flags & FK_LABEL == 0) {
+        return labels;
+    }
+    for (key, value) in facts {
+        let Some((_, _, name)) = keys
+            .iter()
+            .find(|(declared, flags, _)| declared == key && flags & FK_LABEL != 0)
+        else {
+            continue;
+        };
+        if labels.iter().any(|(held, _)| held == name) {
+            continue;
+        }
+        labels.push((name.clone(), value.clone()));
+    }
+    labels
 }
 
 pub(super) fn absorb(
@@ -414,7 +448,7 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
 /// which bills the usage it accepted before it broke, once (P087B).
 fn failed(books: &dyn Books, usage: &SessionUsage, error: &SessionError) {
     if let SessionError::Violation(Violation::Usage(why)) = error {
-        books.refused(*why);
+        books.refused(*why, usage);
     }
     books.ended(Ending::Failed, usage);
 }
@@ -708,7 +742,10 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     req: &PlaneIn<'_>,
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
-    let mut ran = Ran::default();
+    let mut ran = Ran {
+        labels: task.take_labels(),
+        ..Ran::default()
+    };
     let mut forward = None;
     let written = write_channels(task, &answers, drive.resolver, drive.effects).await?;
     absorb(&mut ran, &mut forward, answers, drive.books);

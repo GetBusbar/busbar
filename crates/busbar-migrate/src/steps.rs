@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The chain: `STEPS[v]` takes a format-`v` document to format `v + 1`, over the operator's text.
-//! 1.6.0 ships one step, STEPS[0] = 1.5.5 -> 1 (MIGRATE-ON-BOOT §A7 "STEPS[0], enumerated").
+//! The chain: each step reads one grammar ([`Grammar`]) and writes the next, over the operator's
+//! text (docs/design/migrate-chain.md). 1.6.0 ships one step, STEPS[0] = 1.5.5 -> 1
+//! (MIGRATE-ON-BOOT §A7 "STEPS[0], enumerated").
 
 use std::path::Path;
 
 use crate::change::Change;
+#[cfg(test)]
 use crate::ops::Op;
 use crate::templates::Template;
+use crate::version::Grammar;
 use crate::{
     absent_store, catalog, legacy_credentials, legacy_markers, migrate_1_6, overlay, patch, Facts,
     Refusal,
@@ -28,8 +31,8 @@ pub(crate) struct Work<'a> {
     pub(crate) catalog: Option<catalog::Planned>,
     /// The side table of 1.5.5 credential slots core marks at the migrating bind (LEGACY-KEYFILE-MARKER r2).
     pub(crate) marks: Vec<legacy_credentials::Mark>,
-    /// The format the running step reads.
-    pub(crate) step: u64,
+    /// The grammar the running step reads.
+    pub(crate) step: Grammar,
     /// Every change of the chain so far, typed (M2.8).
     pub(crate) changes: Vec<Change>,
     /// The report lines [`Work::record`] wrote, by index (the rest are pass lines).
@@ -38,6 +41,7 @@ pub(crate) struct Work<'a> {
 
 impl Work<'_> {
     /// Record one typed change of the running step, and its report line.
+    #[cfg(test)]
     pub(crate) fn record(&mut self, change: Change) {
         self.typed.push(self.report.len());
         self.report.push(change.line());
@@ -50,6 +54,7 @@ impl Work<'_> {
     ///
     /// # Errors
     /// VERIFY for an edit no change claims or a text the writer cannot keep; nothing is written.
+    #[cfg(test)]
     pub(crate) fn rewrite(
         &self,
         text: &str,
@@ -75,14 +80,18 @@ impl Work<'_> {
 /// only).
 pub(crate) type Run = fn(&str, &mut Work<'_>) -> Result<String, Refusal>;
 
-/// One step (MIGRATION FRAMEWORK M2.2): it reads format `from` and writes `from + 1`. In order: its
-/// op table ([`crate::ops`]), then its typed passes (`run`, which refuses first what format `from`
+/// One step (MIGRATION FRAMEWORK M2.2): it reads grammar `from` and writes `to`. In order: its
+/// op table (test builds only: [`crate::ops`]), then its typed passes (`run`, which refuses first what format `from`
 /// never wrote). Once a release ships a step its conversion never changes.
 #[derive(Clone, Copy)]
 pub(crate) struct Step {
-    /// The format the step reads.
-    pub(crate) from: u64,
+    /// The grammar the step reads.
+    pub(crate) from: Grammar,
+    /// The grammar it writes: format `n + 1` for a step from format `n`; format 0 for a shape older
+    /// than format 0.
+    pub(crate) to: Grammar,
     /// Its pure moves, removals, refusals and reports.
+    #[cfg(test)]
     pub(crate) ops: &'static [Op],
     /// Its typed passes.
     pub(crate) run: Run,
@@ -93,11 +102,14 @@ impl Step {
     /// Every report line the passes push without a typed change becomes a [`Change::pass`].
     pub(crate) fn apply(&self, text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         work.step = self.from;
+        #[cfg(test)]
         let text = if self.ops.is_empty() {
             text.to_owned()
         } else {
             self.apply_ops(text, work)?
         };
+        #[cfg(not(test))]
+        let text = text.to_owned();
         let lines = work.report.len();
         let typed = work.typed.len();
         let text = (self.run)(&text, work)?;
@@ -110,6 +122,7 @@ impl Step {
     }
 
     /// The op table over the template tree, written by the patch writer under proof four.
+    #[cfg(test)]
     fn apply_ops(&self, text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         let template = Template::read(text, work.facts.env, "config.yaml")?;
         let mut after = template.tree().clone();
@@ -118,7 +131,7 @@ impl Step {
             return Ok(text.to_owned());
         };
         let mut changes = Vec::new();
-        crate::ops::apply(root, self.ops, self.from, &mut |change| {
+        crate::ops::apply(root, self.ops, self.from, self.to, &mut |change| {
             changes.push(change)
         })?;
         for change in changes {
@@ -146,13 +159,16 @@ pub(crate) const SHIPPED: Ladder<'static> = Ladder {
 /// Indexed by the format a step reads; `STEPS.len()` is `CONFIG_FORMAT`. Step 0 is 1.5.5 -> 1: its
 /// typed passes are the whole conversion, and its op table is empty.
 pub(crate) const STEPS: [Step; 1] = [Step {
-    from: 0,
+    from: Grammar::Format(0),
+    to: Grammar::Format(1),
+    #[cfg(test)]
     ops: &[],
     run: v0,
 }];
 
-/// 1.5.5 -> 1, in §A3's order: 1t reads the template and its interpolation; 1a refuses a pre-1.5.5
-/// document; 1b and 1c fold the 1.5.5 overlay 1b read into the operator's text (itself a patch
+/// 1.5.5 -> 1, in §A3's order: 1t reads the template and its interpolation; 1a refuses what no 1.5.5
+/// document held (a pre-1.5.5 document never reaches this step: detection names it the 1.x shape,
+/// [`crate::version::detect`]); 1b and 1c fold the 1.5.5 overlay 1b read into the operator's text (itself a patch
 /// edit, checked by proof one), so core's passes read the folded document as template and
 /// interpolation alike; 1d runs core's own passes, the boundary moves the installed plugins declare
 /// ([`crate::moves`]), writes the store 1.5.5 implied, reports a missing `auth:` block without
@@ -184,6 +200,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     };
     migrate_1_6::run(root, template.resolved(), work.facts, work.report)?;
     crate::moves::run(root, &work.facts.moves, work.report)?;
+    crate::body_cap::copy_body_cap(root, work.facts.moves.legacy.as_ref(), work.report)?;
+    crate::signed_routes::bind_signed_route(
+        root,
+        template.resolved(),
+        &work.facts.moves.signed_routes,
+        work.report,
+    )?;
     crate::secret_instances::name_modules(root, work.report)?;
     crate::admin_token::report_operator_tokens(
         template.resolved(),
@@ -214,6 +237,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         &mut work.marks,
     )?;
     crate::outbound_1_6::carry_plaintext_providers(
+        root,
+        template.resolved(),
+        &listed,
+        &work.facts.moves,
+        work.report,
+    );
+    crate::outbound_1_6::carry_plaintext_token_urls(
         root,
         template.resolved(),
         &listed,

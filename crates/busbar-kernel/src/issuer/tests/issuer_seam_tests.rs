@@ -15,7 +15,8 @@ use super::seam::{
 use crate::auth::native_data::DataRefused;
 use crate::core_routes::CoreRouter;
 
-const URL: &str = "https://gw.example.com/resource/a";
+/// The audience every grant of the test owner names.
+pub(crate) const URL: &str = "https://gw.example.com/resource/a";
 /// The test owner's own proof field: it proves possession by echoing `<method> <url>`.
 const PROOF_FIELD: &str = "x-test-proof";
 
@@ -48,6 +49,18 @@ fn owner_judge<'a>(
         // under its proof `proof-for:<url>`, for GET only.
         let possessed = presented.method == "GET"
             && field("dpop") == Some(format!("proof-for:{}", presented.url).as_str());
+        // A token shaped as the real owner issues it (a JWS whose payload names its audience,
+        // `auth::native_data::tests::issued_by_core`): its last segment says what this owner holds.
+        let issued_jws = field("authorization")
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| token.split('.').count() == 3)
+            .and_then(|token| token.rsplit('.').next());
+        match issued_jws {
+            Some("issued-live") => return IssuerVerdict::Live(issued(false)),
+            Some("issued-dead") => return IssuerVerdict::Dead,
+            Some("issued-unavailable") => return IssuerVerdict::Unavailable,
+            _ => {}
+        }
         match field("authorization") {
             Some("DPoP good") if possessed => IssuerVerdict::Live(issued(true)),
             Some(other) if other.starts_with("DPoP ") => IssuerVerdict::Dead,
@@ -60,12 +73,20 @@ fn owner_judge<'a>(
     })
 }
 
-fn owner_build(_: IssuerBuild) -> Pin<Box<dyn Future<Output = IssuerHandle> + Send>> {
-    Box::pin(async { Arc::new(()) as IssuerHandle })
+fn owner_build(
+    _: IssuerBuild,
+) -> Pin<Box<dyn Future<Output = Result<IssuerHandle, String>> + Send>> {
+    Box::pin(async { Ok(Arc::new(()) as IssuerHandle) })
 }
 
 fn same(router: CoreRouter) -> CoreRouter {
     router
+}
+
+/// The test owner's challenge: it names the resource, so a test can see which route it was written
+/// for.
+pub(crate) fn owner_challenge(audience: &str) -> Option<String> {
+    Some(format!("Bearer resource=\"{audience}\""))
 }
 
 static OWNER: std::sync::Once = std::sync::Once::new();
@@ -75,12 +96,13 @@ static OWNER: std::sync::Once = std::sync::Once::new();
 pub(crate) fn owner() -> IssuerHandle {
     OWNER.call_once(|| {
         install(IssuerSeam {
-            input_schema: || serde_json::json!({"type": "object"}),
+            input_schema: || busbar_contract::json::json!({"type": "object"}),
             check: |_| Ok(Vec::new()),
             build: owner_build,
             mount: same,
             mount_operator: same,
             judge: owner_judge,
+            challenge: owner_challenge,
         });
     });
     Arc::new(())

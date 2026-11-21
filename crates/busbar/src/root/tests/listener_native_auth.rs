@@ -298,7 +298,7 @@ struct Answer {
 impl Answer {
     async fn of(response: axum::response::Response) -> Self {
         let status = response.status().as_u16();
-        let headers = response
+        let mut headers: Vec<(String, Vec<u8>)> = response
             .headers()
             .iter()
             .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
@@ -307,6 +307,20 @@ impl Answer {
             .await
             .expect("the refusal body reads")
             .to_vec();
+        // A framed answer carries `content-length`; when present it must be exactly the body's
+        // length (RFC 9110 §8.6). It is framing, not part of the answer's identity, so it is
+        // checked here and removed from the compared headers.
+        if let Some(at) = headers
+            .iter()
+            .position(|(name, _)| name == "content-length")
+        {
+            let (_, value) = headers.remove(at);
+            assert_eq!(
+                value,
+                body.len().to_string().into_bytes(),
+                "content-length must equal the body length"
+            );
+        }
         Self {
             status,
             headers,
@@ -1366,6 +1380,78 @@ async fn refused_anonymous_is_counted_once_by_the_listener_on_its_core() {
         core.records().held(),
         0,
         "a refusal with no identity is a count, not a record line"
+    );
+}
+
+/// ONE WRITE PER ANSWER, the producer's half: an answer whose pieces are all ready (here the one
+/// unverified 401: its head, its small body and its end) reaches the session as one feed with
+/// every piece already queued in it, so the session's first turn on it takes them all and writes
+/// them in one socket write (the session's half:
+/// `transport_session_tests::a_small_answer_ready_whole_leaves_in_one_socket_write`).
+#[tokio::test]
+async fn a_small_answer_ready_whole_is_fed_with_every_piece_queued() {
+    use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
+    use busbar_plugin_abi::transport::{E_BODY, E_END, E_HEAD};
+
+    let rig = Rig::new().await;
+    let (mut request, owner) = rig.arrive(1, KEYED, Vec::new());
+    let Err(failed) = verify(&mut request).await else {
+        panic!("an anonymous caller was admitted on a principal-required route")
+    };
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    let Ok((response, refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+    else {
+        panic!("the anonymous caller's denial has its answer")
+    };
+
+    let (_store, service, mut ledger, cores) =
+        crate::root::durability::response_intent_tests::rig().await;
+    let connection = service
+        .connection(cores.core())
+        .expect("the connection's response identities");
+    let (registrations, mut registered) = tokio::sync::mpsc::channel::<RegisterResponse>(1);
+    let (feeds, mut fed) = tokio::sync::mpsc::channel::<Feed>(1);
+    let carrier = tokio::spawn(async move {
+        let RegisterResponse { key, admitted } = registered
+            .recv()
+            .await
+            .expect("the answer registers its response");
+        assert!(admitted.send(ledger.admit(key)).is_ok());
+        let mut feed = fed.recv().await.expect("the answer is fed to the carrier");
+        // What the session's first turn on this feed finds: the pieces queued, taken without waiting.
+        let mut queued = Vec::new();
+        while let Ok(piece) = feed.pieces.try_recv() {
+            queued.push(piece.piece);
+        }
+        while feed.pieces.recv().await.is_some() {}
+        // The carrier is gone after the answer's last piece: its delivery is terminal.
+        drop(ledger);
+        queued
+    });
+
+    let node = crate::root::plane_node::Node::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let Ok(registered) = super::delivery::RegisteredResponse::register(
+        &connection,
+        &registrations,
+        super::delivery::ResponseAuthority::Refused(refusal),
+        Arc::new(owner),
+        deadline,
+        &node,
+    )
+    .await
+    else {
+        panic!("the answer registers with the listener's delivery")
+    };
+    let completed = registered.send_http(response, &feeds).await;
+    assert!(completed.result.is_ok(), "the answer is delivered whole");
+    assert_eq!(
+        carrier.await.expect("the carrier ends"),
+        [E_HEAD, E_BODY, E_END],
+        "the answer's head, body and end are all queued when the session is given its feed"
     );
 }
 

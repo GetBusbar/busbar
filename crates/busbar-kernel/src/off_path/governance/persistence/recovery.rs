@@ -2641,19 +2641,6 @@ impl StoreRecovery {
 }
 #[async_trait::async_trait]
 impl RecoverySink for StoreRecovery {
-    #[cfg(feature = "test-support")]
-    fn census(&self) -> Vec<(&'static str, usize)> {
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        vec![
-            ("recovery.pending", state.pending.len()),
-            ("recovery.adoptions", state.adoptions.len()),
-            ("recovery.driving", state.driving.len()),
-            ("recovery.carried", state.carried.len()),
-            ("recovery.carried_by_op", state.carried_by_op.len()),
-            ("recovery.staged", state.staged.len()),
-            ("recovery.pins", state.pins.len()),
-        ]
-    }
     async fn persist(&self, event: &RecoveryEvent) -> Result<(), RecoveryError> {
         self.persist_at(event).await
     }

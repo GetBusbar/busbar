@@ -495,6 +495,13 @@ async fn a_principal_route_is_never_satisfied_by_the_operator_or_a_signature_alo
 // proof drives the production path: `PortDriver::serve` and `PortSeat::answer_line` over a plane
 // faked at its port that notes what every crossing was handed; `run_session` with the production
 // books for the audit subject; the config resolver for the all-pools credential default.
+// The batch's other rows live where their path is: A:101 (later far-end turns stay inside the
+// destination set sealed at open) in far_end_tests.rs
+// `followup_refuses_a_changed_member_or_newly_open_breaker` and
+// `host_member_binding_confines_candidates_dispatch_and_followup`; F:154 in
+// dist/default/tests/interpolated_credential_reference.rs (the booted node and a recording plane).
+// E:30 (a public route lent its own authorization) is retired, not ported: own-token pass-through
+// is retired (security) and no caller credential field reaches any plane (E:29 above pins it).
 // ---------------------------------------------------------------------------------------------
 
 mod carriers {

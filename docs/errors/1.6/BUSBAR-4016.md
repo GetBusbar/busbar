@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-4016: Credential mint (refresh) failed; retrying"
+title: "BUSBAR-4016: Credential mint (refresh) failed; retrying — RETIRED"
 description: "What Busbar error BUSBAR-4016 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-4016
 ---
 
 **Area:** Auth & identity (4xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The background credential refresh failed to mint a new credential. busbar keeps serving the current credential and retries soon; if retries keep failing past expiry, egress requests carry a stale/empty credential and the upstream 401s. Fires on the refresh cadence, not per request.
+RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a failed mint under its own `BUSBAR-<plugin>-NNNN` code.
 
 ## How to fix it
 
-Investigate the credential source — a transient outage self-heals on the next retry; sustained failures mean a credential/endpoint/network problem that will 401 egress once the current credential expires.
+Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.
 
 ---
 

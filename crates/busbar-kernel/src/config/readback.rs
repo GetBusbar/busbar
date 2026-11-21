@@ -157,8 +157,6 @@ impl ConfiguredView {
                 tls_handshake_timeout_secs,
                 request_body_read_timeout_secs,
                 max_honored_retry_after_secs,
-                default_max_tokens,
-                reasoning_effort_budgets,
             )
         );
         put!(
@@ -405,7 +403,7 @@ fn hooks_view(
             view["kind"] = json!(def.kind);
             view["timeout_ms"] = json!(def.timeout_ms);
             view["priority"] = json!(def.priority);
-            view["on_error"] = json!(def.on_error);
+            view["on_error"] = json!(def.on_error());
             view["prompt"] = json!(def.prompt);
             view["user"] = json!(def.user);
             (name, view)

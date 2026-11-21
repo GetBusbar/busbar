@@ -677,7 +677,7 @@ pub(crate) struct TrustDecision<'a> {
     pub(crate) operation: Option<&'a str>,
 }
 
-/// THE ONE TRUST DECISION PATH of the trust verbs (`/trust/approve|revoke`, `/agents/{name}/approve`):
+/// THE ONE TRUST DECISION PATH of the trust verbs (`/trust/approve|revoke`, `/{term}/{name}/approve`):
 /// decide `key` through the serving kernel's one decision function and answer per r3 §4.5, the
 /// decided key rendered by `answer_of`. `audited` reports to the walk whether the kernel wrote this
 /// request's typed audit row (condition A-C4b).
@@ -753,10 +753,10 @@ fn trust_replay_audit(
     answer: &AdminAnswer,
     audited: &AtomicBool,
 ) {
-    // An agent approval is the trust book's approve decision, audited as the kernel audits it.
+    // A member approval is the trust book's approve decision, audited as the kernel audits it.
     let (action, resource) = if matches!(
         verb,
-        busbar_core_admin::KernelVerb::TrustApprove | busbar_core_admin::KernelVerb::AgentApprove
+        busbar_core_admin::KernelVerb::TrustApprove | busbar_core_admin::KernelVerb::MemberApprove
     ) {
         ("trust_approve", "/api/v1/admin/trust/approve")
     } else {
@@ -1152,7 +1152,6 @@ async fn settle_terminal(
     cache: &ReplayCache,
     store: Option<&ReplayStore>,
     key: (String, String),
-    at: u64,
     retained: &ReplayValue,
     terminal: ReplayValue,
 ) {
@@ -1167,8 +1166,17 @@ async fn settle_terminal(
         },
     );
     if let Some(store) = store.and_then(|store| store()) {
+        // Written on the store's clock, the one every node judges the replay window with.
+        let settled_at = match durable::store_now(&store).await {
+            Ok(at) => at,
+            Err(why) => {
+                tracing::error!(reason = ?why, "the store did not keep a resolved Idempotency-Key outcome; its retained receipt remains held");
+                return;
+            }
+        };
         if let Err(why) =
-            durable::settle_retained(&store, &key, at, &stored_answer(retained), &settled).await
+            durable::settle_retained(&store, &key, settled_at, &stored_answer(retained), &settled)
+                .await
         {
             tracing::error!(reason = %why, "the store did not keep a resolved Idempotency-Key outcome; its retained receipt remains held");
         }
@@ -1347,7 +1355,7 @@ where
         }
         let Replayed { answer, terminal } = held.replay(journal, context).await;
         if let Some(terminal) = terminal {
-            settle_terminal(cache, store, key, unit.at(), &held.value, terminal).await;
+            settle_terminal(cache, store, key, &held.value, terminal).await;
         }
         return Ok(replayed(
             answer,
@@ -1366,9 +1374,25 @@ where
         Probe::NoKey => effect().await.map(|outcome| outcome.answer),
         Probe::Reserved(mut reservation) => {
             let store_now = store.and_then(|store| store());
+            // The replay window is judged on the store's clock, shared by every node (DES-345 §1): a node
+            // whose own clock runs ahead must replay a held answer, never run the effect again.
+            let at = match &store_now {
+                Some(store_now) => match durable::store_now(store_now).await {
+                    Ok(at) => at,
+                    Err(why) => {
+                        tracing::error!(reason = ?why, "an Idempotency-Key could not be claimed in the store");
+                        return Ok(own(refused_reason(
+                            "service_unavailable",
+                            "the store could not record this Idempotency-Key; nothing was done",
+                            &no_details(),
+                        )));
+                    }
+                },
+                None => unit.at(),
+            };
             let claim = match &store_now {
                 Some(store_now) => {
-                    match durable::claim_held(store_now, reservation.key(), unit.at()).await {
+                    match durable::claim_held(store_now, reservation.key(), at).await {
                         Ok(claim) => Some(claim),
                         Err(Refused::Answer(kept) | Refused::Retained(kept)) => {
                             return match kept_answer(&kept) {
@@ -1387,7 +1411,6 @@ where
                                                 cache,
                                                 store,
                                                 key,
-                                                unit.at(),
                                                 &held.value,
                                                 terminal,
                                             )
@@ -1465,7 +1488,7 @@ where
                                 Arc::new(HeldSettlement {
                                     store: Arc::clone(store_now),
                                     claim: claim.clone(),
-                                    at: unit.at(),
+                                    at,
                                     settled: settled.clone(),
                                 })
                             });
@@ -1485,7 +1508,7 @@ where
                 }
             };
             if let (Some(store_now), Some(claim)) = (&store_now, &claim) {
-                if let Err(why) = durable::settle(store_now, claim, unit.at(), &settled).await {
+                if let Err(why) = durable::settle(store_now, claim, at, &settled).await {
                     tracing::error!(reason = %why, "the store did not keep an Idempotency-Key's outcome; its original claim remains held");
                 }
             }

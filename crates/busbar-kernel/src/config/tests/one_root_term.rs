@@ -6,8 +6,10 @@
 //! words of ONE list, `busbar_contract::section::PLANE_RESERVED_WORDS`, which equals the two tables of
 //! `docs/configuration.md`: each is taken off the plane's bag into core's lifted view. Every other key
 //! reaches the plane unchanged and in order, and core reads none of them. Core's own document names no
-//! plane key: no `models`, `pools`, `rate_card`, `per_request_fee`, `providers_file` or `oauth_as`
-//! section of its own, and no plane-only limit.
+//! plane key: no `models`, `pools`, `rate_card` or `per_request_fee` section of its own, and no
+//! plane-only limit. `providers_file` stays core's: it names the connection library's document (D2),
+//! which the upgrade writes. `limits.request_body_max_bytes` stays core's inbound body cap (security).
+//! The `oauth_as` root is OAUTH-CORE's (`no_core_oauth_root.rs`).
 
 use super::*;
 use crate::config::grammar::{Item, ItemKind, Standing};
@@ -196,7 +198,12 @@ fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
     }
     // Core reads no other key: not even the audience a plane's block used to carry (D6).
     assert!(
-        recognizer::plane_audiences(&deploy.instance_sections, |_| true).is_empty(),
+        recognizer::plane_audiences(
+            &deploy.instance_sections,
+            &crate::config::min3::RouteAudiences::new(),
+            |_| true
+        )
+        .is_empty(),
         "core read `canonical_uri` out of the plane's block"
     );
 }
@@ -218,8 +225,6 @@ fn the_core_document_names_no_plane_key() {
         "pools",
         "rate_card",
         "per_request_fee",
-        "providers_file",
-        "oauth_as",
         "mcp",
         "tools",
         "agents",
@@ -233,11 +238,7 @@ fn the_core_document_names_no_plane_key() {
     }
     let limits = grammar_fields::struct_keys(<LimitsCfg as serde::Deserialize>::deserialize);
     assert!(!limits.is_empty(), "the probe reads the `limits:` keys");
-    for key in [
-        "default_max_tokens",
-        "reasoning_effort_budgets",
-        "request_body_max_bytes",
-    ] {
+    for key in ["default_max_tokens", "reasoning_effort_budgets"] {
         assert!(
             !limits.contains(&key),
             "`limits.{key}` belongs inside the plane's own block"
@@ -332,7 +333,7 @@ fn a_planes_own_member_naming_a_dialect_it_does_not_state_is_refused() {
     .expect("a member whose dialect its plane does not state is refused")
     .join("\n");
     assert!(
-        errors.contains("dec.m1"),
+        errors.contains("dec.models.m1"),
         "the refusal names the member: {errors}"
     );
 }

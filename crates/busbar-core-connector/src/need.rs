@@ -167,7 +167,7 @@ pub struct Dialled<C> {
     pub resumed: bool,
     /// The far end's channel binding (RFC 5929 section 4.1 `tls-server-end-point`: its leaf
     /// certificate hashed with the certificate's signature hash); empty in the clear.
-    pub channel_binding: Box<[u8]>,
+    pub channel_binding: crate::tls::client::EndPointBinding,
 }
 
 /// A FETCH, decided and judged by the handler; the transport only carries it.
@@ -1205,10 +1205,11 @@ pub(crate) async fn child_answer(
             };
             let settled = Arc::clone(&slot);
             let max_output = grant.max_output_bytes;
-            parent.route.nest(
+            parent.route.nest_child(
                 nest,
                 Box::new(move |reply| {
-                    settled.settle(hook_child::outcome(reply, max_output));
+                    // The first outcome stands; the owner reads it through `slot.outcome()`.
+                    let _ = settled.settle(hook_child::outcome(reply, max_output));
                 }),
             );
             deadline

@@ -38,6 +38,113 @@ pub mod canary_scan;
 #[path = "tests/allocation_observer.rs"]
 mod alloc_counter;
 
+/// DIAGNOSTIC (RSS-PER-CALL, removed before landing): live allocations by size class, counted
+/// under the test build's counting allocator without allocating.
+#[cfg(feature = "test-support")]
+#[allow(unsafe_code, missing_docs, missing_debug_implementations)]
+pub mod size_census {
+    use std::alloc::{GlobalAlloc, Layout};
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    /// Sizes up to `FINE` bytes are counted in 16-byte steps, larger ones by power of two.
+    const FINE: usize = 64 << 10;
+    const FINE_SLOTS: usize = FINE / 16 + 1;
+    const SLOTS: usize = FINE_SLOTS + 64;
+    static COUNT: [AtomicI64; SLOTS] = [const { AtomicI64::new(0) }; SLOTS];
+    static BYTES: [AtomicI64; SLOTS] = [const { AtomicI64::new(0) }; SLOTS];
+
+    fn slot(size: usize) -> usize {
+        if size <= FINE {
+            size.div_ceil(16)
+        } else {
+            FINE_SLOTS + ((usize::BITS - size.leading_zeros()) as usize).min(63)
+        }
+    }
+
+    fn note(size: usize, sign: i64) {
+        let at = slot(size);
+        COUNT[at].fetch_add(sign, Ordering::Relaxed);
+        BYTES[at].fetch_add(sign * size as i64, Ordering::Relaxed);
+    }
+
+    /// A slot's size, for printing: its upper edge in 16-byte steps, else its power of two.
+    fn label(at: usize) -> usize {
+        if at < FINE_SLOTS {
+            at * 16
+        } else {
+            1usize << (at - FINE_SLOTS)
+        }
+    }
+
+    pub struct Census<A>(pub A);
+
+    // SAFETY: every call is forwarded to the wrapped allocator unchanged; the counting touches
+    // only static atomics and never allocates.
+    unsafe impl<A: GlobalAlloc> GlobalAlloc for Census<A> {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller's contract, forwarded.
+            let block = unsafe { self.0.alloc(layout) };
+            if !block.is_null() {
+                note(layout.size(), 1);
+            }
+            block
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller's contract, forwarded.
+            let block = unsafe { self.0.alloc_zeroed(layout) };
+            if !block.is_null() {
+                note(layout.size(), 1);
+            }
+            block
+        }
+
+        unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+            note(layout.size(), -1);
+            // SAFETY: the caller's contract, forwarded.
+            unsafe { self.0.dealloc(block, layout) }
+        }
+
+        unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: the caller's contract, forwarded.
+            let moved = unsafe { self.0.realloc(block, layout, new_size) };
+            if !moved.is_null() {
+                note(layout.size(), -1);
+                note(new_size, 1);
+            }
+            moved
+        }
+    }
+
+    /// Every slot's (live count, live bytes) now.
+    pub fn snapshot() -> Vec<(i64, i64)> {
+        (0..SLOTS)
+            .map(|at| {
+                (
+                    COUNT[at].load(Ordering::Relaxed),
+                    BYTES[at].load(Ordering::Relaxed),
+                )
+            })
+            .collect()
+    }
+
+    /// The `top` size slots by live bytes grown from `before` to `after`, one per line.
+    pub fn grown(before: &[(i64, i64)], after: &[(i64, i64)], top: usize) -> Vec<String> {
+        let mut rows: Vec<(usize, i64, i64)> = before
+            .iter()
+            .zip(after)
+            .enumerate()
+            .map(|(at, (was, now))| (label(at), now.0 - was.0, now.1 - was.1))
+            .filter(|row| row.2 != 0)
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+        rows.truncate(top);
+        rows.iter()
+            .map(|(size, count, bytes)| format!("size<={size} B: {count} blocks, {bytes} B"))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/wipe_support.rs"]
 mod support;

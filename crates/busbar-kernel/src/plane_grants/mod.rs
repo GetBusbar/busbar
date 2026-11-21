@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Entitlements, tickets, host signing, signed ingress, replay claims and the KEYS_STALE refresh policy (IF §12.11).
+//! Entitlements, tickets, host signing, replay claims and the KEYS_STALE refresh policy (IF §12.11).
 //! The one Approve judgement of a caller's grant, which the request walk and ENTITLE both answer by, is [`grant`].
 //! The frozen contract is below; W1-K10's implementations: [`RequestGrants`] (entitle.rs), [`SealedTickets`]
-//! (tickets.rs), [`CoreJwsSigner`] (signer.rs), [`KeyRefresh`] (refresh.rs). The signed-ingress verifier and the
-//! replay guard live in `crate::ingress` (`signed_ingress`, `replay`).
+//! (tickets.rs), [`CoreJwsSigner`] (signer.rs), [`KeyRefresh`] (refresh.rs). The replay guard lives in
+//! `crate::ingress::replay`. Core holds no signed-ingress verifier (D6): a signed route is verified only by its
+//! bound auth instance, whose REPLAY answer is claimed through [`ReplayGuard`].
 
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::types::Pair;
 use busbar_ports::auth::Identity;
 
 use crate::plugin_records::RecordsDenied;
@@ -147,20 +147,7 @@ pub enum SignedJws {
         signature: Box<str>,
     },
 }
-/// AUTH_SIGNED_INGRESS. Verifies the inbound request's signature with the route's configured secret (custody)
-/// under Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`; HMAC-SHA256 via the facade;
-/// 5-minute tolerance). Today's plane-llm `exchange/webhook.rs` verifier moves here.
-/// A verified request is admitted only after `ReplayGuard::claim(plane, "standard-webhooks/<ts>/<id>", 300)` wins.
-pub trait IngressVerifier: Send + Sync + 'static {
-    fn verify<'a>(
-        &'a self,
-        route_secret: &'a busbar_contract::secret_ref::SecretRef,
-        headers: &'a [Pair<'a>],
-        body: &'a [u8],
-        now_s: u64,
-    ) -> BoxFut<'a, bool>;
-}
-/// Replay claims (auth REPLAY answers, signed ingress). One atomic put-if-absent in the CoreStore namespace
+/// Replay claims (auth REPLAY answers, a bound signed route's included). One atomic put-if-absent in the CoreStore namespace
 /// (who.plugin, who.name, "replay"), visible to every replica, ttl clamped 1..=86_400 s. Ok(true) = first
 /// sighting (admit); Ok(false) = replay (refuse R_REPLAYED, audit `auth_replay`). Unavailable => refuse
 /// (fail closed). Owner K10.

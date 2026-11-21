@@ -125,35 +125,6 @@ impl Node {
             held.push(Arc::downgrade(money));
         }
     }
-
-    /// The bound seams that are still alive, read outside every money lock.
-    fn native_money_live(&self) -> Vec<Arc<busbar_kernel::plane_driver::PlaneMoney>> {
-        self.native_money
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect()
-    }
-
-    /// SHUTDOWN-HANG F4 on the native path: every unit still open in a native serving
-    /// generation's money seam, read once at exit, off the request path. Each seam is walked
-    /// once; the evidence shares the unit's money facts and holds a clone of its grant.
-    pub(crate) fn native_open_units(&self) -> Vec<busbar_kernel::plane_driver::OpenUnitEvidence> {
-        let mut out = Vec::new();
-        for money in self.native_money_live() {
-            busbar_kernel::plane_driver::MoneySeam::open_units(money.as_ref(), &mut out);
-        }
-        out
-    }
-
-    /// How many native units are open, for the drain's progress line: a count, no evidence.
-    pub(crate) fn native_open_unit_count(&self) -> usize {
-        self.native_money_live()
-            .iter()
-            .map(|money| money.open_units())
-            .sum()
-    }
 }
 
 impl Node {
@@ -167,64 +138,6 @@ impl Node {
                     .filter(|entry| matches!(entry.state, RetainedState::Native(_)))
                     .count()
             })
-    }
-
-    /// Test probe (RSS-PER-CALL): of every ordinary terminal slot a native unit was installed with,
-    /// how many are still alive.
-    #[cfg(test)]
-    pub(crate) fn ordinary_slots_alive() -> usize {
-        ordinary_watch()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|slot| slot.strong_count() > 0)
-            .count()
-    }
-
-    /// Test probe (RSS-PER-CALL): of the installed native units, how many lack each of
-    /// [`Node::advance_native`]'s retirement joins, in its order: `[no terminal, no staged line,
-    /// journal unconfirmed, money checkpoint unconfirmed, fee join incomplete, no notary receipt,
-    /// not physically retired]`.
-    #[cfg(test)]
-    pub(crate) fn native_join_census(&self) -> [usize; 7] {
-        let mut census = [0; 7];
-        let guard = self
-            .lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(book) = guard.as_ref() else {
-            return census;
-        };
-        for entry in book.values() {
-            let RetainedState::Native(native) = &entry.state else {
-                continue;
-            };
-            let admitted = native
-                .terminal
-                .as_ref()
-                .is_some_and(|terminal| terminal.admission().is_some());
-            let lacks = [
-                native.terminal.is_none(),
-                native.staged.is_none(),
-                !native.journal_confirmed,
-                admitted
-                    && !native
-                        .billing
-                        .ordinary_checkpoint_confirmed(&native.ordinary)
-                        .unwrap_or(false),
-                admitted && !native.ordinary.fee_join_complete(),
-                !native
-                    .staged
-                    .as_ref()
-                    .zip(native.original_receipt.as_ref())
-                    .is_some_and(|(staged, receipt)| receipt.confirms(staged)),
-                !native.physical_retired(),
-            ];
-            for (count, lacking) in census.iter_mut().zip(lacks) {
-                *count += usize::from(lacking);
-            }
-        }
-        census
     }
 
     /// Install original physical/audit ownership before opening the monetary callback gate.
@@ -271,11 +184,6 @@ impl Node {
             &owner.binding().request().storage(),
         )
         .map_err(|_| failure(InputError::Capacity))?;
-        #[cfg(test)]
-        ordinary_watch()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(Arc::downgrade(&ordinary));
         let class = owner.binding().request().class();
         let key = owner.context().key;
         let call = owner.context().call;
@@ -1089,11 +997,3 @@ mod retire_tests;
 #[cfg(test)]
 #[path = "native_open_units_tests.rs"]
 mod open_units_tests;
-
-/// Test probe (RSS-PER-CALL): a weak handle on every ordinary terminal slot installed.
-#[cfg(test)]
-fn ordinary_watch() -> &'static std::sync::Mutex<Vec<std::sync::Weak<NativeOrdinaryTerminalSlot>>> {
-    static WATCH: std::sync::Mutex<Vec<std::sync::Weak<NativeOrdinaryTerminalSlot>>> =
-        std::sync::Mutex::new(Vec::new());
-    &WATCH
-}
