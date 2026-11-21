@@ -213,27 +213,43 @@ pub(crate) async fn bootstrap_fresh_unmarked(
     plugins: &busbar_kernel::config::PluginsCfg,
     directory: &Path,
 ) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
-    use busbar_kernel::governance::principal_transition as transition;
-    let fresh = provision_fresh_application_store(cfg, plugins, directory).await?;
-    let registry = busbar_kernel::plugins_preflight(
-        cfg.store.as_ref(),
-        cfg.auth.as_ref(),
-        &cfg.identity_providers,
-        &cfg.hooks,
-        plugins,
-        &cfg.export,
-    )?;
-    let requirements = transition::requirements(cfg, registry.as_ref())?;
-    assert!(
-        requirements.iter().all(|r| r.format.is_empty()),
-        "this deployment admits a marked auth image: initialize it with its continuity receipt \
-         (`initialize_principal_format`)"
-    );
-    fresh.commit_creation_witness().await?;
-    Ok(crate::root::min3_boot::fixture::Admitted {
-        core: fresh.opened,
-        rules: fresh.rules,
-    })
+    provision_fresh_application_store(cfg, plugins, directory)
+        .await?
+        .initialize_unmarked(cfg, plugins)
+        .await
+}
+
+impl FreshApplicationStore {
+    /// The unmarked twin of `initialize_principal_format`, for a fixture that provisions its Store
+    /// itself (`provision_fresh_application_store_with_backend`, e.g. to observe the backend) over a
+    /// deployment whose admitted auth images declare no principal format: the creation witness
+    /// only. A marked image here is refused, as `bootstrap_fresh_unmarked` refuses it.
+    pub(crate) async fn initialize_unmarked(
+        self,
+        cfg: &busbar_kernel::config::RootCfg,
+        plugins: &busbar_kernel::config::PluginsCfg,
+    ) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
+        use busbar_kernel::governance::principal_transition as transition;
+        let registry = busbar_kernel::plugins_preflight(
+            cfg.store.as_ref(),
+            cfg.auth.as_ref(),
+            &cfg.identity_providers,
+            &cfg.hooks,
+            plugins,
+            &cfg.export,
+        )?;
+        let requirements = transition::requirements(cfg, registry.as_ref())?;
+        assert!(
+            requirements.iter().all(|r| r.format.is_empty()),
+            "this deployment admits a marked auth image: initialize it with its continuity receipt \
+             (`initialize_principal_format`)"
+        );
+        self.commit_creation_witness().await?;
+        Ok(crate::root::min3_boot::fixture::Admitted {
+            core: self.opened,
+            rules: self.rules,
+        })
+    }
 }
 
 /// The identity of the store this build links: a MIN-3 image on `LINKED.images` (WP3: the door `stores` axis is
