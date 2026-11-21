@@ -52,7 +52,7 @@ fn keep(h: &Host, kind: u32, key: &[u8], value: &[u8]) {
     h.record_write(
         &caller("plane"),
         if kind == 0 { "tasks" } else { "journal" },
-        key.to_vec(),
+        std::sync::Arc::<[u8]>::from(key.to_vec()),
         RecordBytes::new(value.to_vec()).unwrap(),
         Box::new(move |r| {
             tx.send(r).unwrap();
