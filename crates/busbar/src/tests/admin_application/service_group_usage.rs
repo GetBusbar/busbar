@@ -325,7 +325,7 @@ async fn get_group_usage_unknown_group_not_found() {
         &directory,
         &[("m", "usage-fixture")],
     );
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
@@ -334,9 +334,13 @@ async fn get_group_usage_unknown_group_not_found() {
         .providers(provider_defs),
     )
     .await;
-    app.cost = Arc::new(usage_cost(&groups));
-    app.groups_registry = groups;
     let served = prepared.serve(app).await;
+    served
+        .edit_app(|app| {
+            app.cost = Arc::new(usage_cost(&groups));
+            app.groups_registry = groups;
+        })
+        .await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client
@@ -410,7 +414,7 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
         &directory,
         &[("m", "usage-fixture")],
     );
-    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
@@ -419,10 +423,14 @@ async fn get_group_usage_governance_off_zero_usage_caps_projected() {
         .providers(provider_defs),
     )
     .await;
-    app.cost = Arc::new(usage_cost(&groups));
-    app.groups_registry = groups;
-    app.governance = None;
     let served = prepared.serve(app).await;
+    served
+        .edit_app(|app| {
+            app.cost = Arc::new(usage_cost(&groups));
+            app.groups_registry = groups;
+            app.governance = None;
+        })
+        .await;
     let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client
