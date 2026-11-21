@@ -71,7 +71,7 @@ fn the_kind_numbers_and_abi_versions_are_frozen() {
     assert_eq!(abi::types::KindCode::from_raw(0), None);
     assert_eq!(abi::types::KindCode::from_raw(8), None);
     let modules = [
-        (abi::store::KIND, abi::store::ABI),
+        (abi::kinds::store::KIND, abi::kinds::store::ABI),
         (abi::secret::KIND, abi::secret::ABI),
         (abi::auth::KIND, abi::auth::ABI),
         (abi::hook::KIND, abi::hook::ABI),
