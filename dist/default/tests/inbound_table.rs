@@ -74,6 +74,8 @@ struct Row {
     path: String,
     /// The plane that serves the row (`core`, `llm`, `mcp`, ...).
     plane: String,
+    /// The admission the row names (`walk:pool`, `upgrade:streaming`, `public`, ...).
+    admission: String,
     body: String,
     /// In caller order: no credential, bad credential, good key, key without the grant.
     cells: [Expect; 4],
@@ -99,8 +101,14 @@ fn rows() -> Vec<Row> {
             .position(|column| *column == name)
             .unwrap_or_else(|| panic!("routes.tsv has no `{name}` column"))
     };
-    let (id, method, path, plane, body) =
-        (at("row"), at("method"), at("path"), at("plane"), at("body"));
+    let (id, method, path, plane, admission, body) = (
+        at("row"),
+        at("method"),
+        at("path"),
+        at("plane"),
+        at("admission"),
+        at("body"),
+    );
     let cells = [
         at("no_credential"),
         at("bad_credential"),
@@ -117,6 +125,7 @@ fn rows() -> Vec<Row> {
                 method: fields[method].to_owned(),
                 path: fields[path].to_owned(),
                 plane: fields[plane].to_owned(),
+                admission: fields[admission].to_owned(),
                 body: fields[body].to_owned(),
                 cells: cells.map(|cell| Expect::parse(fields[cell])),
             }
@@ -224,9 +233,27 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
             ),
             false,
         ),
-        "nanojev" | "jev" | "classify" => (
+        // The decisions plane's models (law7_plane_sections.yaml): `jev-1` on a jev member, and
+        // `nano-1` on a nanojev one (a legacy ingress reaches a member of its own dialect only).
+        "jev" => (
             JSON,
-            text(r#"{"model":"test-model","state":{"amount":7}}"#),
+            text(
+                r#"{"model":"jev-1","questions":{"q":{"type":"choice","instructions":"pick one","criteria":{"a":"first","b":"second"}}},"state":[{"role":"user","text":"hi"}]}"#,
+            ),
+            false,
+        ),
+        "nanojev" => (
+            JSON,
+            text(
+                r#"{"model":"nano-1","states":[{"id":"q","questions":{"q":{"type":"choice","instructions":"pick one","criteria":{"a":"first","b":"second"}}},"state":"hi"}]}"#,
+            ),
+            false,
+        ),
+        "classify" => (
+            JSON,
+            text(
+                r#"{"version":1,"model":"jev-1","messages":[{"role":"user","text":"hi"}],"tiers":[{"label":"easy","description":"simple"},{"label":"hard","description":"complex"}]}"#,
+            ),
             false,
         ),
         "realtime-mint" => (
@@ -287,7 +314,7 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
     // A resolved provider entry needs `error_map` (the llm plane's provider schema). One provider
     // per dialect whose one-shot operations a v1.5.5 route reaches (an Anthropic member speaks
     // chat and count_tokens only). The decisions plane speaks only decisions dialects, so its
-    // models name a jev provider (`decide`) at the same mock upstream.
+    // models name a jev provider (`decide`) and a nanojev one (`nano`) at the same mock upstream.
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
@@ -295,7 +322,8 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
              oai:\n  protocol: openai\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
              co:\n  protocol: cohere\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
              gem:\n  protocol: gemini\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
-             decide:\n  protocol: jev\n  base_url: \"{upstream}\"\n"
+             decide:\n  protocol: jev\n  base_url: \"{upstream}\"\n\
+             nano:\n  protocol: nanojev\n  base_url: \"{upstream}\"\n"
         ),
     )
     .unwrap();
@@ -334,6 +362,9 @@ providers:
   gem:
     api_key: {{ env: MOCK_KEY }}
   decide:
+    api_key: {{ env: MOCK_KEY }}
+    auth: bearer
+  nano:
     api_key: {{ env: MOCK_KEY }}
     auth: bearer
 pools:
@@ -484,10 +515,11 @@ fn try_send(
         if let Some(content_type) = content_type {
             req = req.header(reqwest::header::CONTENT_TYPE, content_type);
         }
-        if trailers {
-            // A chunked body announcing a trailer section; the listener answers 400 for it.
-            req = req.header("trailer", "x-checksum").header("te", "trailers");
-        }
+        // A client library sends no trailer section: that request is written by hand.
+        assert!(
+            !trailers,
+            "a trailer section is written by send_with_trailers"
+        );
         let resp = req.body(bytes).send().await?;
         let header = |name: reqwest::header::HeaderName| {
             resp.headers()
@@ -503,6 +535,124 @@ fn try_send(
             body: resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default(),
         })
     })
+}
+
+/// A request whose chunked body ends in a trailer section (RFC 9112 section 7.1.2), written by
+/// hand: a client library sends no trailers. The listener refuses it 400 to a verified caller
+/// (refusal row 8, read with the body, after the caller is verified).
+fn send_with_trailers(addr: &str, method: &str, path: &str, token: Option<&str>) -> Answered {
+    let (content_type, body, _) = body_of("trailers", BODY_CAP);
+    let mut request = request_head(addr, method, path, token);
+    if let Some(content_type) = content_type {
+        request.push_str(&format!("content-type: {content_type}\r\n"));
+    }
+    request.push_str("transfer-encoding: chunked\r\ntrailer: x-checksum\r\n\r\n");
+    let mut bytes = request.into_bytes();
+    bytes.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
+    bytes.extend_from_slice(&body);
+    bytes.extend_from_slice(b"\r\n0\r\nx-checksum: 1\r\n\r\n");
+    send_raw(addr, &bytes)
+}
+
+/// A request that asks to switch to websocket (RFC 6455 section 4.1), written by hand so its
+/// answer's head is read whatever it is (a 101 has no body): an upgrade route's admission judges
+/// exactly this request.
+fn send_upgrade(addr: &str, method: &str, path: &str, token: Option<&str>) -> Answered {
+    let mut request = request_head(addr, method, path, token);
+    request.push_str(
+        "connection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\n\
+         sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    );
+    send_raw(addr, request.as_bytes())
+}
+
+/// The request line and the fields every hand-written request carries, unterminated.
+fn request_head(addr: &str, method: &str, path: &str, token: Option<&str>) -> String {
+    let mut head = format!("{method} {path} HTTP/1.1\r\nhost: {addr}\r\n");
+    if let Some(token) = token {
+        head.push_str(&format!("authorization: Bearer {token}\r\n"));
+    }
+    head
+}
+
+/// Write `request` on a fresh connection and read the answer: its head, then its body by its
+/// stated length or its chunks (a 101 has none).
+fn send_raw(addr: &str, request: &[u8]) -> Answered {
+    use std::io::Write as _;
+    let mut conn = std::net::TcpStream::connect(addr).expect("connect to the data listener");
+    conn.set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("a read timeout");
+    conn.write_all(request).expect("write the request");
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut more = |buf: &mut Vec<u8>| -> bool {
+        match conn.read(&mut chunk) {
+            Ok(0) | Err(_) => false,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                true
+            }
+        }
+    };
+    let head_end = loop {
+        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        assert!(more(&mut buf), "the listener closed before it answered");
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status: u16 = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("a status line: {head}"));
+    let fields: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, value)| value.clone())
+    };
+    let mut body = buf[head_end..].to_vec();
+    if status != 101 {
+        if let Some(length) = field("content-length").and_then(|v| v.parse::<usize>().ok()) {
+            while body.len() < length && more(&mut body) {}
+            body.truncate(length);
+        } else if field("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+            while !body.windows(5).any(|w| w == b"0\r\n\r\n") && more(&mut body) {}
+            body = dechunked(&body);
+        }
+    }
+    Answered {
+        status,
+        body,
+        challenge: field("www-authenticate"),
+        allow: field("allow"),
+        content_type: field("content-type"),
+    }
+}
+
+/// A chunked body's data, its chunk sizes and terminator removed.
+fn dechunked(mut wire: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(at) = wire.windows(2).position(|w| w == b"\r\n") {
+        let size = String::from_utf8_lossy(&wire[..at]);
+        let size = size.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size, 16) else {
+            break;
+        };
+        let start = at + 2;
+        if size == 0 || wire.len() < start + size {
+            break;
+        }
+        out.extend_from_slice(&wire[start..start + size]);
+        wire = &wire[(start + size + 2).min(wire.len())..];
+    }
+    out
 }
 
 /// The root term each linked plane declares, read from the running node (the admin API's `/kinds`
@@ -656,18 +806,29 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
             Some(narrow),
         ];
         for (caller, (token, expect)) in tokens.iter().zip(&row.cells).enumerate() {
-            let got = send(
-                &rt,
-                &booted.data,
-                &row.method,
-                &row.path,
-                *token,
-                body_of(&row.body, BODY_CAP),
-            );
+            let got = if row.body == "trailers" {
+                send_with_trailers(&booted.data, &row.method, &row.path, *token)
+            } else if row.admission.starts_with("upgrade:") {
+                send_upgrade(&booted.data, &row.method, &row.path, *token)
+            } else {
+                send(
+                    &rt,
+                    &booted.data,
+                    &row.method,
+                    &row.path,
+                    *token,
+                    body_of(&row.body, BODY_CAP),
+                )
+            };
             if let Some(why) = judge(expect, &got) {
+                let said = String::from_utf8_lossy(&got.body);
                 failures.push(format!(
-                    "{} {} {} [{}]: {why}",
-                    row.id, row.method, row.path, CALLERS[caller]
+                    "{} {} {} [{}]: {why}: {}",
+                    row.id,
+                    row.method,
+                    row.path,
+                    CALLERS[caller],
+                    said.chars().take(240).collect::<String>()
                 ));
                 continue;
             }
@@ -681,9 +842,18 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
                 match &unverified[presented] {
                     None => unverified[presented] = Some(this),
                     Some(first) if *first == this => {}
-                    Some(_) => failures.push(format!(
-                        "{} {} {} [{}]: its 401 is not the one unverified answer",
-                        row.id, row.method, row.path, CALLERS[caller]
+                    Some((body, challenge, content_type)) => failures.push(format!(
+                        "{} {} {} [{}]: its 401 is not the one unverified answer: {:?} {:?} {} (the one: {:?} {:?} {})",
+                        row.id,
+                        row.method,
+                        row.path,
+                        CALLERS[caller],
+                        this.2,
+                        this.1,
+                        String::from_utf8_lossy(&this.0),
+                        content_type,
+                        challenge,
+                        String::from_utf8_lossy(body)
                     )),
                 }
             }

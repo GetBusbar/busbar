@@ -40,7 +40,7 @@ N06d	POST	/a2a	a2a	walk:agent	a2a-send	401	401	200	403	NEW
 N07a	POST	/api/evaluate	decisions	walk:decisions	nanojev	401	401	200	403	NEW	
 N07b	POST	/v1/systemone	decisions	walk:decisions	jev	401	401	200	403	NEW	
 N07c	POST	/busbar/decisions/v1/classify	decisions	walk:decisions	classify	401	401	200	403	NEW	
-N08a	POST	/v1/realtime/client_secrets	streaming	principal-free	realtime-mint	401	401	200	200	NEW	mints a ticket; no unit
+N08a	POST	/v1/realtime/client_secrets	streaming	principal-free	realtime-mint	401	401	200	403	NEW	mints a ticket; no unit; a key holding no allowed_streams reaches no stream (RULES D8 deny by default)
 N08b	GET	/v1/realtime	streaming	upgrade:streaming	-	401	401	101	403	NEW	400 when not an upgrade request; 501 with no websocket transport
 N09	POST	/v1/messages/count_tokens	llm	walk:pool	anthropic-count	401	401	200	403	NEW	not a v1.5.5 route (v1.5.5 answered its fallback 404); plane-llm declares it beside Messages, the same walk, no usage stated
 X01	GET	/nope	-	none	-	401	401	404	404	BETTER	gap G4: a good key on an unknown path is told 404
