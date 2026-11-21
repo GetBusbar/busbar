@@ -39,7 +39,7 @@ async fn isolated_native_case(case: String) -> bool {
 /// `auth.admin_auth` (BUSBAR-3115), so each fixture binds the linked first-party operator as process
 /// start binds it, and names it with settings over a fixture token in `directory`.
 fn operator_credential(directory: &std::path::Path) -> (&'static str, serde_json::Value) {
-    let operator = plugins::bind_operator();
+    let operator = plugins::bind_operator_with_plugins(&plugins::trusted_config(directory));
     let token = directory.join("operator-token");
     std::fs::write(&token, "admintok").expect("write the configured operator token");
     let definition = serde_json::json!({

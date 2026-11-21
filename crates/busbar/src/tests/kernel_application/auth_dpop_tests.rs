@@ -50,7 +50,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     // The admin credential: 1.6 refuses a deployment with no operator row and no
     // `auth.admin_auth` (BUSBAR-3115). Bind the linked first-party operator as process start
     // binds it, and name it with settings.
-    let operator = plugins::bind_operator();
+    let operator = plugins::bind_operator_with_plugins(&plugins::trusted_config(&directory));
     let operator_token = directory.join("operator-token");
     std::fs::write(&operator_token, "admintok").expect("write the configured operator token");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
