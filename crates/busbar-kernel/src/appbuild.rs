@@ -326,11 +326,11 @@ pub fn load_config_from_disk_with_document_patches(
     )
 }
 
-/// Set once by the binary when it was booted with `--ignore-overlay`.
+/// Set once by the binary when it was booted with `--config-only`.
 pub static IGNORE_OVERLAY_FLAG: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Whether this process was booted with `--ignore-overlay`; a later reload/apply re-merges
+/// Whether this process was booted with `--config-only`; a later reload/apply re-merges
 /// the Store overlay.
 pub fn booted_with_ignore_overlay() -> bool {
     IGNORE_OVERLAY_FLAG.load(std::sync::atomic::Ordering::Relaxed)
