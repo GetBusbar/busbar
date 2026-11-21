@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Decisions hook cells on the native path: the shipped binary, the webrequest hook dropped in as a
-//! signed MIN-3 image, a decisions request on the plane's own ingress listener and the operator's
-//! admin listener. Every fact asserted crossed a socket: what the caller was answered, what the
+//! signed MIN-3 image, a decisions request on the data listener (the plane declares no dedicated
+//! ingress need, so it serves on the host's) and the operator's admin listener. Every fact asserted crossed a socket: what the caller was answered, what the
 //! hook's far end was asked, what the provider received, what the admin API states.
 //!
 //! These replace the door-served cases deleted by 239c3bddf6 (cut-root TESTS.tsv rows 576, 617-621).
@@ -17,9 +17,11 @@ mod common;
 mod e2e_support;
 
 mod decisions_hooks {
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 
@@ -27,10 +29,11 @@ mod decisions_hooks {
     use crate::e2e_support::{post_json, Deployment, Node, Reply, WEBREQUEST_HOOK_IMAGE};
 
     /// The caller's decisions request.
-    const CALLER: &[u8] = br#"{"state":{"amount":7}}"#;
+    /// It names its model: the walk judges the key's grant on the item the request names.
+    const CALLER: &[u8] = br#"{"model":"jev-1","state":{"amount":7}}"#;
 
     /// The document the rewrite hook replaces the request with.
-    const REWRITTEN: &str = r#"{"state":{"amount":0}}"#;
+    const REWRITTEN: &str = r#"{"model":"jev-1","state":{"amount":0}}"#;
 
     /// The provider's decision.
     const DECIDED: &str =
@@ -41,37 +44,141 @@ mod decisions_hooks {
 
     type Seen = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
-    /// A loopback far end that keeps every request it was sent and answers each with `answer`.
+    /// A far end's connection, plaintext or TLS.
+    trait ReadWrite: Read + Write {}
+    impl<T: Read + Write> ReadWrite for T {}
+
+    /// One HTTP/1.1 request read off `conn`: its head and its `Content-Length` body.
+    fn read_request(conn: &mut impl Read) -> Option<(String, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let head_end = loop {
+            if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+            let n = conn.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+        let len = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let mut body = buf[head_end..].to_vec();
+        while body.len() < len {
+            let n = conn.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        Some((head, body))
+    }
+
+    /// A loopback far end that keeps every request it was sent and answers each with `answer`;
+    /// over TLS (its own private CA, a leaf for `127.0.0.1`) when `ca_pem` is set.
     struct FarEnd {
         port: u16,
         seen: Seen,
+        ca_pem: Option<String>,
     }
 
     impl FarEnd {
         fn start(answer: fn(&[u8]) -> String) -> FarEnd {
+            Self::start_with(answer, None)
+        }
+
+        /// A far end over TLS: the admin API grants no plaintext acceptance (`insecure_transport`
+        /// is the base config file's alone), so a hook the operator registers there dials TLS,
+        /// verified against `outbound.tls`.
+        fn start_tls(answer: fn(&[u8]) -> String) -> FarEnd {
+            use busbar_contract::crypto::testing::rcgen;
+            let ca_key = rcgen::KeyPair::generate().expect("the far end's CA key");
+            let mut ca_params =
+                rcgen::CertificateParams::new(Vec::new()).expect("the CA parameters");
+            ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            let ca = ca_params.self_signed(&ca_key).expect("the far end's CA");
+            let issuer = rcgen::Issuer::new(ca_params, ca_key);
+            let leaf_key = rcgen::KeyPair::generate().expect("the far end's leaf key");
+            let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
+                .expect("the leaf's IP SAN")
+                .signed_by(&leaf_key, &issuer)
+                .expect("the far end's leaf");
+            let config = busbar_contract::crypto::tls::server_config(|builder| {
+                builder.with_no_client_auth().with_single_cert(
+                    vec![leaf.der().clone()],
+                    rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der())
+                        .expect("the leaf key's DER"),
+                )
+            })
+            .expect("the far end's TLS configuration");
+            Self::start_with(answer, Some((config, ca.pem())))
+        }
+
+        fn start_with(
+            answer: fn(&[u8]) -> String,
+            tls: Option<(Arc<rustls::ServerConfig>, String)>,
+        ) -> FarEnd {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind a far end");
             let port = listener.local_addr().expect("its address").port();
             let seen: Seen = Arc::default();
             let log = Arc::clone(&seen);
+            let (config, ca_pem) =
+                tls.map_or((None, None), |(config, ca)| (Some(config), Some(ca)));
             std::thread::spawn(move || {
                 for conn in listener.incoming().flatten() {
                     let log = Arc::clone(&log);
+                    let config = config.clone();
                     std::thread::spawn(move || {
-                        let mut conn = conn;
-                        let Some((head, body)) = common::upstream::read_request(&mut conn) else {
+                        let timeout = Some(Duration::from_secs(20));
+                        if conn.set_read_timeout(timeout).is_err()
+                            || conn.set_write_timeout(timeout).is_err()
+                        {
                             return;
+                        }
+                        let exchange = |mut conn: &mut dyn ReadWrite| {
+                            let Some((head, body)) = read_request(&mut conn) else {
+                                return;
+                            };
+                            let reply = answer(&body);
+                            log.lock().expect("the far end's log").push((head, body));
+                            common::upstream::respond(&mut conn, 200, &reply);
                         };
-                        let reply = answer(&body);
-                        log.lock().expect("the far end's log").push((head, body));
-                        common::upstream::respond(&mut conn, 200, &reply);
+                        let mut conn = conn;
+                        match config {
+                            None => exchange(&mut conn),
+                            Some(config) => {
+                                let Ok(mut session) = rustls::ServerConnection::new(config) else {
+                                    return;
+                                };
+                                if session.complete_io(&mut conn).is_err() {
+                                    return;
+                                }
+                                exchange(&mut rustls::StreamOwned::new(session, conn));
+                            }
+                        }
                     });
                 }
             });
-            FarEnd { port, seen }
+            FarEnd { port, seen, ca_pem }
         }
 
         fn url(&self) -> String {
-            format!("http://127.0.0.1:{}/", self.port)
+            let scheme = if self.ca_pem.is_some() {
+                "https"
+            } else {
+                "http"
+            };
+            format!("{scheme}://127.0.0.1:{}/", self.port)
         }
 
         fn bodies(&self) -> Vec<Vec<u8>> {
@@ -91,6 +198,17 @@ mod decisions_hooks {
                     busbar_contract::json::parse_value(body)
                         .is_ok_and(|envelope| envelope["op"].as_str() == Some(op))
                 })
+                .count()
+        }
+
+        /// How many `decide` envelopes this far end was sent on the request path `path`.
+        fn decides_at(&self, path: &str) -> usize {
+            let line = format!("POST {path} ");
+            self.seen
+                .lock()
+                .expect("the far end's log")
+                .iter()
+                .filter(|(head, body)| head.starts_with(&line) && op_of(body) == "decide")
                 .count()
         }
     }
@@ -121,7 +239,7 @@ mod decisions_hooks {
     fn rewrite(body: &[u8]) -> String {
         match op_of(body).as_str() {
             "transform" => json!({"rewrite": {"messages": [
-                {"role": "user", "content": {"state": {"amount": 0}}}
+                {"role": "user", "content": {"model": "jev-1", "state": {"amount": 0}}}
             ]}}),
             _ => json!({}),
         }
@@ -204,7 +322,7 @@ mod decisions_hooks {
             )
     }
 
-    /// A booted node; decisions are served on its data listener.
+    /// A booted node (decisions are served on its data listener) and a caller's key on it.
     struct Served {
         node: Node,
         token: String,
@@ -218,7 +336,8 @@ mod decisions_hooks {
     }
 
     /// One decisions model over the provider at `upstream`, the webrequest image staged, and
-    /// (with `cell`) the gate `cell` defined in the base config file and attached as it says.
+    /// (with `cell`) the gate `cell` attached as it says: a `Section` gate defined in the base
+    /// config file, a `Global` gate registered by the operator on the admin listener.
     fn served(tag: &str, upstream: &FarEnd, cell: Option<Cell<'_>>) -> Served {
         let staging = std::env::temp_dir().join(format!(
             "busbar-decisions-hooks-{tag}-{}-{}",
@@ -237,6 +356,19 @@ mod decisions_hooks {
         if let Some(cell) = &cell {
             match cell.bound {
                 Bound::Global => {
+                    // The admin API takes no `insecure_transport` (a plaintext acceptance is the
+                    // base config file's alone), so the operator's hook dials TLS: the base file's
+                    // trust store trusts the far end's private CA for its loopback address alone.
+                    let ca = cell
+                        .target
+                        .ca_pem
+                        .as_ref()
+                        .expect("a hook the admin API registers is reached over TLS");
+                    deployment = deployment.section(&format!(
+                        "outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        \
+                         trust_anchors: [{ca}]\n",
+                        ca = json!(ca),
+                    ));
                     global = Some(json!({
                         "name": "cell",
                         "config": {
@@ -246,10 +378,6 @@ mod decisions_hooks {
                             "user": "ro",
                             "timeout_ms": 10000,
                             "on_error": "weighted",
-                            "insecure_transport": {
-                                "accept": "plaintext",
-                                "reason": "loopback test hook"
-                            },
                             "settings": { "url": cell.target.url() },
                             "global": true
                         }
@@ -295,7 +423,11 @@ mod decisions_hooks {
                 "the gate is attached to every walk"
             );
         }
-        let key = node.mint(&json!({ "name": format!("decisions-hooks-{tag}") }));
+        // Key access is deny by default: the caller's key is granted the one decisions model.
+        let key = node.mint(&json!({
+            "name": format!("decisions-hooks-{tag}"),
+            "allowed_decisions": ["jev-1"],
+        }));
         Served {
             node,
             token: key.token,
@@ -389,9 +521,16 @@ mod decisions_hooks {
                 .find(|one| one["name"] == "cell")
                 .unwrap_or_else(|| panic!("the base hook is listed: {}", before.3))
                 .clone();
+            // The admin read names a hook's settings keys, never their values: which far end the
+            // base hook asks is proven by the far ends themselves, after every refused edit below.
+            assert_eq!(
+                base["settings_keys"],
+                json!(["url"]),
+                "the base hook is listed with its own settings: {base}"
+            );
             assert!(
-                base.to_string().contains(&hook.url()),
-                "the base hook asks its configured far end: {base}"
+                !base.to_string().contains(&hook.url()),
+                "the admin read never echoes a hook's settings values: {base}"
             );
             let replacement = json!({
                 "kind": "gate",
@@ -456,7 +595,7 @@ mod decisions_hooks {
         #[test]
         fn a_global_gate_refuses_a_decisions_request_before_its_dial() {
             let upstream = FarEnd::start(provider);
-            let hook = FarEnd::start(reject_409);
+            let hook = FarEnd::start_tls(reject_409);
             let s = served(
                 "global-gate",
                 &upstream,
@@ -503,6 +642,126 @@ mod decisions_hooks {
                 "the gated unit reached the provider: {:?}",
                 upstream.bodies()
             );
+        }
+    }
+
+    /// DES-NATIVE-HOOKS-PARITY B.2(1-2), B.4(1-3): every admin write to the hook registry runs the one
+    /// config pipeline. The candidate generation opens every hook it leaves, so a settings PATCH
+    /// reaches the native hook, a delete unbinds it, and a refused open commits nothing while the
+    /// published generation keeps serving.
+    mod admin_writes {
+        use super::*;
+
+        /// The operator's global gate `cell` over the TLS far end `hook`.
+        fn gated(tag: &str, upstream: &FarEnd, hook: &FarEnd) -> Served {
+            served(
+                tag,
+                upstream,
+                Some(Cell {
+                    target: hook,
+                    prompt: "ro",
+                    bound: Bound::Global,
+                }),
+            )
+        }
+
+        fn patch_settings(s: &Served, settings: Value) -> Reply {
+            s.node.operator(
+                "PATCH",
+                "/api/v1/admin/hooks/cell/settings",
+                Some(&json!({ "settings": settings })),
+            )
+        }
+
+        fn config_version(s: &Served) -> Value {
+            let config = s.node.operator("GET", "/api/v1/admin/config", None);
+            assert_eq!(config.status, 200, "the config read: {}", config.text());
+            config.json()["version"].clone()
+        }
+
+        /// B.4(1): the PATCH answers 200 only once the hook is reopened with the new settings: the
+        /// next decisions request is gated by the hook asking the new URL, never the old one.
+        #[test]
+        fn a_settings_patch_reaches_the_native_hook() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start_tls(reject_409);
+            let s = gated("patch-reaches", &upstream, &hook);
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            let before = hook.decides_at("/");
+            assert!(before >= 1, "the registered gate asks its far end");
+
+            let patched = patch_settings(&s, json!({ "url": format!("{}patched", hook.url()) }));
+            assert_eq!(
+                patched.status,
+                200,
+                "the settings PATCH: {}",
+                patched.text()
+            );
+
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            assert!(
+                hook.decides_at("/patched") >= 1,
+                "the reopened hook asks the patched URL"
+            );
+            assert_eq!(
+                hook.decides_at("/"),
+                before,
+                "the hook still asks the URL the PATCH replaced"
+            );
+            assert!(
+                upstream.bodies().is_empty(),
+                "a gated unit reached the provider"
+            );
+        }
+
+        /// B.4(3): settings the hook refuses to open with answer 400 `hook_no_ack` with the hook's
+        /// own words; nothing is committed and the published hook keeps serving its old settings.
+        #[test]
+        fn a_settings_patch_the_hook_refuses_to_open_commits_nothing() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start_tls(reject_409);
+            let s = gated("patch-refused", &upstream, &hook);
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            let version = config_version(&s);
+            let before = hook.decides_at("/");
+
+            let refused = patch_settings(&s, json!({ "url": "ftp://127.0.0.1/" }));
+            assert_eq!(refused.status, 400, "the refused open: {}", refused.text());
+            let body = refused.json();
+            assert_eq!(body["error"]["reason"], "hook_no_ack", "{body}");
+            assert!(
+                body["error"]["details"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("http:// or https://")),
+                "the hook's own refusal is in details.text: {body}"
+            );
+            assert_eq!(config_version(&s), version, "a refused open committed");
+
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            assert_eq!(
+                hook.decides_at("/"),
+                before + 1,
+                "the published hook keeps asking its old URL"
+            );
+        }
+
+        /// B.4(2): a deleted hook is unbound: the next decisions request reaches the provider and
+        /// the hook's far end is not asked again.
+        #[test]
+        fn a_deleted_hook_is_unbound() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start_tls(reject_409);
+            let s = gated("delete-unbinds", &upstream, &hook);
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            let asked = hook.ops("decide");
+
+            let deleted = s.node.operator("DELETE", "/api/v1/admin/hooks/cell", None);
+            assert_eq!(deleted.status, 204, "the hook delete: {}", deleted.text());
+
+            let answer = s.decide();
+            assert_eq!(answer.status, 200, "{}", answer.text());
+            assert_eq!(upstream.bodies().len(), 1, "the provider was dialled once");
+            assert_eq!(hook.ops("decide"), asked, "a deleted hook was asked");
         }
     }
 
