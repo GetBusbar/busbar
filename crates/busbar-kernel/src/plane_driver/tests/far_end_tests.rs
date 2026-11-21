@@ -1722,8 +1722,14 @@ async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
     );
     {
         let members = &mut r.egress.pools.get_mut(POOL).unwrap().members;
-        members[0].capacity = Arc::from([(Box::from("window"), 1000)]);
-        members[1].capacity = Arc::from([(Box::from("window"), 4000), (Box::from("depth"), 1)]);
+        members[0].capacity = Arc::new(std::collections::BTreeMap::from([(
+            Box::from("window"),
+            1000,
+        )]));
+        members[1].capacity = Arc::new(std::collections::BTreeMap::from([
+            (Box::from("window"), 4000),
+            (Box::from("depth"), 1),
+        ]));
     }
     let t = token();
 
