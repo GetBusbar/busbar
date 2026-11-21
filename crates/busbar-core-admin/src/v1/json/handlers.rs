@@ -5748,8 +5748,7 @@ fn live_stream_components(schemas: &mut serde_json::Map<String, serde_json::Valu
                            "description": described.join("; ")},
                 "message": {"type": "string",
                             "description": "Core-written English; never parsed."}
-            },
-            "additionalProperties": false
+            }
         }),
     );
 }
