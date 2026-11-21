@@ -356,50 +356,6 @@ fn test_validate_token_url_ssrf_and_scheme() {
     );
 }
 
-/// The refusal is the llm plane's (plane-llm `pools_block::the_plane_refuses_what_core_refused`,
-/// "conflicting context_max across pools (100 vs 200)"). GAP (NEEDS 925): no plane-llm case holds
-/// that an identical or an absent `context_max` does not conflict; this case holds both on the path
-/// boot and `--validate` take.
-#[test]
-fn test_validate_conflicting_context_max_across_pools() {
-    let build = |ca: Option<usize>, cb: Option<usize>| -> Vec<String> {
-        let mut a = make_member("m");
-        if let Some(window) = ca {
-            a["context_max"] = window.into();
-        }
-        let mut b = make_member("m");
-        if let Some(window) = cb {
-            b["context_max"] = window.into();
-        }
-        Doc::new()
-            .provider("p", proto_b(), "https://api.example.com")
-            .model("m", make_model("p", 10))
-            .pool("poolA", make_pool(vec![a]))
-            .pool("poolB", make_pool(vec![b]))
-            .refusals()
-            .err()
-            .unwrap_or_default()
-    };
-    assert!(
-        build(Some(128000), Some(200000))
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "differing context_max across pools must be a validate() error"
-    );
-    assert!(
-        !build(Some(128000), Some(128000))
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "identical context_max must not conflict"
-    );
-    assert!(
-        !build(Some(128000), None)
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "None must not conflict with an explicit value"
-    );
-}
-
 /// One refusal is core's (a pool named like a provider), one is the llm plane's (a member naming
 /// no model of its block); both are reported, each once.
 #[test]

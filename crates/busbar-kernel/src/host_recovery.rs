@@ -5,10 +5,10 @@
 //! protected records. This mapping is never writable through a plugin record namespace.
 
 use super::*;
-use crate::persistence::scoped::{Outcome, Request, ScopedStore};
+use crate::persistence::scoped::ScopedStore;
 use busbar_contract::Secret;
 
-pub(super) const CALLERS: &str = "kernel-caller-bindings";
+pub(crate) const CALLERS: &str = "kernel-caller-bindings";
 
 /// Recovered work items handed back per poll.
 const RECOVERY_BATCH: usize = 8;
@@ -254,7 +254,7 @@ impl KernelServices {
     }
 
     /// The opened instance's caller-binding store handle, bound once per instance.
-    fn caller_rows(
+    pub(crate) fn caller_rows(
         &self,
         store: &Arc<crate::persistence::facade::CoreStore>,
         caller: &Caller,
@@ -273,67 +273,6 @@ impl KernelServices {
         let rows = Arc::new(rows);
         callers.insert(caller.namespace().clone(), Arc::clone(&rows));
         Ok(rows)
-    }
-
-    /// The durable caller reference for `principal`: the bound one when a row exists, else
-    /// `proposed`, bound now. The answer reuses `proposed`'s buffer either way.
-    pub(crate) async fn resolve_caller_reference(
-        &self,
-        caller: &Caller,
-        principal: &str,
-        mut proposed: String,
-    ) -> Result<String, &'static str> {
-        if principal.is_empty() || !valid_reference(&proposed) || self.facts(caller).is_none() {
-            return Err("invalid caller binding");
-        }
-        let Some(store) = self.persistence.as_ref() else {
-            return Ok(proposed);
-        };
-        let rows = self.caller_rows(store, caller)?;
-        let mut binding: Option<Request> = None;
-        for _ in 0..3 {
-            if let Some(saved) = rows
-                .get(CALLERS, principal.as_bytes())
-                .await
-                .map_err(|_| "caller binding read failed")?
-            {
-                let seal = crate::seal::lend();
-                let bound = read_reference(saved.expose(&seal)).ok_or("corrupt caller binding")?;
-                if bound != proposed {
-                    proposed.clear();
-                    proposed.push_str(bound);
-                }
-                return Ok(proposed);
-            }
-            let op: crate::persistence::scoped::Op = store
-                .record_op()
-                .await
-                .map_err(|_| "caller binding id unavailable")?
-                .into();
-            let request = match &mut binding {
-                Some(request) => {
-                    request.op = op;
-                    request
-                }
-                None => {
-                    let first = crate::cold::host::services_caller_binding(
-                        op, CALLERS, principal, &proposed,
-                    );
-                    binding.insert(first)
-                }
-            };
-            match rows
-                .conditional_native(request)
-                .await
-                .map_err(|_| "caller binding write failed")?
-            {
-                Outcome::Applied => return Ok(proposed),
-                Outcome::ConditionConflict => continue,
-                // Unconfirmed custody cannot authorize the plugin to create an index.
-                _ => return Err("caller binding not durably confirmed"),
-            }
-        }
-        Err("caller binding contention")
     }
 }
 
@@ -371,20 +310,6 @@ pub(crate) fn recovery_binding_of(
         created_at: key.created_at,
         expires_at: key.expires_at,
     })
-}
-
-/// Decodes a stored caller binding row: exactly one valid caller reference, the same pseudonymous
-/// value lent to plugins as `caller_ref`. Anything else is a corrupt row and yields nothing.
-fn read_reference(row: &[u8]) -> Option<&str> {
-    let reference = std::str::from_utf8(row).ok()?;
-    valid_reference(reference).then_some(reference)
-}
-
-fn valid_reference(reference: &str) -> bool {
-    reference.len() == 64
-        && reference
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[cfg(test)]

@@ -41,6 +41,10 @@ impl AdminAuthChain {
             match entry.module.as_str() {
                 // An operator-backed entry with no settings is unset: nothing opens.
                 _ if backed && entry.settings.is_empty() => {}
+                // An operator-backed entry with settings, its `module:` naming the operator by
+                // its key or its canonical plugin name: the root's native admin chain opens and
+                // judges it over the admitted operator image; the door axis opens nothing.
+                _ if backed && crate::preflight::native_auth_answers(op) => {}
                 // The built-in `keys` position opens no plugin: the admin chain judges it itself.
                 crate::config::KEYS_MODULE => {}
                 // A native (MIN-3) auth image's admin chain is the root's native one (min3_admin_auth), built over its
@@ -62,10 +66,18 @@ impl AdminAuthChain {
                 }
             }
         }
+        // Every definition the admin chain can name: the admin chain's own entries (an
+        // operator-backed provider under another name is resolved there and is not a hosted-login
+        // method, so `methods` never lists it), then the hosted-login methods.
         let defs = cfg
-            .methods
+            .admin_auth
             .iter()
-            .map(|(n, m)| (n.as_str(), m.module.trim()));
+            .map(|e| (e.name.as_str(), e.module.trim()))
+            .chain(
+                cfg.methods
+                    .iter()
+                    .map(|(n, m)| (n.as_str(), m.module.trim())),
+            );
         Ok(Self {
             modules: foldhash::HashMap::default(),
             operator: Operator::open(op, defs, &is_op, false, foldhash::HashMap::default()),
@@ -134,7 +146,9 @@ impl AuthMiddleware {
             readers: Vec::new(),
             reader_by_carrier: foldhash::HashMap::default(),
             carriers: Vec::new(),
-            issued: None,
+            // What a mint naming an issued kind mints with: the shapes the admitted auth images declare, whatever
+            // the chain names (1.5.5 minted the AWS credential whatever the chain).
+            issued: crate::preflight::native_issued_shapes(),
         })
     }
 
@@ -338,5 +352,130 @@ pub(crate) fn admin_door_of_key(
             rungs: Grants::default(),
             named,
         },
+    )
+}
+
+impl crate::auth::native_policy::BindingsPolicy {
+    /// Build from the unpublished, complete candidate's data policy. `provider` is its configured
+    /// identity-provider name, never the plugin's canonical image name or an asserted claim.
+    /// `epoch` is the publication owner's admitted generation, not a parallel policy counter.
+    /// Off the request path: a chain build calls it once per provider (`operator`, below, from
+    /// the candidate's operator chain).
+    #[must_use]
+    pub fn data(app: &crate::state::App, instance: u64, provider: &str, epoch: u64) -> Self {
+        Self {
+            instance,
+            provider: busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(provider)),
+            epoch,
+            current_epoch: std::sync::Arc::clone(&app.config_generation),
+            bindings: app.role_bindings.clone(),
+            surface: crate::auth::native_policy::Surface::Data,
+        }
+    }
+
+    /// Operator authority and the provider ceiling are the generation's existing admitted values.
+    /// The request's actual method/path determines the required rung and named verb on every call.
+    /// Off the request path: built once per configured operator position when the candidate's
+    /// operator chain is built.
+    #[must_use]
+    pub fn operator(app: &crate::state::App, instance: u64, provider: &str, epoch: u64) -> Self {
+        let mut policy = Self::data(app, instance, provider, epoch);
+        policy.surface = crate::auth::native_policy::Surface::Operator {
+            chain: std::sync::Arc::clone(&app.admin_modules),
+            principal: crate::config::operator_principal_id().into(),
+            cap: module_scope_cap(&app.auth_scope_caps, &app.admin_modules.operator, provider),
+        };
+        policy
+    }
+}
+
+/// The admin door a chain verdict opens: an admin key's own grant, or the identified principal's
+/// role bindings under its provider, capped by `cap`, with the verbs it holds by name. Off the
+/// data path: the admin plane (the node's configuration plane) resolves it once per admin
+/// admission.
+pub(crate) fn admin_door_from_bindings(
+    bindings: &crate::config::RoleBindings,
+    operator: &Operator,
+    operator_principal: &str,
+    verdict: ChainVerdict,
+    cap: Option<busbar_contract::authz::Scope>,
+    rung_of: impl Fn(&str) -> Option<busbar_contract::authz::Scope>,
+) -> AdminDoor {
+    match verdict {
+        // No anonymous admin posture (ADMIN-API-1.6-ONE-MODEL §8.1): a verdict that identifies no
+        // one opens no admin door.
+        ChainVerdict::Open | ChainVerdict::Denied => AdminDoor::Denied,
+        ChainVerdict::Identified {
+            module,
+            principal,
+            resolved: Some(key),
+            ..
+        } if module == crate::config::KEYS_MODULE && key.admin.is_some() => {
+            admin_door_of_key(principal, &key, &rung_of)
+        }
+        ChainVerdict::Identified {
+            module, principal, ..
+        } => {
+            let grants = crate::auth::admin_scope_from_bindings(
+                bindings,
+                operator,
+                operator_principal,
+                Some(&module),
+                Some(&principal),
+            );
+            let rungs = crate::auth::cap_admin_scope(grants, cap);
+            let named = admin_verbs_named(bindings, &module, &principal, cap, &rung_of);
+            if named.is_empty() {
+                return AdminDoor::Identified(principal, rungs);
+            }
+
+            let reach = (named.iter())
+                .filter_map(|verb| rung_of(verb.as_str()))
+                .fold(rungs, busbar_contract::authz::Grants::with);
+            AdminDoor::Listed(principal, reach, VerbAllowList { rungs, named })
+        }
+    }
+}
+
+/// The verdict an admitted native admin identity stands for, and the scope cap of its position:
+/// an admin key is its key (its `admin` grant is its door, uncapped by any module); any other
+/// identity is its provider's principal under that provider's cap. Off the data path: the admin
+/// plane reads it once per admitted admin request (`auth::native_admin`, its door and `/whoami`).
+pub(crate) fn admitted_verdict(
+    app: &crate::state::App,
+    prepared: &crate::auth::native_admin::PreparedIdentity,
+) -> (ChainVerdict, Option<busbar_contract::authz::Scope>) {
+    if let Some(core) = prepared.core_key() {
+        let key = std::sync::Arc::clone(core.key());
+        return (
+            ChainVerdict::Identified {
+                module: busbar_contract::kept::Text::fixed(crate::config::KEYS_MODULE),
+                principal: admin_key_principal(&key),
+                resolved: Some(key),
+                signed_authority: None,
+            },
+            None,
+        );
+    }
+    let identity = prepared.identity();
+    let principal = Principal {
+        id: identity.subject().to_owned(),
+        name: None,
+        roles: identity.groups().map(str::to_owned).collect(),
+        ttl_secs: identity.cache_s().map(u64::from),
+    };
+    let cap = module_scope_cap(
+        &app.auth_scope_caps,
+        &app.admin_modules.operator,
+        prepared.provider(),
+    );
+    (
+        ChainVerdict::Identified {
+            module: prepared.provider_text(),
+            principal,
+            resolved: None,
+            signed_authority: None,
+        },
+        cap,
     )
 }
