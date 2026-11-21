@@ -763,3 +763,226 @@ cargo build -p busbar --features test-harness
         .collect();
     assert_eq!(history, ["code"]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// SAR-HEDGE-GUARD-ENGINE: the docs describe 1.6.0 as released.
+//
+// Owner rule (20 Nov 2026): every doc states what 1.6.0 does. A 1.6.0 feature is never "not
+// switched on", "still being qualified", "in development", "planned" or "coming"; where the code
+// lags, the code is fixed, not the page caveated, and a thing outside 1.6.0 is not announced.
+// This is the same phrase list as BusbarInc/marketing `website/scripts/check-hedges.mjs`, with
+// comments (`<!-- -->` and `//` lines) skipped. It scans `docs/` (not the generated
+// `diagnostics.md` and `errors/`), `THREAT_MODEL.md`, `SECURITY.md` and `README.md`.
+// ---------------------------------------------------------------------------------------------
+
+/// `(label, lower-case phrases)`: a phrase matches on word boundaries.
+const HEDGES: [(&str, &[&str]); 10] = [
+    (
+        "not switched on",
+        &["not switched on", "not yet switched on"],
+    ),
+    (
+        "being qualified / qualification pending",
+        &[
+            "being qualified",
+            "qualification pending",
+            "qualification is pending",
+            "qualification still pending",
+            "qualification is still pending",
+        ],
+    ),
+    (
+        "in development / under development",
+        &[
+            "in development",
+            "under development",
+            "in active development",
+            "under active development",
+        ],
+    ),
+    (
+        "coming soon / coming later",
+        &["coming soon", "coming later"],
+    ),
+    ("pre-release", &["pre-release", "prerelease"]),
+    ("release candidate", &["release candidate"]),
+    ("still pending", &["still pending"]),
+    (
+        "not yet <shipped>",
+        &[
+            "not yet released",
+            "not yet available",
+            "not yet passed",
+            "not yet shipped",
+            "not yet activated",
+            "not yet active",
+            "not yet wired",
+            "not yet proven",
+            "not yet implemented",
+            "not yet enabled",
+            "not yet live",
+            "not yet run",
+            "not yet qualified",
+            "not yet built",
+            "not yet published",
+        ],
+    ),
+    (
+        "is planned / planned, not",
+        &[
+            "is planned",
+            "are planned",
+            "was planned",
+            "were planned",
+            "planned not",
+            "planned, not",
+            "planned and not",
+            "planned, and not",
+            "planned for 1.6",
+            "planned for enterprise",
+        ],
+    ),
+    ("release gate", &["release gate", "release gates"]),
+];
+
+/// Exact phrases that name a real product state, not a hedge.
+const ALLOWED_HEDGE_PHRASES: [&str; 4] = [
+    "**not yet released**",
+    "pre-release config",
+    "pre-release builds",
+    "1.6 pre-release",
+];
+
+/// Comments are not copy: blank `<!-- -->` blocks (keeping line numbers) and `//` lines.
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let end = tail.find("-->").map_or(tail.len(), |e| e + 3);
+        out.extend(
+            tail[..end]
+                .chars()
+                .map(|c| if c == '\n' { '\n' } else { ' ' }),
+        );
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out.lines()
+        .map(|l| {
+            if l.trim_start().starts_with("//") {
+                ""
+            } else {
+                l
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn contains_phrase(haystack: &str, phrase: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    haystack.match_indices(phrase).any(|(at, _)| {
+        let before = haystack[..at].chars().next_back();
+        let after = haystack[at + phrase.len()..].chars().next();
+        !before.is_some_and(word) && !after.is_some_and(word)
+    })
+}
+
+/// The labels of every hedge on one line.
+fn hedges_in(line: &str) -> Vec<&'static str> {
+    let mut subject = line.to_ascii_lowercase();
+    for phrase in ALLOWED_HEDGE_PHRASES {
+        subject = subject.replace(phrase, "");
+    }
+    HEDGES
+        .iter()
+        .filter(|(_, phrases)| phrases.iter().any(|p| contains_phrase(&subject, p)))
+        .map(|(label, _)| *label)
+        .collect()
+}
+
+/// `path:line  label: text` for every hedge in `text`.
+fn hedge_hits(path: &str, text: &str) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (i, line) in strip_comments(text).lines().enumerate() {
+        for label in hedges_in(line) {
+            let shown: String = line.trim().chars().take(120).collect();
+            hits.push(format!("{path}:{}  {label}: {shown}", i + 1));
+        }
+    }
+    hits
+}
+
+#[test]
+fn no_doc_hedges_a_released_1_6_0_feature() {
+    let root = repo();
+    let docs = root.join("docs");
+    let mut files = Vec::new();
+    markdown_pages(&docs, &mut files);
+    files.retain(|f| {
+        let page = f
+            .strip_prefix(&docs)
+            .expect("a page under docs/")
+            .to_string_lossy()
+            .replace('\\', "/");
+        !under(&page, &GENERATED)
+    });
+    for top in ["THREAT_MODEL.md", "SECURITY.md", "README.md"] {
+        files.push(root.join(top));
+    }
+    assert!(files.len() > 20, "scanned {} files", files.len());
+    let mut hits = Vec::new();
+    for file in &files {
+        let shown = file
+            .strip_prefix(&root)
+            .expect("under the repository")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let text = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("read {shown}: {e}"));
+        hits.extend(hedge_hits(&shown, &text));
+    }
+    assert!(
+        hits.is_empty(),
+        "{} hedge(s). State what 1.6.0 does; if the code does not do it yet, fix the code; if it \
+         is not in 1.6.0, remove it:\n{}",
+        hits.len(),
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn the_hedge_guard_catches_a_planted_hedge_and_spares_plain_copy() {
+    for planted in [
+        "Some protections are still being qualified.",
+        "Signing is implemented but not switched on.",
+        "Enterprise plugins are in development.",
+        "The exporter is under active development.",
+        "FIPS: coming soon.",
+        "Draft against the 1.6.0 pre-release.",
+        "This is a release candidate.",
+        "Release signing is still pending.",
+        "Busbar 1.6.0 has not yet passed it.",
+        "The richer catalog is planned.",
+        "FIPS mode: planned, not yet released.",
+        "**Release gate:** every kind must verify TLS.",
+    ] {
+        assert!(!hedges_in(planted).is_empty(), "not caught: {planted}");
+    }
+    for plain in [
+        "Every connection verifies TLS by default.",
+        "A listing marked **Not yet released** has no installable release.",
+        "A pre-release config that wrote it separately keeps working.",
+        "tokens issued but not yet used, per API key",
+        "For a planned replacement, create a new token.",
+        "https://img.shields.io/github/v/release/x?include_prereleases",
+    ] {
+        assert!(hedges_in(plain).is_empty(), "wrongly caught: {plain}");
+    }
+    let commented = "<!-- still being qualified\nin development -->\n// coming soon\nreal copy";
+    assert!(hedge_hits("c.md", commented).is_empty());
+    let planted = "real\nit is still being qualified";
+    assert_eq!(hedge_hits("p.md", planted).len(), 1);
+    assert!(hedge_hits("p.md", planted)[0].starts_with("p.md:2  "));
+}

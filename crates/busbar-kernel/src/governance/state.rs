@@ -39,6 +39,18 @@ pub(crate) const REVOCATION_DURABLE_MARKER: &str = "REVOCATION APPLIED (cache re
 
 pub(crate) const ROTATION_DURABLE_MARKER: &str = "ROTATION APPLIED (new secret not returned)";
 
+/// One `PATCH /keys/{id}`: each field `None` leaves the stored value, `Some` replaces it. `allowed_scopes`
+/// is the key's whole grant after the patch (`Some(None)` is never produced by the admin door: a
+/// patch states grants, it never widens a key to every scope).
+#[derive(Default)]
+pub struct KeyEdit {
+    pub enabled: Option<bool>,
+    pub group: Option<Option<String>>,
+    pub allowed_scopes: Option<Option<Vec<busbar_contract::records::ScopeRef>>>,
+    pub labels: Option<std::collections::BTreeMap<String, String>>,
+    pub expires_at: Option<Option<u64>>,
+}
+
 /// Typed commit boundary for credential mutations. Store failures carry no claim of rejection;
 /// Applied identifies a completed durable write whose cache reconciliation failed.
 #[derive(Debug)]
@@ -415,6 +427,15 @@ impl GovState {
         out.extend_from_slice(&signature);
         out.extend_from_slice(m.signer.kid().as_bytes());
         Some(signature.len())
+    }
+
+    /// Signs `statement` with the engine identity key derived from the configured signing key
+    /// (ENGINE-IDENTITY-PROOF): the key's raw public half and the signature, from one read of the
+    /// signing material, so a concurrent rotation never pairs one key with another's signature.
+    /// `None` = no `auth.signing_key`, and the engine states no identity it can prove.
+    pub fn sign_engine_identity(&self, statement: &[u8]) -> Option<([u8; 32], [u8; 64])> {
+        let m = self.signing_material()?;
+        Some(m.signer.sign_engine_identity(statement))
     }
 
     pub fn record_counts_served_in_era(

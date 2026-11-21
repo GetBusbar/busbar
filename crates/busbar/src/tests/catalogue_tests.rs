@@ -4,7 +4,7 @@
 use busbar_contract::diagnostic::Diagnostic;
 
 fn installed() -> Vec<&'static Diagnostic> {
-    crate::root::linked::register_diagnostics(&crate::LINKED).all()
+    crate::root::linked::register_diagnostics().all()
 }
 
 #[test]

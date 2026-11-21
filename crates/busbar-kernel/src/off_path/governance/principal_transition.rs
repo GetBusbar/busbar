@@ -1249,7 +1249,7 @@ fn read_generation(rows: &dyn RecordRows, bytes: &[u8], depth: usize) -> Result<
     Ok(head)
 }
 
-/// Early anchor-store fence, including --ignore-overlay, before effective config is recovered.
+/// Early anchor-store fence, including --config-only, before effective config is recovered.
 fn guard_rows(
     rows: &dyn RecordRows,
     store_sha256: &str,
@@ -1461,7 +1461,7 @@ async fn native_receipt_snapshot(
     let mut snapshot = BTreeMap::new();
     for (address, bytes) in collection.rows {
         let bytes =
-            busbar_contract::kinds::RecordBytes::new(bytes.expose(&crate::seal::lend()).clone())
+            busbar_contract::kinds::RecordBytes::new(bytes.into_exposed(&crate::seal::lend()))
                 .map_err(|_| "principal receipt exceeds original record bound")?;
         snapshot.insert(address.key[prefix.len()..].to_vec(), bytes);
     }
