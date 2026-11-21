@@ -87,12 +87,12 @@ use crate::common;
 
 /// One event of a stream: its name where the framing names events, and its data.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Frame {
+pub struct StreamEvent {
     pub name: Option<String>,
     pub data: Vec<u8>,
 }
 
-impl Frame {
+impl StreamEvent {
     /// The data as JSON, when it is.
     pub fn json(&self) -> Option<Value> {
         json::parse_value(&self.data).ok()
@@ -118,7 +118,7 @@ pub enum Framing {
 /// no event (the stream was cut, or is not this framing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
-    pub frames: Vec<Frame>,
+    pub frames: Vec<StreamEvent>,
     pub cut: Option<String>,
 }
 
@@ -230,7 +230,7 @@ impl Framing {
     }
 
     /// The stream's bytes, one piece per event (a JSON array's closing bracket is a piece too).
-    pub fn encode(self, frames: &[Frame]) -> Vec<Vec<u8>> {
+    pub fn encode(self, frames: &[StreamEvent]) -> Vec<Vec<u8>> {
         let mut pieces: Vec<Vec<u8>> = Vec::new();
         match self {
             Framing::Sse => {
@@ -314,7 +314,7 @@ impl Framing {
                 Ok(tree) => match tree.as_array() {
                     Some(items) => {
                         for item in items.iter() {
-                            frames.push(Frame {
+                            frames.push(StreamEvent {
                                 name: None,
                                 data: json::to_vec(item).unwrap_or_default(),
                             });
@@ -339,7 +339,7 @@ impl Framing {
                     let Some(data) = rest.get(5..5 + len) else {
                         break Some("the stream ends inside a message".to_owned());
                     };
-                    frames.push(Frame {
+                    frames.push(StreamEvent {
                         name: None,
                         data: data.to_vec(),
                     });
@@ -354,7 +354,7 @@ impl Framing {
                 for line in whole.split(|b| *b == b'\n') {
                     let line = line.strip_suffix(b"\r").unwrap_or(line);
                     if !line.is_empty() {
-                        frames.push(Frame {
+                        frames.push(StreamEvent {
                             name: None,
                             data: line.to_vec(),
                         });
@@ -367,7 +367,7 @@ impl Framing {
     }
 }
 
-fn decode_sse(bytes: &[u8], frames: &mut Vec<Frame>) -> Option<String> {
+fn decode_sse(bytes: &[u8], frames: &mut Vec<StreamEvent>) -> Option<String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Some("the stream is not UTF-8".to_owned());
     };
@@ -380,7 +380,7 @@ fn decode_sse(bytes: &[u8], frames: &mut Vec<Frame>) -> Option<String> {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if line.is_empty() {
             if let Some(data) = data.take() {
-                frames.push(Frame {
+                frames.push(StreamEvent {
                     name: name.take(),
                     data: data.into_bytes(),
                 });
@@ -419,7 +419,7 @@ fn decode_sse(bytes: &[u8], frames: &mut Vec<Frame>) -> Option<String> {
     }
 }
 
-fn decode_event_stream(mut bytes: &[u8], frames: &mut Vec<Frame>) -> Option<String> {
+fn decode_event_stream(mut bytes: &[u8], frames: &mut Vec<StreamEvent>) -> Option<String> {
     while !bytes.is_empty() {
         if bytes.len() < 12 {
             return Some("the stream ends inside a message prelude".to_owned());
@@ -452,7 +452,7 @@ fn decode_event_stream(mut bytes: &[u8], frames: &mut Vec<Frame>) -> Option<Stri
                 headers.get(":error-code").cloned().unwrap_or_default()
             )),
         };
-        frames.push(Frame {
+        frames.push(StreamEvent {
             name,
             data: message[12 + headers_len..total - 4].to_vec(),
         });
@@ -539,7 +539,7 @@ pub fn rule(value: &Value) -> Result<Rule, String> {
     }
 }
 
-fn frame_matches(rule: &Rule, frame: &Frame) -> bool {
+fn frame_matches(rule: &Rule, frame: &StreamEvent) -> bool {
     match rule {
         Rule::Data(text) => frame.data == text.as_bytes(),
         Rule::Name(name) => frame.name.as_deref() == Some(name.as_str()),
@@ -1284,7 +1284,7 @@ async fn serve_ws(
             Step::Await(rule) => loop {
                 match tokio::time::timeout(WAIT, source.next()).await {
                     Ok(Some(Ok(Message::Text(text)))) => {
-                        let frame = Frame {
+                        let frame = StreamEvent {
                             name: None,
                             data: text.as_str().as_bytes().to_vec(),
                         };
@@ -1889,7 +1889,7 @@ pub fn refusal_holds(
 }
 
 /// The text a stream's events assemble: each event's string at `pointer`, in order.
-pub fn assemble(frames: &[Frame], pointer: &str) -> String {
+pub fn assemble(frames: &[StreamEvent], pointer: &str) -> String {
     let mut out = String::new();
     for frame in frames {
         if let Some(tree) = frame.json() {
@@ -1902,7 +1902,7 @@ pub fn assemble(frames: &[Frame], pointer: &str) -> String {
 }
 
 /// A stream rule's sentinel event, which is no JSON event of the document.
-fn is_sentinel(end: &Rule, frame: &Frame) -> bool {
+fn is_sentinel(end: &Rule, frame: &StreamEvent) -> bool {
     matches!(end, Rule::Data(text) if frame.data == text.as_bytes())
 }
 
@@ -2153,7 +2153,7 @@ fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
                     .as_str()
                     .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok())
                     .ok_or_else(|| "a gRPC message is base64".to_owned())?;
-                frames.push(Frame {
+                frames.push(StreamEvent {
                     name: None,
                     data: bytes,
                 });
@@ -2194,7 +2194,7 @@ fn stream_expect(side: &Value) -> Result<StreamExpect, String> {
 }
 
 /// A scripted upstream stream's events as frames, and the JSON of each `data` event.
-fn scripted_events(answer: &Value) -> Result<(Vec<Frame>, Vec<Value>), String> {
+fn scripted_events(answer: &Value) -> Result<(Vec<StreamEvent>, Vec<Value>), String> {
     let events = answer["events"]
         .as_array()
         .ok_or_else(|| "a scripted stream lists its `events`".to_owned())?;
@@ -2203,12 +2203,12 @@ fn scripted_events(answer: &Value) -> Result<(Vec<Frame>, Vec<Value>), String> {
     for event in events.iter() {
         let name = event["name"].as_str().map(str::to_owned);
         if let Some(raw) = event["raw"].as_str() {
-            frames.push(Frame {
+            frames.push(StreamEvent {
                 name,
                 data: raw.as_bytes().to_vec(),
             });
         } else if !event["data"].is_null() {
-            frames.push(Frame {
+            frames.push(StreamEvent {
                 name,
                 data: json::to_vec(&event["data"]).map_err(|e| e.to_string())?,
             });
@@ -2979,7 +2979,7 @@ async fn ws_session(
             Step::Await(rule) => loop {
                 match tokio::time::timeout(WAIT, session.next()).await {
                     Ok(Some(Ok(Message::Text(text)))) => {
-                        let frame = Frame {
+                        let frame = StreamEvent {
                             name: None,
                             data: text.as_str().as_bytes().to_vec(),
                         };

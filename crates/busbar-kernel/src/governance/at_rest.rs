@@ -257,12 +257,9 @@ impl std::fmt::Display for NodeKids<'_> {
 fn refused(keys: Option<&AtRestKeys>, meta: &CredentialMeta, kid: &str) {
     // At most 32 characters of the kid, borrowed.
     let kid = &kid[..kid.char_indices().nth(32).map_or(kid.len(), |(i, _)| i)];
+    if !crate::cold::governance::runtime::at_rest_refused_kid(&REFUSED_KIDS, REFUSED_KIDS_CAP, kid)
     {
-        let mut seen = REFUSED_KIDS.lock().unwrap_or_else(|e| e.into_inner());
-        if seen.contains(kid) || seen.len() >= REFUSED_KIDS_CAP {
-            return;
-        }
-        crate::cold::governance::runtime::at_rest_refused_kid(&mut seen, kid);
+        return;
     }
     let node = NodeKids(keys);
     crate::diagnostics::diag_warn!(
