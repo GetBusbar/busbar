@@ -1269,6 +1269,16 @@ crate::kind! {
             W_MEMBER: u32 = 0x106;
             W_NEEDS: u32 = 0x107;
             W_STICKY: u32 = 0x108;
+        /// 1.6 growth, wants. W_SIGHT (FACT 1), stated with FORWARD and W_UPSTREAM on a ROUTE_ADMIN route the
+        /// operator chain admitted: the operator's own SIGHTING FETCH of that one member (a connect verb: the
+        /// plane's listing request, as `probe` encodes it under TGT_SIGHT), never a forwarded request. Core walks
+        /// only the named member with Target.flags TGT_SIGHT, so Verify judges it as it judges a sighting probe: a
+        /// counterparty the trust book holds but has not approved is reached, one no record names is not. Every
+        /// exchange of it is one plain request and reply on the HTTP carrier (no WebSocket, no message), or it is
+        /// never sent; it opens no unit and bills no one. Stated in
+        /// any other session (a caller's request, a host-bound child) the walk reaches no member and the session
+        /// is refused R_NOT_TRUSTED. An operator FORWARD without it is verified as every walk is: it is no sighting.
+            W_SIGHT: u32 = 0x109;
         /// 1.6 growth, failure classes: RETRY_ELSEWHERE = this member cannot serve this request and another
         /// may (with W_NEEDS when the plane knows what it needs); MEMBER_DOWN = the member is unusable for every
         /// request until its breaker recovers.

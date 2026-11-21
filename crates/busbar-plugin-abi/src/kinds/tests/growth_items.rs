@@ -95,8 +95,13 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
         (0x300, 0x3FF)
     );
     assert_eq!(
-        (plane::W_MEMBER, plane::W_NEEDS, plane::W_STICKY),
-        (0x106, 0x107, 0x108)
+        (
+            plane::W_MEMBER,
+            plane::W_NEEDS,
+            plane::W_STICKY,
+            plane::W_SIGHT
+        ),
+        (0x106, 0x107, 0x108, 0x109)
     );
     assert_eq!((plane::FC_RETRY_ELSEWHERE, plane::FC_MEMBER_DOWN), (11, 12));
     // P_ISSUED is a new FROM_CORE bit: it shares none with the bits before it.

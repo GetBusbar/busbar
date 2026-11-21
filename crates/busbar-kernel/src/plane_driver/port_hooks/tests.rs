@@ -57,6 +57,31 @@ impl Fixture {
             },
         }
     }
+    /// The fixture with the node's own access recorder: every read a call confirms is sealed on
+    /// the returned journal exactly as `NativeHookBindings` has it sealed.
+    async fn recording() -> (Self, Arc<crate::audit::amend::NodeAmendments>) {
+        let journal = Arc::new(crate::audit::amend::NodeAmendments::new());
+        journal
+            .bind(
+                Some(Arc::new(Durable)),
+                0,
+                &crate::teller::Kernel::new().durability_token(),
+            )
+            .await
+            .unwrap();
+        let mut fixture = Self::new();
+        fixture.selected.reads = {
+            let journal = journal.clone();
+            Arc::new(move |names, principal, dialect, access| {
+                let journal = journal.clone();
+                Box::pin(async move {
+                    crate::audit::amend::hook_reads(&journal, names, principal, dialect, access)
+                        .await
+                })
+            })
+        };
+        (fixture, journal)
+    }
     async fn invoke(
         &self,
         call: &Arc<Call>,
@@ -65,6 +90,19 @@ impl Fixture {
         let lent = Lent::of(self, Vec::new(), Vec::new());
         let input = lent.input(projection, self);
         call::one(call, abi::POINT_ROUTE, &input).await
+    }
+}
+/// An amendment sink that confirms every amendment at once.
+struct Durable;
+impl crate::audit::amend::AmendSink for Durable {
+    fn sealed(
+        &self,
+        _: &crate::audit::amend::Amendment,
+    ) -> Result<
+        busbar_kernel_audit::amend::AmendCommit,
+        busbar_kernel_audit::amend::AmendPersistError,
+    > {
+        Ok(Box::pin(async { Ok(()) }))
     }
 }
 /// What a hook input shares, owned by the test: the fixture's selection as it stands, pool
@@ -185,6 +223,7 @@ pub(crate) fn configured(
         fallbacks: Vec::new(),
         strategy: None,
         child_dispatch: None,
+        meter: Default::default(),
     })
 }
 fn projection() -> Projection {
@@ -244,6 +283,68 @@ async fn a_call_is_lent_the_prompt_by_grant_and_demand_and_the_caller_by_the_ope
                     "the verified identity records are not part of a hook 3.0 view"
                 );
                 assert!(!seen[0].body, "BODY has no operator grant");
+            }
+        }
+    }
+}
+
+/// THE RECORD NAMES WHAT CROSSED, AND ONLY IT. At every point a hook is heard (a decision, a
+/// rewrite, a tap), with and without the `prompt` grant and with and without the `user` grant, the
+/// node's journal seals one access for the call naming `content` when it was lent the
+/// conversation and `identity` when it was shown the caller, and nothing when it was handed
+/// neither. RED: a hook granted `user` and not `prompt` was recorded as having read the content
+/// too (v1.5.5 recorded nothing for it), so the audit said content crossed when it did not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_access_is_recorded_as_exactly_what_the_call_was_handed() {
+    for point in [abi::POINT_ROUTE, abi::POINT_REWRITE, abi::POINT_NOTIFY] {
+        for prompt in [PromptAccess::No, PromptAccess::Ro, PromptAccess::Rw] {
+            for user in [UserAccess::No, UserAccess::Ro] {
+                let (fixture, journal) = Fixture::recording().await;
+                let spy = Arc::new(Spy {
+                    facts: abi::FB_WANTS_PROMPT,
+                    seen: Mutex::default(),
+                });
+                let call = configured(spy.clone(), prompt, user);
+                let projection = projection();
+                let lent = Lent::of(&fixture, Vec::new(), Vec::new());
+                let input = lent.input(&projection, &fixture);
+                let case = format!(
+                    "point {point}, prompt {}, user {}",
+                    prompt.sends_prompt(),
+                    user.sends_user()
+                );
+                assert!(call::one(&call, point, &input).await.is_ok(), "{case}");
+                let seen = spy.seen.lock().unwrap();
+                assert_eq!(seen.len(), 1, "{case}");
+                assert_eq!(seen[0].prompt, prompt.sends_prompt(), "{case}");
+                assert_eq!(seen[0].end_user, user.sends_user(), "{case}");
+                let mut crossed = Vec::new();
+                if seen[0].prompt {
+                    crossed.push("content".to_owned());
+                }
+                if seen[0].end_user {
+                    crossed.push("identity".to_owned());
+                }
+                let expected = if crossed.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![crossed]
+                };
+                let recorded: Vec<Vec<String>> = journal
+                    .recent()
+                    .iter()
+                    .map(|amendment| match &amendment.body {
+                        crate::audit::amend::AmendBody::Access(access) => {
+                            assert_eq!(access.name, "configured-name", "{case}");
+                            access.fields.clone()
+                        }
+                        other => panic!("{case}: a hook read sealed as {other:?}"),
+                    })
+                    .collect();
+                assert_eq!(
+                    recorded, expected,
+                    "{case}: the record names what crossed, and only it"
+                );
             }
         }
     }
@@ -631,11 +732,11 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
     let reads = Arc::new(Mutex::new(Vec::new()));
     fixture.selected.reads = {
         let reads = reads.clone();
-        Arc::new(move |names, _, _, identity| {
+        Arc::new(move |names, _, _, access| {
             reads
                 .lock()
                 .unwrap()
-                .extend(names.iter().map(|name| (name.to_string(), identity)));
+                .extend(names.iter().map(|name| (name.to_string(), access)));
             Box::pin(async { Ok(()) })
         })
     };
@@ -659,7 +760,13 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
     assert_eq!(answer.verb, abi::VERB_ABSTAIN);
     assert_eq!(
         *reads.lock().unwrap(),
-        vec![("fallback-configured-name".into(), true)]
+        vec![(
+            "fallback-configured-name".into(),
+            crate::audit::amend::HookAccess {
+                content: true,
+                identity: true
+            }
+        )]
     );
     assert_eq!(
         ran.iter()
@@ -731,14 +838,9 @@ async fn recs_shown_with(
     signals: &[busbar_contract::signal::Signal],
     error_rate: Option<f64>,
 ) -> Vec<abi::CandidateRec> {
-    let fixture = Fixture::new();
-    let spy = Arc::new(RecSpy(Mutex::default()));
-    let mut call = configured(spy.clone(), PromptAccess::No, UserAccess::No);
-    for &signal in signals {
-        Arc::get_mut(&mut call).unwrap().signals.insert(signal);
-    }
-    let candidates = [CandidateView {
-        facts: CandidateFacts {
+    recs_of(
+        signals,
+        CandidateFacts {
             idx: 0,
             model: "m".into(),
             error_rate,
@@ -746,6 +848,24 @@ async fn recs_shown_with(
             latency_p95_ms: Some(120),
             ..Default::default()
         },
+    )
+    .await
+}
+
+/// The candidate records one route call shows a hook that requested `signals`, over one member
+/// standing as `facts` states.
+async fn recs_of(
+    signals: &[busbar_contract::signal::Signal],
+    facts: CandidateFacts,
+) -> Vec<abi::CandidateRec> {
+    let fixture = Fixture::new();
+    let spy = Arc::new(RecSpy(Mutex::default()));
+    let mut call = configured(spy.clone(), PromptAccess::No, UserAccess::No);
+    for &signal in signals {
+        Arc::get_mut(&mut call).unwrap().signals.insert(signal);
+    }
+    let candidates = [CandidateView {
+        facts,
         lane: "plane/lane-a".into(),
     }];
     let projection = Projection::default();
@@ -769,12 +889,126 @@ async fn a_non_requesting_hook_sees_no_error_rate_breaker_or_p95() {
         "the error rate is shown only to a hook that asked for it"
     );
     assert_eq!(rec.error_rate_ppm, 0);
+    assert_eq!(rec.flags & abi::C_HAS_BREAKER, 0, "no breaker unasked");
+    assert_eq!(rec.breaker, 0);
+    assert_eq!(rec.flags & abi::C_HAS_LATENCY_P95, 0, "no p95 unasked");
+    assert_eq!(rec.latency_p95_ms, 0);
+}
+
+/// Presence bit 32 of `CandidateRec.flags`: `error_rate_ppm` holds a breaker sample (the owner's
+/// UD-07 restored the signal under the number hook 3.0 had retired; the ABI names it again).
+const C_HAS_ERROR_RATE: u32 = abi::C_HAS_ERROR_RATE;
+
+/// RED before §E (#459): a hook that requested all three opt-in candidate signals (1.5.5 sent the
+/// breaker state; p95 was accepted) is shown each with its presence bit: the error rate as ppm,
+/// the breaker as BREAKER_OPEN, the p95 in whole milliseconds. Before, the breaker and the p95
+/// never reached a native hook (the configuration was refused at boot).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_requesting_hook_sees_latency_p95_breaker_and_error_rate_with_presence_bits() {
+    use busbar_contract::signal::Signal;
+    let recs = recs_shown(&[
+        Signal::CandidateErrorRate,
+        Signal::CandidateBreakerState,
+        Signal::CandidateLatencyP95Ms,
+    ])
+    .await;
+    assert_eq!(recs.len(), 1);
+    let rec = recs[0];
+    let opt_in = C_HAS_ERROR_RATE | abi::C_HAS_BREAKER | abi::C_HAS_LATENCY_P95;
+    assert_eq!(rec.flags & opt_in, opt_in);
+    assert_eq!(rec.error_rate_ppm, 250_000);
+    assert_eq!(rec.breaker, abi::BREAKER_OPEN);
+    assert_eq!(rec.latency_p95_ms, 120);
+
+    // Each signal is its own opt-in: asking for one moves only its own bit.
+    let breaker_only = recs_shown(&[Signal::CandidateBreakerState]).await;
+    assert_eq!(breaker_only[0].flags & opt_in, abi::C_HAS_BREAKER);
+    assert_eq!(breaker_only[0].latency_p95_ms, 0);
+    assert_eq!(breaker_only[0].error_rate_ppm, 0);
+    let p95_only = recs_shown(&[Signal::CandidateLatencyP95Ms]).await;
+    assert_eq!(p95_only[0].flags & opt_in, abi::C_HAS_LATENCY_P95);
+    assert_eq!(p95_only[0].breaker, 0);
+}
+
+/// The breaker word maps onto BREAKER_*; a member with no breaker, or a p95 with no sample, keeps
+/// its bit clear (no sample is never a made-up value).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn breaker_states_map_and_an_absent_sample_keeps_its_bit_clear() {
+    use busbar_contract::signal::Signal;
+    let asked = [Signal::CandidateBreakerState, Signal::CandidateLatencyP95Ms];
+    for (word, code) in [
+        ("closed", abi::BREAKER_CLOSED),
+        ("open", abi::BREAKER_OPEN),
+        ("half_open", abi::BREAKER_HALF_OPEN),
+    ] {
+        let facts = CandidateFacts {
+            breaker_state: Some(word),
+            ..Default::default()
+        };
+        let rec = recs_of(&asked, facts).await[0];
+        assert_eq!(rec.flags & abi::C_HAS_BREAKER, abi::C_HAS_BREAKER, "{word}");
+        assert_eq!(rec.breaker, code, "{word}");
+        assert_eq!(rec.flags & abi::C_HAS_LATENCY_P95, 0, "no p95 sample");
+        assert_eq!(rec.latency_p95_ms, 0);
+    }
+    let rec = recs_of(&asked, CandidateFacts::default()).await[0];
+    assert_eq!(rec.flags & (abi::C_HAS_BREAKER | abi::C_HAS_LATENCY_P95), 0);
     assert_eq!(rec.breaker, 0);
 }
 
-/// Presence bit 32 of `CandidateRec.flags`: `error_rate_ppm` holds a breaker sample (the wire
-/// number hook 3.0 had retired; the owner's UD-07 restored the signal under the same number).
-const C_HAS_ERROR_RATE: u32 = 32;
+/// The p95 is whole milliseconds and saturates at u32::MAX rather than wrapping.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn latency_p95_saturates_at_u32_max() {
+    let asked = [busbar_contract::signal::Signal::CandidateLatencyP95Ms];
+    for (sample, shown) in [
+        (0, 0),
+        (1, 1),
+        (u64::from(u32::MAX), u32::MAX),
+        (u64::from(u32::MAX) + 1, u32::MAX),
+        (u64::MAX, u32::MAX),
+    ] {
+        let facts = CandidateFacts {
+            latency_p95_ms: Some(sample),
+            ..Default::default()
+        };
+        let rec = recs_of(&asked, facts).await[0];
+        assert_eq!(rec.flags & abi::C_HAS_LATENCY_P95, abi::C_HAS_LATENCY_P95);
+        assert_eq!(rec.latency_p95_ms, shown, "{sample}");
+    }
+}
+
+/// §E is additive: `_r` became `latency_p95_ms` in place, so the record's size and every offset
+/// are unchanged and an image built before reads the same bytes.
+#[test]
+fn candidate_rec_layout_unchanged() {
+    use std::mem::{offset_of, size_of};
+    type R = abi::CandidateRec;
+    assert_eq!(size_of::<R>(), 64);
+    assert_eq!(offset_of!(R, index), 0);
+    assert_eq!(offset_of!(R, flags), 4);
+    assert_eq!(offset_of!(R, context_max), 8);
+    assert_eq!(offset_of!(R, cost_per_mtok_micros), 16);
+    assert_eq!(offset_of!(R, latency_ms), 24);
+    assert_eq!(offset_of!(R, budget_remaining_micros), 32);
+    assert_eq!(offset_of!(R, error_rate_ppm), 40);
+    assert_eq!(offset_of!(R, breaker), 44);
+    assert_eq!(offset_of!(R, rate_headroom_ppm), 48);
+    assert_eq!(offset_of!(R, latency_p95_ms), 52);
+    assert_eq!(offset_of!(R, weight), 56);
+    assert_eq!(offset_of!(R, available_concurrency), 60);
+    // The presence bits are distinct.
+    let bits = [
+        abi::C_HAS_LATENCY,
+        abi::C_HAS_BUDGET,
+        abi::C_HAS_RATE_HEADROOM,
+        abi::C_HAS_CONTEXT_MAX,
+        abi::C_HAS_COST,
+        abi::C_HAS_ERROR_RATE,
+        abi::C_HAS_BREAKER,
+        abi::C_HAS_LATENCY_P95,
+    ];
+    assert_eq!(bits.iter().fold(0, |all, bit| all | bit).count_ones(), 8);
+}
 
 /// RED before UD-07 (the owner: "restore core hook signal candidate_error_rate (plane-neutral)";
 /// 1.6.0 had retired it, so a 1.5.5 hook that ranked on it silently lost it): a hook that asks
@@ -878,5 +1112,132 @@ async fn a_call_holding_a_child_grant_is_bound_to_its_unit_as_the_childs_parent(
         &[parent.clone(), None, parent],
         "a granted call is bound to unit 7, under its own name and grant, every time it is made; \
          an ungranted one to nothing"
+    );
+}
+
+/// Counts what a hook call registers: counter series by name and labels, and how many values each
+/// histogram series took.
+#[derive(Default)]
+struct Meter(Mutex<std::collections::BTreeMap<String, Arc<std::sync::atomic::AtomicU64>>>);
+impl Meter {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    fn cell(&self, key: &metrics::Key) -> Arc<std::sync::atomic::AtomicU64> {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        )
+    }
+}
+struct Observed(Arc<std::sync::atomic::AtomicU64>);
+impl metrics::HistogramFn for Observed {
+    fn record(&self, _: f64) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+impl metrics::Recorder for Meter {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        metrics::Counter::from_arc(self.cell(key))
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        key: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::from_arc(Arc::new(Observed(self.cell(key))))
+    }
+}
+
+struct Failing;
+impl HookPort for Failing {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+        HookCall::Done(Err(busbar_ports::PortError::Failed {
+            code: busbar_plugin_abi::fail::failed::F_LIMIT,
+            text: "no".into(),
+            retry_after_s: None,
+            backend_status: None,
+            error: None,
+        }))
+    }
+}
+
+/// HOOK-CALL-COUNTERS: every hook call is counted and timed by the hook's configured name and its
+/// call point, and one that produced no answer is also counted as a failure with its reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_hook_call_is_counted_and_timed_and_a_failure_is_named() {
+    let handle = tokio::runtime::Handle::current();
+    let meter = tokio::task::spawn_blocking(move || {
+        let meter = Meter::default();
+        metrics::with_local_recorder(&meter, || {
+            handle.block_on(async {
+                let fixture = Fixture::new();
+                let spy = Arc::new(Spy {
+                    facts: 0,
+                    seen: Mutex::default(),
+                });
+                let fine = configured(spy, PromptAccess::No, UserAccess::No);
+                let failing = configured(Arc::new(Failing), PromptAccess::No, UserAccess::No);
+                for _ in 0..3 {
+                    assert!(fixture.invoke(&fine, &projection()).await.is_ok());
+                }
+                assert!(fixture.invoke(&failing, &projection()).await.is_err());
+            });
+        });
+        meter
+    })
+    .await
+    .unwrap();
+    let route = "{hook=configured-name,point=route}";
+    assert_eq!(meter.get(&format!("busbar_hook_calls_total{route}")), 4);
+    assert_eq!(
+        meter.get(&format!("busbar_hook_call_duration_seconds{route}")),
+        4
+    );
+    assert_eq!(
+        meter.get("busbar_hook_call_failures_total{hook=configured-name,point=route,reason=port}"),
+        1
     );
 }
