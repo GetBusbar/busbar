@@ -603,17 +603,23 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     hooks: &super::port_hooks::Invocation,
 ) -> Result<Ran, SessionError> {
     use super::port_hooks::stage::{self, Buffered, Observed, When};
-    drive
+    // A route that opens no unit has no money for an awaited write to move before its hooks:
+    // its screen holds that write (a ticket the plane mints) until they allow the request.
+    let unbilled = drive
         .effects
         .invocation()
-        .ok_or(SessionError::HookPrerequisite)?;
+        .ok_or(SessionError::HookPrerequisite)?
+        .opens_no_unit();
     let buffered = Buffered::new(drive.effects);
     let (mut task, first) = Task::begin_booked(calls, req, body, &buffered, drive.books)?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
     let outcome = async {
-        let mut answers = if hooks.binder.enforcing(req.route) {
+        let mut answers = if hooks.binder.enforcing(req.route) && unbilled {
+            task.resolve_before_unbilled_hooks(first, drive.resolver, &buffered)
+                .await?
+        } else if hooks.binder.enforcing(req.route) {
             task.resolve_before_hooks(first, drive.resolver, &buffered)
                 .await?
         } else {
@@ -630,6 +636,11 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             When::UnitOpen,
         )
         .await?;
+        // What the hooks were shown: on the unbilled screen a held write's answers may not then
+        // state a FORWARD they never saw (its walk would bypass their constraints).
+        let held_unshown = unbilled
+            && hooks.binder.enforcing(req.route)
+            && answers.iter().all(|answer| answer.forward.is_none());
         let observed = Observed::new(drive.effects, stage);
         buffered.release();
         let mut resolved = None;
@@ -641,6 +652,14 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 &mut resolved,
                 task.resolve(answer, drive.resolver, &observed).await?,
             );
+        }
+        if held_unshown
+            && resolved
+                .iter()
+                .flatten()
+                .any(|answer| answer.forward.is_some())
+        {
+            return Err(SessionError::NotDriven);
         }
         let mut allowed = Drive {
             resolver: drive.resolver,
