@@ -12,7 +12,7 @@ release artifacts still require owner-controlled provisioning and separate quali
 
 Code: `crates/plugin-loader/src/release_trust/` (the chain and the encoding),
 `crates/plugin-loader/src/sign.rs` (`first_party_signer`, `evaluate`), `crates/plugin-loader/src/pack.rs`
-(the release tooling); the release gate (`busbar-publish-gate`) is owner release tooling outside
+(the release tooling); the publish gate (`busbar-publish-gate`) is owner release tooling outside
 this repository that drives `pack.rs`. Tests:
 `crates/plugin-loader/src/tests/release_trust_tests.rs` and `release_seal_tests.rs`.
 
