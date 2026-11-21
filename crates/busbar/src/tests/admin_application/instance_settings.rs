@@ -114,8 +114,15 @@ async fn instance_settings_survives_a_cold_sqlite_reopen() {
             .send()
             .await
             .unwrap();
-        assert_eq!(first.status(), StatusCode::OK);
-        let outcome: Value = first.json().await.unwrap();
+        let first_status = first.status();
+        let first_bytes = first.bytes().await.unwrap();
+        assert_eq!(
+            first_status,
+            StatusCode::OK,
+            "instance edit: {}",
+            String::from_utf8_lossy(&first_bytes)
+        );
+        let outcome: Value = serde_json::from_slice(&first_bytes).unwrap();
         assert_eq!(outcome["persisted"], true);
         let installed = fixture.handle.load();
         let stored = fixture.overlay.read_bytes_async().await.unwrap();
@@ -301,10 +308,17 @@ async fn instance_settings_uses_one_config_transaction_and_retains_exact_replay(
         .send()
         .await
         .unwrap();
-    assert_eq!(first.status(), StatusCode::OK);
-    let committed_etag = first.headers()["etag"].clone();
-    assert_ne!(committed_etag.to_str().unwrap(), etag);
+    let first_status = first.status();
+    let committed_etag = first.headers().get("etag").cloned();
     let first_bytes = first.bytes().await.unwrap();
+    assert_eq!(
+        first_status,
+        StatusCode::OK,
+        "instance edit: {}",
+        String::from_utf8_lossy(&first_bytes)
+    );
+    let committed_etag = committed_etag.expect("a committed edit carries its etag");
+    assert_ne!(committed_etag.to_str().unwrap(), etag);
     let outcome: Value = serde_json::from_slice(&first_bytes).unwrap();
     assert_eq!(outcome["persisted"], true);
     assert_eq!(outcome["applied"], true);
