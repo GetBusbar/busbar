@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The node's end post, built once when the node starts.
+//! The node's end post, built once when the node starts; the exit walk's read of its native money
+//! seams; and the flusher's per-interval aggregate refusal lines.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
+use busbar_contract::caps::{OriginKind, Outcome};
+use busbar_kernel_audit::{
+    AuditInputs, Controls, FinishClass as RecordFinish, OpClassId as RecordOpClass, OutcomeFacts,
+    Subject, Usage as RecordUsage, What,
+};
 use foldhash::HashMap;
 
-use crate::root::plane_node::{Node, NodeEndPost};
+use crate::root::durability::core_audit::RefusalCount;
+use crate::root::plane_node::{
+    card_in_force, policy_in_force, Node, NodeEndPost, REFUSALS_OP_CLASS,
+};
 
 impl NodeEndPost {
     /// The end post over `node`, with its open-unit shards.
@@ -19,6 +28,294 @@ impl NodeEndPost {
         NodeEndPost {
             node: Arc::downgrade(&node),
             open,
+        }
+    }
+}
+
+/// The exit walk's read of the native money seams: called only by `shutdown` (the drain's progress line
+/// and the open-units report at exit), never per request.
+impl Node {
+    /// The bound seams that are still alive, read outside every money lock.
+    fn native_money_live(&self) -> Vec<Arc<busbar_kernel::plane_driver::PlaneMoney>> {
+        self.native_money
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    /// SHUTDOWN-HANG F4 on the native path: every unit still open in a native serving
+    /// generation's money seam, read once at exit, off the request path. Each seam is walked
+    /// once; the evidence shares the unit's money facts and holds a clone of its grant.
+    pub(crate) fn native_open_units(&self) -> Vec<busbar_kernel::plane_driver::OpenUnitEvidence> {
+        let mut out = Vec::new();
+        for money in self.native_money_live() {
+            busbar_kernel::plane_driver::MoneySeam::open_units(money.as_ref(), &mut out);
+        }
+        out
+    }
+
+    /// How many native units are open, for the drain's progress line: a count, no evidence.
+    pub(crate) fn native_open_unit_count(&self) -> usize {
+        self.native_money_live()
+            .iter()
+            .map(|money| money.open_units())
+            .sum()
+    }
+}
+
+/// The flusher's aggregate refusal lines (design 2, A3). [`Node::flush_cores`] stages them once per
+/// flush (a tick of `advanced.usage_flush_interval_ms`, or an administrative wake), one per
+/// (listener, reason) counted in the interval: per interval, never per request.
+impl Node {
+    /// Stage one aggregate line per refusal count of the interval `from_ms`..`to_ms` into `held`,
+    /// after the flush's unit lines. A count that is not staged (an earlier stage of this flush was
+    /// `refused`, the node clock is unusable, or the journal refuses this stage) is handed back in
+    /// `unstaged`, in order, for the next flush.
+    pub(crate) fn stage_refusal_lines(
+        &self,
+        held: &mut crate::root::durability::Durability,
+        refusals: Vec<RefusalCount>,
+        refused: bool,
+        (from_ms, to_ms): (u64, u64),
+        unstaged: &mut Vec<RefusalCount>,
+    ) {
+        for count in refusals {
+            let staged = !refused
+                && self.checked_mono().is_ok_and(|mono| {
+                    let inputs = self.refusal_line(&count, from_ms, to_ms, mono);
+                    let pass = busbar_kernel::teller::verb_audit_pass(&self.kernel);
+                    held.stage_line(inputs, pass, &self.durability_token)
+                        .is_ok()
+                });
+            if !staged {
+                unstaged.push(count);
+            }
+        }
+    }
+
+    /// The one aggregate line for `count` refusals of one (listener, reason) between `from_ms`
+    /// and `to_ms`: subject `Aggregate`, op class `refusals`, the listener in `destination`, the
+    /// count in `attempts_total`, the interval's start in `wall_ms` and its end in `wall`.
+    fn refusal_line(
+        &self,
+        count: &crate::root::durability::core_audit::RefusalCount,
+        from_ms: u64,
+        to_ms: u64,
+        mono: u64,
+    ) -> AuditInputs {
+        let card = crate::root::kernel::ROOT_CARD.pin();
+        AuditInputs {
+            subject: Subject::Aggregate,
+            what: What {
+                unit_key: self.mint(),
+                incarnation: 0,
+                op_class: RecordOpClass::new(REFUSALS_OP_CLASS),
+                destination: Some(std::borrow::Cow::Owned(count.listener.to_string())),
+                parent: None,
+                pre_hook_head: None,
+                post_hook_head: None,
+            },
+            wall: to_ms / 1_000,
+            mono,
+            origin: self.kernel.origin(OriginKind::Arrival),
+            outcome: OutcomeFacts {
+                unit_end: Outcome::Refused(count.step, count.reason),
+                step: Some(count.step),
+                finish: RecordFinish::Error,
+                hook_failed: false,
+                emission_delta: 0,
+                stale_policy: false,
+            },
+            usage: RecordUsage {
+                lines: Vec::new(),
+                tier_bp: 10_000,
+                fee_count: 0,
+                rate_card_version: card_in_force(card.as_ref(), to_ms),
+                bucket_chain_ref: String::new(),
+            },
+            controls: Controls {
+                policy_epoch: policy_in_force(card.as_ref(), to_ms),
+                ..Controls::default()
+            },
+            correlation_label: None,
+            unit: busbar_kernel_audit::UnitFacts {
+                status: count.status,
+                attempts_total: u32::try_from(count.count).unwrap_or(u32::MAX),
+                boot_nonce: busbar_kernel::snapshot::boot_nonce(),
+                ..busbar_kernel_audit::UnitFacts::at(from_ms)
+            },
+        }
+    }
+}
+
+/// THE FLUSH AND ITS FLUSHER (design 2, A3): the node's background worker (started once, by `main`)
+/// pulls every core once per interval of `advanced.usage_flush_interval_ms`, or when an
+/// administrative change or a metered request under `advanced.wait_for_commit` wakes it; the drain
+/// runs one last flush. Per interval, never per request.
+impl Node {
+    /// ONE FLUSH (design 2, A3): pull every core, link each line into the chain in monotonic
+    /// order, write one aggregate line per non-zero (listener, reason) refusal count of the
+    /// interval, and commit the group with everything else the journal holds. The notary signs the
+    /// head this publishes. What could not be staged or committed is carried to the next flush;
+    /// waiters are released only by a commit that holds their item.
+    pub(crate) async fn flush_cores(&self) -> Result<(), String> {
+        let (Some(book), Some(journal)) = (self.book.get(), self.lane.get()) else {
+            return Ok(());
+        };
+        let (from_ms, to_ms) = self.cores.interval(self.clock.now());
+        let mut pulled = self.cores.pull();
+        // Judged without this flusher's own stall report, which must never stop its recovery.
+        if let Some(why) = journal.refuses_staging() {
+            self.cores.carry(pulled);
+            return Err(why);
+        }
+        let refusals = std::mem::take(&mut pulled.refusals);
+        // A stage the journal refuses after `refuses_staging` passed (its buffer filled during
+        // this pull, say) hands its line back: it and every line after it are kept, in order, for
+        // the next flush, and nothing of this pull is settled. A line is never dropped, so a later
+        // commit can never settle the waiter of a line it does not hold.
+        let mut refused = false;
+        let mut unstaged = Vec::new();
+        {
+            let mut held = book
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pass = busbar_kernel::teller::verb_audit_pass(&self.kernel);
+            for prepared in std::mem::take(&mut pulled.kept) {
+                if refused {
+                    pulled.kept.push(prepared);
+                    continue;
+                }
+                if let Err(back) = held.stage_kept(prepared, &pass, &self.durability_token) {
+                    refused = true;
+                    pulled.kept.push(*back);
+                }
+            }
+            for (core, inputs) in std::mem::take(&mut pulled.lines) {
+                if refused {
+                    unstaged.push((core, inputs));
+                    continue;
+                }
+                let prepared = held.prepare_line(inputs);
+                if let Err(back) = held.stage_kept(prepared, &pass, &self.durability_token) {
+                    refused = true;
+                    pulled.kept.push(*back);
+                }
+            }
+            self.stage_refusal_lines(
+                &mut held,
+                refusals,
+                refused,
+                (from_ms, to_ms),
+                &mut pulled.refusals,
+            );
+        }
+        let flushed = journal.flush().await;
+        if refused || !pulled.refusals.is_empty() {
+            let kept = pulled.kept.len() + unstaged.len();
+            pulled.lines = unstaged;
+            self.cores.carry(pulled);
+            return Err(format!(
+                "audit staging refused ({kept} lines kept for the next flush)"
+            ));
+        }
+        match flushed {
+            Ok(()) => {
+                for (core, through) in pulled.cores {
+                    core.records().settled(through);
+                }
+                self.cores.good(tokio::time::Instant::now());
+                Ok(())
+            }
+            Err(error) => {
+                // Staged lines stay with the journal, which retries them; their waiters are
+                // released by the next flush that commits.
+                self.cores.carry(pulled);
+                Err(crate::root::cold::native_journal_refused(&error))
+            }
+        }
+    }
+
+    /// THE FLUSHER (design 2, A3): pulls every core every `advanced.usage_flush_interval_ms`
+    /// (read at each tick: a live change applies at the next one), or at once when an
+    /// administrative change or a metered request under `advanced.wait_for_commit` asks. A request
+    /// never wakes it otherwise. A flush that fails is retried at the next tick; the first failure
+    /// after a good flush is logged, and the stall is reported once it passes the stall limit.
+    pub(crate) async fn run_core_flusher(self: Arc<Self>) {
+        let shutdown = busbar_kernel::detached::worker_shutdown();
+        self.cores.started(tokio::time::Instant::now());
+        let mut failing = false;
+        let mut reported = false;
+        loop {
+            let every = std::time::Duration::from_millis(
+                busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000),
+            );
+            let stopping = tokio::select! {
+                biased;
+                () = busbar_kernel::detached::shutdown_fired(shutdown.clone()) => true,
+                () = self.cores.wake().notified() => false,
+                () = tokio::time::sleep(every) => false,
+            };
+            match self.flush_cores().await {
+                Ok(()) => {
+                    if let Some(journal) = self.lane.get() {
+                        journal.set_flusher_stalled(false);
+                    }
+                    if failing {
+                        tracing::info!("audit flusher committed again; durable service resumed");
+                    }
+                    (failing, reported) = (false, false);
+                }
+                Err(why) => {
+                    if !failing {
+                        tracing::warn!(reason = %why, "audit flusher could not commit; retrying each tick");
+                    }
+                    failing = true;
+                    let stalled = self.cores.stalled(tokio::time::Instant::now());
+                    if stalled {
+                        // The one flag the billable open's gate reads (`refuses_money`).
+                        if let Some(journal) = self.lane.get() {
+                            journal.set_flusher_stalled(true);
+                        }
+                    }
+                    if !reported && stalled {
+                        busbar_kernel::diag_error!(
+                            busbar_kernel::diagnostics::DURABILITY_STALLED,
+                            reason = %why,
+                            "records have not been committed for longer than the stall limit; \
+                             requests that need a record are refused"
+                        );
+                        reported = true;
+                    }
+                }
+            }
+            if stopping {
+                return;
+            }
+        }
+    }
+}
+
+/// Each native serving generation binds its money seam once, where the generation is composed
+/// (a start or a reload), never per request.
+impl Node {
+    /// Bind one native serving generation's money seam for the exit walk. Called where the
+    /// generation is composed, before any of its units opens. Binding the same seam again is a
+    /// no-op; seams already destroyed are dropped here, so the list is as long as the generations
+    /// that still hold a unit.
+    pub(crate) fn bind_native_money(&self, money: &Arc<busbar_kernel::plane_driver::PlaneMoney>) {
+        let mut held = self
+            .native_money
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.retain(|seen| seen.strong_count() != 0);
+        if !held
+            .iter()
+            .any(|seen| std::ptr::eq(seen.as_ptr(), Arc::as_ptr(money)))
+        {
+            held.push(Arc::downgrade(money));
         }
     }
 }
