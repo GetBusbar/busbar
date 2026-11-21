@@ -146,7 +146,7 @@ fn a_keys_chain_has_no_readers_carriers_or_issued_credential() {
     assert!(mw.readers.is_empty());
     assert!(mw.reader_by_carrier.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 /// INB-009: `anonymous` is the chain's built-in member; it opens no plugin, reads no credential and
@@ -165,7 +165,7 @@ fn an_anonymous_chain_builds_with_no_reader_and_no_keys() {
     assert!(mw.chain.is_empty());
     assert!(mw.readers.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 /// INB-009: the admin API never admits a caller that presents no credential: `anonymous` is no
@@ -186,7 +186,7 @@ fn an_empty_chain_has_no_carriers_or_issued_credential() {
     assert!(!mw.keys_in_chain);
     assert!(mw.readers.is_empty());
     assert!(mw.carriers.is_empty());
-    assert!(mw.issued.is_none());
+    assert!(mw.issued.kinds().next().is_none());
 }
 
 #[test]
@@ -278,6 +278,45 @@ fn a_chain_naming_only_a_native_image_is_never_open() {
         !chain.is_open(),
         "a chain naming a native verifier is not an open relay"
     );
+}
+
+/// SIGV4-ISSUE-SHAPES: the data chain carries the issued shapes the admitted auth images declare
+/// (the root's `native_issued`), whatever the chain names: a mint naming the kind mints with the
+/// declared shape, and a kind no image declares stays unissued.
+#[test]
+fn the_chain_carries_the_issued_shapes_the_admitted_images_declare() {
+    fn declared() -> crate::issued::IssuedShapes {
+        crate::issued::IssuedShapes::new(vec![(
+            "sigv4",
+            crate::issued::IssuedShape {
+                id_prefix: "AKIA".into(),
+                id_len: 20,
+                id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+                secret_len: 40,
+                secret_alphabet: "abc+/".into(),
+            },
+        )])
+    }
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        native_issued: Some(declared),
+        ..Default::default()
+    });
+    let mw = AuthMiddleware::new(
+        &chain_of(vec![AuthChainEntry::bare(
+            crate::auth::native_chain::ANONYMOUS,
+        )]),
+        &registry(),
+        &secrets(),
+    )
+    .expect("an anonymous chain builds");
+    assert_eq!(mw.issued_shapes(), &declared());
+    assert_eq!(
+        mw.issued_shapes()
+            .for_issuing("sigv4")
+            .map(|shape| shape.id_len),
+        Ok(20)
+    );
+    assert!(mw.issued_shapes().for_issuing("other").is_err());
 }
 
 #[test]
