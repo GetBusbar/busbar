@@ -456,7 +456,6 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -464,6 +463,11 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    // The start stage over this process's plugins (the dropped-in OIDC image answers its module
+    // word), then the operator binds, as `main` runs it before any configuration is read.
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
@@ -596,15 +600,20 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    // The start stage over this process's plugins, as `main` runs it before any configuration is
+    // read: the dropped-in OIDC image answers its module word.
+    crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}}),
-        // No operator credential is bound or configured. 1.6 then refuses a deployment that leaves
-        // auth.admin_auth unset (BUSBAR-3115: there would be no admin credential), so the admin
-        // providers are listed explicitly: the same ordinary OIDC provider.
+        // No operator credential is configured: the deployment names no operator-backed
+        // provider, and lists its admin providers explicitly (the same ordinary OIDC provider),
+        // since leaving auth.admin_auth unset would take the default [<operator>, keys] chain.
         "auth": { "chain": ["ordinary-oidc"], "admin_auth": ["ordinary-oidc"], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
         "pools": { "fees": { "per_request": 1 } },
