@@ -2,13 +2,12 @@
 
 This document scopes what Busbar 1.6.0 defends against, so a security reviewer gets a map instead of
 "read the whole tree." It states the trust boundaries, the assets Busbar guards, the threats we
-design against, and where the relevant mechanisms live. 1.6.0 is in active development. Source
-mechanisms, approved requirements and final deployment qualification are separate: the presence
-of code or tests does not establish that the final composition passed CI or release qualification.
-**Release gate** denotes a required protection whose implementation or qualification is pending.
+design against, and where the relevant mechanisms live. Source
+mechanisms, approved requirements and final deployment verification are separate: the presence
+of code or tests does not establish that the final composition passed CI or release verification.
+**Required** denotes a protection 1.6.0 must provide, stated with its current implementation limit.
 The [security posture](docs/security/1.6.0-security-posture.md) pins the source used for the
-trust, audit, storage and TLS corrections below; other subsystem descriptions need their own
-release-candidate check.
+trust, audit, storage and TLS corrections below; other subsystem descriptions need their own check.
 
 Report anything this model misses per [SECURITY.md](SECURITY.md).
 
@@ -276,7 +275,7 @@ code-execution foothold. **Mitigation:**
   The current code also retains Busbar-specific automatic high-water and rollback handling
   (`crates/plugin-loader/src/sign.rs`, `crates/busbar/src/root/durability/plugin_floor.rs`).
   Its persisted state inherits Store durability. This is not evidence of equal automatic
-  anti-rollback handling for every publisher. **Release gate:** publisher-neutral lifecycle and
+  anti-rollback handling for every publisher. **Required:** publisher-neutral lifecycle and
   runtime permissions must be qualified for configured publishers as well as Busbar packages.
 - **Root lifecycle.** Multiple named roots are accepted through build-time `BUSBAR_RELEASE_PUBKEY`.
   A root-signed keys document can rotate or revoke delegated release signers; it cannot install
@@ -352,7 +351,7 @@ in `crates/busbar/src/root/durability/audit.rs`, `audit_page.rs` and `store_iden
 An attacker controlling both the signing authority and the chain can re-sign history; an
 independent retained anchor is necessary to detect wholesale replacement.
 
-**Release gates:** qualify durable audit from the operation through Store confirmation, retained
+**Required:** qualify durable audit from the operation through Store confirmation, retained
 reads and external verification on the final composition, including failures and shutdown. The
 approved delegated audit certificate v2 binds the containing node, chain sequence and predecessor;
 verifiers must derive those values from the containing record, not a caller-supplied claim. Its
@@ -378,7 +377,7 @@ currently gets identity/plaintext connection security (`crates/busbar-core-conne
 adapter, valid TLS config and a crypto backend are not evidence that a live socket performed
 the required handshake.
 
-**Release gate:** every kind must verify TLS by default, with explicit, scoped and audited
+**Required:** every kind must verify TLS by default, with explicit, scoped and audited
 acceptance where verified TLS is impossible; the approved pin-only option also needs
 implementation and qualification. Qualify all ingress/egress paths, STARTTLS, datagrams, pool
 reuse and failure paths on the assembled runtime. These requirements remain required for 1.6.0;
@@ -406,5 +405,5 @@ the limits above do not waive them.
 Unit, integration and plugin conformance suites provide evidence only for their exact assertions,
 source revisions and executed configurations. A skipped pipeline, a test definition or an approved
 design is not a passing result. Final release qualification must pin the assembled engine, SDK,
-plugins, backend configuration and published artifacts, and resolve the release gates above.
+plugins, backend configuration and published artifacts, and resolve the required properties above.
 Boundary or mitigation changes must update this document and the relevant CI evidence.
