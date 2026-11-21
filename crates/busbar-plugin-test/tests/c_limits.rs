@@ -5,6 +5,11 @@
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
+//!
+//! The connect cap at the dial (`connect_timeout_ms`) runs in busbar-core-connector over a scripted `NeedIo`:
+//! `busbar_core_connector::need::need_host::connect_timeout_ms_at_the_dial` (the dial's budget is the least of the class default, the
+//! cap and the chain's deadline; a black-holed dial ends TIMEOUT at the cap). store-valkey's black-holed dial is
+//! its repo's P arm.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -89,10 +94,4 @@ async fn timeout_ms_and_max_inflight_at_port_call_sites() {
     release.notify_one();
     assert_eq!(first.await.expect("join"), Ok(1));
     assert_eq!(gate.in_flight(), 0);
-}
-
-#[test]
-#[ignore = "re-checked 2026-11-16: the connect cap is implemented (crates/busbar-core-connector/src/need.rs:600 and :678 budget(), min of the class default, limits.connect_timeout_ms and the call deadline, passed as Dial.timeout; config parse is the live limits_config_arms arm and kernel appbuild.rs:1434 carries the value into Caller.limits), but nothing tests it: the dial seam (NeedIo, Dial) is connector-internal and busbar-plugin-test has no busbar-core-connector dependency, and the case names store-valkey's black-holed dial (plugin repo image). Needs a connector unit test over a scripted NeedIo (OUTSTANDING row 2 harness for HostNeeds, none exists) or the valkey image (W2-SW-STORE)"]
-fn connect_timeout_ms_at_the_dial() {
-    todo!("owner: W1-C1A (C-LIMITS)")
 }

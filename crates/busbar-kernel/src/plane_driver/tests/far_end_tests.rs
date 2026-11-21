@@ -116,7 +116,7 @@ fn piece(kind: PieceKind, len: usize, status: Option<(u32, Option<u64>)>) -> Pie
             _ => WireStatusClass::FarEndFault,
         }),
         status_code: status.map(|(c, _)| c),
-        status_namespace: status.map(|_| "test-status".to_owned()),
+        status_namespace: status.map(|_| "test-status".into()),
         retry_after_secs: status.and_then(|(_, r)| r),
 
         fault: status.and_then(|(c, _)| match c {
@@ -670,6 +670,7 @@ fn rig(
                     keep: super::ResponseKeep::default(),
                     rides: Vec::new(),
                     spelled: Vec::new(),
+                    accept: None,
                     anchors: Default::default(),
                     auth: Some(AuthBinding::Configured(
                         crate::plane_driver::ConfiguredAuthBinding {
@@ -2982,6 +2983,7 @@ async fn a_required_restrict_refuses_at_the_fallback_pool() {
                 tags_any: vec!["baa".into()],
                 on_empty: crate::config::PolicyOnError::Reject,
                 name: "compliance".into(),
+                by_policy: false,
             }],
             ..Constraint::default()
         },
@@ -4412,14 +4414,14 @@ async fn protected_auth_never_uses_a_raw_connector_and_does_not_blame_the_destin
 #[test]
 fn opaque_status_namespace_survives_without_a_reserved_fallback() {
     let mut answer = piece(PieceKind::Fields, 0, Some((0, None)));
-    answer.status_namespace = Some("vendor-unknown-numbering".to_owned());
+    answer.status_namespace = Some("vendor-unknown-numbering".into());
     let code = super::wire_code(&answer).expect("zero is a valid numbered status");
     assert_eq!(code.namespace.as_ref(), "vendor-unknown-numbering");
     assert_eq!(code.code, 0);
     assert_eq!(code.in_namespace("other-vendor"), None);
     answer.status_namespace = None;
     assert!(super::wire_code(&answer).is_none());
-    answer.status_namespace = Some("".to_owned());
+    answer.status_namespace = Some("".into());
     assert!(super::wire_code(&answer).is_none());
 }
 

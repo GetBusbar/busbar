@@ -81,7 +81,7 @@ impl RecoverySink for Journal {
                     .collect()
             });
         let present = chain.iter().any(|selected| selected == event);
-        summarize_recovery_chains(chain)?;
+        crate::off_path::governance::runtime::recovery_summarize_chains(chain)?;
         if present {
             Ok(())
         } else {
@@ -558,7 +558,7 @@ async fn selected_parent_checkpoint_reconstructs_exact_missing_usage_child() {
     )
     .unwrap()
     .unwrap();
-    let mut custody: super::super::raw_recovery::UsageCustody =
+    let mut custody: crate::off_path::governance::raw_recovery::UsageCustody =
         json::parse(&intent.payload).unwrap();
     custody.plain = Default::default();
     custody.handoffs.push(child.clone());
@@ -1084,7 +1084,7 @@ async fn foreign_settled_child_is_observed_as_receipt_without_adoption_or_repost
     )
     .unwrap()
     .unwrap();
-    let mut custody: super::super::raw_recovery::UsageCustody =
+    let mut custody: crate::off_path::governance::raw_recovery::UsageCustody =
         json::parse(&intent.payload).unwrap();
     custody.plain = Default::default();
     custody.handoffs.push(child.clone());
@@ -1407,7 +1407,7 @@ async fn reused_host_flushes_fresh_refund_only_after_exact_foreign_settled_subtr
             )
             .unwrap();
         first.keep_recovery_event(&initial).await.unwrap();
-        let mut custody: super::super::raw_recovery::UsageCustody =
+        let mut custody: crate::off_path::governance::raw_recovery::UsageCustody =
             json::parse(&initial.payload).unwrap();
         store
             .ledger()
@@ -1451,7 +1451,7 @@ async fn reused_host_flushes_fresh_refund_only_after_exact_foreign_settled_subtr
         match mode {
             1 => {}
             2 => {
-                let mut raw: super::super::raw_recovery::UsageCustody =
+                let mut raw: crate::off_path::governance::raw_recovery::UsageCustody =
                     json::parse(&child_initial.payload).unwrap();
                 store
                     .ledger()
@@ -1495,7 +1495,7 @@ async fn reused_host_flushes_fresh_refund_only_after_exact_foreign_settled_subtr
                 }
                 if mode == 4 {
                     let child_done = first.recovery_event(child.operation_id).unwrap();
-                    let raw: super::super::raw_recovery::UsageCustody =
+                    let raw: crate::off_path::governance::raw_recovery::UsageCustody =
                         json::parse(&child_done.payload).unwrap();
                     let grandchild = &raw.handoffs[0];
                     assert_eq!(
@@ -1608,7 +1608,7 @@ async fn settled_parent_with_handoffs(
         )
         .await
         .unwrap();
-    let mut custody: super::super::raw_recovery::UsageCustody =
+    let mut custody: crate::off_path::governance::raw_recovery::UsageCustody =
         json::parse(&intent.payload).unwrap();
     custody.plain = Default::default();
     for index in 0..children {
@@ -1667,7 +1667,8 @@ async fn new_child_still_selected_after_fast_exit() {
     let store = crate::real_store::core().await;
     let sink = Arc::new(Journal::default());
     let (gov, parent) = settled_parent_with_handoffs(&store, &sink, 1, false).await;
-    let custody: super::super::raw_recovery::UsageCustody = json::parse(&parent.payload).unwrap();
+    let custody: crate::off_path::governance::raw_recovery::UsageCustody =
+        json::parse(&parent.payload).unwrap();
     let child = custody.handoffs[0].clone();
     assert!(gov.recovery_event(child.operation_id).is_none());
     sink.persisted_ops.lock().unwrap().clear();

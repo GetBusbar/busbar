@@ -26,7 +26,7 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = crate::dist_root_install::provider_dialects()
+    let dialect = crate::dist_root_install::llm_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");
@@ -50,7 +50,7 @@ async fn boot_builds_a_pool_of_nine_unbounded_lanes_without_overflowing_its_bann
     let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
         "pools": {"models": models, "wide": {"members": members}},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }))

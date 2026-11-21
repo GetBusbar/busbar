@@ -20,6 +20,10 @@
 //!   `store.module`: the refusal names the archive and the signature check;
 //! - the publisher's own signature and the exact pin: the boot serves.
 //!
+//! Each archive carries a real, separately built native image (the OIDC `kind: auth` image, the
+//! actual application Store), so its compatibility stamp is right and only the signature or the
+//! pin under test can refuse it.
+//!
 //! No refused boot ever serves.
 
 #![cfg(unix)]
@@ -33,12 +37,6 @@ use std::time::{Duration, Instant};
 
 /// The longest one boot may take to refuse.
 const DEADLINE: Duration = Duration::from_secs(60);
-
-/// The dropped-in archive's plugin name (and alias), and the module an identity provider names.
-const MODULE: &str = "sigcheck-auth";
-
-/// The dropped-in `kind: store` archive's plugin name (and alias), the module `store.module` names.
-const STORE_MODULE: &str = "sigcheck-store";
 
 /// The operator token the admin listener takes.
 const ADMIN_TOKEN: &str = "e2e-plugin-signature-admin";
@@ -60,11 +58,25 @@ impl Kind {
         }
     }
 
-    fn module(self) -> &'static str {
+    /// The dropped-in image: a real, separately built native MIN-3 image (its compatibility
+    /// stamp is right), so only its signature or its pin can refuse it. `kind: auth` is the
+    /// token-verifying OIDC image, `kind: store` the actual application Store.
+    fn image(self) -> PathBuf {
         match self {
-            Kind::Auth => MODULE,
-            Kind::Store => STORE_MODULE,
+            Kind::Auth => plugins::token_verifier_cdylib_path().unwrap_or_else(|| {
+                plugins::missing(
+                    "token-verifying `kind: auth` plugin's",
+                    plugins::BUILD_PINNED,
+                )
+            }),
+            Kind::Store => plugins::application_store_library(),
         }
+    }
+
+    /// The archive's plugin name (and the module word that names it): the image's stamped
+    /// identity, never a test word (the loader refuses a manifest that disagrees with the stamp).
+    fn module(self) -> String {
+        plugins::native_image(&self.image()).name
     }
 }
 
@@ -117,17 +129,19 @@ fn boot(tag: &str, signer: Signer, pin: Pin, used: Use) -> Option<(i32, String)>
 fn boot_kind(tag: &str, kind: Kind, signer: Signer, pin: Pin, used: Use) -> Option<(i32, String)> {
     let dir = scratch(tag);
     let plugins_dir = dir.join("plugins");
+    let library = kind.image();
     let module = kind.module();
     let key = match signer {
         Signer::Publisher => common::credentials::harness_release_key(),
         Signer::Stranger => plugins::key(0x11),
     };
+    let image = std::fs::read(&library).expect("the dropped-in image reads");
     std::fs::write(
         plugins_dir.join(format!("{module}.tar.gz")),
         plugins::signed(
             &key,
-            plugins::manifest(kind.word(), module, plugins::FIXTURE_PUBLISHER),
-            b"sigcheck image",
+            plugins::native_manifest(kind.word(), &library, plugins::FIXTURE_PUBLISHER),
+            &image,
         ),
     )
     .expect("drop the archive in");
@@ -149,7 +163,7 @@ fn boot_kind(tag: &str, kind: Kind, signer: Signer, pin: Pin, used: Use) -> Opti
             format!("  sigcheck:\n    module: {module}\n"),
             "memory".to_owned(),
         ),
-        (Kind::Store, Use::Named) => (String::new(), module.to_owned()),
+        (Kind::Store, Use::Named) => (String::new(), module.clone()),
         (_, Use::Unnamed) => (String::new(), "memory".to_owned()),
     };
 
@@ -243,7 +257,8 @@ fn e2e_plugin_signature_a_key_its_publisher_does_not_hold_is_refused_at_boot() {
         "bad signature",
         boot("bad-signature", Signer::Stranger, Pin::Exact, Use::Named),
     );
-    let want = format!("\"{MODULE}.tar.gz\" (kind auth) was not admitted: tampered");
+    let module = Kind::Auth.module();
+    let want = format!("\"{module}.tar.gz\" (kind auth) was not admitted: tampered");
     assert!(
         output.contains(&want),
         "the refusal names `{want}`: {output}"
@@ -266,11 +281,17 @@ fn e2e_plugin_signature_a_sha256_pin_naming_other_bytes_is_refused_at_boot() {
     );
     for want in [
         "plugins.fetch failed".to_owned(),
-        format!("{MODULE}.tar.gz"),
+        format!("{}.tar.gz", Kind::Auth.module()),
     ] {
         assert!(
             output.contains(&want),
             "the refusal names `{want}`: {output}"
+        );
+    }
+    for want in ["does not match the pin", "refetch failed"] {
+        assert!(
+            output.contains(want),
+            "the refusal tells the operator the pin rejected the installed bytes (`{want}`): {output}"
         );
     }
     assert!(
@@ -286,6 +307,7 @@ const PIN_FIRST: &str = "plugins.fetch failed before plugins.dir was scanned";
 #[test]
 fn e2e_plugin_signature_a_wrong_pin_refuses_the_archive_before_it_is_admitted_or_loaded() {
     // Named by an identity provider: were the archive admitted, the boot would go on to load it.
+    let module = Kind::Auth.module();
     let output = refused(
         "pin first",
         boot("pin-first", Signer::Publisher, Pin::Wrong, Use::Named),
@@ -293,7 +315,7 @@ fn e2e_plugin_signature_a_wrong_pin_refuses_the_archive_before_it_is_admitted_or
     for want in [
         PIN_FIRST.to_owned(),
         "refused before its signature is checked".to_owned(),
-        format!("\"{MODULE}.tar.gz\""),
+        format!("\"{module}.tar.gz\""),
     ] {
         assert!(
             output.contains(&want),
@@ -303,7 +325,7 @@ fn e2e_plugin_signature_a_wrong_pin_refuses_the_archive_before_it_is_admitted_or
     let refusal = output
         .find(PIN_FIRST)
         .expect("the pin refusal is in the log");
-    let first_mention = output.find(MODULE).expect("the refusal names the archive");
+    let first_mention = output.find(&module).expect("the refusal names the archive");
     assert!(
         first_mention > refusal,
         "nothing of the archive is admitted, described or loaded before the pin refuses it: {output}"
@@ -335,7 +357,7 @@ fn e2e_plugin_signature_a_store_archive_its_publisher_did_not_sign_is_refused_na
     );
     for want in [
         "store.module".to_owned(),
-        format!("\"{STORE_MODULE}.tar.gz\""),
+        format!("\"{}.tar.gz\"", Kind::Store.module()),
         "signature".to_owned(),
         "tampered".to_owned(),
     ] {
