@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use busbar_contract::crypto::PublicKey;
 use busbar_kernel::persistence::journal::runtime::StagedRun;
+use busbar_kernel_audit::notary_key::NotaryKeyRecord;
 use busbar_kernel_audit::{AuditChain, BreakNotice, Fingerprint, Stamp};
 use busbar_kernel_wal::{Entry, RecordClass};
 
@@ -51,7 +52,7 @@ pub(crate) struct BootPreparation {
     book: Arc<Mutex<Durability>>,
     pending: VecDeque<PendingBootJob>,
     delegated: Option<PublicKey>,
-    certificate_run: Option<Arc<StagedRun>>,
+    certificate_run: Option<(Arc<StagedRun>, NotaryKeyRecord)>,
     key_cert: u64,
     complete: bool,
     failures: u32,
@@ -159,14 +160,29 @@ impl BootPreparation {
             self.complete = true;
             return Ok(());
         };
-        if let Some(run) = &self.certificate_run {
+        if let Some((run, record)) = &self.certificate_run {
             self.confirm(run).await?;
-            self.key_cert = run.records().first().map_or(0, |row| row.node_seq);
-            if self.key_cert == 0 {
+            let key_cert = run.records().first().map_or(0, |row| row.node_seq);
+            if key_cert == 0 {
                 return Err(BootFailure::Retry(
                     "certificate stage has no WAL identity".into(),
                 ));
             }
+            // Original pages verify under the delegated key only from this confirmed position.
+            // A mismatch invalidates the original chain (native entries refuse); live pages
+            // still go on under the certificate.
+            let certified = self
+                .book
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .head
+                .original
+                .certify(key_cert, record);
+            if let Err(reason) = certified {
+                busbar_kernel::diag_error!(busbar_kernel::diagnostics::AUDIT_STAMP_FAILED,
+                    reason = %reason, "original audit receipts are unavailable for this boot");
+            }
+            self.key_cert = key_cert;
             self.complete = true;
             return Ok(());
         }
@@ -189,7 +205,7 @@ impl BootPreparation {
         let kernel = crate::root::kernel::new_kernel();
         let pass = busbar_kernel::teller::verb_audit_pass(&kernel);
         let token = kernel.durability_token();
-        let (_, run) = self
+        let (record, run) = self
             .book
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -197,7 +213,7 @@ impl BootPreparation {
             .map_err(|_| {
                 BootFailure::Retry("certificate staging position changed or stage refused".into())
             })?;
-        self.certificate_run = Some(run);
+        self.certificate_run = Some((run, record));
         Ok(())
     }
 }
