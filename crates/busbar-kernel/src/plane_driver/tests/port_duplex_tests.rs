@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use busbar_plugin_abi::plane::{
     ATT_RETRY, CARRIER_WEBSOCKET, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
@@ -20,9 +21,11 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{caller_close_code, piece_flags, ClientEvent, ClientMessages, Ending, UpMessage};
+use crate::plane_driver::port_intents::Resolver;
 use crate::plane_driver::port_session::{
     finish, Calls, ClientSink, Effects, SessionError, Task, ToClient, UpExchange, Violation,
 };
+use crate::plane_driver::port_upstream::tests::NoIntents;
 use crate::plane_driver::port_upstream::{
     run_attempts, Attempted, Candidate, Chunk, Failure, Members, SendFailed, TargetIdentity,
     UpChunks, UpOpen, UpSend, Wants,
@@ -104,6 +107,14 @@ struct Plane {
     handed: Mutex<Vec<Handed>>,
     /// The `piece` call (counted from 0) that fails, if any.
     fails_at: Option<usize>,
+    /// How long the plane holds a caller's message before it answers (C-SESSION-ORDER).
+    dwell: Option<Duration>,
+    /// Every `piece` call's entry and exit, in call order.
+    spans: Mutex<Vec<(Instant, Instant)>>,
+    /// `piece` calls in progress right now: more than one is an interleaving.
+    inside: AtomicUsize,
+    /// The most `piece` calls ever in progress at once.
+    most_inside: AtomicUsize,
 }
 
 impl Plane {
@@ -155,17 +166,27 @@ impl Calls for Plane {
         bytes: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        let entered = Instant::now();
+        let inside = self.inside.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_inside.fetch_max(inside, Ordering::SeqCst);
         let at = {
             let mut handed = self.handed.lock().unwrap();
             handed.push((from, exchange, flags, bytes.to_vec()));
             handed.len() - 1
         };
-        if self.fails_at == Some(at) {
-            return Err(failed());
+        if let Some(dwell) = self.dwell.filter(|_| from == FROM_CLIENT && flags != P_END) {
+            std::thread::sleep(dwell);
         }
-        let items = self.pieces.lock().unwrap().pop_front().unwrap_or_default();
-        play(&items, sink);
-        Ok(())
+        let answered = if self.fails_at == Some(at) {
+            Err(failed())
+        } else {
+            let items = self.pieces.lock().unwrap().pop_front().unwrap_or_default();
+            play(&items, sink);
+            Ok(())
+        };
+        self.inside.fetch_sub(1, Ordering::SeqCst);
+        self.spans.lock().unwrap().push((entered, Instant::now()));
+        answered
     }
 
     fn rewrite(
@@ -609,6 +630,7 @@ impl Session {
                 "model",
                 &mut members,
                 &mut far,
+                &Resolver::new(&NoIntents, None),
                 &fx,
             ));
             (result, totals(task.usage()))
@@ -753,6 +775,7 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
         "model",
         &mut members,
         &mut far,
+        &Resolver::new(&NoIntents, None),
         &fx,
     ));
     assert!(
@@ -1263,4 +1286,114 @@ fn the_callers_close_code_is_the_far_ends_only_where_an_endpoint_may_send_it() {
         assert_eq!(caller_close_code(code), None, "{code}");
     }
     assert_eq!(caller_close_code(u32::MAX), None);
+}
+
+/// C-SESSION-ORDER (ABI-MIN3-INTERFACE §14; the arm busbar-plugin-test `c_session_order.rs` named): a plane
+/// session with WAKE_AT. The timer piece and a caller's piece are delivered by the session's one task in turn,
+/// never interleaved: each is handed once, the plane's answer to one is applied before the other is handed, and
+/// no two `piece` calls are ever in progress at once. Two races: both ready at the same moment (the session's
+/// pick between them is free, so it is run many times), and the wake time passing while the plane is still
+/// answering the caller's piece (the timer waits for that answer).
+#[test]
+fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
+    // Both ready at once: the wake time already passed at the commit, and the caller's message is waiting.
+    for round in 0..64 {
+        let ran = Session::new(
+            vec![says(TEXT, b"c"), Step::Caller(ClientEvent::Closed)],
+            vec![
+                [commit(), vec![It::WakeAt(0)]].concat(),
+                vec![It::Msg(TEXT, b"1")],
+                vec![It::Msg(TEXT, b"2")],
+                [vec![It::Msg(TEXT, b"3")], over()].concat(),
+            ],
+        )
+        .run();
+        assert!(ran.result.is_ok(), "round {round}: {:?}", ran.result);
+        let handed = ran.plane.handed();
+        let after_head: Vec<(u32, u32)> = handed[1..]
+            .iter()
+            .map(|(from, _, flags, _)| (*from, *flags))
+            .collect();
+        let timer = (FROM_CORE, P_TIMER);
+        let message = (FROM_CLIENT, P_TEXT | P_FIN);
+        let close = (FROM_CLIENT, P_END);
+        assert_eq!(
+            after_head.iter().filter(|piece| **piece == timer).count(),
+            1,
+            "round {round}: the timer is handed once: {after_head:?}"
+        );
+        let caller: Vec<(u32, u32)> = after_head
+            .iter()
+            .copied()
+            .filter(|piece| *piece != timer)
+            .collect();
+        assert_eq!(
+            caller,
+            [message, close],
+            "round {round}: the caller's pieces are handed once each, in its order: {after_head:?}"
+        );
+        assert_eq!(
+            ran.plane.most_inside.load(Ordering::SeqCst),
+            1,
+            "round {round}: two pieces were in the plane at once"
+        );
+        assert_eq!(
+            client_view(&ran.side_items),
+            [
+                "head 101".to_owned(),
+                format!("msg {TEXT} 1"),
+                format!("msg {TEXT} 2"),
+                format!("msg {TEXT} 3"),
+                "end".to_owned(),
+            ],
+            "round {round}: each answer reached the caller before the next piece was handed: {after_head:?}"
+        );
+    }
+
+    // The wake time passes while the plane is still answering the caller's message: the timer piece is
+    // handed only once that answer is done, never beside it.
+    let dwell = Duration::from_millis(200);
+    let wake = crate::store::monotonic_ns() + 50_000_000;
+    let mut session = Session::new(
+        vec![says(TEXT, b"c")],
+        vec![
+            [commit(), vec![It::WakeAt(wake)]].concat(),
+            vec![It::Msg(TEXT, b"answered")],
+            [vec![It::Msg(TEXT, b"woken")], over()].concat(),
+        ],
+    );
+    session.plane.dwell = Some(dwell);
+    let ran = session.run();
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let handed = ran.plane.handed();
+    let order: Vec<(u32, u32)> = handed[1..]
+        .iter()
+        .map(|(from, _, flags, _)| (*from, *flags))
+        .collect();
+    assert_eq!(
+        order,
+        [(FROM_CLIENT, P_TEXT | P_FIN), (FROM_CORE, P_TIMER)],
+        "the caller's message was waiting first, and the timer came after its answer"
+    );
+    let spans = ran.plane.spans.lock().unwrap().clone();
+    let (message_in, message_out) = spans[1];
+    let (timer_in, _) = spans[2];
+    assert!(
+        message_out.duration_since(message_in) >= dwell,
+        "the plane held the caller's message for its dwell"
+    );
+    assert!(
+        timer_in >= message_out,
+        "the timer piece was handed while the caller's piece was still in the plane"
+    );
+    assert_eq!(ran.plane.most_inside.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        client_view(&ran.side_items),
+        [
+            "head 101".to_owned(),
+            format!("msg {TEXT} answered"),
+            format!("msg {TEXT} woken"),
+            "end".to_owned(),
+        ]
+    );
 }

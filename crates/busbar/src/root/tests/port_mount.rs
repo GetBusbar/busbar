@@ -1015,6 +1015,84 @@ mod native_route_plan {
         assert_eq!(distinct.port_seats.len(), 2);
     }
 
+    /// A seated plane's ROUTE_ADMIN routes are in the served `GET /openapi.json` (its fragment's
+    /// paths under the admin mount, each operation marked `x-busbar-plane`, its schemas in
+    /// `components`) and in its `/kinds` row's `runtime.plane.routes`. With no plane admin
+    /// fragment seated the served document is the core document byte for byte.
+    #[tokio::test]
+    async fn a_seated_planes_admin_routes_are_in_the_served_openapi_and_its_kinds_row() {
+        let core = Arc::new(KernelServices::new());
+        let mut stats = Plane::admin(&[(3, METHOD_GET, "/stats")]);
+        Arc::get_mut(&mut stats).expect("unshared").openapi = Some(
+            r##"{"/stats":{"get":{"summary":"plane stats","responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlaneStats"}}}}}}},"components":{"schemas":{"PlaneStats":{"type":"object"}}}}"##
+                .to_owned(),
+        );
+        let published = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![seat(&core, "alpha", &stats)],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .expect("one plane's admin route is published");
+        let served: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::openapi_json_for(&published.port_seats),
+        )
+        .expect("the served document is JSON");
+        let path = busbar_kernel::api::ap("/stats");
+        assert_eq!(
+            served["paths"][path.as_str()]["get"]["x-busbar-plane"],
+            "alpha",
+            "the plane's admin path is served, marked with its plane: {}",
+            served["paths"][path.as_str()]
+        );
+        assert_eq!(
+            served["components"]["schemas"]["PlaneStats"]["type"], "object",
+            "the plane's schemas are served"
+        );
+        let core_doc: serde_json::Value =
+            serde_json::from_str(&busbar_core_admin::test_support::openapi_json()).unwrap();
+        for (core_path, item) in core_doc["paths"].as_object().unwrap() {
+            assert_eq!(
+                &served["paths"][core_path], item,
+                "{core_path} stays core's"
+            );
+        }
+
+        let routes: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "alpha"),
+        )
+        .unwrap();
+        assert_eq!(
+            routes,
+            serde_json::json!([{ "route": 3, "path": path, "methods": ["GET"] }]),
+            "the plane's kinds row lists its admin routes"
+        );
+        let none: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "beta"),
+        )
+        .unwrap();
+        assert_eq!(none, serde_json::json!([]), "another instance has none");
+
+        let data_only = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![seat(
+                &core,
+                "alpha",
+                &Plane::data(&[(1, METHOD_POST, "/v1/chat")], ENVELOPE),
+            )],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .expect("a data plane is published");
+        for seats in [&data_only.port_seats[..], &[]] {
+            assert_eq!(
+                busbar_core_admin::test_support::openapi_json_for(seats),
+                busbar_core_admin::test_support::openapi_json(),
+                "with no plane admin fragment seated the served document is the core document"
+            );
+        }
+    }
+
     /// Two planes mounting one method and path on one listener refuse it, the refusal naming the
     /// listener, the method, the path, both planes and how to resolve it. Each plane on a listener of
     /// its own (its own guest list) is admitted, and one path under two methods is no conflict.

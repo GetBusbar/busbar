@@ -201,7 +201,10 @@ fn decode(
         unit_key: UnitKey::new(r.num().ok_or_else(|| bad("unit_key"))?),
         incarnation: r.num().ok_or_else(|| bad("incarnation"))?,
         op_class: OpClassId::new(r.text().ok_or_else(|| bad("op_class"))?),
-        destination: r.opt_text().ok_or_else(|| bad("destination"))?,
+        destination: r
+            .opt_text()
+            .ok_or_else(|| bad("destination"))?
+            .map(std::borrow::Cow::Owned),
         parent: r.opt_num().ok_or_else(|| bad("parent"))?.map(UnitKey::new),
         pre_hook_head: r.opt_text().ok_or_else(|| bad("pre_hook_head"))?,
         post_hook_head: r.opt_text().ok_or_else(|| bad("post_hook_head"))?,
