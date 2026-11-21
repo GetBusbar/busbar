@@ -95,6 +95,40 @@ pub(crate) fn prepare(
     })
 }
 
+/// The part of a D_SCHEMA that decides whether it admits any module-level setting.
+#[derive(serde::Deserialize)]
+struct SettingsShape {
+    #[serde(rename = "maxProperties")]
+    max_properties: Option<u64>,
+    #[serde(rename = "additionalProperties")]
+    additional: Option<Additional>,
+    properties: Option<BTreeMap<String, serde::de::IgnoredAny>>,
+    #[serde(rename = "patternProperties")]
+    patterns: Option<BTreeMap<String, serde::de::IgnoredAny>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Additional {
+    Allowed(bool),
+    Schema(serde::de::IgnoredAny),
+}
+
+/// Whether a secret image's D_SCHEMA admits any module-level setting. Stating a schema is not
+/// declaring settings: the linked `env` and `file` images state `maxProperties: 0` (an empty object
+/// only), so their `secrets:` block is refused. An unreadable schema declares none (fail closed).
+fn schema_takes_settings(schema: &str) -> bool {
+    let Ok(shape) = serde_json::from_str::<SettingsShape>(schema) else {
+        return false;
+    };
+    let closed = matches!(shape.additional, Some(Additional::Allowed(false)));
+    let names_none = |names: Option<&BTreeMap<String, serde::de::IgnoredAny>>| {
+        names.is_none_or(BTreeMap::is_empty)
+    };
+    shape.max_properties != Some(0)
+        && !(closed && names_none(shape.properties.as_ref()) && names_none(shape.patterns.as_ref()))
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ImageProof {
     kind: busbar_plugin_abi::types::KindCode,
@@ -123,7 +157,10 @@ impl FileImages {
                 .filter(|identity| {
                     self.images.described(identity).is_some_and(|described| {
                         described.kind == busbar_plugin_abi::types::KindCode::Secret
-                            && described.schema.is_some()
+                            && described
+                                .schema
+                                .as_deref()
+                                .is_some_and(schema_takes_settings)
                     })
                 })
                 .map(String::as_str),

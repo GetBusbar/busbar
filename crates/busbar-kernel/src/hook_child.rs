@@ -58,36 +58,34 @@ impl Grant {
     }
 }
 
-/// What the serving planes declare, as [`check_grant`] reads it. Core names no plane: a plane is
-/// its declared root term, a route is what that plane declares, a member is what the route's walk
+/// What the serving planes declare for one [`Grant`], as [`check_grant`] reads it; the generation
+/// that serves the planes fills it from its own tables. Core names no plane: a plane is its
+/// declared root term, a route is what that plane declares, a member is what the route's walk
 /// reaches.
-pub trait ServingPlanes {
-    /// Whether a serving plane declared `term` as its root term.
-    fn declares_term(&self, term: &str) -> bool;
-    /// One entry per route the plane of `term` declares that serves `operation` at `target`:
-    /// whether that route's walk can reach the member `member`.
-    fn routes_serving(&self, term: &str, operation: &str, target: &str, member: &str) -> Vec<bool>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServedGrant {
+    /// Whether a serving plane declared the grant's `plane` as its root term.
+    pub declares_term: bool,
+    /// One entry per route the plane of the grant's `plane` term declares that serves the grant's
+    /// `operation` at its `target`: whether that route's walk can reach the grant's
+    /// `target_binding`.
+    pub routes: Vec<bool>,
 }
 
 /// THE GRANT CHECK (DESIGN-REFINE section 23): `plane` is the root term of a serving plane,
 /// `operation` and `target` select exactly one route that plane declares, and `target_binding` is
 /// one member that route's walk can reach. Anything else is refused, naming the hook. The hook's
 /// own settings are never read.
-pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Result<(), String> {
+pub fn check_grant(hook: &str, grant: &Grant, served: &ServedGrant) -> Result<(), String> {
     let at = format!("hooks.{hook}.child_dispatch");
     grant.validate().map_err(|why| format!("{at}: {why}"))?;
-    if !planes.declares_term(&grant.plane) {
+    if !served.declares_term {
         return Err(format!(
             "{at}.plane `{}` is the root term of no serving plane",
             grant.plane
         ));
     }
-    let routes = planes.routes_serving(
-        &grant.plane,
-        &grant.operation,
-        &grant.target,
-        &grant.target_binding,
-    );
+    let routes = &served.routes;
     let [reaches] = routes.as_slice() else {
         return Err(format!(
             "{at}: `{} {}` selects {} routes of plane `{}`; exactly one is required",
