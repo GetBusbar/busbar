@@ -206,6 +206,19 @@ fn a_request_dialled_through_the_linked_http_image_reaches_the_upstream_and_its_
         "{request}"
     );
     assert!(request.ends_with(r#"{"a":1}"#), "{request}");
+    // C-TRANSPORT-DEFAULTS (round 22), the transport-http half: the wire head carries core's `host` and the
+    // image's default `accept: */*` exactly once each; C-GRPC-DEADLINE's HTTP/1.1 half: a fixed body is framed
+    // with the `content-length` core's H_BODY_LEN stated.
+    let lines: Vec<&str> = lower.split("\r\n").collect();
+    let once = |line: &str| lines.iter().filter(|have| **have == line).count();
+    assert_eq!(
+        once(&format!("host: 127.0.0.1:{upstream_port}")),
+        1,
+        "{request}"
+    );
+    assert_eq!(once("accept: */*"), 1, "{request}");
+    assert_eq!(once("content-length: 7"), 1, "{request}");
+    assert!(!lower.contains("transfer-encoding:"), "{request}");
     assert_eq!(
         account.0.load(Ordering::SeqCst),
         0,
