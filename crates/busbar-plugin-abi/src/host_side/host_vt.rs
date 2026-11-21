@@ -815,9 +815,9 @@ mod tests {
 
     use super::*;
     use busbar_ffi::Bytes;
+    use core::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
 
     fn req<'a>(alg: u32, key_form: u32, key: &'a [u8], data: &'a [u8], aux: &'a [u8]) -> Req<'a> {
         Req {
