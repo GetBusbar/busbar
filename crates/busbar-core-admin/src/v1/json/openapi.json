@@ -2331,7 +2331,7 @@
             ]
           },
           "on_error": {
-            "default": "nothing",
+            "description": "Gate failure posture. Absent: reject for a prompt: rw hook (a rewrite must not fail open), nothing for every other grant.",
             "type": "string"
           },
           "phase": {
@@ -49098,7 +49098,7 @@
               ]
             },
             "on_error": {
-              "default": "nothing",
+              "description": "Gate failure posture. Absent: reject for a prompt: rw hook (a rewrite must not fail open), nothing for every other grant.",
               "type": "string"
             },
             "phase": {
