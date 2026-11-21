@@ -1416,9 +1416,12 @@ mod driven {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_client_head_ends_in_the_budget_then_the_body_length() {
         let within = Duration::from_secs(5);
+        let spent = Duration::from_millis(300);
         let mut budgeted = head();
-        budgeted.budget = Some(within);
+        budgeted.budget = Some(Instant::now() + within);
         budgeted.body_len = Some(4);
+        // Time passes between the request's start and its head: the head states what is left.
+        tokio::time::sleep(spent).await;
         let tags = tags_of(&the_head_framed(budgeted, true).await);
         let n = tags.len();
         assert!(n >= 2, "{tags:?}");
@@ -1429,8 +1432,8 @@ mod driven {
         );
         let budget = tags[n - 2].1.expect("a budget");
         assert!(
-            (1..=u64::try_from(within.as_nanos()).expect("ns")).contains(&budget),
-            "the budget is never above the request's deadline: {budget} ns"
+            (1..=u64::try_from((within - spent).as_nanos()).expect("ns")).contains(&budget),
+            "the budget is what remains of the deadline as the head goes, never above it: {budget} ns"
         );
         assert_eq!(tags[n - 1].1, Some(4), "the fixed body's length");
 
