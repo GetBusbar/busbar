@@ -11,7 +11,7 @@ use busbar_plugin_abi::fail::refused::R_POLICY;
 use busbar_ports::auth::{AuthIn, Identity};
 
 use super::chain_run::IdentityPolicy;
-use super::{AdminAuthChain, ChainVerdict, Principal};
+use super::{principal_of_identity, AdminAuthChain, ChainVerdict};
 
 pub(crate) enum Surface {
     Data,
@@ -41,12 +41,7 @@ impl BindingsPolicy {
     fn verdict(&self, identity: &Identity) -> ChainVerdict {
         ChainVerdict::Identified {
             module: self.provider.clone(),
-            principal: Principal {
-                id: identity.subject().to_owned(),
-                name: None,
-                roles: identity.groups().map(str::to_owned).collect(),
-                ttl_secs: identity.cache_s().map(u64::from),
-            },
+            principal: principal_of_identity(identity),
             resolved: None,
             signed_authority: None,
         }
