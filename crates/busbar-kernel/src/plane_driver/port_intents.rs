@@ -1918,6 +1918,9 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
         Intent::Store { flags, .. } | Intent::Delete { flags, .. } => {
             Some(flags & LK_CALLER != 0 && flags & LK_CHAIN == 0)
         }
+        // A wake of the caller's own held stream (the MCP 2024-11-05 HTTP+SSE GET): scoped to the
+        // verified subject, so it can wake only that caller's sessions.
+        Intent::Signal { flags, .. } => Some(flags & LK_CALLER != 0),
         Intent::Commit { ops, .. } => {
             let mut any = false;
             for rec in Records::new(lent.bytes(*ops)) {
