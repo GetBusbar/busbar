@@ -307,6 +307,25 @@ fn key_err(who: KeyAudit<'_>, e: &AdminError, cond: Cond) -> Response {
     crate::v1::json::err_json_cond(e, cond)
 }
 
+/// A mint's group auto-provision refusal. A `parent` no group of the tree answers is the declared
+/// `invalid_tree`; any other refusal keeps its own reason.
+fn mint_group_refusal(
+    current: &busbar_kernel::state::App,
+    parent: Option<&str>,
+    error: busbar_kernel::config::transaction::TxnError,
+) -> AdminError {
+    use busbar_kernel::governance::group_provision::MAX_GROUP_NAME_LEN;
+    let error = AdminError::from(error);
+    let dangling = parent.is_some_and(|parent| {
+        parent.len() <= MAX_GROUP_NAME_LEN && current.cost.group_named(parent).is_none()
+    });
+    if dangling && matches!(error, AdminError::Validation(_)) {
+        error.declared(Cond::InvalidTree)
+    } else {
+        error
+    }
+}
+
 fn record_key_refusal(who: KeyAudit<'_>) {
     if let KeyAudit::Mutation {
         verb,
@@ -1349,7 +1368,8 @@ async fn create_key_owned(
                     group,
                     want_parent.as_deref(),
                     &txn_actor,
-                )?
+                )
+                .map_err(|error| mint_group_refusal(current, want_parent.as_deref(), error))?
             }
             None => None,
         };
@@ -1756,14 +1776,16 @@ async fn update_key_owned(
                 "governance is not enabled on this server; enable `governance:` in config.yaml to \
                  manage virtual keys"
                     .into(),
-            ));
+            )
+            .declared(Cond::GovernanceOff));
         };
         if let Some(Some(group)) = req.group.as_ref() {
             if !current.groups_registry.contains_key(group.as_str()) {
                 return Err(AdminError::Validation(format!(
                     "group '{group}' does not exist in the top-level groups block; configure it \
                      first (e.g. {group}: {{ limits: [ {{ budget: 0, per: month }} ] }})"
-                )));
+                ))
+                .declared(Cond::RebindTargetMissing));
             }
         }
         let UpdateKeyReq {
