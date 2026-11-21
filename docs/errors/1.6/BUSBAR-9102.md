@@ -14,7 +14,7 @@ BUSBAR-9102: <reason>; try 'busbar --help'. See https://getbusbar.com/docs/1.6/e
 
 ## What it means
 
-A command-line command (a principal transition) was given arguments it cannot act on: a missing companion flag, a conflicting pair, or a malformed value. The text after the code names which. Nothing ran; the process exited with the usage status (2).
+A command-line command (a principal transition) was given arguments it cannot act on: a missing companion flag, a conflicting pair, or a malformed value; or a flag that takes a value (`--config`, `-c`, `--providers`, `--log`, a principal transition flag) was given none, an empty one, or another flag in its place. The text after the code names which. Nothing ran; the process exited with the usage status (2).
 
 ## How to fix it
 
