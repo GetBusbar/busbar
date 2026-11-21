@@ -310,7 +310,7 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
     let planes = if with_planes { PLANE_SECTIONS } else { "" }
         .replace("{data_port}", &data_port.to_string())
         .replace("{admin_port}", &admin_port.to_string());
-    let plugins = stage_prometheus(&dir);
+    let plugins = stage_plugins(&dir, with_planes);
     // A resolved provider entry needs `error_map` (the llm plane's provider schema). One provider
     // per dialect whose one-shot operations a v1.5.5 route reaches (an Anthropic member speaks
     // chat and count_tokens only). The decisions plane speaks only decisions dialects, so its
@@ -440,35 +440,60 @@ fn read_to_string(path: &Path) -> String {
 /// "Health & readiness"; in v1.5.5 too). Unset, no exporter is configured here.
 const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
-/// Stage the Prometheus export image under `dir/plugins` as a harness-signed archive, as
-/// `e2e_support::Deployment::staged_image` does, and return the `plugins:` line that admits it
-/// and the `export:` section that configures it (empty when the runner names no image).
-fn stage_prometheus(dir: &Path) -> String {
-    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
-        return String::new();
+/// The variable a runner names the websocket transport image by (as `e2e_websocket_upgrade.rs`
+/// reads it, `e2e_support::WS_TRANSPORT_IMAGE`). 1.6.0 links no websocket transport: without one
+/// the data listener cannot carry an upgrade and answers every upgrade request 501 before its
+/// grant is judged, so the upgrade row (N08b) is staged one.
+const WS_TRANSPORT_IMAGE: &str = "BUSBAR_TEST_TRANSPORT_WS_CDYLIB";
+
+/// Stage the Prometheus export image (and, with the planes, the websocket transport image) under
+/// `dir/plugins` as harness-signed archives, as `e2e_support::Deployment::staged_image` does, and
+/// return the `plugins:` line that admits them and the `export:` section that configures the
+/// exporter (empty when the runner names no image).
+fn stage_plugins(dir: &Path, with_planes: bool) -> String {
+    let transport = if with_planes {
+        Some(("transport", WS_TRANSPORT_IMAGE))
+    } else {
+        None
     };
-    let library = PathBuf::from(path);
-    assert!(
-        library.is_absolute() && library.is_file(),
-        "{PROMETHEUS_IMAGE} names an existing absolute image: {}",
-        library.display()
-    );
-    let plugins = dir.join("plugins");
-    std::fs::create_dir_all(&plugins).expect("the plugins directory");
-    let manifest =
-        common::plugins::native_manifest("export", &library, common::plugins::FIXTURE_PUBLISHER);
-    let name = manifest.name.clone();
-    let image = std::fs::read(&library).expect("the image reads");
-    let archive = common::plugins::signed(
-        &common::credentials::harness_release_key(),
-        manifest,
-        &image,
-    );
-    std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
-        .expect("stage the signed archive");
+    let mut staged = false;
+    let mut export = String::new();
+    for (kind, variable) in [("export", PROMETHEUS_IMAGE)].into_iter().chain(transport) {
+        let Some(path) = std::env::var_os(variable) else {
+            continue;
+        };
+        let library = PathBuf::from(path);
+        assert!(
+            library.is_absolute() && library.is_file(),
+            "{variable} names an existing absolute image: {}",
+            library.display()
+        );
+        let plugins = dir.join("plugins");
+        std::fs::create_dir_all(&plugins).expect("the plugins directory");
+        let manifest =
+            common::plugins::native_manifest(kind, &library, common::plugins::FIXTURE_PUBLISHER);
+        let name = manifest.name.clone();
+        let image = std::fs::read(&library).expect("the image reads");
+        let archive = common::plugins::signed(
+            &common::credentials::harness_release_key(),
+            manifest,
+            &image,
+        );
+        std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
+            .expect("stage the signed archive");
+        staged = true;
+        if kind == "export" {
+            export =
+                "export:\n  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }\n"
+                    .to_owned();
+        }
+    }
+    if !staged {
+        return String::new();
+    }
     format!(
-        "plugins: {}\nexport:\n  metrics: {{ module: prometheus, settings: {{ buffer_seconds: 60 }} }}\n",
-        common::plugins::trusted_config_document(&plugins)
+        "plugins: {}\n{export}",
+        common::plugins::trusted_config_document(&dir.join("plugins"))
     )
 }
 
