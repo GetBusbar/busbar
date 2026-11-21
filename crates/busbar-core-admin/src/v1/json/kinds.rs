@@ -1489,6 +1489,86 @@ pub(crate) mod doc {
         }
     });
 
+    /// Describe's `runtime`: the members core writes for a plugin instance, `plane` declared.
+    fn runtime_schema() -> busbar_contract::json::Value {
+        let core_written = busbar_contract::json::json!({
+            "description": "Core-written; null where it does not apply"
+        });
+        busbar_contract::json::json!({
+            "type": ["object", "null"],
+            "description": "Closed and core-written for a plugin instance: settings, watchdog, crossings, dispatch, open, records, scrub, plane (each null where it does not apply); null for a core instance",
+            "properties": {
+                "settings": core_written.clone(),
+                "watchdog": core_written.clone(),
+                "crossings": core_written.clone(),
+                "dispatch": core_written.clone(),
+                "open": core_written.clone(),
+                "records": core_written.clone(),
+                "scrub": core_written,
+                "plane": {
+                    "type": ["object", "null"],
+                    "description": "A plane instance: what core holds about it; null on any other instance",
+                    "required": ["facts", "last_refresh"],
+                    "properties": {
+                        "facts": plane_facts_schema(),
+                        "last_refresh": {"type": ["object", "null"], "description": "Its last provider-catalog refresh report; null before one"}
+                    }
+                }
+            }
+        })
+    }
+
+    /// `runtime.plane.facts`: the plane's declaration, as [`super::plane_facts`] serves it.
+    fn plane_facts_schema() -> busbar_contract::json::Value {
+        let words = busbar_contract::json::json!({"type": "array", "items": {"type": "string"}});
+        busbar_contract::json::json!({
+            "type": "object",
+            "description": "The plane's declaration",
+            "properties": {
+                "plane": {"type": "string", "description": "Its registry key"},
+                "fallback": {"type": "boolean", "description": "Whether the unqualified 1.5.5 lanes are its"},
+                "config_section": {"type": "string", "description": "The configuration section it declares"},
+                "root_term": {"type": "string", "description": "Its one root config term (the section it declares)"},
+                "owned_config_sections": words.clone(),
+                "scope_kinds": {"type": "array", "items": {"type": "string"}, "description": "The kinds its grant (`allowed_<root term>`) reaches"},
+                "subject_noun": {"type": "string"},
+                "admin_noun": {"type": "string"},
+                "audit_kind": {"type": "string"},
+                "signing": {"type": "boolean", "description": "Whether it signs with a domain of its own"},
+                "billable_classes": {"type": "array", "items": {
+                    "type": "object", "required": ["class", "family"],
+                    "properties": {"class": {"type": "string"}, "family": {"type": "string"}}
+                }},
+                "fee_units": words.clone(),
+                "metric_families": {"type": "array", "items": {
+                    "type": "object", "required": ["name", "kind", "label_keys"],
+                    "properties": {"name": {"type": "string"}, "kind": {"type": "string"}, "label_keys": words.clone()}
+                }},
+                "served_op_classes": {"type": "array", "items": {
+                    "type": "object", "required": ["op", "name"],
+                    "properties": {"op": {"type": "string"}, "name": {"type": "string"}}
+                }},
+                "record_kinds": words
+            }
+        })
+    }
+
+    /// Describe's `health`: one row per check core holds.
+    fn health_schema() -> busbar_contract::json::Value {
+        busbar_contract::json::json!({"type": "array", "items": {
+            "type": "object",
+            "required": ["check", "status", "observed_at", "detail", "text", "plugin_diag"],
+            "properties": {
+                "check": {"type": "string", "description": "What was checked"},
+                "status": {"type": "string", "description": "`ok` or `failed`"},
+                "observed_at": {"type": "integer", "minimum": 0, "description": "When it was observed, Unix seconds"},
+                "detail": {"description": "What core read"},
+                "text": {"description": "The plugin's own words; null when it gave none"},
+                "plugin_diag": {"description": "The plugin's diagnostic; null when it gave none"}
+            }
+        }})
+    }
+
     documented!(Describe, {
         "type": "object",
         "required": ["id", "name", "plugin", "labels", "etag", "config", "config_schema", "state", "state_schema", "runtime", "health", "links", "views", "actions", "management"],
@@ -1502,44 +1582,9 @@ pub(crate) mod doc {
             "config_schema": {"type": ["object", "null"]},
             "state": {"description": "The instance's own state answer; null before it has one"},
             "state_schema": {"type": ["object", "null"]},
-            "runtime": {"type": ["object", "null"], "description": "Closed and core-written for a plugin instance: settings, watchdog, crossings, dispatch, open, records, scrub, plane (each null where it does not apply); null for a core instance", "properties": {
-                "settings": {"description": "Core-written; null where it does not apply"},
-                "watchdog": {"description": "Core-written; null where it does not apply"},
-                "crossings": {"description": "Core-written; null where it does not apply"},
-                "dispatch": {"description": "Core-written; null where it does not apply"},
-                "open": {"description": "Core-written; null where it does not apply"},
-                "records": {"description": "Core-written; null where it does not apply"},
-                "scrub": {"description": "Core-written; null where it does not apply"},
-                "plane": {"type": ["object", "null"], "description": "A plane instance: what core holds about it; null on any other instance", "required": ["facts", "last_refresh"], "properties": {
-                    "facts": {"type": "object", "description": "The plane's declaration", "properties": {
-                        "plane": {"type": "string", "description": "Its registry key"},
-                        "fallback": {"type": "boolean", "description": "Whether the unqualified 1.5.5 lanes are its"},
-                        "config_section": {"type": "string", "description": "The configuration section it declares"},
-                        "root_term": {"type": "string", "description": "Its one root config term (the section it declares)"},
-                        "owned_config_sections": {"type": "array", "items": {"type": "string"}},
-                        "scope_kinds": {"type": "array", "items": {"type": "string"}, "description": "The kinds its grant (`allowed_<root term>`) reaches"},
-                        "subject_noun": {"type": "string"},
-                        "admin_noun": {"type": "string"},
-                        "audit_kind": {"type": "string"},
-                        "signing": {"type": "boolean", "description": "Whether it signs with a domain of its own"},
-                        "billable_classes": {"type": "array", "items": {"type": "object", "required": ["class", "family"], "properties": {"class": {"type": "string"}, "family": {"type": "string"}}}},
-                        "fee_units": {"type": "array", "items": {"type": "string"}},
-                        "metric_families": {"type": "array", "items": {"type": "object", "required": ["name", "kind", "label_keys"], "properties": {"name": {"type": "string"}, "kind": {"type": "string"}, "label_keys": {"type": "array", "items": {"type": "string"}}}}},
-                        "served_op_classes": {"type": "array", "items": {"type": "object", "required": ["op", "name"], "properties": {"op": {"type": "string"}, "name": {"type": "string"}}}},
-                        "record_kinds": {"type": "array", "items": {"type": "string"}}
-                    }},
-                    "last_refresh": {"type": ["object", "null"], "description": "Its last provider-catalog refresh report; null before one"}
-                }}
-            }},
+            "runtime": runtime_schema(),
             "provider_protocols": {"type": "array", "items": {"type": "string"}, "description": "A plane instance only: the words a provider entry's `protocol` names this plane by, as the plane's image states them (its dialects, in describe order), each once; empty when it states none. A word two planes state is listed on both. Absent on any other instance"},
-            "health": {"type": "array", "items": {"type": "object", "required": ["check", "status", "observed_at", "detail", "text", "plugin_diag"], "properties": {
-                "check": {"type": "string", "description": "What was checked"},
-                "status": {"type": "string", "description": "`ok` or `failed`"},
-                "observed_at": {"type": "integer", "minimum": 0, "description": "When it was observed, Unix seconds"},
-                "detail": {"description": "What core read"},
-                "text": {"description": "The plugin's own words; null when it gave none"},
-                "plugin_diag": {"description": "The plugin's diagnostic; null when it gave none"}
-            }}},
+            "health": health_schema(),
             "links": {"type": "array", "items": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}},
             "views": {"type": "array", "items": {"type": "object"}},
             "actions": {"type": "array", "maxItems": 1, "items": super::super::instance_settings::action_schema()},

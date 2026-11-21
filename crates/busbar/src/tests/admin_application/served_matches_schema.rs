@@ -8,7 +8,7 @@
 //! declared, its body validates against the declared schema, and no member of a declared object
 //! shape is served undeclared.
 
-use busbar_contract::json::{self, JsonValueMutTrait as _};
+use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueMutTrait as _};
 use busbar_contract::json::{JsonValueTrait as _, Value};
 
 const CHILD: &str = "BUSBAR_ADMIN_SERVED_MATCHES_SCHEMA";
