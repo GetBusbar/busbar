@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The engine's own credentials on the native path: a token core signed (`bbk_`) and an access
-//! token this deployment's authorization server (`oauth_as`) minted.
+//! The engine's own credentials on the native path: a token core signed (`bbk_`) and a credential
+//! core's issuer issued.
 //!
 //! **A core-signed token** is judged by the data chain's built-in member `keys`, and by nothing
 //! else: no plugin instance is ever handed one. It is admitted on a route only when
@@ -16,18 +16,23 @@
 //!    (`GovState::verify_token_authority`, the verification 1.5.5's `keys` arm ran);
 //! 4. its key stands: not revoked, not held, not expired, enabled, not rotated since the mint;
 //! 5. at the publication gate all of 3 and 4 still hold ([`CoreKey::standing`]);
-//! 6. on an audience-bound plane, a restricted key holds a grant of a kind the route's record
-//!    names ([`holds_record_scope`]); the exact names are judged where they always were (the
-//!    request walk and the plane's selection).
+//! 6. its key holds a grant of a kind the route's record names ([`holds_record_scope`]), on every
+//!    route and whoever minted the credential; the exact names are judged where they always were
+//!    (the request walk and the plane's selection).
 //!
 //! No proof of possession is asked: a core-signed token carries no confirmation claim, and 1.5.5
 //! asked none.
 //!
-//! **An access token of this deployment's authorization server** is a JWT a chain instance
-//! verifies (signature, issuer, expiry), after core judged its `aud` for equality. Here it is
-//! also asked of its own issuer's store ([`as_standing`]): revoked, expired, never issued, or
-//! granted for another resource, it is refused before any verifier runs. That question only ever
-//! refuses.
+//! **A credential core's issuer issued** is judged by core alone, through the same member `keys`,
+//! and is never handed to a plugin instance ([`issued`], [`admit_issued`]). The issuer is asked
+//! whose each bearer is (`issuer::seam::judge`; a DPoP presentation's proof is proven by the same
+//! question, `native_dpop`): not its own, the chain's other members judge the head unchanged;
+//! dead (revoked, expired, never held, a constraint unmet), the one 401; unable to answer, 503;
+//! live, it is admitted only where the chain names `keys` and the grant names exactly the route's
+//! audience. Its subject is the one the issuer names, attributed to the reserved provider
+//! `oauth_as` (`native_chain::ISSUED`); its scopes are the roles it asserts there, granted through
+//! `auth.role_bindings.oauth_as.<scope>` exactly as a provider's roles are. A scope nothing binds
+//! confers nothing.
 
 use std::sync::Arc;
 
@@ -40,7 +45,7 @@ use crate::governance::current_credential::{CurrentCredentialRefusal, VerifiedKe
 use crate::governance::signing::TOKEN_PREFIX;
 use crate::governance::GovState;
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
-use crate::issuer::seam::IssuerVerdict;
+use crate::issuer::seam::Issued;
 use crate::state::App;
 
 /// A core-signed token that verified on a route, and the audience it was verified against. Made
@@ -231,19 +236,20 @@ pub(crate) fn judge(
         .map_err(|_| DataRefused::Capacity)?
 }
 
-/// Whether `key` carries the scope `record` requires at all: an unrestricted key does; a route
-/// whose record states scope none requires none; otherwise a restricted key must hold at least
-/// one grant of a kind the record names (its walk kind or a selected kind). Necessary, never
-/// sufficient: which names the key may use is judged by the walk and the selection.
+/// Whether `key` carries the scope `record` requires at all, judged by the one grant judgement
+/// ([`crate::plane_grants::grant::holds_kind`]): KEY ACCESS IS DENY BY DEFAULT (ARCH-DECISIONS 7),
+/// so the key must hold a grant of a kind the record names (its walk kind or a selected kind). A
+/// key that states no grant list, a key granted only other kinds and an admin key (it carries no
+/// data-plane grant) hold none. A route whose record states scope none requires none. A listing
+/// names its walk kind and is judged like every other route: a key that holds no grant of that
+/// kind is refused (403), never shown an empty list. Necessary, never sufficient: which names the
+/// key may use is judged by the walk and the selection.
 pub(crate) fn holds_record_scope(record: &RouteRecord, key: &VirtualKey) -> bool {
-    let Some(granted) = &key.allowed_scopes else {
-        return true;
-    };
     record.scope.is_none()
         || record
             .scope
             .kinds()
-            .any(|kind| granted.iter().any(|grant| grant.kind == kind))
+            .any(|kind| crate::plane_grants::grant::holds_kind(key, kind))
 }
 
 /// The `WWW-Authenticate` text of a data route's 401, chosen once where the route is bound
@@ -277,59 +283,77 @@ pub(crate) fn route_challenge(
         .or(plane)
 }
 
-/// What the issuer's verdict on a bearer means to admission at a route bound to `audience`:
-/// `Ok(true)` the token is this deployment's own, live, and granted for exactly that audience;
-/// `Ok(false)` it is not this deployment's (the chain judges it as any other issuer's); one
-/// granted for another audience, or dead, is the one 401; an issuer that cannot answer is 503.
-pub(crate) fn as_standing_of(verdict: IssuerVerdict, audience: &str) -> Result<bool, DataRefused> {
-    match crate::issuer::seam::admission_of(verdict)? {
-        None => Ok(false),
-        Some(issued) if issued.audience == audience => Ok(true),
-        Some(_) => Err(DataRefused::Credential),
+/// The built-in member `keys`, admitting a credential core's issuer answered live for (`issued`)
+/// on a route bound to `audience`: only a chain that names `keys` admits one (the admin chain never
+/// does), and only where the grant names exactly the route's audience (a route bound to none
+/// admits none: every grant core issues names one). Every refusal is the one 401.
+pub(crate) fn admit_issued(
+    issued: Issued,
+    keys_member: bool,
+    audience: Option<&str>,
+) -> Result<Issued, DataRefused> {
+    if keys_member && audience == Some(issued.audience.as_str()) {
+        Ok(issued)
+    } else {
+        Err(DataRefused::Credential)
     }
 }
 
-/// On an audience-bound plane of a deployment that is its own authorization server: ask that
-/// server whether each bearer JWT on the head is one it issued, still holds, and granted for
-/// `audience`. `Ok(true)`: one of them is. A deployment that is not an authorization server is
-/// asked nothing and copies nothing.
+/// What core's issuer answers for the bearers a head presents (`cred_header`: the route's own
+/// credential header). `Ok(Some)`: one bearer is a credential it issued and holds live, and it is
+/// the head's one credential; `Ok(None)`: the issuer issued none of them (or there is no issuer),
+/// so the chain judges the head. One it issued that is dead, or beside another credential, is the
+/// one 401; an issuer that cannot answer is 503. A credential the issuer answers for is therefore
+/// never handed on to a chain instance, whatever the answer.
 ///
-/// A token bound to a key reaches here only restated from a DPoP presentation the issuer already
-/// judged live for this very request (`native_dpop::judge`; a bound bearer is refused before
-/// this), so it is not asked again: its proof is spent. Its audience is held to the route's by
-/// the head's audience check.
+/// A DPoP presentation is not asked here: its proof was proven and its grant answered once, before
+/// this (`native_dpop::judge`, [`super::native_dpop::Sender::Proven`]), and a bound token presented
+/// as a bearer was refused.
 ///
-/// The token is copied once to cross the judgement (a head is lent only for a synchronous
+/// Each bearer is copied once to cross the judgement (a head is lent only for a synchronous
 /// reading) and wiped when the answer is in.
-pub(crate) async fn as_standing(
+pub(crate) async fn issued(
     app: &App,
     snapshot: &ChargedRequestSnapshot,
     chain: &NativeChain,
-    audience: &str,
-) -> Result<bool, DataRefused> {
+    cred_header: Option<&str>,
+) -> Result<Option<Issued>, DataRefused> {
     let Some(issuer) = app.issuer.as_ref() else {
-        return Ok(false);
+        return Ok(None);
     };
+    // The open relay reads no credential.
     if chain.is_open() {
-        return Ok(false);
+        return Ok(None);
     }
-    let bearers: Vec<busbar_contract::secure::SecureString> = snapshot
+    let (bearers, others) = snapshot
         .with_auth_input(|request| {
-            request
-                .headers
-                .iter()
-                .filter(|field| field.name.get().eq_ignore_ascii_case("authorization"))
-                .filter_map(|field| {
-                    let value = std::str::from_utf8(field.value.get()).ok()?;
-                    let (scheme, token) = value.split_once(' ')?;
-                    let token = token.trim();
-                    (scheme.eq_ignore_ascii_case("Bearer")
-                        && !token.is_empty()
-                        && !token.starts_with(TOKEN_PREFIX)
-                        && !super::dpop::is_dpop_bound(token))
-                    .then(|| busbar_contract::secure::SecureString::from(value))
-                })
-                .collect()
+            let mut bearers: Vec<busbar_contract::secure::SecureString> = Vec::new();
+            let mut others = 0usize;
+            for field in request.headers {
+                let name = field.name.get();
+                if !name.eq_ignore_ascii_case("authorization") {
+                    if !field.value.get().is_empty()
+                        && (chain.reads_header(name)
+                            || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name)))
+                    {
+                        others += 1;
+                    }
+                    continue;
+                }
+                let bearer = std::str::from_utf8(field.value.get()).ok().filter(|value| {
+                    value.split_once(' ').is_some_and(|(scheme, token)| {
+                        let token = token.trim();
+                        scheme.eq_ignore_ascii_case("Bearer")
+                            && !token.is_empty()
+                            && !token.starts_with(TOKEN_PREFIX)
+                    })
+                });
+                match bearer {
+                    Some(value) => bearers.push(busbar_contract::secure::SecureString::from(value)),
+                    None => others += 1,
+                }
+            }
+            (bearers, others)
         })
         .map_err(|_| DataRefused::Capacity)?;
     // The URL the request was received at (a bearer carries no proof, so nothing is proven
@@ -339,7 +363,7 @@ pub(crate) async fn as_standing(
         .as_deref()
         .and_then(|public| super::native_dpop::received_at(public, snapshot.path()))
         .unwrap_or_default();
-    let mut live = false;
+    let mut found = None;
     for bearer in &bearers {
         let fields = [("authorization", bearer.as_str())];
         let presented = crate::issuer::seam::Presentation {
@@ -347,18 +371,19 @@ pub(crate) async fn as_standing(
             url: &url,
             fields: &fields,
         };
-        live |= as_standing_of(
-            crate::issuer::seam::judge(issuer, presented).await,
-            audience,
-        )?;
+        if let Some(issued) =
+            crate::issuer::seam::admission_of(crate::issuer::seam::judge(issuer, presented).await)?
+        {
+            found = Some(issued);
+        }
     }
-    Ok(live)
+    // A credential core issued, beside any other: which one the caller means cannot be said.
+    if found.is_some() && (bearers.len() != 1 || others != 0) {
+        return Err(DataRefused::Credential);
+    }
+    Ok(found)
 }
 
 #[cfg(test)]
 #[path = "tests/native_keys_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "tests/issued_by_core.rs"]
-mod issued_by_core;

@@ -3,7 +3,7 @@
 
 use busbar_contract::json::{self, JsonValueTrait as _};
 
-const LOCKED_CONFIG_MUTATION_MESSAGE: &str = "config mutation refused: this busbar has no writable Store-backed config overlay; edit config.yaml and reload a locked deployment";
+const LOCKED_CONFIG_MUTATION_MESSAGE: &str = "config mutation refused: this busbar has no writable Store-backed config overlay (the config is locked, or it names no `store:`); edit config.yaml and reload";
 
 #[tokio::test]
 async fn test_admin_v1_put_auth_refused_on_locked_config() {
@@ -121,7 +121,7 @@ async fn test_admin_v1_config_apply_refused_on_locked_config() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual OpenAI dialect is linked");

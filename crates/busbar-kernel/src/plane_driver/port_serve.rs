@@ -21,9 +21,6 @@
 //! would go on (BUDGET-CUT: [`super::port_session::within_budget`], refused `R_BUDGET`): the crossing
 //! report is billed as stated (the ceiling never rewrites what the provider stated), nothing after it is
 //! served or billed. A session whose crossing report is its last (its END piece) simply ends.
-//!
-//! Not done here (PLANE-DRIVER.md): intents a plane states in a `FROM_UPSTREAM` piece answer are not resolved (the
-//! feed in `port_upstream` takes no resolver).
 
 use busbar_plugin_abi::fail::fact::FACT_UNSENT;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
@@ -352,6 +349,39 @@ pub struct Ran {
     pub detach: Option<Detach>,
     /// The plane answered FINISH.
     pub finished: bool,
+    /// The label facts of the session's request answer ([`labels_of`]): what core copies, opaque,
+    /// into the unit's request-log record as `attr.<name>`.
+    pub labels: Labels,
+}
+
+/// A unit's label facts: each FK_LABEL fact (D_FACT_KEY) its plane stated, under the name the
+/// plane declared for its key, in the order stated. Core reads no word of a name or a value
+/// (docs/plugin-interface-1.6-growth.md, `D_FACT_KEY`: "core may copy it, opaque, into
+/// audit/usage/export attributes `attr.<name>`").
+pub type Labels = Vec<(Box<str>, FactVal)>;
+
+/// The label facts among `facts`, by the plane's declared `keys` (key, FK_* flags, name): a fact
+/// whose key is not declared FK_LABEL is not one, and a key stated twice keeps its first value. A
+/// plane that declares no label fact costs one pass over its keys and nothing else.
+pub(super) fn labels_of(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVal)]) -> Labels {
+    use busbar_plugin_abi::plane::FK_LABEL;
+    let mut labels = Labels::new();
+    if facts.is_empty() || keys.iter().all(|(_, flags, _)| flags & FK_LABEL == 0) {
+        return labels;
+    }
+    for (key, value) in facts {
+        let Some((_, _, name)) = keys
+            .iter()
+            .find(|(declared, flags, _)| declared == key && flags & FK_LABEL != 0)
+        else {
+            continue;
+        };
+        if labels.iter().any(|(held, _)| held == name) {
+            continue;
+        }
+        labels.push((name.clone(), value.clone()));
+    }
+    labels
 }
 
 pub(super) fn absorb(
@@ -687,17 +717,34 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     model: &str,
     members: &mut M,
     send: &mut S,
-    (carrier, dialect, effects): (Option<&CarrierSession>, &str, &dyn Effects),
+    (carrier, dialect, resolver, effects): (
+        Option<&CarrierSession>,
+        &str,
+        &Resolver<'_>,
+        &dyn Effects,
+    ),
 ) -> Result<(Attempted, WalkEnd), SessionError> {
     match carrier {
         Some(carrier) => {
             let mut mapped = Mapped::new(members, &carrier.map);
-            let walked =
-                run_attempts(task, wants, dialect, model, &mut mapped, send, effects).await?;
+            let walked = run_attempts(
+                task,
+                wants,
+                dialect,
+                model,
+                &mut mapped,
+                send,
+                resolver,
+                effects,
+            )
+            .await?;
             Ok((walked, WalkEnd::of(&mapped)))
         }
         None => {
-            let walked = run_attempts(task, wants, dialect, model, members, send, effects).await?;
+            let walked = run_attempts(
+                task, wants, dialect, model, members, send, resolver, effects,
+            )
+            .await?;
             Ok((walked, WalkEnd::of(&*members)))
         }
     }
@@ -709,7 +756,10 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     req: &PlaneIn<'_>,
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
-    let mut ran = Ran::default();
+    let mut ran = Ran {
+        labels: task.take_labels(),
+        ..Ran::default()
+    };
     let mut forward = None;
     let written = write_channels(task, &answers, drive.resolver, drive.effects).await?;
     absorb(&mut ran, &mut forward, answers, drive.books);
@@ -731,7 +781,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 return Err(SessionError::NotDriven);
             };
             let model = wants.member.clone().unwrap_or_default();
-            let seams = (drive.carrier, drive.dialect, drive.effects);
+            let seams = (drive.carrier, drive.dialect, drive.resolver, drive.effects);
             let walked = walk(task, &wants, &model, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);
             drive.send = Some(send);

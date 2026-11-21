@@ -94,11 +94,27 @@ impl LeaseTick {
         let mut settling: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
             None;
         // Native DATA audit r2: the retained process pulse drives installed native entries,
-        // at most the adopted 64 candidates per pass, resuming from the retained cursor.
+        // at most the adopted 64 candidates per pass, resuming from the retained cursor. One
+        // drive is a whole sweep of the book in such passes (SPEED-CHATCAP): every installed
+        // entry holds its request's admission until it retires, so a drive of one pass a second
+        // retired at most 64 finished calls a second and a faster caller was refused 503.
         type NativeDrive =
             std::pin::Pin<Box<dyn std::future::Future<Output = (usize, Option<u64>)> + Send>>;
+        let sweep =
+            |node: &Arc<crate::root::plane_node::Node>, cursor: Option<u64>| -> NativeDrive {
+                let node = Arc::clone(node);
+                let mut cursor = cursor;
+                Box::pin(async move {
+                    let retired = node.drive_native_sweep(&mut cursor).await;
+                    (retired, cursor)
+                })
+            };
         let mut native_cursor: Option<u64> = None;
         let mut driving: Option<NativeDrive> = None;
+        // A wake (a tick or a journal-progress pulse) that came while a drive ran: the drive may
+        // have passed the entries it concerns, so one more sweep follows. The drive's own
+        // journal confirmations fire the pulse; it was lost while the drive ran.
+        let mut again = false;
         loop {
             tokio::select! {
                 biased;
@@ -121,26 +137,23 @@ impl LeaseTick {
                         let node = Arc::clone(&this.node);
                         settling = Some(Box::pin(async move { node.settle_store().await }));
                     }
-                    if driving.is_none() && this.node.native_pending() != 0 {
-                        let node = Arc::clone(&this.node);
-                        let mut cursor = native_cursor;
-                        driving = Some(Box::pin(async move {
-                            let retired = node.drive_native(&mut cursor).await;
-                            (retired, cursor)
-                        }));
+                    if driving.is_some() {
+                        again = true;
+                    } else if this.node.native_pending() != 0 {
+                        driving = Some(sweep(&this.node, native_cursor));
                     }
                 }
                 // r2's journal-progress trigger: a confirmed audit run can advance staged native
-                // entries before the next regular tick.
+                // entries before the next regular tick. Heard while a drive runs too: it is then
+                // remembered and answered by one more sweep when the drive ends.
                 () = crate::root::durability::records_pulse().notified(),
-                    if driving.is_none() && this.node.native_pending() != 0 =>
+                    if driving.is_some() || this.node.native_pending() != 0 =>
                 {
-                    let node = Arc::clone(&this.node);
-                    let mut cursor = native_cursor;
-                    driving = Some(Box::pin(async move {
-                        let retired = node.drive_native(&mut cursor).await;
-                        (retired, cursor)
-                    }));
+                    if driving.is_some() {
+                        again = true;
+                    } else {
+                        driving = Some(sweep(&this.node, native_cursor));
+                    }
                 }
                 result = async {
                     match flushing.as_mut() {
@@ -174,6 +187,9 @@ impl LeaseTick {
                 } => {
                     driving = None;
                     native_cursor = cursor;
+                    if std::mem::take(&mut again) && this.node.native_pending() != 0 {
+                        driving = Some(sweep(&this.node, native_cursor));
+                    }
                 }
             }
         }
@@ -373,7 +389,8 @@ pub(crate) fn data_mounts(
     use busbar_contract::abi::transport::route::{PATH_EXACT, PATH_PATTERN};
     use busbar_kernel::guest::{Claimant, GuestList, LineAuth, Matched};
 
-    let mut lines = crate::root::port_mount::guest_lines(&served.ports, data_chain, route_chains);
+    let (mut lines, listings) =
+        crate::root::port_mount::guest_lines(&served.ports, data_chain, route_chains);
     // Every plane line is bound like a data route under the chain `guest_lines` resolves for it
     // (whether or not the guest list gates it): its own effective chain, else the data chain and
     // its built-in members.
@@ -386,9 +403,14 @@ pub(crate) fn data_mounts(
             let own = route_chains
                 .get(instance)
                 .and_then(|own| own.get(&line.route.rung))
-                .and_then(Option::as_deref);
+                .and_then(Option::as_ref);
             let names = match own {
-                Some(own) => own.iter().map(|(name, _)| name.clone()).collect(),
+                Some(own) => own
+                    .entries
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .chain(own.built_in.iter().cloned())
+                    .collect(),
                 None => data_chain
                     .iter()
                     .map(|(name, _)| name.clone())
@@ -433,6 +455,7 @@ pub(crate) fn data_mounts(
         served,
         post,
         guests,
+        listings,
         frames: Mutex::default(),
     })?;
     let mounted = crate::root::port_mount::routes(
@@ -440,7 +463,7 @@ pub(crate) fn data_mounts(
         routes.served.billing.as_ref(),
         Some(Arc::clone(&routes)),
     );
-    let refusals = crate::root::port_mount::refusal_specs(&routes.served.ports);
+    let refusals = crate::root::port_mount::refusal_specs(&routes.served.ports, &routes.listings);
 
     let refuse_by_path: busbar_kernel::plane_routes::PlaneRefuseByPathFn = {
         let routes = Arc::clone(&routes);

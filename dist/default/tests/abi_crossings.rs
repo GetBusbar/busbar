@@ -17,7 +17,8 @@
 //! - the verdict's planted count equals what this test wrote;
 //! - calls crossed toward a transport, a plane, a store and a secret plugin;
 //! - no planted secret was found in any crossing toward an image that does not own it: the provider
-//!   credential toward anything but the secret plugin that resolved it (the transport included); the
+//!   credential toward anything but the secret plugin that resolved it and the one auth instance bound
+//!   to present it (the transport included); the
 //!   operator's token toward anything but its auth plugin and the transport that framed its request.
 //!
 //! Red before the sealed head records: today's engine writes the provider credential into the head it
@@ -43,10 +44,17 @@ const PROVIDER_KEY: &str = "sk-crossing-witness-4f9c2d71a8e35b06c1d7-provider-ke
 const ADMIN_TOKEN: &str = "crossing-witness-operator-token-93be07ac51d24f68";
 const MODEL: &str = "crossing-witness-model";
 
-/// The images allowed to read the provider credential: the secret plugin that resolves it, and no
-/// other. Not the transport that carries the provider call: the engine writes the credential on the
-/// wire itself, at the mark the transport leaves for it.
-const PROVIDER_KEY_OWNERS: [&str; 1] = ["busbar-secret-env"];
+/// The readers allowed to see the provider credential: the secret plugin that resolves it, and the ONE
+/// auth instance it is bound to. `providers.mock.api_key` becomes the `credential` of the implicit
+/// outbound binding `auth.mock-openai-outbound` (provider `mock`, dialect `openai`; IF §12.18), whose
+/// plugin (`busbar-auth-header`) holds only the secret's handle and reads the credential through custody
+/// on each call to present it (the resume of its parked secret need), the same owner the loader-level
+/// canary pins (crates/busbar-plugin-test/tests/crossing.rs, PROOF-080: "the provider key `auth-header`
+/// presents upstream"). Named by INSTANCE, not image: another `busbar-auth-header` instance (a caller's
+/// verifier, another provider's binding) reading it is a leak. Not the transport that carries the
+/// provider call: the engine writes the credential on the wire itself, at the mark the transport leaves
+/// for it.
+const PROVIDER_KEY_OWNERS: [&str; 2] = ["busbar-secret-env", "mock-openai-outbound"];
 /// The images allowed to read the operator's token: the auth plugin that verifies it, and the
 /// transport that frames the connection it arrives on (a caller's own credential is in the bytes the
 /// caller sent; no interface can keep those from the framer). What the run proves for it: it reaches

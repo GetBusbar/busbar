@@ -458,13 +458,20 @@ async fn an_unauthenticated_upgrade_request_is_denied_and_never_reaches_an_answe
     }
 }
 
+/// Owner rule 42: a verified credential whose roles earn no key holds no grant, so it is refused
+/// as row 10 (403 `insufficient_scope`), never the unverified 401; still nothing is admitted and no
+/// replay key is spent.
 #[tokio::test]
-async fn a_credential_with_no_governed_key_is_a_policy_denial_and_spends_no_replay_key() {
+async fn a_credential_with_no_governed_key_is_a_scope_denial_and_spends_no_replay_key() {
     let f = fixture(false);
     let (mut request, cx, _owner) = arrival(&f, 1, Some("Bearer good"));
     let preparation = request.begin_data_preparation().unwrap();
     let refused = f.route.authorize(preparation, cx).await.unwrap_err();
-    assert_eq!(refused.reason(), DataRefused::Policy);
+    assert_eq!(refused.reason(), DataRefused::Scope);
+    assert_eq!(
+        refused.reason().refusal(true),
+        Some(crate::auth::admission_table::Refusal::ScopeDenied)
+    );
     assert_eq!(f.replay.0.load(Ordering::SeqCst), 0);
 }
 
@@ -751,10 +758,11 @@ mod audience_bound_dpop {
 
 /// OPEN-3 row 12: the upgrade route, the unrouted judgement and a keyed core route each run the
 /// one sender-constraint judge a data route's preparation runs (`native_data::judge_sender`). At
-/// every site a DPoP presentation whose proof is proven for the URL the request was received at
-/// (core's public URL and the path as received, RFC 9449 s4.3 (9)) goes on to the chain as the
-/// head's one credential and is admitted; one whose proof is not proven is the one 401, and no
-/// chain runs and no replay key is spent.
+/// every site a DPoP presentation whose proof is not proven for the URL the request was received
+/// at (core's public URL and the path as received, RFC 9449 s4.3 (9)) is the one 401. One that is
+/// proven is a grant of core's issuer, which core alone judges (OAC-3): none of these sites is
+/// bound to the audience the grant names (and the upgrade path admits no core credential), so it
+/// is refused as well. Either way no chain instance is handed it and no replay key is spent.
 ///
 /// The issuer here is the kernel's test owner behind the same seam the real one fills
 /// (`issuer::seam::judge`, judged for real in `busbar-core-oauth2`): it holds `DPoP good` live
@@ -931,28 +939,18 @@ mod dpop_at_every_site {
         assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no chain ran");
         assert_eq!(f.replay.0.load(Ordering::SeqCst), 0, "no replay key spent");
 
-        // Proven at core's public URL and the path as received.
+        // Proven at core's public URL and the path as received: a grant of core's issuer, which
+        // the upgrade path never hands to its chain.
         let head = presented(&proof_for(&received));
         let (mut request, cx, _owner) = arrival_at(&f, 3, PATH, &fields(&head));
-        let authorization = f
+        let refused = f
             .route
             .authorize(request.begin_data_preparation().unwrap(), cx)
             .await
-            .unwrap();
-        assert_eq!(authorization.identity().subject(), "client");
-        assert_eq!(port.calls.load(Ordering::SeqCst), 1, "the chain ran once");
-        assert_eq!(
-            f.replay.0.load(Ordering::SeqCst),
-            1,
-            "the replay key is spent"
-        );
-        assert!(
-            authorization
-                .snapshot()
-                .headers()
-                .all(|(name, _)| !name.eq_ignore_ascii_case("dpop")),
-            "the spent proof reaches nobody"
-        );
+            .unwrap_err();
+        assert_eq!(refused.reason(), DataRefused::Credential);
+        assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no chain ran");
+        assert_eq!(f.replay.0.load(Ordering::SeqCst), 0, "no replay key spent");
     }
 
     #[tokio::test]
@@ -974,7 +972,8 @@ mod dpop_at_every_site {
         assert!(policy.is_none());
         assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no chain ran");
 
-        // Proven at core's public URL and the path as received.
+        // Proven at core's public URL and the path as received: a grant of core's issuer names a
+        // resource, and no route is bound to it here.
         let head = presented(&proof_for(&format!("{PUBLIC_URL}{target}")));
         let (request, cx, _owner) = arrival_at(&f, 3, target, &fields(&head));
         let binding = request.binding().clone();
@@ -983,10 +982,10 @@ mod dpop_at_every_site {
                 .await;
         assert_eq!(
             verified,
-            Some(crate::auth::admission_table::Verified::Identity { shared: false })
+            Some(crate::auth::admission_table::Verified::Denied)
         );
-        assert_eq!(policy, Some(crate::auth::admission_table::Policy::Valid));
-        assert_eq!(port.calls.load(Ordering::SeqCst), 1, "the chain ran once");
+        assert!(policy.is_none());
+        assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no chain ran");
         assert_eq!(
             f.replay.0.load(Ordering::SeqCst),
             0,
@@ -1010,21 +1009,16 @@ mod dpop_at_every_site {
         assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no chain ran");
         assert_eq!(f.replay.0.load(Ordering::SeqCst), 0, "no replay key spent");
 
-        // Proven at core's public URL and the path as received.
+        // Proven at core's public URL and the path as received: a grant of core's issuer names a
+        // resource, and a core route is bound to none.
         let head = presented(&proof_for(&format!("{PUBLIC_URL}{target}")));
         let (request, cx, _owner) = arrival_at(&f, 3, target, &fields(&head));
         let binding = request.binding().clone();
-        assert!(
-            crate::auth::native_data::verify_core_key(&f.route.chain, &binding, cx)
-                .await
-                .is_ok(),
-            "a proven presentation is the keyed core route's caller"
-        );
-        assert_eq!(port.calls.load(Ordering::SeqCst), 1, "the chain ran once");
-        assert_eq!(
-            f.replay.0.load(Ordering::SeqCst),
-            1,
-            "the replay key is spent"
-        );
+        assert!(matches!(
+            crate::auth::native_data::verify_core_key(&f.route.chain, &binding, cx).await,
+            Err(DataRefused::Credential)
+        ));
+        assert_eq!(port.calls.load(Ordering::SeqCst), 0, "no chain ran");
+        assert_eq!(f.replay.0.load(Ordering::SeqCst), 0, "no replay key spent");
     }
 }
