@@ -7,6 +7,38 @@ use crate::test_common as common;
 
 const AUDIENCE: &str = "api://admin-delegated-authority";
 
+/// The principal the served admin chain says `token` is (`GET /whoami`, which any identified admin
+/// credential may read whatever verbs it holds), asserting the instance `provider` identified it.
+/// Asked of the native admin listener, so the native admin authority judges it as at boot.
+async fn served_actor(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    token: &str,
+    provider: &str,
+) -> String {
+    let response = client
+        .get(format!("http://{addr}/api/v1/admin/whoami"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "the served admin chain identifies the {provider} credential"
+    );
+    let who = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(who["credential"]["kind"], "identity_provider");
+    assert_eq!(
+        who["credential"]["provider"], provider,
+        "the configured instance that verified the credential identified it"
+    );
+    who["principal"]
+        .as_str()
+        .expect("whoami names the caller's principal")
+        .to_owned()
+}
+
 #[tokio::test]
 async fn test_admin_v1_idempotency_key_is_principal_scoped() {
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_65782045F262";
@@ -390,28 +422,13 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
         ),
     )
     .await;
-    // These are separately configured instances of the actual loaded OIDC module.
-    let identify = |token: &str| {
-        let headers = axum::http::HeaderMap::from_iter([(
-            axum::http::header::AUTHORIZATION,
-            format!("Bearer {token}").parse().unwrap(),
-        )]);
-        let door =
-            busbar_kernel::auth::admin_verdict(&app, "POST", "/api/v1/admin/keys", &headers).door;
-        assert!(busbar_kernel::auth::admin_door_admits(
-            &door,
-            "POST",
-            "/api/v1/admin/keys"
-        ));
-        busbar_kernel::auth::effect::actor(&door)
-            .unwrap()
-            .to_owned()
-    };
-    let actor_a = identify(&token_a);
-    let actor_b = identify(&token_b);
     let served = prepared.serve(app).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
+    // These are separately configured instances of the actual loaded OIDC module, each judged by
+    // the served native admin authority (the gate's own principal).
+    let actor_a = served_actor(&client, addr, &token_a, "test-scope-module").await;
+    let actor_b = served_actor(&client, addr, &token_b, "second-issuer").await;
     let mint = |tok: &str| {
         client
             .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -511,28 +528,13 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         ),
     )
     .await;
-    // These are separately configured instances of the actual loaded OIDC module.
-    let identify = |token: &str| {
-        let headers = axum::http::HeaderMap::from_iter([(
-            axum::http::HeaderName::from_static("authorization"),
-            format!("Bearer {token}").parse().unwrap(),
-        )]);
-        let door =
-            busbar_kernel::auth::admin_verdict(&app, "GET", "/api/v1/admin/info", &headers).door;
-        assert!(busbar_kernel::auth::admin_door_admits(
-            &door,
-            "GET",
-            "/api/v1/admin/info"
-        ));
-        busbar_kernel::auth::effect::actor(&door)
-            .unwrap()
-            .to_owned()
-    };
-    let actor_a = identify(&token_a);
-    let actor_b = identify(&token_b);
     let served = prepared.serve(app).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
+    // These are separately configured instances of the actual loaded OIDC module, each judged by
+    // the served native admin authority (the gate's own principal).
+    let actor_a = served_actor(&client, addr, &token_a, "test-scope-module").await;
+    let actor_b = served_actor(&client, addr, &token_b, "second-issuer").await;
     assert_ne!(
         actor_a, actor_b,
         "the two actual verified issuers retain distinct actors"

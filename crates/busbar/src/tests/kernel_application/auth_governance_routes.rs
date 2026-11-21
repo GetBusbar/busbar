@@ -437,7 +437,6 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     if !in_isolated_root() {
         return;
     }
-    const AUDIENCE: &str = "api://ordinary-governance-routes";
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -468,7 +467,7 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    let document = serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
@@ -479,72 +478,45 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the new fixture Store initializes the admitted OIDC principal namespace");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the actual product builds the session deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    // A line session is judged by the deployment's data chain (BA-F-9): its OIDC instance opened
-    // as serving opens it (`ServingFixture::auth`), held as root installs `App::native_data`.
-    let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let (_auth_store, serving) = crate::root::min3_boot::fixture::open(
-        &auth_cfg,
-        &crate::root::test_plugins::trusted_config(&directory),
-        Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>,
-    )
-    .await
-    .expect("the actual root admits the signed OIDC product")
-    .admit_serving()
-    .await;
-    let mut app = app;
-    let auth = serving
-        .auth(&auth_cfg, &app)
-        .await
-        .expect("the configured OIDC provider opens as serving opens it");
-    let epoch = app
-        .config_generation
-        .load(std::sync::atomic::Ordering::Acquire);
-    app.native_data = Some(Arc::new(
-        auth.set
-            .data_chain(epoch, &[Box::from("ordinary-oidc")])
-            .expect("the configured data chain builds"),
-    ));
-    let app = Arc::new(app);
+    });
+    let (served, app) = served_session_deployment(document, &directory).await;
+    oidc_chain_keeps_the_principal_over_persisted_keys(app).await;
+    served.stop().await;
+    println!(
+        "GOVERNANCE_ROOT_COMPLETED:{}",
+        std::thread::current().name().unwrap()
+    );
+}
 
+/// The deployment `document` booted in the production order over its staged images in
+/// `directory` (`native_admin`: one Store open, every auth instance opened by `finish`, the data
+/// chain installed as `App::native_data` by the native admin authority, BA-F-9), and the App it
+/// serves. A dropped-in OIDC image is not a legacy door plugin: only this boot opens it.
+async fn served_session_deployment(
+    document: serde_json::Value,
+    directory: &std::path::Path,
+) -> (
+    crate::distribution::rig::native_admin::ServedAdmin,
+    Arc<busbar_kernel::state::App>,
+) {
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(directory),
+        ),
+    )
+    .await;
+    let app = served.current();
+    assert!(
+        app.native_data.is_some(),
+        "the configured data chain judges every line session"
+    );
+    (served, app)
+}
+
+/// An ordinary OIDC data chain admits the bound principal on its own governed key, never a stored
+/// key, and refuses a wrong token, a stored key's secret, an unbound role and no credential.
+async fn oidc_chain_keeps_the_principal_over_persisted_keys(app: Arc<busbar_kernel::state::App>) {
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
     let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
@@ -565,18 +537,15 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         assert!(session(app.clone(), Some(token)).await.is_err());
     }
     assert!(session(app.clone(), None).await.is_err());
-    println!(
-        "GOVERNANCE_ROOT_COMPLETED:{}",
-        std::thread::current().name().unwrap()
-    );
 }
+
+const AUDIENCE: &str = "api://ordinary-governance-routes";
 
 #[tokio::test]
 async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     if !in_isolated_root() {
         return;
     }
-    const AUDIENCE: &str = "api://ordinary-governance-routes";
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -609,7 +578,7 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     );
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
+    let document = serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
@@ -620,92 +589,10 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
         "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the new fixture Store initializes the admitted OIDC principal namespace");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the actual product builds the session deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    // A line session is judged by the deployment's data chain (BA-F-9): its OIDC instance opened
-    // as serving opens it (`ServingFixture::auth`), held as root installs `App::native_data`.
-    let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let (_auth_store, serving) = crate::root::min3_boot::fixture::open(
-        &auth_cfg,
-        &crate::root::test_plugins::trusted_config(&directory),
-        Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>,
-    )
-    .await
-    .expect("the actual root admits the signed OIDC product")
-    .admit_serving()
-    .await;
-    let mut app = app;
-    let auth = serving
-        .auth(&auth_cfg, &app)
-        .await
-        .expect("the configured OIDC provider opens as serving opens it");
-    let epoch = app
-        .config_generation
-        .load(std::sync::atomic::Ordering::Acquire);
-    app.native_data = Some(Arc::new(
-        auth.set
-            .data_chain(epoch, &[Box::from("ordinary-oidc")])
-            .expect("the configured data chain builds"),
-    ));
-    let app = Arc::new(app);
-
-    let gov = app.governance.as_ref().expect("actual Store governance");
-    let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
-    let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
-    let (principal, context) = session(app.clone(), Some(&token)).await.unwrap();
-    assert_eq!(
-        principal.actor_id(),
-        common::credentials::principal_id("static-chain")
-    );
-    let key = context
-        .key()
-        .expect("the bound OIDC role supplies a governed key");
-    assert_ne!(
-        key.id, persisted_id,
-        "the stored key must not override this principal"
-    );
-    let unbound = common::credentials::token_for("unbound", &["unbound"], AUDIENCE);
-    for token in ["not-the-token", persisted.as_str(), unbound.as_str()] {
-        assert!(session(app.clone(), Some(token)).await.is_err());
-    }
-    assert!(session(app.clone(), None).await.is_err());
+    });
+    let (served, app) = served_session_deployment(document, &directory).await;
+    oidc_chain_keeps_the_principal_over_persisted_keys(app).await;
+    served.stop().await;
     println!(
         "GOVERNANCE_ROOT_COMPLETED:{}",
         std::thread::current().name().unwrap()
