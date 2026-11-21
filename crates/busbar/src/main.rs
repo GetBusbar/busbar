@@ -827,7 +827,18 @@ async fn run(
         root::boot::bind_plugin_floor(anchor_store.clone())
             .await
             .unwrap_or_else(|error| die(boot_error("Store plugin-floor authority refused", error)));
-        let mut overlay_path = if config_locked && principal_transition.is_none() {
+        // UD-09: a config that names no store has no Store-backed overlay; an admin config mutation
+        // answers its refusal naming `store:` instead of keeping an edit nowhere.
+        let storeless = base_cfg.store.is_none();
+        if storeless && principal_transition.is_some() {
+            die(boot_error(
+                "principal transition refused",
+                "a principal transition rewrites records kept in the store, and this config \
+                 names no `store:`; add a `store:` block"
+                    .to_owned(),
+            ));
+        }
+        let mut overlay_path = if storeless || (config_locked && principal_transition.is_none()) {
             None
         } else {
             Some(
