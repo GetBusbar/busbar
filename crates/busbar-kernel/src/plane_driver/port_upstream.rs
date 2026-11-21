@@ -26,7 +26,7 @@ use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
     P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY,
-    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
+    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -35,8 +35,8 @@ use busbar_ports::plane::TargetIn;
 use busbar_ports::{FactVal, PortError};
 
 use super::port_session::{
-    hand_out, within_budget, AttemptItem, Calls, Effects, SessionError, Task, ToClient, UpExchange,
-    Violation,
+    hand_out, within_budget, AttemptItem, Calls, ClientSink, Effects, SessionError, Task, ToClient,
+    UpExchange, Violation,
 };
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
@@ -59,6 +59,10 @@ pub struct Wants {
     pub upstream: Option<Box<str>>,
     /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
     pub sticky: Option<Box<str>>,
+    /// W_SIGHT: the FORWARD is the operator's sighting fetch of its W_UPSTREAM member, never a
+    /// forwarded request. Only an operator egress walks it (`port_egress`); every other walk that
+    /// reads it reaches no member.
+    pub sight: bool,
     /// W_NEEDS: the capacities a member must carry to be walked, one per name, in the order first stated.
     pub needs: Vec<Need>,
 }
@@ -71,7 +75,23 @@ pub struct Need {
     pub at_least: u64,
 }
 
+/// The name a FORWARD's walk is resolved on and the key's grant judged on (Approve): the member or
+/// member group the request names (W_MEMBER), else the one member it pins (W_UPSTREAM). A pinned walk
+/// reaches that member alone, so the grant judged is the member's own, never that of the registration
+/// walk it belongs to (a name no grant of the member's kind states). Neither named: the configured
+/// registration default.
+#[must_use]
+pub fn walk_selector<'a>(member: Option<&'a str>, upstream: Option<&'a str>) -> Option<&'a str> {
+    member.or(upstream)
+}
+
 impl Wants {
+    /// [`walk_selector`] of this FORWARD's wants.
+    #[must_use]
+    pub fn walk_selector(&self) -> Option<&str> {
+        walk_selector(self.member.as_deref(), self.upstream.as_deref())
+    }
+
     #[must_use]
     pub fn from_facts(facts: &[(u32, FactVal)]) -> Self {
         let mut wants = Wants::default();
@@ -85,6 +105,7 @@ impl Wants {
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
+                (W_SIGHT, FactVal::U(n)) => wants.sight = *n != 0,
                 (W_NEEDS, FactVal::Text(t)) => {
                     if let Some(need) = Need::read(t) {
                         wants.raise(need);
@@ -574,8 +595,25 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
         fed.gone = relayed.gone;
         return Ok(fed);
     }
+    // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
+    // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
+    // when it next speaks; the unit then settles once, billed what its plane stated before it.
+    let cut = effects
+        .client()
+        .and_then(|sink: &dyn ClientSink| sink.cut());
     loop {
-        match reply.rest.next().await {
+        let next = match &cut {
+            Some(cut) => tokio::select! {
+                biased;
+                () = cut.cancelled() => {
+                    fed.gone = true;
+                    return Ok(fed);
+                }
+                next = reply.rest.next() => next,
+            },
+            None => reply.rest.next().await,
+        };
+        match next {
             Ok(Some(Chunk::Body(bytes))) => {
                 if !bytes.is_empty() && !step(task, &mut fed, P_BODY, &bytes, effects).await? {
                     return Ok(fed);

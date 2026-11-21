@@ -70,7 +70,7 @@ mod ring;
 pub(crate) use ring::AuditRing;
 
 mod recovery;
-pub(crate) use recovery::{node_verb_store, report_operator_breaks};
+pub(crate) use recovery::{node_verb_store, record_store_restore, report_operator_breaks};
 
 mod plugin_floor;
 pub(crate) use plugin_floor::{
@@ -558,8 +558,13 @@ pub(crate) async fn build_on_store(
             .await
             .map_err(|error| native_open_error(error.to_string()))?;
     }
+    let heads = durability
+        .journal
+        .audit_heads()
+        .await
+        .map_err(native_open_error)?;
     durability
-        .resume_audit(&records)
+        .resume_audit(&records, heads)
         .map_err(native_open_error)?;
     findings.extend(
         durability

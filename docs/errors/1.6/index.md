@@ -83,7 +83,7 @@ The thousands digit is the area.
 | [BUSBAR-3029](/docs/1.6/errors/BUSBAR-3029/) | A retired launch environment variable is set (converted or ignored) | 1.6.0 |
 | [BUSBAR-3030](/docs/1.6/errors/BUSBAR-3030/) | An auth plugin states the operator credential but is not first-party (ignored) | 1.6.0 |
 | [BUSBAR-3101](/docs/1.6/errors/BUSBAR-3101/) | A registration is named with a reserved word | 1.6.0 |
-| [BUSBAR-3102](/docs/1.6/errors/BUSBAR-3102/) | A model definition is invalid | 1.6.0 |
+| [BUSBAR-3102](/docs/1.6/errors/BUSBAR-3102/) | A model definition is invalid — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3103](/docs/1.6/errors/BUSBAR-3103/) | A model, pool or provider is named after a reserved route prefix | 1.6.0 |
 | [BUSBAR-3104](/docs/1.6/errors/BUSBAR-3104/) | A pool shares its name with a provider or a model | 1.6.0 |
 | [BUSBAR-3105](/docs/1.6/errors/BUSBAR-3105/) | A pool's member list is invalid | 1.6.0 |
@@ -101,7 +101,7 @@ The thousands digit is the area.
 | [BUSBAR-3117](/docs/1.6/errors/BUSBAR-3117/) | A global limit or timing setting is out of range | 1.6.0 |
 | [BUSBAR-3118](/docs/1.6/errors/BUSBAR-3118/) | A rate card or fee is invalid | 1.6.0 |
 | [BUSBAR-3119](/docs/1.6/errors/BUSBAR-3119/) | A group's limits are invalid | 1.6.0 |
-| [BUSBAR-3120](/docs/1.6/errors/BUSBAR-3120/) | The store block is missing or names no module | 1.6.0 |
+| [BUSBAR-3120](/docs/1.6/errors/BUSBAR-3120/) | A feature needs a store the config does not name, or the store block names no module | 1.6.0 |
 | [BUSBAR-3121](/docs/1.6/errors/BUSBAR-3121/) | A secret reference or secret module setting is invalid | 1.6.0 |
 | [BUSBAR-3122](/docs/1.6/errors/BUSBAR-3122/) | A metadata host list entry can never match | 1.6.0 |
 | [BUSBAR-3123](/docs/1.6/errors/BUSBAR-3123/) | A provider definition is invalid | 1.6.0 |
@@ -294,7 +294,7 @@ The thousands digit is the area.
 | [BUSBAR-8009](/docs/1.6/errors/BUSBAR-8009/) | delete_key: tombstone committed and key evicted, but cache reconcile failed — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8010](/docs/1.6/errors/BUSBAR-8010/) | rotate_key: new generation committed, but cache reconcile failed (new secret not returned) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8011](/docs/1.6/errors/BUSBAR-8011/) | Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) | 1.6.0 |
-| [BUSBAR-8012](/docs/1.6/errors/BUSBAR-8012/) | IGNORE OVERLAY: config overlay not merged (running on base config alone) | 1.6.0 |
+| [BUSBAR-8012](/docs/1.6/errors/BUSBAR-8012/) | CONFIG ONLY: config overlay not merged (running on base config alone) | 1.6.0 |
 | [BUSBAR-8013](/docs/1.6/errors/BUSBAR-8013/) | Provider api_key did not resolve (degraded to an empty key) — RETIRED, see BUSBAR-8020 *(retired)* | 1.6.0 |
 | [BUSBAR-8014](/docs/1.6/errors/BUSBAR-8014/) | auth.chain is empty — OPEN RELAY (every request admitted unauthenticated) | 1.6.0 |
 | [BUSBAR-8015](/docs/1.6/errors/BUSBAR-8015/) | Store settings hold a secret reference that does not resolve here | 1.6.0 |
@@ -310,7 +310,7 @@ The thousands digit is the area.
 | [BUSBAR-8025](/docs/1.6/errors/BUSBAR-8025/) | A recoverable credential written before 1.6.0 is stored in the clear | 1.6.0 |
 | [BUSBAR-8026](/docs/1.6/errors/BUSBAR-8026/) | A plane member's upstream credential could not be refreshed | 1.6.0 |
 | [BUSBAR-8027](/docs/1.6/errors/BUSBAR-8027/) | A plane member's upstream credential lapsed or was revoked at its source | 1.6.0 |
-| [BUSBAR-8028](/docs/1.6/errors/BUSBAR-8028/) | A plugin's rotated credential could not be applied — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-8028](/docs/1.6/errors/BUSBAR-8028/) | A plugin's rotated credential could not be applied | 1.6.0 |
 | [BUSBAR-8029](/docs/1.6/errors/BUSBAR-8029/) | A plugin instance's scheduled tick failed — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8030](/docs/1.6/errors/BUSBAR-8030/) | Governed admission paused (draining, or finished requests await settlement) | 1.6.0 |
 | [BUSBAR-8031](/docs/1.6/errors/BUSBAR-8031/) | A unit checkpoint flush batch was refused whole; smaller batches were used | 1.6.0 |
