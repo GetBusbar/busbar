@@ -6,7 +6,7 @@ use axum::extract::Path;
 use axum::http::{header::CONTENT_TYPE, StatusCode};
 use axum::response::{IntoResponse, Response};
 use busbar_contract::redacted::Secret;
-use busbar_contract::secure::SecureVec;
+use busbar_contract::secure::{push_json_string, SecureVec};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
@@ -822,58 +822,76 @@ fn key_idempotency_header(
 /// drop wipe it, and a replay writes those bytes verbatim (DES-359 r3 L6).
 pub type KeyReplayCache = crate::idempotency::IdempotencyCache<SecureVec>;
 
-/// The key answer serialized straight into wiped custody, reserved to its exact size first, so no
-/// intermediate `Vec` or `String` holds the token. `None` only when the memory cannot be had.
-fn key_answer(body: &Value) -> Option<SecureVec> {
-    struct Measure(usize);
-    impl std::io::Write for Measure {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(bytes.len());
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut measure = Measure(0);
-    busbar_contract::json::to_writer(&mut measure, body).ok()?;
-    let mut answer = SecureVec::with_capacity(measure.0).ok()?;
-    busbar_contract::json::to_writer(&mut answer, body).ok()?;
-    Some(answer)
+/// The one credential a mint issued beside the token, as its answer shows it once.
+pub(crate) struct IssuedAnswer<'s> {
+    pub(crate) kind: &'s str,
+    pub(crate) public_id: &'s str,
+    pub(crate) secret: &'s str,
 }
 
-/// A held key answer as the response body, byte for byte: no re-parse and no `Value` tree.
+/// A mint or rotate answer, WRITTEN STRAIGHT INTO CUSTODY (#436): `view` (the key's fields, no
+/// secret in it) as JSON, then `token` and, for a mint that issued a credential, `issued`, each
+/// secret escaped by [`push_json_string`] into the same wiped buffer. No `Value` tree, `String` or
+/// encoder temporary ever holds a secret, so nothing is freed in the clear. `None` only when `view`
+/// is not an object or the memory cannot be had. The view is a serde_json tree, so serde_json writes
+/// it, as [`json_response`] writes every other key answer: under `arbitrary_precision` only
+/// serde_json knows its own number token, and any other writer spells a number as a marker map.
+pub(crate) fn secret_key_answer(
+    view: &Value,
+    token: &str,
+    issued: Option<IssuedAnswer<'_>>,
+) -> Option<SecureVec> {
+    fn put(out: &mut SecureVec, bytes: &[u8]) -> Option<()> {
+        out.extend(bytes).ok()
+    }
+    let mut out = SecureVec::new();
+    serde_json::to_writer(&mut out, view).ok()?;
+    if out.as_slice().first() != Some(&b'{') || out.as_slice().last() != Some(&b'}') {
+        return None;
+    }
+    out.truncate(out.len() - 1);
+    if out.as_slice() != b"{" {
+        put(&mut out, b",")?;
+    }
+    put(&mut out, b"\"token\":")?;
+    push_json_string(&mut out, token).ok()?;
+    if let Some(issued) = issued {
+        put(&mut out, b",\"issued\":[{\"kind\":")?;
+        busbar_contract::json::to_writer(&mut out, issued.kind).ok()?;
+        put(&mut out, b",\"public_id\":")?;
+        busbar_contract::json::to_writer(&mut out, issued.public_id).ok()?;
+        put(&mut out, b",\"secret\":")?;
+        push_json_string(&mut out, issued.secret).ok()?;
+        put(&mut out, b"}]")?;
+    }
+    put(&mut out, b"}")?;
+    Some(out)
+}
+
+/// A key answer as the response body, its bytes in custody of their own: the body owns a wiped
+/// copy, so the bytes the caller is sent are wiped when the response is done with them. No
+/// re-parse and no `Value` tree.
 pub(crate) fn answer_response(status: StatusCode, answer: &SecureVec) -> Response {
     (
         status,
         [(CONTENT_TYPE, busbar_contract::protocol::APPLICATION_JSON)],
-        answer.as_slice().to_vec(),
+        Bytes::from_owner(answer.clone()),
     )
         .into_response()
 }
 
 /// Answer a mint or rotate: the reserved replay slot keeps the answer in custody and the caller
-/// is sent the same bytes. If custody cannot be allocated the slot stays in flight (a retry is
-/// refused, never applied twice) and the caller still gets its answer.
+/// is sent the same bytes.
 pub(crate) fn commit_key_answer(
     reservation: Option<crate::idempotency::Reservation<'_, SecureVec>>,
     status: StatusCode,
-    body: &Value,
+    answer: SecureVec,
 ) -> Response {
-    let Some(reservation) = reservation else {
-        return json_response(status, body.clone());
-    };
-    match key_answer(body) {
-        Some(answer) => {
-            let response = answer_response(status, &answer);
-            reservation.commit(answer, busbar_kernel::store::now());
-            response
-        }
-        None => {
-            reservation.leak();
-            json_response(status, body.clone())
-        }
+    let response = answer_response(status, &answer);
+    if let Some(reservation) = reservation {
+        reservation.commit(answer, busbar_kernel::store::now());
     }
+    response
 }
 
 async fn complete_key_mutation(
@@ -1583,16 +1601,39 @@ async fn create_key_owned(
         }
     };
     body["state"] = json!("active");
-
-    body["token"] = json!(token.expose(&busbar_kernel::seal::lend()));
     body["expires_at"] = json!(exp);
-
     body["group_provisioned"] = json!(provisioned_group);
-    if let (Some((public_id, secret)), Some(kind)) = (issued_secret, issued_kind) {
-        let secret = secret.expose(&busbar_kernel::seal::lend());
-        body["issued"] = json!([{ "kind": kind, "public_id": public_id, "secret": secret }]);
-    }
-    let response = commit_key_answer(idem_reservation.take(), StatusCode::CREATED, &body);
+
+    let answer = {
+        let seal = busbar_kernel::seal::lend();
+        let issued = match (&issued_secret, &issued_kind) {
+            (Some((public_id, secret)), Some(kind)) => Some(IssuedAnswer {
+                kind,
+                public_id,
+                secret: secret.expose(&seal),
+            }),
+            _ => None,
+        };
+        secret_key_answer(&body, token.expose(&seal), issued)
+    };
+    let Some(answer) = answer else {
+        // The mint is committed and its answer cannot be held: the slot stays in flight, so a retry is refused
+        // and never mints twice.
+        if let Some(r) = idem_reservation.take() {
+            r.leak();
+        }
+        settle_in_store(
+            replay_store,
+            claim,
+            Settled::Applied(format!("key:{}", key.id)),
+        )
+        .await;
+        return crate::v1::json::err_json(&AdminError::Conflict(format!(
+            "MINT APPLIED (new secret not returned): key '{}' was committed but its answer could not be held; revoke or delete this key before minting a replacement",
+            key.id
+        )));
+    };
+    let response = commit_key_answer(idem_reservation.take(), StatusCode::CREATED, answer);
     settle_in_store(
         replay_store,
         claim,
@@ -2308,10 +2349,22 @@ async fn rotate_key_owned(
                 }
             };
 
-            body["token"] = json!(rotated.token.expose(&busbar_kernel::seal::lend()));
             body["expires_at"] = json!(rotated.exp);
-
-            let response = commit_key_answer(idem_reservation.take(), StatusCode::OK, &body);
+            let answer = secret_key_answer(
+                &body,
+                rotated.token.expose(&busbar_kernel::seal::lend()),
+                None,
+            );
+            let Some(answer) = answer else {
+                // Rotated, and the new token cannot be held: the slot stays in flight (a retry is refused,
+                // never rotated twice) and the caller is told the rotate applied.
+                if let Some(r) = idem_reservation.take() {
+                    r.leak();
+                }
+                settle_in_store(replay_store, claim, Settled::Applied(resource.clone())).await;
+                return applied_mutation("key.rotate", &resource);
+            };
+            let response = commit_key_answer(idem_reservation.take(), StatusCode::OK, answer);
             settle_in_store(replay_store, claim, Settled::Applied(resource.clone())).await;
             response
         }
@@ -2679,3 +2732,7 @@ mod admin_pure_contracts;
 #[cfg(test)]
 #[path = "tests/applied_key_outcomes.rs"]
 mod applied_key_outcomes;
+
+#[cfg(test)]
+#[path = "tests/key_answer_wipe_tests.rs"]
+mod key_answer_wipe_tests;

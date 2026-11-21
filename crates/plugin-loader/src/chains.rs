@@ -625,6 +625,7 @@ pub(crate) struct OwnedSpec {
     limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
     public_url: Option<String>,
     caller_upstreams: Vec<Box<str>>,
+    route_auth: Option<json::Value>,
 }
 
 impl OwnedSpec {
@@ -644,6 +645,7 @@ impl OwnedSpec {
             limits: s.limits,
             public_url: s.public_url.map(str::to_owned),
             caller_upstreams: s.caller_upstreams.to_vec(),
+            route_auth: s.route_auth.cloned(),
         }
     }
 
@@ -657,6 +659,7 @@ impl OwnedSpec {
             limits: self.limits,
             public_url: self.public_url.as_deref(),
             caller_upstreams: &self.caller_upstreams,
+            route_auth: self.route_auth.as_ref(),
         }
     }
 }
@@ -913,8 +916,9 @@ impl Registry {
     }
 
     /// Cold: the admitted image `s.identity` names, the config bound and its references resolved (§11.2 `open`:
-    /// `bind`, `resolve_refs`, the core values at D_PUBLIC_URL_PATH and D_CALLER_UPSTREAMS_PATH). The D_SCHEMA
-    /// check is the plugin's own `open`/`check` (the engine graph carries no JSON Schema validator).
+    /// `bind`, `resolve_refs`, the core values at D_PUBLIC_URL_PATH, D_CALLER_UPSTREAMS_PATH and
+    /// D_ROUTE_AUTH_PATH). The D_SCHEMA check is the plugin's own `open`/`check` (the engine graph carries no
+    /// JSON Schema validator).
     async fn prepare_with_id(
         &self,
         s: &InstanceSpec<'_>,
@@ -1018,8 +1022,15 @@ impl Registry {
             busbar_plugin_abi::export::tag::D_SCOPES_PATH,
         );
         let write_urls = s.public_url.is_some() && !urls.is_empty();
+        let write_auth = s.route_auth.is_some()
+            && !kind_paths(
+                KindCode::Plane,
+                busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
+            )
+            .is_empty();
         let marked = !marks.is_empty();
-        let rewrite = write_urls || !ups.is_empty() || !scope_paths.is_empty() || marked;
+        let rewrite =
+            write_urls || write_auth || !ups.is_empty() || !scope_paths.is_empty() || marked;
         let (bound, dests) = if rewrite || !dest_paths.is_empty() {
             let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
                 plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
@@ -1027,9 +1038,13 @@ impl Registry {
             if marked {
                 insert_marker(&mut v, &marks, s.name)?;
             }
-            entry
-                .described
-                .write_core_values(&mut v, s.public_url, s.caller_upstreams, s.name)?;
+            entry.described.write_core_values(
+                &mut v,
+                s.public_url,
+                s.caller_upstreams,
+                s.route_auth,
+                s.name,
+            )?;
             let dests = count_dests(&v);
             if rewrite {
                 (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)
@@ -1334,11 +1349,10 @@ impl Registry {
             return Ok(());
         };
         let unmarked = strip_marker(out.config, s.name)?;
-        let config_json = SecureVec::from(
-            self.binder
-                .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
-                .map_err(|e| bind_error(s.name, e))?,
-        );
+        let config_json = self
+            .binder
+            .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
+            .map_err(|e| bind_error(s.name, e))?;
         let settled = json::parse_value(config_json.as_slice())
             .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
         let leaked = |at: &str| {
@@ -1367,13 +1381,13 @@ impl Registry {
             match self.binder.unbind_refs(id, value) {
                 Ok(value_json) => {
                     let section = head.section;
-                    let held = match json::parse_value(&value_json) {
+                    let held = match json::parse_value(value_json.as_slice()) {
                         Ok(value) => {
                             let mut at = String::new();
                             resolved_secret_at(&value, &mut at, None, &[], scrub)
                         }
                         Err(_) => scrub
-                            .holds(&String::from_utf8_lossy(&value_json))
+                            .holds(&String::from_utf8_lossy(value_json.as_slice()))
                             .then(String::new),
                     }
                     .or_else(|| {
@@ -1387,7 +1401,7 @@ impl Registry {
                     core_cfg.push(CoreCfg {
                         section,
                         name: String::from_utf8_lossy(name).into(),
-                        value_json: SecureVec::from(value_json),
+                        value_json,
                     });
                 }
                 Err(e) => {

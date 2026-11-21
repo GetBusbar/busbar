@@ -1023,6 +1023,8 @@ fn test_validate_rejects_bad_chain_and_role_binding_scopes() {
 
 #[test]
 fn a_verb_allow_list_naming_an_unknown_verb_is_refused_at_validation() {
+    // The admin verb table the names are judged against is the admin surface's: installed as boot installs it.
+    busbar_core_admin::install();
     let errors_for = |yaml: &str| -> Vec<String> {
         let binding: config::RoleBindingCfg =
             busbar_contract::yaml::from_str(yaml).expect("`verbs:` is a role-binding key");
@@ -1370,6 +1372,10 @@ fn test_1_5_2_keys_chain_external_admin_needs_full_scope_to_mint() {
 
 #[test]
 fn test_validate_token_on_non_operator_entry_rejected() {
+    // Bind the linked operator first: the fixture's default admin chain then resolves, and the
+    // misplaced token is the refusal that is read.
+    crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let mut cfg = make_root_cfg(valid_providers());
     let mut auth = config::AuthCfg::default_none();
     let mut entry = config::AuthChainEntry::bare("keys");
@@ -1600,7 +1606,7 @@ fn test_a_metadata_entry_naming_no_host_refuses_startup_naming_the_entry() {
     let errs = validate(&cfg).expect_err("an entry naming no usable host refuses startup");
     for key in ["security.blocked_metadata_hosts"] {
         for entry in NO_HOST_ENTRIES {
-            let head = format!("{key} entry '{entry}' names no usable host: ");
+            let head = format!("BUSBAR-3122: {key} entry '{entry}' names no usable host: ");
             let lines: Vec<&String> = errs.iter().filter(|e| e.starts_with(&head)).collect();
             assert_eq!(lines.len(), 1, "one error for `{entry}` in {key}: {errs:?}");
             assert!(
@@ -1632,7 +1638,9 @@ fn test_a_metadata_entry_naming_no_host_refuses_startup_naming_the_entry() {
          match a destination. Write the host in ASCII (an internationalized name as its punycode \
          'xn--' form), or remove it",
     ] {
-        assert!(errs.iter().any(|e| e == said), "{said}: {errs:?}");
+        let said: String =
+            busbar_kernel::diagnostics::coded::config_metadata_host_entry_invalid(said).into();
+        assert!(errs.iter().any(|e| e == &said), "{said}: {errs:?}");
     }
 
     let mut cfg = no_host_entries_baseline();
@@ -1693,6 +1701,8 @@ fn test_a_cidr_metadata_entry_is_refused_with_the_1_5_5_text() {
         let said = format!(
             "{key} entry '{entry}' contains '/' (CIDR is not supported here): these lists are matched by EXACT IP or hostname, so a CIDR/slash entry silently never matches and is a no-op. List exact IPs/hostnames instead (e.g. '169.254.169.254', not '169.254.0.0/16')"
         );
+        let said: String =
+            busbar_kernel::diagnostics::coded::config_metadata_host_entry_invalid(said).into();
         assert!(errs.iter().any(|e| e == &said), "{said}: {errs:?}");
     }
     assert!(
@@ -3646,7 +3656,15 @@ fn test_validate_role_binding_group_must_exist() {
 
 #[test]
 fn test_validate_role_binding_reserved_role_name_rejected() {
+    // The operator principal is the bound operator row's stated fact (OPERATOR-FROM-ADMITTED-AUTH):
+    // the process binds it at start, as `main` does. The deployment below activates no operator
+    // row (its chains are `keys` alone), and the principal id stays reserved.
     let mut cfg = make_root_cfg(valid_providers());
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    assert!(
+        !config::operator_principal_id().is_empty(),
+        "the linked operator row states its principal"
+    );
     cfg.auth = Some(auth_with_binding(
         &["keys"],
         "keys",
@@ -4007,6 +4025,8 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
 
 #[test]
 fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
+    crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let cfg_with = |error_map: HashMap<String, String>| {
         let mut p = make_provider(proto_a(), "https://api.example.com", "API_KEY");
         p.error_map = error_map;
