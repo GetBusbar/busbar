@@ -88,7 +88,7 @@ const COND_REASONS: &[&str] = &[
 #[cfg(feature = "openapi-schema")]
 /// §1.3: the reasons MR1 adds.
 const ADDED_REASONS: &[&str] = &[
-    "scope_insufficient",
+    "insufficient_scope",
     "credential_expired",
     "credential_revoked",
     "credential_invalid",
@@ -105,6 +105,8 @@ const ADDED_REASONS: &[&str] = &[
     "config_locked",
     "plugin_refused",
     "plugin_rejected",
+    // ADMIN-OPS-IDEMPOTENT: a present but malformed `Idempotency-Key` is refused, never ignored.
+    "malformed_idempotency_key",
 ];
 
 #[cfg(feature = "openapi-schema")]
@@ -130,6 +132,10 @@ const TRUST_REASONS: &[&str] = &[
     "decision_in_progress",
     "outcome_not_applied",
 ];
+
+#[cfg(feature = "openapi-schema")]
+/// DES-NATIVE-HOOKS-PARITY r3 B.2(2): the hook writes' candidate refusal.
+const CANDIDATE_REASONS: &[&str] = &["config_candidate_refused"];
 
 #[cfg(feature = "openapi-schema")]
 const PLUGIN_REFUSALS: &[&str] = &[
@@ -318,6 +324,7 @@ fn reason_table_is_closed() {
         .chain(ADDED_REASONS)
         .chain(CODE_REASONS)
         .chain(TRUST_REASONS)
+        .chain(CANDIDATE_REASONS)
         .map(|s| s.to_string())
         .collect();
     let have: std::collections::BTreeSet<String> = table.keys().cloned().collect();
@@ -366,9 +373,9 @@ fn plugin_refusal_map_total() {
 
 #[cfg(feature = "openapi-schema")]
 #[test]
-fn if_match_required_is_invalid_request_428() {
+fn if_match_required_is_precondition_required_428() {
     let table = reasons_table();
-    assert_eq!(table["if_match_required"]["code"], "invalid_request");
+    assert_eq!(table["if_match_required"]["code"], "precondition_required");
     assert_eq!(table["if_match_required"]["http"], 428);
     assert_eq!(table["if_match_required"]["retryable"], false);
 }
@@ -468,8 +475,15 @@ async fn forbidden_names_the_scope_it_needed() {
     let (status, headers, body) = parts(err_json(&e)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_envelope(status, &headers, &body, "forbidden");
-    assert_eq!(body["error"]["reason"], "scope_insufficient");
-    assert_eq!(body["error"]["details"]["needed_scope"], "full");
+    assert_eq!(body["error"]["reason"], "insufficient_scope");
+    assert_eq!(body["error"]["details"]["required_scope"], "full");
+    assert_eq!(
+        headers
+            .get(axum::http::header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok()),
+        Some(r#"Bearer error="insufficient_scope", scope="full""#),
+        "RFC 6750 §3.1: the 403 carries the insufficient_scope challenge"
+    );
 }
 
 /// `components.x-busbar-unit-reasons` (ADMIN-API-1.6 §3.4) COVERS EVERY FAILURE: each refusal

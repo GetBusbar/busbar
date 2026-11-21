@@ -34,13 +34,13 @@ pub mod native_signed;
 pub mod native_signed_route;
 pub mod native_ticket;
 pub mod native_upgrade;
+pub mod resource_metadata;
 pub mod verdict_facts;
 pub mod verdicts;
 #[cfg(test)]
 use crate::off_path::auth::chain::admin_head;
 use crate::off_path::auth::chain::{
-    admin_door_of_key, admin_head_with, admin_key_principal, admin_keys_arm, admin_verbs_named,
-    module_scope_cap,
+    admin_door_from_bindings, admin_head_with, admin_keys_arm, module_scope_cap,
 };
 
 const AUTH_SCHEME_BEARER: &str = "bearer";
@@ -96,6 +96,11 @@ pub enum ChainVerdict {
 pub struct AuthMiddleware {
     pub keys_in_chain: bool,
 
+    /// The data chain names a position a native (MIN-3) auth image answers. Only the native data
+    /// chain (`App.native_data`) judges it; this chain holds no verifier for it, so it is never
+    /// open and admits nothing on its own.
+    pub(crate) native: bool,
+
     pub(crate) chain: Vec<ChainEntry>,
 
     pub(crate) readers: Vec<CredentialReader>,
@@ -106,7 +111,9 @@ pub struct AuthMiddleware {
 
     pub(crate) carriers: Vec<HeaderName>,
 
-    pub(crate) issued: Option<(String, busbar_contract::auth_calls::IssuedShape)>,
+    /// The shapes core mints issued credentials with, per issued kind an admitted auth image declares (IF §12.8),
+    /// loaded once per build from the root ([`crate::preflight::native_issued_shapes`]).
+    pub(crate) issued: crate::issued::IssuedShapes,
 }
 
 pub(crate) struct CredentialReader {
@@ -221,9 +228,11 @@ pub(crate) async fn replay_claimed(
     else {
         return false;
     };
+    // A spend of the same key binds this request when it fell inside the window before `now`, so
+    // after a detected Store restore a request whose window reaches back before it is refused.
     if !matches!(
         crate::persistence::claims::Claims::authorized(core, AUTH_REPLAY_OWNER, AUTH_REPLAY)
-            .redeem(token, expires_at)
+            .redeem_since(token, now.saturating_sub(replay.ttl_secs), expires_at)
             .await,
         Ok(crate::persistence::claims::Outcome::Claimed)
     ) {
@@ -406,12 +415,15 @@ fn without_query_where(
     named: &dyn Fn(&str) -> bool,
 ) -> Option<axum::http::Uri> {
     let query = uri.query()?;
-    let kept = without_query_text_where(query, named)?;
-    // With no pair kept the path is parsed in place; only a kept query needs the joined text.
+    let mut kept = without_query_text_where(query, named)?;
+    // With no pair kept the path is parsed in place; only a kept query needs the joined text,
+    // written in front of the kept pairs in their own buffer.
     let path_and_query = if kept.is_empty() {
         uri.path().parse().ok()?
     } else {
-        format!("{}?{kept}", uri.path()).parse().ok()?
+        kept.insert(0, '?');
+        kept.insert_str(0, uri.path());
+        kept.parse().ok()?
     };
     let mut parts = uri.clone().into_parts();
     parts.path_and_query = Some(path_and_query);
@@ -606,7 +618,7 @@ impl AuthMiddleware {
     }
 
     pub fn is_open(&self) -> bool {
-        self.chain.is_empty() && !self.keys_in_chain
+        self.chain.is_empty() && !self.keys_in_chain && !self.native
     }
 
     pub fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -628,8 +640,10 @@ impl AuthMiddleware {
         carried_credential(&self.carriers, headers)
     }
 
-    pub fn issued_credential(&self) -> Option<(String, busbar_contract::auth_calls::IssuedShape)> {
-        self.issued.clone()
+    /// The issued kinds this build mints and the shape of each (IF §12.8).
+    #[must_use]
+    pub fn issued_shapes(&self) -> &crate::issued::IssuedShapes {
+        &self.issued
     }
 
     pub(crate) fn carriers(&self) -> &[HeaderName] {
@@ -682,6 +696,18 @@ pub(crate) fn principal_from_vkey(key: &crate::governance::VirtualKey) -> Princi
         name: Some(key.name.clone()),
         roles: Vec::new(),
         ttl_secs: None,
+    }
+}
+
+/// The principal a verified identity is: its subject, its roles (the identity's groups) and the
+/// cache life it states. The one place an identity's names are copied into the principal the
+/// request carries on (`Principal` owns them).
+pub(crate) fn principal_of_identity(identity: &busbar_ports::auth::Identity) -> Principal {
+    Principal {
+        id: identity.subject().to_owned(),
+        name: None,
+        roles: identity.groups().map(str::to_owned).collect(),
+        ttl_secs: identity.cache_s().map(u64::from),
     }
 }
 
@@ -1002,12 +1028,7 @@ async fn run_admin_chain(
                         .extend(identity.strip().map(|name| Strip::field(name.to_owned())));
                     let verdict = ChainVerdict::Identified {
                         module: admin_module(name),
-                        principal: Principal {
-                            id: identity.subject().to_owned(),
-                            name: None,
-                            roles: identity.groups().map(str::to_owned).collect(),
-                            ttl_secs: identity.cache_s().map(u64::from),
-                        },
+                        principal: principal_of_identity(identity),
                         resolved: None,
                         signed_authority: None,
                     };
@@ -1350,7 +1371,7 @@ async fn judge_admin_chain(
     )
 }
 
-fn cap_admin_scope(
+pub(crate) fn cap_admin_scope(
     grants: busbar_contract::authz::Grants,
     cap: Option<busbar_contract::authz::Scope>,
 ) -> busbar_contract::authz::Grants {
@@ -1370,50 +1391,6 @@ fn admin_door_of(
         cap,
         crate::admin::seam::admin_verb_rung,
     )
-}
-
-fn admin_door_from_bindings(
-    bindings: &crate::config::RoleBindings,
-    operator: &Operator,
-    operator_principal: &str,
-    verdict: ChainVerdict,
-    cap: Option<busbar_contract::authz::Scope>,
-    rung_of: impl Fn(&str) -> Option<busbar_contract::authz::Scope>,
-) -> AdminDoor {
-    match verdict {
-        // No anonymous admin posture (ADMIN-API-1.6-ONE-MODEL §8.1): a verdict that identifies no
-        // one opens no admin door.
-        ChainVerdict::Open | ChainVerdict::Denied => AdminDoor::Denied,
-        ChainVerdict::Identified {
-            module,
-            principal,
-            resolved: Some(key),
-            ..
-        } if module == crate::config::KEYS_MODULE && key.admin.is_some() => {
-            admin_door_of_key(principal, &key, &rung_of)
-        }
-        ChainVerdict::Identified {
-            module, principal, ..
-        } => {
-            let grants = admin_scope_from_bindings(
-                bindings,
-                operator,
-                operator_principal,
-                Some(&module),
-                Some(&principal),
-            );
-            let rungs = cap_admin_scope(grants, cap);
-            let named = admin_verbs_named(bindings, &module, &principal, cap, &rung_of);
-            if named.is_empty() {
-                return AdminDoor::Identified(principal, rungs);
-            }
-
-            let reach = (named.iter())
-                .filter_map(|verb| rung_of(verb.as_str()))
-                .fold(rungs, busbar_contract::authz::Grants::with);
-            AdminDoor::Listed(principal, reach, VerbAllowList { rungs, named })
-        }
-    }
 }
 
 /// Who the admin chain says a request is, for `GET /whoami` (ADMIN-API r5 section 2.2): the door
@@ -1640,7 +1617,7 @@ async fn probe_admin_verdict_async(
     })
 }
 
-fn admin_scope_from_bindings(
+pub(crate) fn admin_scope_from_bindings(
     role_bindings: &crate::config::RoleBindings,
     operator: &Operator,
     operator_principal: &str,
@@ -1716,10 +1693,6 @@ fn admin_rejected_response(reason: &str) -> Response {
         HeaderValue::from_static("Bearer"),
     );
     response
-}
-
-fn forbidden_response(needed: busbar_contract::authz::Scope, verb: Option<&str>) -> Response {
-    crate::admin::gate::scope_insufficient_for(needed.as_str(), verb)
 }
 
 /// The admin door's 429: `rate_limited` (BUSBAR-8108) with the REAL time until the source's oldest
@@ -2530,18 +2503,14 @@ async fn auth_middleware_held(
                 diag_debug!(ADMIN_FORBIDDEN_SUPPRESSED, principal = %actor, path = %path, required = %required.as_str(),
                     "admin request forbidden (audit suppressed: already recorded this window)");
             }
-            return Err(forbidden_response(
+            return Err(crate::cold::auth::chain::admin_forbidden(
                 required,
                 crate::admin::seam::admin_verb_at(req.method().as_str(), path),
             ));
         }
 
         let method = req.method();
-        let is_mutation = method == axum::http::Method::POST
-            || method == axum::http::Method::PUT
-            || method == axum::http::Method::PATCH
-            || method == axum::http::Method::DELETE;
-        if is_mutation {
+        if crate::ratelimit::admin_request_spends_budget(&app.port_seats, method.as_str(), path) {
             let class =
                 crate::ratelimit::classify_admin_mutation(&app.port_seats, method.as_str(), path);
             let actor = principal.id.as_str();
@@ -2838,6 +2807,7 @@ impl AuthMiddleware {
         let carrier = HeaderName::from_static(carrier);
         Self {
             keys_in_chain: true,
+            native: false,
             chain: Vec::new(),
             readers: vec![CredentialReader {
                 name: "reader".into(),
@@ -2846,7 +2816,7 @@ impl AuthMiddleware {
             }],
             reader_by_carrier: std::iter::once((carrier.clone(), 0)).collect(),
             carriers: vec![carrier],
-            issued: None,
+            issued: crate::issued::IssuedShapes::default(),
         }
     }
 }
@@ -2872,6 +2842,10 @@ pub mod route_record;
 #[cfg(test)]
 #[path = "tests/inbound_table.rs"]
 mod inbound_table;
+
+#[cfg(test)]
+#[path = "tests/counted_unit_tests.rs"]
+mod counted_unit_tests;
 
 #[cfg(test)]
 #[path = "tests/public_metadata_tests.rs"]

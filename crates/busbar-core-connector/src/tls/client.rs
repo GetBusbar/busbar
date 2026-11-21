@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
+use crate::io_compat::IoCompat;
 use busbar_contract::crypto::tls as crypto_tls;
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_contract::transport::wire::{ConnectionSecurity, RawIo, SecuredIo, SecuredIoFut};
-use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// A client identity (the key and chain a mutual handshake presents) the TLS stack cannot use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,10 +83,12 @@ impl rustls::client::danger::ServerCertVerifier for AcceptsAnyCertificate {
     }
 }
 
-/// A server-certificate verifier that runs the ordinary chain-and-name check AND then requires the
-/// peer's SubjectPublicKeyInfo to hash (SHA-256) to one of the pinned values. The pin is layered
-/// OVER the standard verification, never in place of it: a pinned key on an otherwise-invalid chain
-/// is still a refusal.
+/// A server-certificate verifier that runs `inner` AND then requires the peer's
+/// SubjectPublicKeyInfo to hash (SHA-256) to one of the pinned values. Over the ordinary
+/// chain-and-name verifier the pin is layered on top: a pinned key on an otherwise-invalid chain is
+/// still a refusal. Over the unverified verifier it is the pin-only verifier of a `verify: pin`
+/// destination (or holds an operator pin under an explicit `unverified_tls` waiver): the peer is
+/// trusted by its pinned key alone, and the handshake signature still proves it holds that key.
 #[derive(Debug)]
 pub(crate) struct PinnedKeyVerifier {
     pub(crate) inner: Arc<dyn rustls::client::danger::ServerCertVerifier>,
@@ -257,11 +259,51 @@ pub fn peer_key_pin(leaf_der: &[u8]) -> Option<String> {
 /// certificate hashed with the hash its `signatureAlgorithm` names (RSASSA-PSS through its
 /// `hashAlgorithm`); SHA-256 when that is MD5, SHA-1, SHA-256 or a hash this does not read.
 #[must_use]
-pub fn end_point_binding(cert_der: &[u8]) -> Box<[u8]> {
+pub fn end_point_binding(cert_der: &[u8]) -> EndPointBinding {
     match signature_hash(cert_der) {
-        Some(EndPointHash::Sha384) => Box::from(&busbar_contract::crypto::sha384(cert_der)[..]),
-        Some(EndPointHash::Sha512) => Box::from(&busbar_contract::crypto::sha512(cert_der)[..]),
-        None => Box::from(&busbar_contract::crypto::sha256(cert_der)[..]),
+        Some(EndPointHash::Sha384) => {
+            EndPointBinding::of(&busbar_contract::crypto::sha384(cert_der))
+        }
+        Some(EndPointHash::Sha512) => {
+            EndPointBinding::of(&busbar_contract::crypto::sha512(cert_der))
+        }
+        None => EndPointBinding::of(&busbar_contract::crypto::sha256(cert_der)),
+    }
+}
+
+/// A certificate's channel binding ([`end_point_binding`]): its 32, 48 or 64 digest bytes, held
+/// inline (no heap copy per connection); empty in the clear. It reads as the digest's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndPointBinding {
+    digest: [u8; 64],
+    len: usize,
+}
+
+impl EndPointBinding {
+    /// The binding holding `digest` (at most 64 bytes: the longest hash it is made with).
+    fn of(digest: &[u8]) -> Self {
+        let mut held = Self::default();
+        held.digest[..digest.len()].copy_from_slice(digest);
+        held.len = digest.len();
+        held
+    }
+}
+
+impl Default for EndPointBinding {
+    /// No binding (a connection in the clear).
+    fn default() -> Self {
+        Self {
+            digest: [0; 64],
+            len: 0,
+        }
+    }
+}
+
+impl std::ops::Deref for EndPointBinding {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.digest[..self.len]
     }
 }
 
@@ -413,7 +455,7 @@ impl ConnectionSecurity for TlsDial {
                 .try_reserve(plan.requested_bytes())
                 .map_err(std::io::Error::other)?;
             let storage = io.storage;
-            let tokio_io = FuturesAsyncReadCompatExt::compat(io.io);
+            let tokio_io = IoCompat::new(io.io);
             let connector = tokio_rustls::TlsConnector::from(self.config.clone());
             let funded = super::write_progress::handshake(credit, || {
                 connector.connect(self.server_name.clone(), tokio_io)
@@ -433,7 +475,7 @@ impl ConnectionSecurity for TlsDial {
                 .map_err(std::io::Error::other)?,
             );
             let (tls_stream, progress) = super::write_progress::TrackedTls::new(funded, plan)?;
-            let raw: Box<dyn RawIo> = Box::new(TokioAsyncReadCompatExt::compat(tls_stream));
+            let raw: Box<dyn RawIo> = Box::new(IoCompat::new(tls_stream));
             let mut secured = SecuredIo::anonymous(busbar_contract::transport::ConnectionIo {
                 io: raw,
                 progress,

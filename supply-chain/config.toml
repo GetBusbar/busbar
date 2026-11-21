@@ -22,14 +22,6 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
-[policy.aws-lc-sys]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
-[policy.dunce]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
 [policy.granit-parser]
 audit-as-crates-io = true
 notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
@@ -48,10 +40,6 @@ notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not 
 [policy.hyper-util]
 audit-as-crates-io = true
 notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
-
-[policy.jobserver]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
 
 [policy.rustls]
 audit-as-crates-io = true
@@ -96,10 +84,6 @@ notes = "ANSI style constants under annotate-snippets (serde-saphyr's error rend
 
 [[exemptions.arc-swap]]
 version = "1.9.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.arrayvec]]
-version = "0.7.8"
 criteria = "safe-to-deploy"
 
 [[exemptions.asn1-rs]]
@@ -240,10 +224,6 @@ notes = "Proc-macro derives for der (x509-cert's ASN.1 types); no imported audit
 
 [[exemptions.digest]]
 version = "0.11.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.dimpl]]
-version = "0.7.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.displaydoc]]
@@ -507,10 +487,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.nohash-hasher]]
 version = "0.2.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.nom]]
-version = "8.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.num]]
