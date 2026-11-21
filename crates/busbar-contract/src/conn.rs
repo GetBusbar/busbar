@@ -131,8 +131,8 @@ pub struct Piece {
     pub status: Option<WireStatusClass>,
     /// The exact status number it reports.
     pub status_code: Option<u32>,
-    /// The numbering `status_code` is spelled in.
-    pub status_namespace: Option<String>,
+    /// The numbering `status_code` is spelled in (a host's own namespace word is borrowed).
+    pub status_namespace: Option<std::borrow::Cow<'static, str>>,
     /// How long the far side asked to be left alone, in seconds.
     pub retry_after_secs: Option<u64>,
     /// The transport's fault reading of the status, for the breaker (`None`: none stated, read as
@@ -383,8 +383,9 @@ pub trait Conns: Send + Sync {
 pub struct ConnCause {
     /// The `CAUSE_*` stage.
     pub stage: u64,
-    /// The underlying error's own text (empty for a deadline).
-    pub text: String,
+    /// The underlying error's own text (empty for a deadline): the host's own words borrowed, an
+    /// error's owned.
+    pub text: std::borrow::Cow<'static, str>,
     /// HOST-ONLY, never lowered to the ABI: raised only with `CAUSE_FRAMER`, and only when the
     /// framer crossing that failed was the host's OUTBOUND emit (an opening or a write it
     /// rendered for the far end), never an ingest of the far end's bytes, a resume or a socket
