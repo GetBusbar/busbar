@@ -157,6 +157,7 @@ fn plane(key: &'static str, families: &'static [MetricFamily]) -> PlaneDeclarati
         trust_keys: &[],
         caller_credential_refusal: None,
         served_op_classes: &[],
+        record_attributes: &[],
     }
 }
 

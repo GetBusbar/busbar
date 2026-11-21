@@ -11,6 +11,7 @@ fn candidate(version: &str, rollback_pinned: bool) -> Candidate<'_> {
         version,
         file: "plugin.so",
         first_party: true,
+        trusted: true,
         linked: false,
         rollback_pinned,
     }
