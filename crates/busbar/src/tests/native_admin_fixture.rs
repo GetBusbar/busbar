@@ -61,9 +61,7 @@ pub(crate) struct AdminServing {
     /// instead of a fresh loopback port.
     configured_binds: bool,
     edits: Vec<Edit>,
-<<<<<<< HEAD
     route_edits: Vec<Edit>,
-=======
     wrap_rules: Option<WrapRules>,
 }
 
@@ -89,9 +87,7 @@ impl AdminServing {
             book: true,
             configured_binds: false,
             edits: Vec::new(),
-<<<<<<< HEAD
             route_edits: Vec::new(),
-=======
             wrap_rules: None,
         }
     }
@@ -425,12 +421,10 @@ pub(crate) struct Prepared {
     /// The limits still to confirm: only when the test binds the rate-card history itself.
     limits: Option<busbar_kernel::InstalledLimits>,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
-<<<<<<< HEAD
     /// The edits applied once the export routes are assembled ([`AdminServing::edit_routes`]).
     route_edits: Vec<Edit>,
     /// Bind at the document's configured addresses ([`AdminServing::at_configured_binds`]).
     configured_binds: bool,
-=======
     wrap_rules: Option<WrapRules>,
 }
 
@@ -586,9 +580,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         book,
         configured_binds,
         edits,
-<<<<<<< HEAD
         route_edits,
-=======
         wrap_rules,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
@@ -753,10 +745,8 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             book,
             limits,
             wrap_admin: None,
-<<<<<<< HEAD
             route_edits,
             configured_binds,
-=======
             wrap_rules,
         },
     )
@@ -799,10 +789,8 @@ impl Prepared {
             book,
             limits,
             wrap_admin,
-<<<<<<< HEAD
             route_edits,
             configured_binds,
-=======
             wrap_rules,
         } = self;
         // A test that bound the rate-card history itself still serves over a money book: the
