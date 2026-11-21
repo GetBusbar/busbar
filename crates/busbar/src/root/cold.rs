@@ -34,3 +34,23 @@ pub(crate) fn terminal_audit_stage_failed(error: &dyn std::fmt::Debug) -> String
 pub(crate) fn upgraded_plugins_unreadable(e: &busbar_contract::yaml::Error) -> String {
     format!("the upgraded `plugins:` block does not read: {e}")
 }
+
+/// `adapters`: a lifetime budget names a destination that is no route of this generation.
+#[cold]
+pub(crate) fn budget_names_no_route(destination: busbar_kernel_breaker::DestinationId) -> String {
+    format!("a lifetime budget names {destination:?}, no route of this generation")
+}
+
+/// `adapters`: two destinations of one route, whose breaker health would merge.
+#[cold]
+pub(crate) fn route_stated_twice(destination: busbar_kernel_breaker::DestinationId) -> String {
+    format!("two destinations of one route ({destination:?}): their breaker health would merge")
+}
+
+/// `adapters`: one destination stated for two routes.
+#[cold]
+pub(crate) fn destination_names_two_routes(
+    destination: busbar_kernel_breaker::DestinationId,
+) -> String {
+    format!("destination {destination:?} names two routes")
+}
