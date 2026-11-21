@@ -236,31 +236,24 @@ fn the_published_table_still_describes_what_this_build_seals() {
     let order = published_field_order(&doc);
 
     let token: Pass<AuditStep> = Pass::mint(&KernelSeal::acquire_for_kernel());
-    let key = busbar_kernel_audit::sign::AuditSigningKey::from_hex_seed(
-        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
-    )
-    .expect("the test seed is 64 lowercase hex");
     let mut chain = busbar_kernel_audit::record::AuditChain::new().signing_with(
         busbar_kernel_audit::sign::AuditSigningKey::from_hex_seed(
             "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
         )
         .expect("the test seed is 64 lowercase hex"),
     );
-    let mut sealed = busbar_kernel_audit::record::Audit::seal(
-        &mut chain,
-        super::sign_tests::rich_inputs(1),
-        &token,
-    );
-    // Since SF-4 part 2 (4bc8cfec86) this build seals link lines, whose contract is
-    // audit-link-v1.md (79c0ce5e50; checked from that page alone by busbar-kernel-audit's
-    // audit_verify tests). v7 is verify-only and still stored, so its published page must still
-    // reproduce a v7 line: rebuild this one as the previous build sealed it (v7, no link date,
-    // genesis link) and sign it again.
-    sealed.recipe = busbar_kernel_audit::Recipe::V7;
-    sealed.linked_ms = 0;
-    sealed.prev_hash = String::new();
-    sealed.hash = busbar_kernel_audit::record::AuditChain::digest_of(&sealed);
-    sealed.signature = Some(key.sign_digest(&sealed.hash));
+    // Since SF-4 part 2 (4bc8cfec86) the production seal links lines, whose contract is
+    // audit-link-v1.md (checked from that page alone by busbar-kernel-audit's audit_verify
+    // tests). v7 is verify-only and still stored, so its published page must still reproduce a
+    // v7 line: the test-support legacy builder seals exactly that (v7, no link date, genesis
+    // link). The expected digest is the hash the build sealed; this check never recomputes it
+    // with the recipe code, it only recomputes it from the published page.
+    let (sealed, ()) = chain
+        .seal_for_journal(super::sign_tests::rich_inputs(1), &token, |_| {
+            Ok::<(), ()>(())
+        })
+        .expect("the legacy builder seals one v7 line");
+    assert!(matches!(sealed.recipe, busbar_kernel_audit::Recipe::V7));
 
     let body: json::Value = json::parse_value(
         busbar_kernel_audit::expose::range_body(std::slice::from_ref(&sealed), 1, 1).as_bytes(),
@@ -387,5 +380,46 @@ fn the_published_bodies_expose_a_window_that_stops_short() {
         delivered < asked_to.min(head_seq),
         "a window that stopped short is not detectable from the published bodies: asked to {asked_to}, \
          head at {head_seq}, delivered {delivered}"
+    );
+}
+
+/// THE CHECK NEVER REACHES THE CODE IT IS CHECKING.
+///
+/// The constraint the whole file rests on, enforced rather than promised. If any of the three
+/// functions that ARE the recipe were called from here, every check above would go green on a
+/// build whose order had drifted, because it would be asking the drifted code what the answer is.
+///
+/// The names are assembled at runtime rather than written out, so that this test's own source does
+/// not trip the scan it performs. Comment lines are skipped, because the module comment has to be
+/// able to say what it is banning.
+#[test]
+fn the_check_never_reaches_the_code_it_is_checking() {
+    let source = include_str!("published_recipe_tests.rs");
+    let banned = [
+        format!("digest_{}", "fields"),
+        format!("digest_{}", "over"),
+        format!("digest_{}", "of"),
+    ];
+    let mut found = Vec::new();
+    for (n, line) in source.lines().enumerate() {
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        for name in &banned {
+            if line.contains(name.as_str()) {
+                found.push(format!("line {}: {name}", n + 1));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "this file reaches the implementation of the recipe it is supposed to check \
+         independently, which makes every check in it vacuous: {found:?}"
+    );
+    // And the scan itself is not vacuous: it finds a planted name.
+    let planted = format!("let x = digest_{}(&r);", "of");
+    assert!(
+        banned.iter().any(|b| planted.contains(b.as_str())),
+        "the scan cannot see a call it is meant to ban"
     );
 }
