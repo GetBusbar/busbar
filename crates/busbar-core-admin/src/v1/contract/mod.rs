@@ -1007,6 +1007,10 @@ pub struct PluginReloadView {
     pub plugins: Vec<PluginView>,
     /// A human note on when a store change actually takes effect.
     pub note: &'static str,
+    /// The `Idempotency-Key` this reload was sent with: `GET /operations/{key}` reads its
+    /// record. Omitted when the request carried none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_key: Option<String>,
 }
 
 /// The result of an EXPLICIT plugin ROLLBACK (`POST /api/v1/admin/plugins/rollback`, 1.5.0

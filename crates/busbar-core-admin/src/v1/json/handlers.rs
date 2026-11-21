@@ -369,9 +369,11 @@ pub(crate) async fn remove_plugin(
 
 pub(crate) async fn reload_plugins(
     State(handle): State<Arc<AppHandle>>,
+    headers: busbar_kernel::inbound::http_projection::AdminHeaders,
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
 ) -> Response {
     let actor = principal.actor_id().to_string();
+    let operation_key = super::generation::operation_key(headers.headers());
     let card_origin = format!("plugins/reload by {actor}");
 
     let out = busbar_kernel::config::transaction::config_reload_transaction(&handle, |txn| {
@@ -422,13 +424,17 @@ pub(crate) async fn reload_plugins(
                 &actor,
             );
             match projected {
-                Ok(view) => ok_json(StatusCode::OK, &view),
+                Ok(mut view) => {
+                    view.operation_key = operation_key;
+                    ok_json(StatusCode::OK, &view)
+                }
                 Err(e) => err_json(&e),
             }
         }
 
         Ok((None, projected)) => match projected {
-            Ok(view) => {
+            Ok(mut view) => {
+                view.operation_key = operation_key;
                 audit::AUDIT.record_by(
                     "plugin.reload",
                     "plugin:dir",
@@ -2664,6 +2670,7 @@ pub(crate) async fn restart(
 ) -> Response {
     let actor = principal.actor_id().to_string();
     let expected = ok_or_respond!(boxed RestartIfMatch::read(&headers));
+    let operation_key = super::generation::operation_key(headers.headers());
     let req: RestartReq = if body.is_empty() {
         RestartReq::default()
     } else {
@@ -2710,14 +2717,16 @@ pub(crate) async fn restart(
         Err(error) => return reject("admin.restart", "process", &actor, &error),
     }
 
-    ok_json(
-        StatusCode::ACCEPTED,
-        &json!({
-            "restarting": true,
-            "note": "draining now; in-flight requests finish first. The process exits when the \
-                     drain completes and the supervisor restarts it."
-        }),
-    )
+    let mut view = json!({
+        "restarting": true,
+        "note": "draining now; in-flight requests finish first. The process exits when the \
+                 drain completes and the supervisor restarts it.",
+        "incarnation_before": super::generation::live_incarnation(),
+    });
+    if let Some(key) = operation_key {
+        view["operation_key"] = json!(key);
+    }
+    ok_json(StatusCode::ACCEPTED, &view)
 }
 
 /// The `POST /api/v1/admin/config/apply` body: a full proposed config (validate's exact shape).
