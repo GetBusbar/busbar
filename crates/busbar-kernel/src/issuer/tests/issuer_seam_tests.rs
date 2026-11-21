@@ -73,8 +73,10 @@ fn owner_judge<'a>(
     })
 }
 
-fn owner_build(_: IssuerBuild) -> Pin<Box<dyn Future<Output = IssuerHandle> + Send>> {
-    Box::pin(async { Arc::new(()) as IssuerHandle })
+fn owner_build(
+    _: IssuerBuild,
+) -> Pin<Box<dyn Future<Output = Result<IssuerHandle, String>> + Send>> {
+    Box::pin(async { Ok(Arc::new(()) as IssuerHandle) })
 }
 
 fn same(router: CoreRouter) -> CoreRouter {
