@@ -1302,6 +1302,12 @@ pub(crate) fn mount_node(
 ) -> Result<axum::Router, busbar_kernel::persistence::scoped::Error> {
     let _ = (retired_operator_key, retired_breaker);
     let replay_store = live_replay_store(Arc::clone(&core))?;
+    // `GET /audit/stream` and `GET /records/stream` read this node's own chains; the router that
+    // judges their caller reaches them through this extension.
+    let admin_router = admin_router.layer(axum::Extension(super::live::node_live(
+        Arc::new(NodeAudit::new(Arc::clone(&book.durability))),
+        live_planes(Arc::clone(app)),
+    )));
     Ok(mount(
         admin_router,
         crate::root::kernel::new_kernel(),

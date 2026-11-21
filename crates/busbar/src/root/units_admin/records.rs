@@ -668,7 +668,7 @@ fn price_selected(
 }
 
 /// The node this view's chain seals as, and the next position it will seal.
-fn bounds(view: &dyn AuditView) -> (u64, u64) {
+pub(crate) fn bounds(view: &dyn AuditView) -> (u64, u64) {
     let mut out = (0, 1);
     view.read(&mut |chain, _| out = (chain.node(), chain.next_seq()));
     out
@@ -795,6 +795,24 @@ fn refused(
     json_answer(status, body.into_bytes())
 }
 
+/// Scanned records priced at read by the rule `GET /usage` uses, against the dated history in
+/// force now: what `GET /records` and its stream serve.
+pub(crate) fn priced(items: Vec<(UnitRecord, Option<Priceable>)>) -> Vec<UnitRecord> {
+    let history = busbar_kernel::rate_apply::dated_history();
+    let rates = history
+        .as_deref()
+        .map(busbar_kernel_ledger::cost::History::current);
+    items
+        .into_iter()
+        .map(|(mut unit, priceable)| {
+            if let (Some(input), Some(view)) = (priceable, rates.as_ref()) {
+                price(&mut unit, input, view);
+            }
+            unit
+        })
+        .collect()
+}
+
 /// `GET /records`: one page, priced, as the envelope's JSON.
 pub(crate) async fn records_answer(
     view: &dyn AuditView,
@@ -862,20 +880,7 @@ pub(crate) async fn records_answer(
             Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
         };
     }
-    let history = busbar_kernel::rate_apply::dated_history();
-    let rates = history
-        .as_deref()
-        .map(busbar_kernel_ledger::cost::History::current);
-    let items = scanned
-        .items
-        .into_iter()
-        .map(|(mut unit, priceable)| {
-            if let (Some(input), Some(view)) = (priceable, rates.as_ref()) {
-                price(&mut unit, input, view);
-            }
-            unit
-        })
-        .collect();
+    let items = priced(scanned.items);
     let page = RecordsPage {
         source: RecordsSource {
             deployment_id: busbar_kernel::persistence::boot_identity::live()
