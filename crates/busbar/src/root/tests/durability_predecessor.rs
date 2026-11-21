@@ -296,6 +296,9 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
             })
         })
         .unwrap();
+    id.writer_epoch = authority_c.writer_epoch;
+    id.writer = authority_c.writer;
+    id.execution_epoch = authority_c.execution_epoch;
     id.operation = busbar_kernel::door::op_id().0;
     let owner = [
         b"BBJOWN01".as_slice(),
