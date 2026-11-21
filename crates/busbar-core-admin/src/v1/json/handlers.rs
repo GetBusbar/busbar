@@ -4234,7 +4234,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 }
             },
             "post": {
-                "summary": "Mint a virtual key. The secret is returned EXACTLY once. Honors an `Idempotency-Key` header (per-principal ~10min replay)",
+                "summary": "Mint a virtual key. The secret is returned EXACTLY once. Honors an `Idempotency-Key` header (per-principal ~10min replay of a settled answer; a retry whose first attempt never settled is refused in flight, never minted again; a malformed header is refused, never ignored)",
                 "security": [{"bearerAuth": []}],
                 RESPONSES_KEY: {
                     "201": {"description": "Created (body includes the once-shown secret)"},
@@ -4288,7 +4288,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/keys/{id}/rotate"),
         json!({
             "post": {
-                "summary": "Mint a fresh secret in place (same id, budgets, usage). The new secret is shown once; the old stops resolving. Honors an `Idempotency-Key` header (per-principal, op+id-scoped, ~10min replay)",
+                "summary": "Mint a fresh secret in place (same id, budgets, usage). The new secret is shown once; the old stops resolving. Honors an `Idempotency-Key` header (per-principal, op+id-scoped, ~10min replay of a settled answer; a retry whose first attempt never settled is refused in flight, never rotated again; a malformed header is refused, never ignored)",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                 RESPONSES_KEY: {

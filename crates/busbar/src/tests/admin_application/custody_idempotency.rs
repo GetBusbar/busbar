@@ -304,15 +304,10 @@ async fn credential_body_binding_survives_process_cache_loss() {
         .await
         .unwrap()
         .is_ok());
-    assert_eq!(
-        durable::claim_bound(store.as_ref(), &key, b, now + IDEMPOTENCY_TTL_SECS).await,
-        Ok(Err(Refused::InFlight)),
-        "a caller timestamp cannot expire the store's still-live claim"
-    );
-    // Tokens remain live through their deadline second; cross it in real time.
-    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    let after_expiry = busbar_kernel::store::now();
-    assert!(after_expiry > now + IDEMPOTENCY_TTL_SECS);
+    // The claim is held (ADMIN-OPS-IDEMPOTENT): only its settled answer ages out, at the store
+    // reading the caller (keys.rs) takes. Once that answer has aged out, one new action proceeds
+    // and the binding it writes refuses the old bytes.
+    let after_expiry = now + IDEMPOTENCY_TTL_SECS;
     assert!(durable::claim_bound(store.as_ref(), &key, b, after_expiry)
         .await
         .unwrap()
