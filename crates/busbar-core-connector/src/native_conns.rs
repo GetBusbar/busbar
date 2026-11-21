@@ -72,16 +72,18 @@ pub(crate) struct Natives {
 impl Natives {
     /// The instance that carries `carrier`, if the build assigned one.
     pub(crate) fn carrier(&self, carrier: u32) -> Option<&NativeCarrier> {
-        self.carriers.iter().find(|one| one.carrier == carrier)
+        self.carriers.get(self.carrier_at(carrier)?)
     }
 
     /// The client head lines of the instance that carries `carrier`, shared.
     pub(crate) fn client_lines(&self, carrier: u32) -> Option<&Arc<[(Vec<u8>, Vec<u8>)]>> {
-        let at = self
-            .carriers
-            .iter()
-            .position(|one| one.carrier == carrier)?;
-        self.client_lines.get(at)
+        self.client_lines.get(self.carrier_at(carrier)?)
+    }
+
+    /// Where the instance that carries `carrier` sits in `carriers` (and `client_lines`): the
+    /// build assigns a handful of carriers, looked up by their number.
+    fn carrier_at(&self, carrier: u32) -> Option<usize> {
+        self.carriers.iter().position(|one| one.carrier == carrier)
     }
 }
 

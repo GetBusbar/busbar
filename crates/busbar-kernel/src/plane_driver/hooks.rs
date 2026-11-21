@@ -100,8 +100,8 @@ pub struct CandidateFacts {
 /// A restrict a hook decided: only members carrying one of `tags_any`; `on_empty` when none does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restrict {
-    /// The tags, any of which admits a member: the deciding hook's own, moved out of its answer
-    /// as it wrote them (none empty once trimmed); each is read without its surrounding space.
+    /// The tags, any of which admits a member: the deciding hook's own, moved out of its answer,
+    /// each without surrounding space, none empty.
     pub tags_any: Vec<Box<str>>,
     /// What an empty intersection does.
     pub on_empty: PolicyOnError,
@@ -109,14 +109,10 @@ pub struct Restrict {
     pub name: std::sync::Arc<str>,
 }
 
-/// Whether a member carrying `tags` is admitted by `r`: it carries one of the restrict's tags
-/// (each read without its surrounding space).
+/// Whether a member carrying `tags` is admitted by `r`: it carries one of the restrict's tags.
 fn admits(r: &Restrict, tags: &[String]) -> bool {
-    tags.iter().any(|tag| {
-        r.tags_any
-            .iter()
-            .any(|wanted| wanted.trim() == tag.as_str())
-    })
+    tags.iter()
+        .any(|tag| r.tags_any.iter().any(|wanted| **wanted == **tag))
 }
 
 /// THE CONSTRAINT THE HOOKS PUT ON THE WALK.
@@ -149,8 +145,13 @@ impl Narrowing<'_> {
     /// Whether a member carrying `tags` is kept.
     #[must_use]
     pub fn admits(&self, tags: &[String]) -> bool {
-        self.held.iter().all(|held| admits(held, tags))
+        admitted_by_all(&self.held, tags)
     }
+}
+
+/// Whether every one of `held` (one call's narrowing, at most a few restricts) admits `tags`.
+fn admitted_by_all(held: &[&Restrict], tags: &[String]) -> bool {
+    held.iter().all(|one| admits(one, tags))
 }
 
 /// Whether `index` (a member's index in its pool) is one of `indexes` (a hook's list).
