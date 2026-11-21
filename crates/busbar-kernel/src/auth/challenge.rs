@@ -75,12 +75,13 @@ impl std::fmt::Display for Quoted<'_> {
 /// The JSON body of a challenge: `{"error":..}` and, unless the credential was absent, its
 /// `error_description`.
 #[derive(serde::Serialize)]
-struct ChallengeBody<'a> {
-    error: &'static str,
+pub(crate) struct ChallengeBody<'a> {
+    pub(crate) error: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error_description: Option<&'a str>,
+    pub(crate) error_description: Option<&'a str>,
 }
 
+/// A refused request's challenge, rendered out of line: a challenge is only ever a refusal.
 pub fn render(
     error: ChallengeError,
     resource_metadata: &str,
@@ -92,15 +93,11 @@ pub fn render(
         error: error.code().unwrap_or("unauthorized"),
         error_description: (error != ChallengeError::Absent).then_some(description),
     };
-    let fields = crate::cold::auth::keys::challenge_fields(challenge);
-    let mut rendered = crate::plane_driver::Rendered {
-        status: u32::from(error.status().as_u16()),
-        fields,
-        body: Vec::with_capacity(128),
-    };
-    busbar_contract::json::to_writer(&mut rendered.body, &body)
-        .expect("the challenge is a JSON value");
-    rendered
+    crate::cold::auth::keys::challenge_rendered(
+        u32::from(error.status().as_u16()),
+        challenge,
+        &body,
+    )
 }
 
 pub fn refuse(
