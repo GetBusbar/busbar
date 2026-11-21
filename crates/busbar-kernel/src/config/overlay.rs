@@ -97,17 +97,25 @@ pub struct RootSettings {
 /// whatever the live secret axis holds.
 impl<'de> Deserialize<'de> for RootSettings {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Self::deserialize_under(de, &busbar_contract::secret_ref::Sugars::default())
+    }
+}
+impl RootSettings {
+    /// Decode root settings reading the secret positions (`tls`, `admin_tls`) against `sugars`: the
+    /// shorthand the running generation admits. An admin write is judged against its own
+    /// generation, so `{file: …}` is accepted exactly when a secret module declares `file`.
+    pub fn deserialize_under<'de, D: serde::Deserializer<'de>>(
+        de: D,
+        sugars: &busbar_contract::secret_ref::Sugars,
+    ) -> Result<Self, D::Error> {
         struct Written(RootSettings);
         impl<'de> Deserialize<'de> for Written {
             fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
                 RootSettings::deserialize(de).map(Written)
             }
         }
-        busbar_contract::secret_ref::context::deserialize::<Written, _>(
-            de,
-            &busbar_contract::secret_ref::Sugars::default(),
-        )
-        .map(|written| written.0)
+        busbar_contract::secret_ref::context::deserialize::<Written, _>(de, sugars)
+            .map(|written| written.0)
     }
 }
 impl RootSettings {
