@@ -271,6 +271,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         section_pools: BTreeMap::new(),
         trust: None,
         registration_auth: BTreeMap::new(),
+        caller_grants: None,
     }
 }
 

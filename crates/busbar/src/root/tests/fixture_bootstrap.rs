@@ -91,6 +91,19 @@ pub(crate) struct ServingFixture {
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
 }
 
+impl ServingFixture {
+    /// Serving over a Store this fixture's `open` already admitted (`core`, e.g. the new namespace
+    /// a provisioner initialized from the same open), with that open's image and secret owners. A
+    /// second `open(..).admit_serving()` of a Store whose admitted writer is still live never
+    /// admits (startup stays Pending), so a caller that already holds the core uses this.
+    pub(crate) fn over(
+        owners: Arc<Owners>,
+        core: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    ) -> Self {
+        Self { owners, core }
+    }
+}
+
 /// Open the real configured Store over the exact admitted S5 prefix used by its App reader.
 pub(crate) async fn open(
     cfg: &RootCfg,

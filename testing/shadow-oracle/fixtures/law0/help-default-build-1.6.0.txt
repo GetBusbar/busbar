@@ -51,17 +51,25 @@ CONFIG INPUTS:
     -c, --config <path> path to config.yaml. Precedence: this flag > BUSBAR_CONFIG env >
                         /etc/busbar/config.yaml (default). Accepts `-c <path>`, `--config <path>`,
                         and `--config=<path>`.
-    --providers <path>  path to providers.yaml. Precedence: this flag > `providers_file:` in
+    --providers <path>  path to providers.yaml, the providers library document (named upstream
+                        connections any plane may reference). Precedence: this flag > `providers_file:` in
                         config.yaml > providers.yaml next to the resolved config.yaml (default).
                         Accepts `--providers <path>` and `--providers=<path>`.
 
 ENVIRONMENT:
     BUSBAR_CONFIG       path to config.yaml     (default: /etc/busbar/config.yaml; overridden by
                         -c/--config)
-    RUST_LOG            log level: error|warn|info|debug|trace  (default: info)
+
+LOGGING:
+    --log <filter>      the console log filter for this run; overrides config.yaml `log:` (which is
+                        reloadable) and a reload does not replace it. A filter is one level
+                        (off|error|warn|info|debug|trace) or comma-separated target=level
+                        directives, e.g. busbar=debug,hyper=warn (default: info). A filter that
+                        does not read is a warning and info. RUST_LOG is not read.
 
 Flags:
-    --ignore-overlay    boot on base config.yaml alone (the Store overlay is left untouched)
+    --config-only       boot from the config file alone: the admin overlay is not read at boot
+                        (the Store overlay is left untouched)
 
 ENDPOINTS (once running, listen address from config.yaml `listen`):
     GET  /stats  /livez  /readyz  /healthz  /metrics

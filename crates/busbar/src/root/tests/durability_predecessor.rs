@@ -217,7 +217,7 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     use std::time::Instant;
     let (backend, advance_clock) = crate::root::real_store::clocked_native_backend();
     let faults = crate::root::store_double::NativeFaults::over(backend);
-    let core_a = crate::root::real_store::core_over(faults.clone()).await;
+    let core_a = crate::root::real_store::started(faults.clone()).await;
     let identity_a = Arc::new(BootIdentity::new(core_a.clone()).unwrap());
     let node_a = identity_a.take_node("owner-reread").await.unwrap();
     let authority_a = core_a.authority().unwrap();
@@ -274,7 +274,7 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     journal.flush().await.unwrap();
 
     // A second admitted writer owns the journal; the original host assignment is unchanged.
-    let core_c = crate::root::real_store::core_over(faults.clone()).await;
+    let core_c = crate::root::real_store::started(faults.clone()).await;
     Arc::new(BootIdentity::new(core_c.clone()).unwrap())
         .take_node("owner-other")
         .await
@@ -327,7 +327,7 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     ));
     advance_clock(30);
 
-    let core_b = crate::root::real_store::core_over(faults.clone()).await;
+    let core_b = crate::root::real_store::started(faults.clone()).await;
     let node_b = Arc::new(BootIdentity::new(core_b.clone()).unwrap())
         .take_node("owner-reread")
         .await

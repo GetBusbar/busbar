@@ -286,6 +286,14 @@ pub trait FarEnd: Sync {
         false
     }
 
+    /// Whether the walk's LAST attempt was refused for want of the caller's own connection to a
+    /// caller-mode member's upstream (IF §12.12): the `RF_CONNECT_URL` core minted for the caller
+    /// (empty = none could be). `None` = it was not.
+    fn connect_required(&self, token: &Pass<Route>) -> Option<Box<str>> {
+        let _ = token;
+        None
+    }
+
     fn stated(&self, token: &Pass<Route>, labels: busbar_kernel_egress::ports::StatedLabels) {
         let _ = (token, labels);
     }
