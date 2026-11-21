@@ -681,6 +681,7 @@ fn rig(
                     keep: super::ResponseKeep::default(),
                     rides: Vec::new(),
                     spelled: Vec::new(),
+                    accept: None,
                     anchors: Default::default(),
                     auth: Some(AuthBinding::Configured(
                         crate::plane_driver::ConfiguredAuthBinding {
