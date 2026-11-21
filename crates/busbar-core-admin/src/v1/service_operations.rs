@@ -176,6 +176,7 @@ impl AdminService {
                 .app
                 .config_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             warnings,
             crypto: InfoCrypto {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
@@ -183,27 +184,6 @@ impl AdminService {
             },
             engine_identity,
         })
-    }
-
-    pub(crate) async fn list_pools(&self) -> Result<Page<PoolView>, AdminError> {
-        let view = self.app.engine_tables_view();
-        let mut pool_views: Vec<PoolView> = view
-            .pools()
-            .iter()
-            .map(|(name, _)| PoolView {
-                name: name.to_string(),
-                members: view
-                    .pool_members(name)
-                    .iter()
-                    .map(|&(idx, weight)| PoolMemberView {
-                        model: lane_model(view, idx),
-                        weight,
-                    })
-                    .collect(),
-            })
-            .collect();
-        pool_views.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Page::single(pool_views))
     }
 
     fn pool_detail(&self, name: &str, members: &[(usize, u32)]) -> PoolDetailView {
@@ -256,20 +236,6 @@ impl AdminService {
             .collect();
         pool_views.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Page::single(pool_views))
-    }
-
-    pub(crate) async fn list_models(&self) -> Result<Page<ModelView>, AdminError> {
-        let view = self.app.engine_tables_view();
-        let mut models: Vec<ModelView> = (0..view.lane_count())
-            .filter_map(|i| {
-                view.lane_view(i).map(|l| ModelView {
-                    model: l.model.to_string(),
-                    upstream: l.provider.to_string(),
-                })
-            })
-            .collect();
-        models.sort_by(|a, b| a.model.cmp(&b.model));
-        Ok(Page::single(models))
     }
 
     pub(crate) async fn list_providers(&self) -> Result<Page<ProviderView>, AdminError> {
@@ -1156,7 +1122,6 @@ impl AdminService {
         let data_dir = busbar_kernel::preflight::fleet_data_dir();
         let rows = build(
             busbar_kernel::preflight::RegistryIn {
-                linked: busbar_kernel::preflight::linked_rows(),
                 plugins: Some(&loaded.deploy.plugins),
                 data_dir: data_dir.as_deref(),
 
@@ -1213,9 +1178,9 @@ impl AdminService {
                 .app
                 .config_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             auth: self.get_auth().await?,
-            pools: self.list_pools().await?.items,
-            models: self.list_models().await?.items,
+            planes: crate::v1::json::kinds::plane_configs(&self.app)?,
             providers: self.list_providers().await?.items,
             hooks: self.list_hooks().await?.items,
             global_hooks: self.app.global_hooks.clone(),

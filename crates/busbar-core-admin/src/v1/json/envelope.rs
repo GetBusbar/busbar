@@ -99,6 +99,9 @@ fn err_json_tagged(e: &AdminError, cond: Option<Cond>) -> Response {
             axum::http::HeaderValue::from(*retry_after_s),
         );
     }
+    if let AdminError::Forbidden { needed } = e {
+        resp = busbar_kernel::admin::gate::with_insufficient_scope_challenge(resp, needed.as_str());
+    }
     tagged(resp, e, cond)
 }
 
