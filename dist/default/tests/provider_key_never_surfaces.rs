@@ -93,14 +93,17 @@ fn write_configs(dir: &Path, ok: u16, refusing: u16, dead: u16, data: u16, admin
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 store: {{module: memory}}
 admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{sha}" }}
 auth:
   chain:
     - keys
@@ -130,7 +133,8 @@ pools:
       - model: refused-model
       - model: dead-model
 "#,
-            signing = dir.join("signing.key").display()
+            signing = dir.join("signing.key").display(),
+            sha = common::plugins::sha256(ADMIN_TOKEN.as_bytes()),
         ),
     )
     .unwrap();
@@ -199,6 +203,10 @@ fn a_provider_key_never_appears_in_logs_errors_or_stats() {
         .env_remove("BUSBAR_PROVIDERS")
         .env("LEAKCHECK_KEY", PROVIDER_KEY)
         .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+        .env(
+            common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+            common::credentials::harness_release_key_hex(),
+        )
         .env("RUST_LOG", "debug")
         .stdout(log)
         .stderr(log_err)
