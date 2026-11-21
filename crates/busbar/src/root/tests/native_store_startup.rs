@@ -28,3 +28,27 @@ pub(crate) async fn core_over(
     }
     startup.store().expect("admitted core store")
 }
+
+/// A core store over a born dataset: admitted, with its first start (if it owns one) frozen
+/// on an empty plan and published. A second node over the same dataset waits
+/// (`Progress::Pending`) on a live first-start owner that has not published
+/// (FIRST-START-TAKEOVER §2.1), so multi-node fixtures admit each node through this.
+pub(crate) async fn started(
+    backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+) -> Arc<busbar_kernel::persistence::facade::CoreStore> {
+    use busbar_kernel::persistence::startup::Progress;
+    let core = core_over(backend).await;
+    if let Some(first_start) = core.first_start() {
+        assert_eq!(
+            first_start.freeze(Vec::new()).await,
+            Ok(Progress::Advanced),
+            "the empty first-start plan freezes"
+        );
+        assert_eq!(
+            first_start.publish().await,
+            Ok(Progress::Advanced),
+            "the empty first start publishes"
+        );
+    }
+    core
+}

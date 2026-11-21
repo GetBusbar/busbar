@@ -907,10 +907,44 @@ crate::kind! {
             HS_PREFIX = 0x01AF;
             HS_SPAN = 0x01B0;
             HS_ROUTE = 0x01B1;
+            /// 1.6 growth, describe: a top-level config section this plane requires a document to carry
+            /// (TEXT, `[a-z][a-z0-9_]{0,31}`, a core section's key such as `providers` or another plane's
+            /// root term; none twice). A document that omits it is refused at read with the config
+            /// grammar's own missing-field text for it (`PlaneDeclaration::required_config_sections`).
+            /// The next free number after HS_ROUTE. A describe written without it still loads and
+            /// requires nothing.
+            D_REQUIRES_SECTION = 0x01B2;
+            /// 1.6 growth (DESIGN-REFINE MONEY-DECLARED-UNITS), describe: the money units one route may
+            /// charge. Body: the D_ROUTE id (u32 little-endian), then each name as one length byte and its
+            /// text, every name one of this plane's D_USAGE_CLASS names, none twice. Valid only on a route
+            /// whose D_ROUTE_ADMISSION states MONEY_UNIT; at most one per route (`vocab::route1::charges`).
+            /// Absent on a MONEY_UNIT route: the route charges every declared class (fails closed). Present
+            /// with no name: a counted unit, judged by grant, rate limits and audit, never priced, never
+            /// refused for a budget and settled at exactly nothing. A describe written without it loads.
+            D_ROUTE_CHARGES = 0x01B3;
+            /// 1.6 growth (D6), describe, additive, at most once: the plane's mount, the path below core's
+            /// `public_url` at which this plane instance is one protected resource. TEXT, 2..=128 bytes: `/`
+            /// then one or more `/`-separated segments of RFC 3986 unreserved characters
+            /// (`[A-Za-z0-9._~-]`), none empty, `.` or `..`, no trailing `/`. Core binds every route of the
+            /// instance to the RFC 8707 resource indicator `<public_url><mount>` unless the operator wrote
+            /// the instance's audience, and writes the mount for `{mount}` in a bound auth instance's
+            /// D_CHALLENGE. With no `public_url` configured no resource can be named, and a route that
+            /// reads a caller's credential is not mounted: it is never served unbound. Absent: the plane
+            /// states no resource. A describe written without it still loads.
+            D_MOUNT = 0x01B4;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
             D_GROUP_PATH = 0x4003;
+            /// 1.6 growth, describe: the config position (same rules as D_PUBLIC_URL_PATH) where core writes
+            /// the auth facts its configuration binds to this instance's routes, before schema validation,
+            /// `check` and `open`: a JSON object, one member per route a credential is presented on (its
+            /// decimal D_ROUTE id), its value the route's chain in order, each `{"instance", "carriers":
+            /// [{"place": "header"|"query"|"cookie", "field", "scheme"?, "proof"?}], "challenge"?}` (what the
+            /// member's image states: D_CARRIER, D_CRED_HEADER, D_CHALLENGE text unwritten; core's `keys`
+            /// member its key carriers). Field names and scheme words only, never a credential or a setting.
+            /// At most once; the operator may not write that position.
+            D_ROUTE_AUTH_PATH = 0x4004;
         }
         consts {
             REQUIRED: u64 = 0b1111;
@@ -1245,6 +1279,13 @@ crate::kind! {
         /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
             FK_TEXT: u32 = 1;
             FK_LABEL: u32 = 2;
+        /// 1.6 growth, KeyDeclRec.flags, RECORD ATTRIBUTES: a fact core fills on each unit's record (GET /records
+        /// `attributes`, and the `/kinds` row's `record_attributes`) under the declared name, from what it seals for
+        /// every unit; the plane never states it. FK_CORE_SERVED = the member that served the unit (the subject of
+        /// its served lane); FK_CORE_NAMED = the member of the route's walk kind the request named, as admitted
+        /// (W_MEMBER). Each with FK_TEXT, without FK_LABEL, at most once per plane.
+            FK_CORE_SERVED: u32 = 4;
+            FK_CORE_NAMED: u32 = 8;
             FACT_KEY_FIRST: u32 = 0x300;
             FACT_KEY_LAST: u32 = 0x3FF;
         /// 1.6 growth, wants. W_MEMBER (FACT_TEXT): the member of the route's walk kind the request names.
@@ -1255,6 +1296,16 @@ crate::kind! {
             W_MEMBER: u32 = 0x106;
             W_NEEDS: u32 = 0x107;
             W_STICKY: u32 = 0x108;
+        /// 1.6 growth, wants. W_SIGHT (FACT 1), stated with FORWARD and W_UPSTREAM on a ROUTE_ADMIN route the
+        /// operator chain admitted: the operator's own SIGHTING FETCH of that one member (a connect verb: the
+        /// plane's listing request, as `probe` encodes it under TGT_SIGHT), never a forwarded request. Core walks
+        /// only the named member with Target.flags TGT_SIGHT, so Verify judges it as it judges a sighting probe: a
+        /// counterparty the trust book holds but has not approved is reached, one no record names is not. Every
+        /// exchange of it is one plain request and reply on the HTTP carrier (no WebSocket, no message), or it is
+        /// never sent; it opens no unit and bills no one. Stated in
+        /// any other session (a caller's request, a host-bound child) the walk reaches no member and the session
+        /// is refused R_NOT_TRUSTED. An operator FORWARD without it is verified as every walk is: it is no sighting.
+            W_SIGHT: u32 = 0x109;
         /// 1.6 growth, failure classes: RETRY_ELSEWHERE = this member cannot serve this request and another
         /// may (with W_NEEDS when the plane knows what it needs); MEMBER_DOWN = the member is unusable for every
         /// request until its breaker recovers.

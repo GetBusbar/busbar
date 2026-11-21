@@ -54,6 +54,7 @@ pub(crate) mod min3_outbound_auth;
 pub(crate) mod native_refusals;
 pub(crate) mod provisioning;
 pub(crate) mod provisioning_mount;
+pub(crate) mod resource_metadata_mount;
 // busbar:request-path
 #[cfg_attr(
     not(test),

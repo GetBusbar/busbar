@@ -43,7 +43,7 @@ use super::signer::{Es256Key, Es256Verifier, Ps256Verifier};
     )
 )]
 mod serve;
-pub(crate) use serve::Granted;
+pub(crate) use serve::{granted_for, peer_of, Granted};
 #[cfg(test)]
 pub(crate) use serve::{ProofAt, ProofRefused, ProofVerdict};
 
@@ -106,10 +106,23 @@ pub(crate) struct Carried {
     registrations: Arc<Registrations>,
 }
 
+/// Registrations a window admits from the callers busbar cannot tell apart
+/// ([`RegistrationSource::Unattributed`]), together: the library's global default.
 const REGISTRATIONS_PER_WINDOW: u64 = oauth_as::rate_limit::DEFAULT_CLIENT_REGISTRATION_CAPACITY;
+
+/// Registrations a window admits from one source (an IPv4 address, an IPv6 /48). A real client
+/// registers once per install; ten a minute from one network is far above that and far below
+/// what a script spends.
+const REGISTRATIONS_PER_SOURCE: u64 = 10;
+
+/// The sources one window tracks. A source not yet tracked is refused once this many are, until
+/// the window turns: what bounds the budget's own memory against a caller with many addresses.
+const REGISTRATION_SOURCES_TRACKED: usize = 4096;
 
 const REGISTRATION_WINDOW: std::time::Duration = oauth_as::rate_limit::DEFAULT_WINDOW;
 
+/// The node's registration budget (#359 SEC-L7): per source, so one anonymous caller spending its
+/// share cannot close registration for every other caller.
 #[derive(Default)]
 pub(crate) struct Registrations {
     state: std::sync::Mutex<RegistrationWindow>,
@@ -119,10 +132,43 @@ pub(crate) struct Registrations {
 struct RegistrationWindow {
     /// Which window `admitted` belongs to.
     index: u64,
-    /// Registrations admitted in that window.
-    admitted: u64,
-    /// Registrations being answered now.
-    in_flight: u64,
+    /// Registrations admitted in that window, by source.
+    admitted: std::collections::BTreeMap<RegistrationSource, u64>,
+    /// Registrations being answered now, by source (an entry leaves when its count is zero).
+    in_flight: std::collections::BTreeMap<RegistrationSource, u64>,
+}
+
+/// Who a registration is charged to: the request's client address
+/// (`busbar_kernel::auth::login_limits::ClientSource`), an IPv6 address by its /48 (one site's
+/// allocation, so one caller cannot take a fresh budget per address), or the one shared budget of
+/// every caller busbar cannot tell (no peer, or a proxy forwarding for others while
+/// `client_address.trusted_proxies` is not set).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RegistrationSource {
+    Unattributed,
+    V4([u8; 4]),
+    V6([u8; 6]),
+}
+
+impl RegistrationSource {
+    pub(crate) fn of(source: busbar_kernel::auth::login_limits::ClientSource) -> Self {
+        use busbar_kernel::auth::login_limits::ClientSource;
+        match source {
+            ClientSource::Known(std::net::IpAddr::V4(v4)) => Self::V4(v4.octets()),
+            ClientSource::Known(std::net::IpAddr::V6(v6)) => {
+                let o = v6.octets();
+                Self::V6([o[0], o[1], o[2], o[3], o[4], o[5]])
+            }
+            ClientSource::Unknown(_) => Self::Unattributed,
+        }
+    }
+
+    fn ceiling(self) -> u64 {
+        match self {
+            Self::Unattributed => REGISTRATIONS_PER_WINDOW,
+            Self::V4(_) | Self::V6(_) => REGISTRATIONS_PER_SOURCE,
+        }
+    }
 }
 
 impl super::shared::Shared {

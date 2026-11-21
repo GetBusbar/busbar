@@ -3,4 +3,5 @@
 
 //! Interface-wide tests over the seven kind blocks.
 
+mod describe_tags;
 mod growth_items;
