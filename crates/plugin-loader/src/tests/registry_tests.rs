@@ -912,6 +912,71 @@ fn a_first_party_replay_is_refused_after_the_mark_records_the_newer_load() {
 }
 
 #[test]
+fn a_configured_publisher_replay_is_refused_after_the_mark_records_the_newer_load() {
+    let release = key(1);
+    let vendor = key(2);
+    let dir = tmpdir("publisher-replay");
+    let configured = |marks: &crate::HighWaterMarks| {
+        let mut pol = policy(&release);
+        pol.publishers.insert(
+            "acme".into(),
+            crate::sign::PublisherTrust {
+                plugins: ["acme-store-plugin".to_string()].into_iter().collect(),
+                keys: vec![crate::sign::PublisherKey {
+                    key: vendor.verifying_key(),
+                    revoked: false,
+                }],
+            },
+        );
+        pol.first_party_high_water = marks.marks();
+        pol
+    };
+
+    let mut current = manifest("acme-store-plugin", "acme", "acme");
+    current.version = "1.2.0".into();
+    let current = sign(&vendor, current, b"acme 1.2.0 lib");
+    write_tarball(&dir, "acme.tar.gz", &current, b"acme 1.2.0 lib");
+
+    let mut marks = crate::HighWaterMarks::load(None).0;
+    let reg = scan_and_validate(&dir, &configured(&marks)).expect("the current release loads");
+    assert_eq!(reg.loadable().len(), 1);
+    assert!(
+        marks.record_registry(&reg),
+        "a configured publisher's load raises its mark"
+    );
+    assert_eq!(marks.marks().get("acme-store-plugin").unwrap(), "1.2.0");
+
+    let mut old = manifest("acme-store-plugin", "acme", "acme");
+    old.version = "1.0.0".into();
+    let old = sign(&vendor, old, b"acme 1.0.0 lib");
+    write_tarball(&dir, "acme.tar.gz", &old, b"acme 1.0.0 lib");
+
+    let mut pol = configured(&marks);
+    let reg = scan_and_validate(&dir, &pol).expect("a refusal is a skip, not a scan failure");
+    assert!(
+        reg.loadable().is_empty(),
+        "the configured publisher's replayed release must not be loadable"
+    );
+    let skipped = reg.skipped();
+    assert_eq!(skipped.len(), 1);
+    assert!(
+        skipped[0].reason.contains("1.2.0") && skipped[0].reason.contains("rollback"),
+        "the refusal names the floor and the override: {}",
+        skipped[0].reason
+    );
+
+    pol.first_party_floors
+        .insert("acme-store-plugin".into(), "1.0.0".into());
+    let reg = scan_and_validate(&dir, &pol).expect("scan");
+    assert_eq!(
+        reg.loadable().len(),
+        1,
+        "an explicit rollback pin admits the older artifact"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn read_file_capped_bounds_the_stream_not_the_stale_metadata() {
     let dir = tmpdir("capread");
 
