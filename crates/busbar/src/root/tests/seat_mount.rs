@@ -394,3 +394,56 @@ async fn a_credential_route_of_a_mounted_plane_is_never_served_unbound() {
         );
     }
 }
+
+/// CORE-SERVE-PRM: the resource a stated mount binds the seat to has its RFC 9728 document served by
+/// core, public, at `/.well-known/oauth-protected-resource<mount>`, with no route of the plane's for
+/// it; core's issuer is named only where a credential route of the seat is bound under `keys`. With no
+/// public URL there is no resource, so no document.
+#[tokio::test]
+async fn core_publishes_the_metadata_document_of_a_stated_mount() {
+    use crate::root::resource_metadata_mount::{published, route_lines, Published};
+    use busbar_contract::route::{RouteAuth, RouteMethod};
+    const METADATA: &str = "/.well-known/oauth-protected-resource/a2a";
+
+    let app = crate::root::min3_auth::tests::physical_app().await;
+    let served = crate::root::serve::Served {
+        ports: vec![seat(driver(None, Some(MOUNT)), Some(PUBLIC_URL), None)],
+        ..Default::default()
+    };
+    assert_eq!(
+        route_lines(&served.ports),
+        [(METADATA.to_owned(), RouteMethod::Get, RouteAuth::None)]
+    );
+    assert!(
+        crate::root::min3_listener_plan::core_lines(&app, &served).contains(&(
+            METADATA.to_owned(),
+            RouteMethod::Get,
+            RouteAuth::None
+        )),
+        "the data listener declares it"
+    );
+    assert_eq!(
+        published(&served.ports, &|_, route| route == 1),
+        std::collections::BTreeMap::from([(
+            METADATA.to_owned(),
+            Published {
+                resource: RESOURCE.to_owned(),
+                issued: true,
+            }
+        )]),
+        "a credential route under `keys`: core's issuer mints for the resource"
+    );
+    assert!(
+        !published(&served.ports, &|_, route| route == PUBLIC_ROUTE)[METADATA].issued,
+        "the public route reads no credential: `keys` there names no issuer"
+    );
+
+    let unbound = crate::root::serve::Served {
+        ports: vec![seat(driver(None, Some(MOUNT)), None, None)],
+        ..Default::default()
+    };
+    assert!(
+        route_lines(&unbound.ports).is_empty(),
+        "no public URL, no resource"
+    );
+}
