@@ -169,7 +169,7 @@ async fn an_idempotency_key_survives_a_client_disconnect_mid_mint() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -381,7 +381,7 @@ async fn test_admin_v1_rotate_idempotency_in_flight_is_not_replayed_as_complete(
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -526,7 +526,7 @@ async fn test_patch_interleaved_with_delete_never_resurrects_key() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -692,7 +692,7 @@ async fn test_rotate_interleaved_with_delete_never_resurrects_key() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -855,7 +855,7 @@ async fn test_cancelled_patch_keeps_gate_held_for_full_store_mutation() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -1018,7 +1018,7 @@ async fn a_delete_of_another_key_is_not_held_behind_a_patch_parked_in_the_store(
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },

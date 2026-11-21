@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 /// The current generation's serving issuer: `None` while it is dormant, and then every path
 /// answers exactly as no route.
 pub(super) fn as_issuer(app: &busbar_kernel::state::App) -> Option<&super::issuer::Issuer> {
-    app.oauth_as_any().and_then(super::issuer::serving)
+    app.issuer().and_then(super::issuer::serving)
 }
 
 pub(crate) async fn forward(
@@ -386,8 +386,48 @@ fn form_decoded(s: &str) -> Cow<'_, str> {
     }
     Cow::Owned(match String::from_utf8(out) {
         Ok(text) => text,
-        Err(invalid) => super::cold::lossy_form_component(invalid.as_bytes()),
+        Err(invalid) => replaced_in_place(invalid.into_bytes()),
     })
+}
+
+/// `bytes` with each invalid UTF-8 sequence replaced by U+FFFD exactly as
+/// `String::from_utf8_lossy` replaces them, in the decoded buffer itself: it grows once by what
+/// the replacements add, the bytes move to its end, and are written back from the front. The
+/// write never overtakes the read: what the replacements still to come add is always between
+/// them, and each adds at least nothing (an invalid sequence is 1 to 3 bytes, U+FFFD is 3).
+fn replaced_in_place(mut bytes: Vec<u8>) -> String {
+    const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
+    let extra: usize = bytes
+        .utf8_chunks()
+        .map(|chunk| match chunk.invalid().len() {
+            0 => 0,
+            n => REPLACEMENT.len().saturating_sub(n),
+        })
+        .sum();
+    let len = bytes.len();
+    bytes.resize(len + extra, 0);
+    bytes.copy_within(..len, extra);
+    let (mut read, mut write) = (extra, 0);
+    while read < bytes.len() {
+        let (valid, invalid) = match std::str::from_utf8(&bytes[read..]) {
+            Ok(rest) => (rest.len(), 0),
+            Err(e) => (
+                e.valid_up_to(),
+                e.error_len()
+                    .unwrap_or(bytes.len() - read - e.valid_up_to()),
+            ),
+        };
+        bytes.copy_within(read..read + valid, write);
+        read += valid;
+        write += valid;
+        if invalid > 0 {
+            bytes[write..write + REPLACEMENT.len()].copy_from_slice(REPLACEMENT);
+            read += invalid;
+            write += REPLACEMENT.len();
+        }
+    }
+    bytes.truncate(write);
+    String::from_utf8(bytes).unwrap_or_default()
 }
 
 pub(super) fn no_entropy() -> Response {

@@ -39,7 +39,7 @@ use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::codec::plane::decode_provider_schema;
 use busbar_ports::plane::{
-    PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, FactRef, PortError};
@@ -93,6 +93,10 @@ pub struct PlaneDescribe {
     /// protocol's specification or its own documented default. `None`: the plane states none (a
     /// describe written before the item), and the engine puts no ceiling of its own in its place.
     pub session_ceiling_s: Option<u64>,
+    /// D_RETAIN_MAX, at most once: how many LK_RETAIN records core keeps for one instance of this plane,
+    /// across every caller scope, the oldest-written out first. `None`: the plane states none (a describe
+    /// written before the item), and an LK_RETAIN STORE fails.
+    pub retain_max: Option<u64>,
     /// D_CHECKED_KIND, one per kind: the scope kinds the plane checks a caller's grant under that no
     /// route's admission states. Core declares them beside the route-stated kinds. Empty: the plane
     /// states none (a describe written before the item).
@@ -122,6 +126,9 @@ pub struct PlaneDescribe {
     /// per name at bind and reads no word of it. Empty: the plane states none (a describe written before
     /// the item), and its routes open core's `forward` span alone.
     pub route_spans: Vec<(u32, Box<str>)>,
+    /// D_HEAD_SPAN*: the head-field rules of the entry-span choice, in describe order, at most 64.
+    /// Empty: the plane states none, and its routes open their D_ROUTE_SPAN alone.
+    pub head_spans: Vec<HeadSpan>,
 }
 
 /// The spans core opens itself: a plane may not state either as a route's entry span.
@@ -134,6 +141,66 @@ fn name_ok(w: &str, max: usize, extra: &[u8]) -> bool {
         && b[0].is_ascii_lowercase()
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
+}
+
+/// One D_HEAD_SPAN rule, its nested records in order: HS_FIELD, HS_PREFIX?, HS_SPAN?, HS_ROUTE+. A
+/// field name off `[a-z0-9-]{1,128}`, a prefix outside 1..=128 bytes, a span name off D_ROUTE_SPAN's
+/// grammar or one of core's own spans, an `own` other than 0 or 1, a route named twice, no route
+/// or a record out of that order is refused. Whether each route is declared is judged once the
+/// describe is whole.
+fn head_span(body: &[u8]) -> Result<HeadSpan, DescribeInvalid> {
+    let bad = DescribeInvalid("describe.head_span");
+    let parts = Records::new(body)
+        .collect::<Result<Vec<Rec<'_>>, RecErr>>()
+        .map_err(|_| bad)?;
+    let mut at = 0;
+    let mut next_if = |tag: u16| {
+        let r = parts.get(at).filter(|r| r.tag == tag)?;
+        at += 1;
+        Some(r)
+    };
+    let field = next_if(t::HS_FIELD).ok_or(bad)?.text().map_err(|_| bad)?;
+    let lower = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
+    if !(1..=128).contains(&field.len()) || !field.bytes().all(lower) {
+        return Err(bad);
+    }
+    let prefix = match next_if(t::HS_PREFIX) {
+        Some(r) => {
+            let prefix = r.text().map_err(|_| bad)?;
+            if !(1..=128).contains(&prefix.len()) {
+                return Err(bad);
+            }
+            Some(prefix.into())
+        }
+        None => None,
+    };
+    let span = match next_if(t::HS_SPAN) {
+        Some(r) => {
+            let name = r.text().map_err(|_| bad)?;
+            if !name_ok(name, 32, b"_") || CORE_SPANS.contains(&name) {
+                return Err(bad);
+            }
+            Some(name.into())
+        }
+        None => None,
+    };
+    let mut routes: Vec<(u32, bool)> = Vec::new();
+    while let Some(r) = next_if(t::HS_ROUTE) {
+        let on: p::HeadRouteRec = r.pod().map_err(|_| bad)?;
+        if on.own > 1 || routes.iter().any(|(route, _)| *route == on.route) {
+            return Err(bad);
+        }
+        routes.push((on.route, on.own == 1));
+    }
+    if routes.is_empty() || at != parts.len() {
+        return Err(bad);
+    }
+    Ok(HeadSpan {
+        field: field.into(),
+        prefix,
+        span,
+        routes: routes.into(),
+    })
 }
 
 /// A dotted config path (D_ADOPTS_ROOT): 1..=128 bytes of dot-separated `[a-z0-9_-]` segments.
@@ -344,6 +411,13 @@ pub fn decode_describe(
                     return Err(bad);
                 }
             }
+            t::D_RETAIN_MAX => {
+                let bad = DescribeInvalid("describe.retain_max");
+                let v: U64Rec = rec.pod().map_err(|_| bad)?;
+                if v.value == 0 || d.retain_max.replace(v.value).is_some() {
+                    return Err(bad);
+                }
+            }
             t::D_CHECKED_KIND => {
                 let bad = DescribeInvalid("describe.checked_kind");
                 let kind = rec.text().map_err(|_| bad)?;
@@ -473,6 +547,13 @@ pub fn decode_describe(
                 }
                 d.route_spans.push((h.route, name.into()));
             }
+            t::D_HEAD_SPAN => {
+                let rule = head_span(rec.body)?;
+                if d.head_spans.len() == 64 {
+                    return Err(DescribeInvalid("describe.head_span"));
+                }
+                d.head_spans.push(rule);
+            }
             t::D_LEGACY_CLASS => {
                 let bad = DescribeInvalid("describe.legacy_class");
                 let mut parts = Records::new(rec.body);
@@ -571,6 +652,14 @@ pub fn decode_describe(
         .all(|(route, _)| d.routes.iter().any(|r| r.route == *route))
     {
         return Err(DescribeInvalid("describe.route_span"));
+    }
+    if !d
+        .head_spans
+        .iter()
+        .flat_map(|rule| rule.routes.iter())
+        .all(|(route, _)| d.routes.iter().any(|r| r.route == *route))
+    {
+        return Err(DescribeInvalid("describe.head_span"));
     }
     for (route, name) in headers {
         let r = d.routes.iter_mut().find(|r| r.route == route);
@@ -761,6 +850,10 @@ struct Seen {
     /// The record before this one opened an upstream exchange (UP_CARRIER, UP_NEW) on CARRIER_DEFAULT: the one
     /// place its T_PROTOCOL may stand.
     protocol_slot: bool,
+    /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
+    raised: bool,
+    /// An ATTEMPT classed FC_RETRY_ELSEWHERE: the one failure a raised need may ride.
+    retry_elsewhere: bool,
 }
 
 /// A misplaced record: FAULT BadRecords naming the tag.
@@ -844,6 +937,9 @@ fn walk(
         let out = match rec.tag {
             t::PROJECT_FIELD => project_field(&rec, declaration).map_err(fault)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,
+            g::FACT | g::FACT_TEXT if fact_key(&rec).map_err(fault)? == p::W_NEEDS => {
+                need(&rec, declaration).map_err(fault)?
+            }
             _ => item(&rec).map_err(fault)?,
         };
         if call == Call::Channel
@@ -857,6 +953,10 @@ fn walk(
             }
         }
         sink(out);
+    }
+    // A raised need rides only the failure that says another member may serve the request.
+    if s.raised && !s.retry_elsewhere {
+        return Err(misplaced(g::FACT_TEXT));
     }
     let late = s.forward && (s.intent || s.client);
     if late
@@ -1014,14 +1114,20 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                 return bad;
             }
             s.decline |= decline;
+            s.retry_elsewhere |= a.class == p::FC_RETRY_ELSEWHERE;
             s.no_client |= matches!(a.verdict, p::ATT_RETRY | p::ATT_HARD | p::ATT_DECLINE);
         }
         g::FACT | g::FACT_TEXT => {
             let key = rec.pod_tail::<FactTextRec>().map_err(fault)?.0.key;
             if is_want(key) {
-                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT").
+                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"). The one want a
+                // `piece(FROM_UPSTREAM)` answer may state without it is W_NEEDS, the raised need of an
+                // FC_RETRY_ELSEWHERE failure (checked once the whole answer is read).
                 if !s.forward {
-                    return bad;
+                    if key != p::W_NEEDS || call != Call::Piece(p::FROM_UPSTREAM) {
+                        return bad;
+                    }
+                    s.raised = true;
                 }
             }
         }
@@ -1169,7 +1275,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::ATTEMPT => {
             let (a, reason) = rec.pod_tail::<p::AttemptRec>()?;
             check((p::ATT_OK..=p::ATT_DECLINE).contains(&a.verdict))?;
-            check(a.class <= p::FC_CONTENT_POLICY)?;
+            check(a.class <= p::FC_MEMBER_DOWN)?;
             PlaneOut::Attempt {
                 verdict: a.verdict,
                 class: a.class,
@@ -1207,7 +1313,9 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
         t::STORE => {
             let (st, tail) = rec.pod_tail::<p::StoreRec>()?;
-            check(st.flags & !(p::LK_CALLER | p::LK_CHAIN) == 0)?;
+            check(st.flags & !(p::LK_CALLER | p::LK_CHAIN | p::LK_RETAIN) == 0)?;
+            // LK_RETAIN bounds a plain record, never a chain entry.
+            check(st.flags & p::LK_CHAIN == 0 || st.flags & p::LK_RETAIN == 0)?;
             let (key, value) = split(tail, st.key_len)?;
             check(!key.is_empty())?;
             PlaneOut::Store {
@@ -1409,6 +1517,28 @@ fn project_field<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<Plan
     let (key, value) = rec.pair()?;
     check(declaration.is_project_key(key) && value.len() <= MAX_PROJECT_VALUE)?;
     Ok(PlaneOut::ProjectField(key, utf8(value)?))
+}
+
+/// The key of a FACT or FACT_TEXT record (both start with it).
+fn fact_key(rec: &Rec<'_>) -> Result<u32, RecErr> {
+    Ok(rec.pod_tail::<FactTextRec>()?.0.key)
+}
+
+/// W_NEEDS (1.6 growth): FACT_TEXT `<want-key>=<decimal u64>`, the want key one the plane declared
+/// (D_WANT_KEY). Any other need, or a need stated as a number, is a fault, never handed on.
+fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>, RecErr> {
+    check(rec.tag == g::FACT_TEXT)?;
+    let (f, text) = rec.pod_tail::<FactTextRec>()?;
+    check(f._r == 0)?;
+    let text = utf8(text)?;
+    let (name, least) = text.split_once('=').ok_or(RecErr::Size)?;
+    check(
+        declaration.is_want_key(name)
+            && !least.is_empty()
+            && least.bytes().all(|b| b.is_ascii_digit())
+            && least.parse::<u64>().is_ok(),
+    )?;
+    Ok(PlaneOut::Want(f.key, FactRef::Text(text)))
 }
 
 /// CONTENT (1.6 growth): the plane's content document, of the type it declared (D_CONTENT_TYPE). A plane that
@@ -1880,6 +2010,7 @@ impl<N: Needs> PlaneAdapter<N> {
             deadline: cx.deadline,
             stack: cx.stack,
             out_of_process: false,
+            mono_ns: cx.mono_ns,
             limits: inst.limits,
         }
     }
@@ -1925,10 +2056,12 @@ impl<N: Needs> PlaneAdapter<N> {
             &self.describe.attempt_classes,
         )
         .map(|declaration| {
-            declaration.with_projection(
-                &self.describe.project_keys,
-                self.describe.content_type.as_deref(),
-            )
+            declaration
+                .with_projection(
+                    &self.describe.project_keys,
+                    self.describe.content_type.as_deref(),
+                )
+                .with_wants(&self.describe.want_keys)
         })
         .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
@@ -2027,6 +2160,22 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         PlaneAdapter::route_challenge(self, route)
     }
 
+    fn route_span(&self, route: u32) -> Option<&str> {
+        self.describe
+            .route_spans
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, name)| &**name)
+    }
+
+    fn head_spans(&self) -> &[HeadSpan] {
+        &self.describe.head_spans
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &self.describe.fact_keys
+    }
+
     fn route_caller(&self, route: u32) -> Option<u32> {
         self.describe
             .route_callers
@@ -2068,6 +2217,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn session_ceiling_s(&self) -> Option<u64> {
         self.describe.session_ceiling_s
+    }
+
+    fn retain_max(&self) -> Option<u64> {
+        self.describe.retain_max
     }
 
     fn checked_kinds(&self) -> &[Box<str>] {
@@ -3116,6 +3269,33 @@ mod tests {
         );
     }
 
+    /// PS-8: a STORE may mark its record retained (LK_RETAIN, bounded by D_RETAIN_MAX), in the caller's scope
+    /// or the instance's; a chain entry is never retained.
+    #[test]
+    fn lk_retain_marks_a_plain_store_and_never_a_chain_entry() {
+        let one = |flags: u32| {
+            let mut r = Reply::new();
+            let rec = p::StoreRec {
+                flags,
+                key_len: 6,
+                ttl_s: 0,
+            };
+            r.put_pod_tail(t::STORE, &rec, b"task/1done").unwrap();
+            run(Call::Request, &r)
+        };
+        assert_eq!(one(p::LK_RETAIN).unwrap(), ["other"]);
+        assert_eq!(one(p::LK_RETAIN | p::LK_CALLER).unwrap(), ["other"]);
+        assert_eq!(
+            one(p::LK_RETAIN | p::LK_CHAIN),
+            Err(FaultReason::BadRecords(RecErr::Size))
+        );
+        assert_eq!(
+            one(16),
+            Err(FaultReason::BadRecords(RecErr::Size)),
+            "no other bit"
+        );
+    }
+
     #[test]
     fn attempt_verdicts_stand_where_section_8_6_puts_them() {
         let mut r = Reply::new();
@@ -3133,6 +3313,119 @@ mod tests {
         respond(&mut r, 401);
         assert!(run(Call::Piece(p::FROM_UPSTREAM), &r).is_ok());
         assert_eq!(run(Call::Upstream, &r), Err(bad(t::ATTEMPT)));
+    }
+
+    fn attempt_of(r: &mut Reply, verdict: u32, class: u32) {
+        let rec = p::AttemptRec {
+            verdict,
+            class,
+            retry_after_s: 0,
+        };
+        r.put_pod_tail(t::ATTEMPT, &rec, b"").unwrap();
+    }
+
+    /// Every item the sink saw under a declaration that names `want_keys` (D_WANT_KEY*), as labels.
+    fn run_wanting(
+        call: Call,
+        want_keys: &[Box<str>],
+        r: &Reply,
+    ) -> Result<Vec<String>, FaultReason> {
+        let mut seen = Vec::new();
+        decode_answer(
+            call,
+            true,
+            Declaration::legacy().with_wants(want_keys),
+            None,
+            None,
+            Records::new(r.as_bytes()),
+            &mut |o: PlaneOut<'_>| seen.push(label(&o)),
+        )?;
+        Ok(seen)
+    }
+
+    /// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE, FC_MEMBER_DOWN): a plane answer may class its failure as
+    /// either; a class past the last one the contract names is still malformed.
+    #[test]
+    fn the_retry_elsewhere_and_member_down_classes_load_and_a_class_past_them_refuses() {
+        for class in [p::FC_RETRY_ELSEWHERE, p::FC_MEMBER_DOWN] {
+            let mut r = Reply::new();
+            attempt_of(&mut r, p::ATT_RETRY, class);
+            assert_eq!(
+                run(Call::Piece(p::FROM_UPSTREAM), &r).unwrap(),
+                ["attempt 2"],
+                "class {class}"
+            );
+        }
+        let mut r = Reply::new();
+        attempt_of(&mut r, p::ATT_RETRY, p::FC_MEMBER_DOWN + 1);
+        assert_eq!(
+            run(Call::Piece(p::FROM_UPSTREAM), &r),
+            Err(FaultReason::BadRecords(RecErr::Size))
+        );
+    }
+
+    /// 1.6 growth (plane.rs W_NEEDS): a need is FACT_TEXT `<want-key>=<decimal u64>` naming a capacity the
+    /// plane declared (D_WANT_KEY); it rides a FORWARD (the first need) or a `piece(FROM_UPSTREAM)` answer
+    /// whose ATTEMPT is FC_RETRY_ELSEWHERE (the raised need). Any other need is malformed or misplaced.
+    #[test]
+    fn a_need_names_a_declared_capacity_and_rides_a_forward_or_a_retry_elsewhere() {
+        let keys: [Box<str>; 1] = [Box::from("window")];
+        let forwarded = |need: &str| {
+            let mut r = Reply::new();
+            forward(&mut r);
+            r.put_fact_text(p::W_NEEDS, need).unwrap();
+            run_wanting(Call::Request, &keys, &r)
+        };
+        assert_eq!(
+            forwarded("window=900").unwrap(),
+            ["forward false", "want 0x107"]
+        );
+        let size = Err(FaultReason::BadRecords(RecErr::Size));
+        for bad in [
+            "other=900",
+            "window=",
+            "=900",
+            "window=9x",
+            "window=+9",
+            "window=-9",
+            "window=18446744073709551616",
+            "window",
+        ] {
+            assert_eq!(forwarded(bad), size, "{bad}");
+        }
+        let mut r = Reply::new();
+        forward(&mut r);
+        r.put_fact(p::W_NEEDS, 900).unwrap();
+        assert_eq!(
+            run_wanting(Call::Request, &keys, &r),
+            size,
+            "a need is text"
+        );
+
+        let raised = |class: u32| {
+            let mut r = Reply::new();
+            attempt_of(&mut r, p::ATT_RETRY, class);
+            r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+            run_wanting(Call::Piece(p::FROM_UPSTREAM), &keys, &r)
+        };
+        assert_eq!(
+            raised(p::FC_RETRY_ELSEWHERE).unwrap(),
+            ["attempt 2", "want 0x107"]
+        );
+        assert_eq!(raised(p::FC_SERVER), Err(bad(g::FACT_TEXT)));
+        let mut r = Reply::new();
+        r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+        attempt_of(&mut r, p::ATT_RETRY, p::FC_RETRY_ELSEWHERE);
+        assert!(
+            run_wanting(Call::Piece(p::FROM_UPSTREAM), &keys, &r).is_ok(),
+            "the need may come before its ATTEMPT"
+        );
+        let mut r = Reply::new();
+        r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+        assert_eq!(
+            run_wanting(Call::Piece(p::FROM_CORE), &keys, &r),
+            Err(bad(g::FACT_TEXT))
+        );
     }
 
     #[test]

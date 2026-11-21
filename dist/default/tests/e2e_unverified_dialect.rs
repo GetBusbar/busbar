@@ -37,7 +37,6 @@ fn post(port: u16, path: &str, credential: Option<&str>, body: &[u8]) -> Reply {
 #[cfg(linked_section_decisions)]
 mod decisions {
     use super::{post, CALLERS};
-    use crate::common;
     use crate::e2e_support::{Deployment, Scripted};
     use busbar_contract::json::json;
 
@@ -52,24 +51,25 @@ mod decisions {
     #[test]
     fn a_decisions_route_answers_the_one_401_in_the_jev_envelope() {
         let upstream = Scripted::start(200, &json!({"request_id": "never", "answers": {}}));
-        let decisions = common::boot::free_port();
-        // This date is the release of this synthetic relay fixture, not a provider model.
+        // The pinned decisions plane declares no inbound ingress need: its routes are served on the
+        // data listener. This date is the release of this synthetic relay fixture, not a provider
+        // model.
         let node = Deployment::new("unverified-jev")
             .decisions_provider("typesafe", "jev", &upstream.url("/"))
-            .section(&format!(
-                "decisions:\n  ingress: {{ listen: \"127.0.0.1:{decisions}\" }}\n  \
-                 insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  \
+            .section(
+                "decisions:\n  \
+                 insecure_transport: { accept: plaintext, reason: \"loopback test upstream\" }\n  \
                  catalog:\n    jev-1:\n      \
                  description: \"Busbar Decisions unverified test fixture (not a provider model)\"\n      \
                  release_date: \"2026-11-09\"\n  \
                  models:\n    jev-1:\n      provider: typesafe\n  \
-                 rate_card:\n    jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}\n"
-            ))
+                 rate_card:\n    jev-1: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }\n",
+            )
             .boot();
 
         let mut seen = Vec::new();
         for (caller, credential) in CALLERS {
-            let routed = post(decisions, "/v1/systemone", credential, DECIDE);
+            let routed = post(node.data, "/v1/systemone", credential, DECIDE);
             // The same caller on no route at all: core's own answer, which a route without a
             // renderer also gives.
             let unrouted = post(node.data, "/no/such/path", credential, b"{}");

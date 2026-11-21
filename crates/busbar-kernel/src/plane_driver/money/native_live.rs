@@ -102,7 +102,6 @@ impl NativeRequestMoney {
                 held.take()
                     .expect("callback runs at most once")
                     .try_commit()
-                    .map_err(Box::new)
             })
             .map_err(|error| match error {
                 SelectedCommitError::Custody => CommitFailure::Before,
