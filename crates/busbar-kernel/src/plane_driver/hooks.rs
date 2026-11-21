@@ -144,6 +144,18 @@ impl Constraint {
         &self,
         members: impl IntoIterator<Item = (usize, &'m [String])> + Clone,
     ) -> Result<Vec<usize>, &Restrict> {
+        let mut kept = Vec::new();
+        self.enforce_into(members, &mut kept)?;
+        Ok(kept)
+    }
+
+    /// [`Constraint::enforce`] into the caller's own `kept` (cleared first), so a caller that
+    /// enforces more than once reuses one list.
+    pub fn enforce_into<'m>(
+        &self,
+        members: impl IntoIterator<Item = (usize, &'m [String])> + Clone,
+        kept: &mut Vec<usize>,
+    ) -> Result<(), &Restrict> {
         // The restricts that narrow the members, in the order they were decided: a member is
         // kept when every one of them admits it. A restrict that would leave no member either
         // fails the walk or (`Weighted`) is passed over. No narrowed list is built on the way:
@@ -159,11 +171,14 @@ impl Constraint {
                 return Err(r);
             }
         }
-        Ok(members
-            .into_iter()
-            .filter(|(_, tags)| narrowing.iter().all(|held| admits(held, tags)))
-            .map(|(idx, _)| idx)
-            .collect())
+        kept.clear();
+        kept.extend(
+            members
+                .into_iter()
+                .filter(|(_, tags)| narrowing.iter().all(|held| admits(held, tags)))
+                .map(|(idx, _)| idx),
+        );
+        Ok(())
     }
 }
 
