@@ -120,10 +120,14 @@ fn a_stored_patch_that_moves_the_operator_credential_refuses_boot_by_path() {
         format!("identity-providers.{OP}"),
         path,
         "reset_document_paths".to_owned(),
-        "--ignore-overlay".to_owned(),
+        "--config-only".to_owned(),
     ] {
         assert!(refusal.contains(&needle), "names {needle}: {refusal}");
     }
+    assert!(
+        !refusal.contains("--ignore-overlay"),
+        "the removed flag is not offered: {refusal}"
+    );
 
     let stored = patch("/plugins/dir", "/srv/elsewhere");
     let loaded = load(&dir, &stored);

@@ -31,6 +31,8 @@ struct Core {
 pub(crate) struct CoreWatch {
     cores: Mutex<Vec<Core>>,
     verdicts: Mutex<Verdicts>,
+    /// The beats each check reads, one per core: the check's own buffer, refilled in place every tick.
+    beats: Mutex<Vec<u64>>,
     hung_total: Box<dyn Fn() -> u64 + Send + Sync>,
 }
 
@@ -40,6 +42,7 @@ impl CoreWatch {
         Arc::new(Self {
             cores: Mutex::new(Vec::new()),
             verdicts: Mutex::new(Verdicts::default()),
+            beats: Mutex::new(Vec::new()),
             hung_total: Box::new(hung_total),
         })
     }
@@ -69,18 +72,21 @@ impl CoreWatch {
     }
 
     fn check(&self) {
-        let beats: Vec<u64> = self
-            .cores
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|core| core.beat.load(Ordering::Relaxed))
-            .collect();
+        let mut beats = self.beats.lock().unwrap_or_else(PoisonError::into_inner);
+        beats.clear();
+        beats.extend(
+            self.cores
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .map(|core| core.beat.load(Ordering::Relaxed)),
+        );
         let step = self
             .verdicts
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .check(&beats, (self.hung_total)());
+        drop(beats);
         if step == busbar_kernel::core_watch::Step::default() {
             return;
         }

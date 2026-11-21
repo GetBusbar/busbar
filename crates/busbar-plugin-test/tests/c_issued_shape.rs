@@ -8,7 +8,7 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 #[test]
-#[ignore = "owner: W1-L5 + W1-K6; blocked (re-checked on dev 2026-11-16): needs the auth-sigv4 image (plugin repo) describing D_ISSUED_KIND through the MIN-3 auth port (plugin-loader adapters/auth.rs chain_req todo!(), OUTSTANDING row 1) and core-admin issue_aws_credential minting over it; busbar-kernel issued/tests.rs covers IssuedShapes::get and for_issuing"]
+#[ignore = "owner: W1-K6 (real gap, re-checked 2026-11-20 by NO-SKIP-AUTH) + auth-sigv4 image: minting an issued credential is not wired to D_ISSUED_SHAPE. plugin-loader Registry::issued_shapes and busbar-kernel IssuedShapes::new have no production caller, core-admin keys.rs issued_shape is uncalled, and the mint reads app.auth.issued_credential(), which is None on every build since the plugin auth axis was deleted (busbar-kernel off_path/auth/chain.rs build_on), so `issue: [<kind>]` is always refused. The fix wires the boot's IssuedShapes (crates/busbar) into the mint; the arm then also needs the auth-sigv4 image (plugin repo) for its verify clause"]
 fn issued_shapes_and_minting() {
     todo!("blocked: arm needs the auth-sigv4 image and core-admin issue_aws_credential minting over a Registry (no sigv4 fixture here); kernel issued/tests.rs covers IssuedShapes::get and for_issuing (C-ISSUED-SHAPE)")
 }
