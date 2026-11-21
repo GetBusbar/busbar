@@ -185,6 +185,7 @@ pub(crate) fn configured(
         fallbacks: Vec::new(),
         strategy: None,
         child_dispatch: None,
+        meter: Default::default(),
     })
 }
 fn projection() -> Projection {

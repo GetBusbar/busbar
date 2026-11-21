@@ -521,6 +521,7 @@ impl Calls<'_> {
             fallbacks: Vec::new(),
             strategy: None,
             child_dispatch: hook.child_dispatch.clone().map(Arc::new),
+            meter: Default::default(),
         })
     }
 
@@ -619,6 +620,7 @@ impl Calls<'_> {
                 .get(binding.instance)
                 .and_then(|hook| hook.child_dispatch.clone())
                 .map(Arc::new),
+            meter: Default::default(),
         }))
     }
 }
@@ -850,6 +852,7 @@ impl Bound {
             on_empty: c.on_empty.clone(),
             strategy: c.strategy.clone(),
             child_dispatch: c.child_dispatch.clone(),
+            meter: Default::default(),
             fallbacks: c
                 .fallbacks
                 .iter()

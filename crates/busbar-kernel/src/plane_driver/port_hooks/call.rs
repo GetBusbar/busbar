@@ -100,9 +100,25 @@ pub(super) fn lends_caller(call: &Call) -> bool {
     call.user.sends_user()
 }
 
-/// Each actual call has its own grants and confirmed content read, including fallbacks.
+/// Each actual call has its own grants and confirmed content read, including fallbacks. Every call is
+/// counted and timed here (`busbar_hook_call*`), by the hook's configured name and the call point.
 pub(super) async fn one(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Reply, Failed> {
-    prepare(call, point, input).await
+    let meter = call.meter.at(&call.name, point);
+    let started = meter.map(|meter| {
+        meter.began();
+        Instant::now()
+    });
+    let result = prepare(call, point, input).await;
+    if let (Some(meter), Some(started)) = (meter, started) {
+        let failed = match &result {
+            Ok(_) => None,
+            Err(Failed::Unconfirmed) => Some(0),
+            Err(Failed::Unprojected) => Some(1),
+            Err(Failed::Port) => Some(2),
+        };
+        meter.ended(&call.name, started.elapsed(), failed);
+    }
+    result
 }
 
 async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Reply, Failed> {
