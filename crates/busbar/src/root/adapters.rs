@@ -135,9 +135,9 @@ impl BreakerAdapter {
         destination: DestinationId,
         budget: Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
     ) -> Result<(), String> {
-        let at = self.at(destination).ok_or_else(|| {
-            format!("a lifetime budget names {destination:?}, no route of this generation")
-        })?;
+        let at = self
+            .at(destination)
+            .ok_or_else(|| crate::root::cold::budget_names_no_route(destination))?;
         self.unit.share_budget(at, budget);
         Ok(())
     }
@@ -266,12 +266,10 @@ impl RetainedBreaker {
                 }
             };
             if !held.insert(at) {
-                return Err(format!(
-                    "two destinations of one route ({destination:?}): their breaker health would merge"
-                ));
+                return Err(crate::root::cold::route_stated_twice(destination));
             }
             if mapped.insert(destination, at).is_some() {
-                return Err(format!("destination {destination:?} names two routes"));
+                return Err(crate::root::cold::destination_names_two_routes(destination));
             }
         }
         Ok(BreakerAdapter {
