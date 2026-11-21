@@ -111,7 +111,9 @@ async fn build_without_group_removes_leaf() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status().as_u16(), 204);
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    assert_eq!(status, 204, "the leaf deletion answered: {body}");
     let next = handle.load();
     assert!(!next.groups_registry.contains_key("user:bob"));
     assert!(next.cost.group_named("user:bob").is_none());
