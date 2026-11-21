@@ -646,16 +646,12 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                 .await
                 .unwrap();
             let status = response.status().as_u16();
-            if status != 201 {
-                println!(
-                    "group {name}: {status}: {}",
-                    response.text().await.unwrap_or_default()
-                );
-            }
-            status
+            let body = response.text().await.unwrap_or_default();
+            // The status and body lead the message: CI keeps only its head.
+            assert!(status == 201, "{status} {body} (group {name})");
         }
     };
-    assert_eq!(create_group("api_team").await, 201);
+    create_group("api_team").await;
 
     let applied = client
         .post(format!("http://{addr}/api/v1/admin/config/apply"))
@@ -667,7 +663,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
         .unwrap();
     let st = applied.status().as_u16();
     let body = applied.text().await.unwrap_or_default();
-    assert_eq!(st, 200, "the apply itself succeeds: {body}");
+    assert!(st == 200, "{st} {body} (the apply itself succeeds)");
 
     let got = client
         .get(format!("http://{addr}/api/v1/admin/groups/api_team"))
@@ -681,7 +677,7 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
         "an API-created group survives an apply that does not name it"
     );
 
-    assert_eq!(create_group("second_team").await, 201);
+    create_group("second_team").await;
     let doc = busbar_kernel::config::overlay::read_async(&overlay)
         .await
         .expect("overlay still readable");
