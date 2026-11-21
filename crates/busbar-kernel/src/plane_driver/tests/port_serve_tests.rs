@@ -1054,6 +1054,22 @@ impl AuditSink for Rows {
 fn undeclared_session(
     end: Vec<It>,
 ) -> (Result<super::Ran, SessionError>, Vec<String>, Vec<String>) {
+    undeclared_session_of(
+        vec![
+            It::Usage("tokens", 5),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        end,
+    )
+}
+
+/// [`undeclared_session`] with the plane's request answer stated.
+fn undeclared_session_of(
+    request: Vec<It>,
+    end: Vec<It>,
+) -> (Result<super::Ran, SessionError>, Vec<String>, Vec<String>) {
     let seam = Arc::new(Laned::default());
     let rows = Arc::new(Rows::default());
     let money = PortMoney::new(
@@ -1072,12 +1088,7 @@ fn undeclared_session(
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
     let plane = Plane {
-        request: vec![
-            It::Usage("tokens", 5),
-            It::Respond(200),
-            It::Body(b"x"),
-            It::End,
-        ],
+        request,
         end,
         classes: &["tokens"],
         ..Plane::default()
@@ -1132,6 +1143,48 @@ fn usage_class_undeclared_is_refused_and_audited_once_with_the_plane_and_class()
             "finished"
         ],
         "the accepted 5 bills once; nothing of the refused report (tokens 7, images 2) is taken"
+    );
+    let sep = crate::governance::PLANE_LANE_SEP;
+    assert_eq!(
+        audited,
+        [
+            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+        ],
+        "one undeclared row naming the plane and the class, then the unread row"
+    );
+}
+
+/// NEEDS 142 (USAGE-AUDIT-GAPS): the plane's FIRST answer (`request`, before any session exists) names a
+/// class it did not declare: the same one `usage_class_undeclared` row, naming the plane and the class,
+/// then the unread row; nothing of the refused report is priced.
+#[test]
+fn usage_class_undeclared_in_the_first_answer_is_audited_once() {
+    let (ran, taken, audited) = undeclared_session_of(
+        vec![
+            It::Usage("tokens", 5),
+            It::Usage("images", 2),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        vec![],
+    );
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::Violation(
+                crate::plane_driver::port_session::Violation::Usage(
+                    crate::plane_driver::usage::UsageInvalid::Class
+                )
+            ))
+        ),
+        "the undeclared class refused the first answer: {ran:?}"
+    );
+    assert_eq!(
+        taken,
+        ["unread Unpriced"],
+        "nothing of the first answer is priced"
     );
     let sep = crate::governance::PLANE_LANE_SEP;
     assert_eq!(
