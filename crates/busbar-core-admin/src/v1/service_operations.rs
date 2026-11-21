@@ -1051,6 +1051,7 @@ impl AdminService {
                    transports are serving with no restart, and the prior shared libraries unmap once \
                    in-flight requests drain. A `store` MODULE change still lands on a dedicated store \
                    swap (the token ledger cannot be re-hydrated under load), not this reload.",
+            operation_key: None,
         })
     }
 
