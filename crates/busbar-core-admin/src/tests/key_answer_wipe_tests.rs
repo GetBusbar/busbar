@@ -8,14 +8,15 @@
 
 use axum::http::StatusCode;
 use busbar_contract::canary_scan::WipeProof;
-use busbar_contract::json::{json, Value};
+use busbar_contract::json::json;
 use busbar_contract::secure::SecureVec;
 
 use super::{answer_response, secret_key_answer, IssuedAnswer};
 
-/// The key's fields as the answer shows them; no secret among them.
-fn view() -> Value {
-    json!({
+/// The key's fields as the answer shows them; no secret among them. A serde_json tree, as the
+/// mint and rotate handlers build it, so its numbers carry serde_json's own token.
+fn view() -> serde_json::Value {
+    serde_json::json!({
         "id": "vk_wipe",
         "name": "wipe-proof",
         "state": "active",
@@ -90,7 +91,7 @@ fn a_key_answer_is_the_view_with_its_secrets_escaped() {
         "issued": [{"kind": "aws-sigv4", "public_id": "AKIA0000", "secret": "s/e\"c\\r\u{1}t"}]
     });
     assert_eq!(read, want);
-    let bare = secret_key_answer(&json!({}), "t", None).expect("an answer");
+    let bare = secret_key_answer(&serde_json::json!({}), "t", None).expect("an answer");
     assert_eq!(bare.as_slice(), br#"{"token":"t"}"#);
-    assert!(secret_key_answer(&json!([]), "t", None).is_none());
+    assert!(secret_key_answer(&serde_json::json!([]), "t", None).is_none());
 }
