@@ -3,12 +3,12 @@
 
 # The busbar audit chain, `busbar.audit.digest.v7`
 
-V7 is the recipe every new record is sealed under (ADMIN-API-1.6 section 3.2). It
-keeps V6's fields, names and order, and frames EVERY quantity as V6's canonical
+V7 is verify-only: 1.6.0 seals every new line as a [link line](audit-link-v1.md),
+whose content is V7's fields. V7 keeps V6's fields, names and order, and frames EVERY quantity as V6's canonical
 decimal text, whole or fractional, so a seal no longer chooses between two
 recipes. After V6's last field it appends the per-unit facts the admin API's
-`/records` read serves from sealed bytes only. V2, V4, V5 and V6 records remain
-verify-only: each verifies by its own recipe page, and a mixed chain dispatches
+`/records` read serves from sealed bytes only. V2, V4, V5 and V6 records are
+verify-only too: each verifies by its own recipe page, and a mixed chain dispatches
 each record by its explicit recipe and journal tag (`audit.v7` for this format).
 
 The appended facts:

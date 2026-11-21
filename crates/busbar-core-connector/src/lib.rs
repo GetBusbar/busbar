@@ -38,8 +38,7 @@ mod off_path;
 
 // The outbound parts (delivery record, sealing, credit, lending, redial, the proxy tunnel, the
 // WebSocket upstream): each owns no socket and calls no plugin. They are bolted onto the native
-// dial by the plumbing cards; the `dead_code` allowance goes with the last of those cards.
-#[allow(dead_code)]
+// dial by the plumbing cards.
 mod outbound;
 
 // The Need handlers (IF 13): `HostNeeds` over the guard, the transport-security gate, the pool and

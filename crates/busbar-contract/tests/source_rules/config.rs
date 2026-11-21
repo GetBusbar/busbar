@@ -421,9 +421,28 @@ fn historical_config_key_changes_match_the_explicit_migration_contract() {
     // core, and the one-shot 1.6 migrator (migration-1.6.md) moves a 1.5.x config, so the snapshot
     // records none of them. A key the snapshot records that core stops accepting must be removed
     // from the snapshot in the same change, with its migration.
+    // PROVIDER-KEY-DELEGATION (d3dc7a93fd): `max_output_key`, `anthropic_adaptive_thinking`,
+    // `native_structured_output` and `model_capabilities` were typed core fields of ProviderCfg,
+    // ProviderDef and ProviderDeploy in 1.5.5. 1.6.0 core keeps them verbatim in the entry options and
+    // projects them to the plane whose schema owns them; the migrator needs no rewrite (the config
+    // is unchanged) and migration-1.6.md says so. The snapshot still records them for the provider census.
+    // An additional removal or accidental reintroduction must change this explicit contract.
     assert_eq!(
         removed,
-        Vec::<String>::new(),
+        [
+            "ProviderCfg.anthropic_adaptive_thinking",
+            "ProviderCfg.max_output_key",
+            "ProviderCfg.model_capabilities",
+            "ProviderCfg.native_structured_output",
+            "ProviderDef.anthropic_adaptive_thinking",
+            "ProviderDef.max_output_key",
+            "ProviderDef.model_capabilities",
+            "ProviderDef.native_structured_output",
+            "ProviderDeploy.anthropic_adaptive_thinking",
+            "ProviderDeploy.max_output_key",
+            "ProviderDeploy.model_capabilities",
+            "ProviderDeploy.native_structured_output",
+        ],
         "config key changes must match documented migration, not blanket historical parity"
     );
 }

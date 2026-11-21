@@ -3020,6 +3020,25 @@ fn records_refuse_unknown_fields_and_bad_names() {
     }
 }
 
+/// C18: a record label is sealed into the audit chain and published, so it never names any head
+/// field core treats as a client's credential: every `CLIENT_CREDENTIAL_FIELDS` name (the one
+/// list), vendor key fields and the DPoP proof included, not a narrower copy of it.
+#[test]
+fn records_labels_refuse_every_client_credential_field() {
+    for credential in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
+        .iter()
+        .copied()
+        .chain(["X-Goog-Api-Key", "DPoP"])
+    {
+        let refused = parse_records(&format!("records:\n  labels: [{credential}]\n"))
+            .expect_err("a credential header is never sealed");
+        assert!(
+            refused.contains("records.labels"),
+            "{credential}: {refused}"
+        );
+    }
+}
+
 #[test]
 fn the_llm_planes_card_resolves_to_itself_under_its_plane() {
     // ROOT-TERM-CUT: no flat root card remains; the 1.5.5 card is the llm plane's own
