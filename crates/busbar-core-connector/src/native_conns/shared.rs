@@ -79,7 +79,8 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match (idle, since.is_some()) {
-            (true, false) => *since = Some(std::time::Instant::now()),
+            // The host clock seam: the connector's one monotonic reading.
+            (true, false) => *since = Some(crate::clock::now()),
             (false, true) => *since = None,
             _ => {}
         }
@@ -103,15 +104,18 @@ impl Shared {
                 .readers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The readers are unordered (one per stream): a woken reader's entry is swapped out and
+            // its waker moved, never cloned; the entry swapped into its place is judged next.
             let mut woken = Vec::new();
-            readers.retain(|(stream, waker)| {
-                if *stream != driver && (over || conn.has_piece(*stream)) {
-                    woken.push(waker.clone());
-                    false
+            let mut at = 0;
+            while at < readers.len() {
+                let stream = readers[at].0;
+                if stream != driver && (over || conn.has_piece(stream)) {
+                    woken.push(readers.swap_remove(at).1);
                 } else {
-                    true
+                    at += 1;
                 }
-            });
+            }
             woken
         };
         for waker in ready {
@@ -132,10 +136,14 @@ impl Shared {
     }
 
     fn forget_reader(&self, stream: u64) {
-        self.readers
+        let mut readers = self
+            .readers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(id, _)| *id != stream);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // `keep_reader` holds at most one entry per stream: the first match is the only one.
+        if let Some(at) = readers.iter().position(|(id, _)| *id == stream) {
+            readers.swap_remove(at);
+        }
     }
 
     /// Open one exchange on the connection (`NativeConnection::poll_send_head`). On a session
@@ -370,10 +378,10 @@ pub(super) fn lend_stream(
 }
 
 /// What a key has on one core.
-struct Keyed<C> {
-    entry: KeyEntry,
+pub(crate) struct Keyed<C> {
+    pub(crate) entry: KeyEntry,
     /// Connections in use, in the order they were dialled.
-    conns: Vec<C>,
+    pub(crate) conns: Vec<C>,
     /// The connection of the dial in flight that later opens may join.
     joining: Option<C>,
 }
@@ -404,7 +412,8 @@ pub(crate) enum Lent<C> {
 /// seal, reach: a stream is never opened on a connection another registration's trust made); `C`
 /// is the connection's handle (`Arc<Shared>`).
 pub(crate) struct InUse<K, C> {
-    keys: HashMap<K, Keyed<C>>,
+    /// Read by the promotion sweep (`off_path::conns`, `InUse::sweep`) too.
+    pub(crate) keys: HashMap<K, Keyed<C>>,
 }
 
 impl<K: Eq + Hash + Clone, C: Clone> Default for InUse<K, C> {
@@ -452,6 +461,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
 
     /// A dial to `key` began; `conn` is its connection, joinable once the key is known to
     /// multiplex.
+    #[cfg(test)]
     pub(crate) fn dial_began(&mut self, key: &K, conn: &C) {
         let keyed = self.keys.entry(key.clone()).or_default();
         keyed.entry.dial_began();
@@ -462,6 +472,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
     }
 
     /// The dial's session began and stated `session`.
+    #[cfg(test)]
     pub(crate) fn dial_opened(&mut self, key: &K, session: &Session) {
         if let Some(keyed) = self.keys.get_mut(key) {
             // `dial_opened` counts the connection; `dial_began` already holds its handle.
@@ -488,11 +499,21 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
         let Some(keyed) = self.keys.get_mut(key) else {
             return;
         };
-        let before = keyed.conns.len();
-        keyed.conns.retain(&keep);
-        for _ in keyed.conns.len()..before {
+        // Indexed by key: only this key's connections (the ones `lend` reads next) are judged, in
+        // one pass that moves each kept connection to the front in dial order; the rest end at the
+        // tail and are dropped together.
+        let conns = &mut keyed.conns;
+        let mut kept = 0;
+        for at in 0..conns.len() {
+            if keep(&conns[at]) {
+                conns.swap(kept, at);
+                kept += 1;
+            }
+        }
+        for _ in kept..conns.len() {
             keyed.entry.conn_gone();
         }
+        conns.truncate(kept);
         if keyed.conns.is_empty() && keyed.entry.empty() {
             self.keys.remove(key);
         }
@@ -501,6 +522,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
     /// A connection of `key` left use (failed, closed, or went idle); `same` tells its handle
     /// from the others. `dialling` = it never opened a session. The key's entry is removed with
     /// its last connection, and with it what was known of the key.
+    #[cfg(test)]
     pub(crate) fn left(&mut self, key: &K, same: impl Fn(&C) -> bool, dialling: bool) {
         let Some(keyed) = self.keys.get_mut(key) else {
             return;
@@ -522,21 +544,11 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
         }
     }
 
-    /// Keep, over every key, only the connections `keep` admits; a key left with none, and no dial in
-    /// flight, is forgotten. Run when a connection comes into shared use, so what a key holds never
-    /// outlives its idle timeout by more than the time to the next promotion on its core.
-    pub(crate) fn sweep(&mut self, keep: impl Fn(&C) -> bool) {
-        self.keys.retain(|_, keyed| {
-            let before = keyed.conns.len();
-            keyed.conns.retain(&keep);
-            for _ in keyed.conns.len()..before {
-                keyed.entry.conn_gone();
-            }
-            !(keyed.conns.is_empty() && keyed.entry.empty())
-        });
-    }
+    // `sweep` (over every key: a promotion or a publication, never per request) is in
+    // `off_path::conns`.
 
     /// Keys with something in use.
+    #[cfg(test)]
     pub(crate) fn keys(&self) -> usize {
         self.keys.len()
     }

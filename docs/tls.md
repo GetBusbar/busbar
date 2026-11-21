@@ -1,0 +1,70 @@
+# Inbound TLS and mutual TLS
+
+TLS and mTLS for the client to Busbar hop: the `tls` block, certificate formats, client-certificate
+authentication, certificate rotation and connection hardening. Every key is listed in
+[Configuration: `tls`](configuration.md#tls).
+
+## Native TLS termination
+
+Busbar terminates TLS itself for the client to Busbar hop. Add a `tls` block to `config.yaml`:
+
+```yaml
+listen: "0.0.0.0:8443"
+tls:
+  cert: { file: /etc/busbar/tls/fullchain.pem }  # PEM cert chain, leaf first (secret reference)
+  key:  { file: /etc/busbar/tls/privkey.pem }    # PEM private key (PKCS#8 / PKCS#1 / SEC1)
+  # client_ca: { file: /etc/busbar/tls/ca.pem }  # OPTIONAL: see "Mutual TLS" below
+```
+
+Each of `cert`, `key` and `client_ca` is a **secret reference**: `{ file: /path }`, `{ env: VAR }`,
+or `{ module: <secret-plugin>, settings: {…} }`. Bare path keys (`cert_file`, `key_file`,
+`client_ca_file`) are not accepted. `cert` is a PEM chain with the leaf first (a CA's
+`fullchain.pem`); `key` is PKCS#8 (`BEGIN PRIVATE KEY`), PKCS#1 (`BEGIN RSA PRIVATE KEY`) or SEC1
+(`BEGIN EC PRIVATE KEY`). ALPN offers `h2, http/1.1`. A missing, unreadable or unparseable
+cert/key/CA stops the process at startup naming the file; key bytes are never logged.
+
+A listener without a `tls` block boots on a loopback address only; any other address is refused
+unless its plaintext acceptance (`listen_insecure_transport`) is written with a reason, for example
+when TLS ends at a load balancer. See
+[Listeners without TLS](configuration.md#listeners-without-tls).
+
+## Mutual TLS (client-cert auth)
+
+Set `client_ca` (a secret reference resolving to a PEM CA bundle) to require **mutual TLS**: every
+client must present a certificate that chains to that CA, or the handshake is rejected before any
+request is processed. It runs before, and composes with, the `auth` chain. A rejected handshake
+affects that one connection only.
+
+## Certificate rotation
+
+Certificates are loaded once at startup, so rotation needs a restart, but not a shell. Push the
+new material through the admin API, then restart in-product:
+
+```bash
+curl -X PUT http://localhost:8081/api/v1/admin/config/settings \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+  --data '{"tls": {"cert": {"file": "..."}, "key": {"file": "..."}, "client_ca": {"file": "..."}}}'
+# -> {"reload_to_apply": ["tls"], ...}
+
+curl -X POST http://localhost:8081/api/v1/admin/restart \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+The `PUT` stores the new material in the Store and reports `tls` under `reload_to_apply`
+(restart-scoped, see [`PUT /config/settings`](admin-api.md#the-config-plane)). `POST /restart`
+drains through the same graceful-shutdown path a signal takes, then exits for the supervisor to
+restart it. If no process supervisor is detected, it refuses with `409` unless the request sets
+`confirm: true`. With `config.locked: true`, or without admin access, replace the PEM files and
+restart the service (e.g. `systemctl restart busbar`).
+
+A TLS-terminating reverse proxy (nginx, Caddy, Envoy) in front of Busbar also works; the Busbar
+listener behind it then needs its plaintext acceptance, as above.
+
+## Connection-level hardening (slow-loris)
+
+Every native listener bounds the request-read phase (`limits.request_body_read_timeout_secs`,
+default 30 s) and, with a `tls` block, the TLS handshake (`limits.tls_handshake_timeout_secs`,
+default 10 s), so a client that trickles bytes cannot pin a connection open. The bound covers
+reading the request, not the response, so long streaming completions are unaffected. For an
+edge-facing deployment, prefer the `tls` block or a reverse proxy / load balancer with its own
+slow-client protection.

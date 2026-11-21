@@ -100,6 +100,7 @@ fn provider_deploy(env_var: &str) -> ProviderDeploy {
         auth: None,
         allow_metadata_hosts: None,
         health: None,
+        insecure_transport: None,
         options: Default::default(),
     }
 }
@@ -135,6 +136,8 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_fees: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
+        plane_reserved: Default::default(),
+        plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
         store: None,
         secrets: Default::default(),
@@ -2514,7 +2517,7 @@ fetch:
     assert_eq!(specs[0].filename, "widget.tar.gz");
     assert_eq!(
         specs[0].url,
-        "https://github.com/acme/widget/releases/download/v2.0.1/widget.tar.gz"
+        "https://getbusbar.com/download/widget/v2.0.1/widget.tar.gz"
     );
     assert_eq!(specs[0].sha256.as_deref(), Some("deadbeef"));
 
@@ -3009,6 +3012,25 @@ fn records_refuse_unknown_fields_and_bad_names() {
         "proxy-authorization",
         "x-api-key",
     ] {
+        let refused = parse_records(&format!("records:\n  labels: [{credential}]\n"))
+            .expect_err("a credential header is never sealed");
+        assert!(
+            refused.contains("records.labels"),
+            "{credential}: {refused}"
+        );
+    }
+}
+
+/// C18: a record label is sealed into the audit chain and published, so it never names any head
+/// field core treats as a client's credential: every `CLIENT_CREDENTIAL_FIELDS` name (the one
+/// list), vendor key fields and the DPoP proof included, not a narrower copy of it.
+#[test]
+fn records_labels_refuse_every_client_credential_field() {
+    for credential in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
+        .iter()
+        .copied()
+        .chain(["X-Goog-Api-Key", "DPoP"])
+    {
         let refused = parse_records(&format!("records:\n  labels: [{credential}]\n"))
             .expect_err("a credential header is never sealed");
         assert!(

@@ -213,7 +213,7 @@ impl NeedIo for Io {
             conn: (),
             alpn: "".into(),
             resumed: false,
-            channel_binding: Box::default(),
+            channel_binding: crate::tls::client::EndPointBinding::default(),
         })
     }
     async fn upgrade(&self, _: (), _: TlsPlan<'_>, _: Duration) -> Result<Dialled<()>, NeedErr> {
@@ -283,7 +283,7 @@ impl RefSource for DeniedRefs {
 }
 
 #[derive(Clone, Copy)]
-struct DeniedRecords;
+pub(crate) struct DeniedRecords;
 
 impl PluginRecords for DeniedRecords {
     fn claim_until(
@@ -312,6 +312,17 @@ impl PluginRecords for DeniedRecords {
         _key: &[u8],
         _value: &[u8],
         _ttl_s: u64,
+    ) -> impl core::future::Future<Output = Result<(), RecordsDenied>> + Send {
+        std::future::ready(Err(RecordsDenied::Unavailable))
+    }
+    fn put_retained(
+        &self,
+        _who: &Caller<'_>,
+        _scope: Scope,
+        _key: &[u8],
+        _value: &[u8],
+        _ttl_s: u64,
+        _max: u64,
     ) -> impl core::future::Future<Output = Result<(), RecordsDenied>> + Send {
         std::future::ready(Err(RecordsDenied::Unavailable))
     }
@@ -374,7 +385,7 @@ impl PluginRecords for DeniedRecords {
 }
 
 #[derive(Clone, Copy)]
-struct DeniedDirectory;
+pub(crate) struct DeniedDirectory;
 
 impl busbar_kernel::directory::PluginDirectory for DeniedDirectory {
     fn apply(

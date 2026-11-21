@@ -26,17 +26,17 @@ use busbar_contract::export_calls::{
     Delivered as Queued, ExportCalls, ExportCustodyLevel, ExportDropReason, ExportLossKind,
     ExportObservation, ExportObserver, Family, RecorderRequirements, ServeRequest, Served,
 };
-use busbar_contract::route::{Route, RouteAuth, RouteMethod};
+use busbar_contract::route::Route;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::{CallStack, InstanceLimits};
+use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_abi::kinds::export::export as x;
 
 use busbar_ports::export::{Delivered, ExportPort, FamilyIn, SampleIn};
 use busbar_ports::{CallCx, PortError};
 
 /// Lines one instance holds queued before the kernel's next line is shed (the old door's bound).
-pub const MAX_QUEUED_LINES: usize = 4096;
+pub use busbar_contract::export_calls::MAX_QUEUED_LINES;
 /// Lines in one delivered line set at most.
 pub const MAX_BATCH_LINES: usize = 256;
 /// Bytes in one delivered line set at most (a single larger line still goes alone).
@@ -96,32 +96,37 @@ pub enum SwapRefused {
 static DELIVERY: OnceLock<AtomicU64> = OnceLock::new();
 
 /// The next core-minted delivery id: never 0, never time-derived (§8.5 round 33).
-pub fn mint_delivery() -> u64 {
-    let next = DELIVERY.get_or_init(|| {
-        let seed = busbar_contract::crypto::u64().unwrap_or_else(|_| {
-            tracing::error!(
-                "the random number generator failed; export delivery ids start from 1 this run"
-            );
-            1
-        });
-        AtomicU64::new(seed)
-    });
+pub fn mint_delivery() -> Result<u64, busbar_contract::crypto::RngError> {
+    mint_delivery_with(&DELIVERY, busbar_contract::crypto::u64)
+}
+
+/// [`mint_delivery`] over an injected counter cell and seed source, so a test can fail the RNG.
+fn mint_delivery_with(
+    counter: &OnceLock<AtomicU64>,
+    seed: impl FnOnce() -> Result<u64, busbar_contract::crypto::RngError>,
+) -> Result<u64, busbar_contract::crypto::RngError> {
+    // A failed seed leaves the cell empty, so the next call draws again and recovers once the RNG works. Two
+    // racing first calls may both draw; the cell keeps one.
+    let next = match counter.get() {
+        Some(next) => next,
+        None => {
+            let drawn = seed().inspect_err(|_| {
+                tracing::error!(
+                    "the random number generator failed; an export delivery is refused until it recovers"
+                );
+            })?;
+            counter.get_or_init(|| AtomicU64::new(drawn))
+        }
+    };
     loop {
         let id = next.fetch_add(1, Ordering::Relaxed);
         if id != 0 {
-            return id;
+            return Ok(id);
         }
     }
 }
 
-/// The streams of a D_STREAMS mask, ascending (`ExportStream::ALL` order).
-#[must_use]
-pub fn stream_ids(mask: u32) -> Vec<u8> {
-    (0..x::STREAM_COUNT)
-        .filter(|s| mask & (1 << s) != 0)
-        .map(|s| s as u8)
-        .collect()
-}
+pub use crate::off_path::export_pump::stream_ids;
 
 struct Line {
     stream: u8,
@@ -180,16 +185,18 @@ struct Shared {
 }
 
 impl Shared {
+    /// The host clock's present moment as an `Instant`: its one reading, converted, never an OS read here.
+    fn now(&self) -> Instant {
+        self.clock.instant(Deadline::at(self.clock.now().mono_ns))
+    }
+
     fn lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
         self.lifecycle.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn expired(&self) -> bool {
         self.abort.load(Ordering::Acquire)
-            || self
-                .lifecycle()
-                .deadline
-                .is_some_and(|d| Instant::now() >= d)
+            || self.lifecycle().deadline.is_some_and(|d| self.now() >= d)
     }
 
     fn abort(&self) {
@@ -208,14 +215,14 @@ impl Shared {
     }
 
     fn wait_retry(&self, wait: Duration) {
-        let until = Instant::now() + wait;
+        let until = self.now() + wait;
         let mut queue = self.lock();
         loop {
             if self.expired() {
                 return;
             }
             let deadline = self.lifecycle().deadline.map_or(until, |d| d.min(until));
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            let Some(left) = deadline.checked_duration_since(self.now()) else {
                 return;
             };
             let (next, _) = self
@@ -369,10 +376,25 @@ impl Shared {
 
     /// Delivers one line set until every line is accepted, refused or out of attempts.
     fn deliver_set(&self, stream: u8, lines: &[Line]) {
+        self.deliver_set_with(stream, lines, mint_delivery);
+    }
+
+    /// [`Self::deliver_set`] over an injected delivery-id source, so a test can fail the RNG.
+    fn deliver_set_with(
+        &self,
+        stream: u8,
+        lines: &[Line],
+        mut mint: impl FnMut() -> Result<u64, busbar_contract::crypto::RngError>,
+    ) {
         // The set's views, made once: each attempt lends the tail not yet accepted. Released with the set.
         let mut views: Vec<&[u8]> = Vec::with_capacity(lines.len());
         views.extend(lines.iter().map(|l| l.bytes.as_slice()));
-        let mut delivery = mint_delivery();
+        // No random id, no offer: a fabricated id could repeat across runs and make a deduplicating receiver drop
+        // real records. The lines are refused and counted; a later set retries the seed.
+        let Ok(mut delivery) = mint() else {
+            self.drop_lines(lines.len(), ExportDropReason::Refused);
+            return;
+        };
         let mut attempt = 1u32;
         let mut start = 0usize;
         while start < lines.len() {
@@ -417,7 +439,13 @@ impl Shared {
                     self.delivered.fetch_add(n as u64, Ordering::Relaxed);
                     start += n;
                     if start < lines.len() {
-                        delivery = mint_delivery();
+                        delivery = match mint() {
+                            Ok(id) => id,
+                            Err(_) => {
+                                self.drop_lines(lines.len() - start, ExportDropReason::Refused);
+                                return;
+                            }
+                        };
                         resend(&mut attempt, None);
                     }
                 }
@@ -441,7 +469,16 @@ impl Shared {
                             self.delivered.fetch_add(n as u64, Ordering::Relaxed);
                             start += n;
                             if start < lines.len() {
-                                delivery = mint_delivery();
+                                delivery = match mint() {
+                                    Ok(id) => id,
+                                    Err(_) => {
+                                        self.drop_lines(
+                                            lines.len() - start,
+                                            ExportDropReason::Refused,
+                                        );
+                                        return;
+                                    }
+                                };
                                 resend(&mut attempt, None);
                             }
                         }
@@ -504,6 +541,17 @@ impl std::fmt::Debug for PortDoor {
     }
 }
 
+/// What a candidate's door owns of its own, built once when the candidate is prepared
+/// (`off_path::export_pump`): its label, its per-delivery deadline, the streams its mask names and
+/// the routes its scopes mount.
+pub(crate) struct DoorParts {
+    pub(crate) label: Box<str>,
+    pub(crate) timeout: Duration,
+    pub(crate) streams: Vec<u8>,
+    pub(crate) routes: Vec<Route>,
+    pub(crate) public_routes: Vec<String>,
+}
+
 impl PortDoor {
     /// Close intake and drain accepted work. Repeated calls may shorten, never extend, the deadline.
     pub fn begin_drain(&self, deadline: Instant) {
@@ -530,7 +578,7 @@ impl PortDoor {
         let mut life = self.shared.lifecycle();
         while !life.finished {
             let until = life.deadline.unwrap_or(deadline);
-            let Some(left) = until.checked_duration_since(Instant::now()) else {
+            let Some(left) = until.checked_duration_since(self.shared.now()) else {
                 break;
             };
             let (next, _) = self
@@ -568,54 +616,26 @@ impl PortDoor {
         report
     }
 
-    /// Starts the instance's pump over `port`. `label` is the operator's instance name; `limits` its
-    /// `limits` (only `timeout_ms` is read here: the per-delivery deadline, 0 = [`DEFAULT_DELIVER_TIMEOUT`]);
-    /// `clock` the node's host clock, read once per delivery.
-    pub fn open(
-        label: &str,
+    /// Assemble a candidate's door from the parts [`PortDoor::prepare`] built for it off the request
+    /// path, without starting its pump.
+    pub(crate) fn assemble(
+        parts: DoorParts,
         port: Arc<dyn ExportPort>,
         disk: Arc<dyn DestAppend>,
-        limits: &InstanceLimits,
-        observer: Arc<dyn ExportObserver>,
-        clock: HostClock,
-    ) -> Result<Arc<Self>, String> {
-        let door = Self::prepare(label, port, disk, limits, observer, clock);
-        door.start()?;
-        Ok(door)
-    }
-
-    /// Construct a candidate's complete delivery adapter without starting its pump.
-    pub fn prepare(
-        label: &str,
-        port: Arc<dyn ExportPort>,
-        disk: Arc<dyn DestAppend>,
-        limits: &InstanceLimits,
         observer: Arc<dyn ExportObserver>,
         clock: HostClock,
     ) -> Arc<Self> {
-        let timeout = match limits.timeout_ms {
-            0 => DEFAULT_DELIVER_TIMEOUT,
-            ms => Duration::from_millis(u64::from(ms)),
-        };
-        let streams = stream_ids(port.streams());
-        let routes = port
-            .scopes()
-            .iter()
-            .map(|scope| Route {
-                path: scope.path.to_string(),
-                method: RouteMethod::Get,
-                auth: RouteAuth::None,
-            })
-            .collect();
-        let public_routes = port
-            .scopes()
-            .iter()
-            .map(|scope| scope.path.to_string())
-            .collect();
+        let DoorParts {
+            label,
+            timeout,
+            streams,
+            routes,
+            public_routes,
+        } = parts;
         let shared = Arc::new(Shared {
             binding: ArcSwap::from_pointee(ExportBinding { port, disk }),
             observer,
-            label: label.into(),
+            label,
             timeout,
             clock,
             queue: Mutex::new(VecDeque::new()),
@@ -647,15 +667,14 @@ impl PortDoor {
         let mut pump = self.pump.lock().unwrap_or_else(|p| p.into_inner());
         let mut life = self.shared.lifecycle();
         if pump.is_some() || self.shared.stop.load(Ordering::Acquire) {
-            return Err(format!(
-                "the export pump for `{}` is already started or stopped",
-                self.shared.label
+            return Err(crate::cold::export_pump::already_started(
+                &self.shared.label,
             ));
         }
         life.finished = false;
         let shared = Arc::clone(&self.shared);
         match std::thread::Builder::new()
-            .name(format!("export-{}", shared.label))
+            .name(crate::cold::export_pump::thread_name(&shared.label))
             .spawn(move || shared.pump())
         {
             Ok(worker) => {
@@ -664,9 +683,9 @@ impl PortDoor {
             }
             Err(error) => {
                 life.finished = true;
-                Err(format!(
-                    "the export pump for `{}` could not start: {error}",
-                    self.shared.label
+                Err(crate::cold::export_pump::start_failed(
+                    &self.shared.label,
+                    &error,
                 ))
             }
         }
@@ -744,13 +763,7 @@ impl PortDoor {
                     body.extend_from_slice(bytes)
                 })
         })
-        .map_err(|e| {
-            format!(
-                "export instance `{}` did not render ({})",
-                self.shared.label,
-                why(&e)
-            )
-        })?;
+        .map_err(|e| crate::cold::export_pump::render_failed(&self.shared.label, &e))?;
         Ok(body)
     }
 }
@@ -834,13 +847,7 @@ impl ExportCalls for PortDoor {
                     response.body.extend_from_slice(bytes);
                 })
         })
-        .map_err(|error| {
-            format!(
-                "export instance `{}` did not render ({})",
-                self.shared.label,
-                why(&error)
-            )
-        })?;
+        .map_err(|error| crate::cold::export_pump::render_failed(&self.shared.label, &error))?;
         Ok(response)
     }
 
@@ -887,7 +894,7 @@ impl ExportCalls for PortDoor {
             .iter()
             .any(|s| s.scope == x::SCOPE_HOOKS)
         {
-            return Err("this instance renders no hook families".to_string());
+            return Err(crate::cold::export_pump::no_hook_families());
         }
         self.render(&binding, x::SCOPE_HOOKS, families)
     }
@@ -897,7 +904,7 @@ impl ExportCalls for PortDoor {
     }
 
     fn serve(&self, _req: &ServeRequest<'_>) -> Result<Served, String> {
-        Err("a MIN-3 export instance serves no routes of its own".to_string())
+        Err(crate::cold::export_pump::serves_no_routes())
     }
 
     fn shed(&self, kind: ExportLossKind) {
@@ -932,15 +939,6 @@ fn same_shape(served: &dyn ExportPort, next: &dyn ExportPort) -> bool {
             .iter()
             .zip(next.scopes())
             .all(|(a, b)| a.scope == b.scope && a.path == b.path)
-}
-
-/// Core's words for a port error: the code only, never the plugin's text (§12.16).
-fn why(e: &PortError) -> String {
-    match e {
-        PortError::Refused { code, .. } => format!("refused, code {code}"),
-        PortError::Failed { code, .. } => format!("failed, code {code}"),
-        PortError::Call(c) => format!("{c:?}"),
-    }
 }
 
 /// The FAMILY_* of a recorder family kind. Untyped families render as gauges: the MIN-3 snapshot has no

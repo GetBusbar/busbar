@@ -22,7 +22,10 @@
 //!
 //! A subject neither record names is refused: Verify fails closed. A sighting probe (`TGT_SIGHT`)
 //! to a counterparty the book holds but has not approved is let through: it fetches only the
-//! published document the operator approves from, and carries no caller's request.
+//! published document the operator approves from, and carries no caller's request. The same holds
+//! for the operator's own sighting fetch (W_SIGHT, walked only on an operator egress with
+//! `TGT_SIGHT` and plain HTTP exchanges, `port_egress`); an operator FORWARD without it is
+//! judged as any other walk and is never a sighting.
 //!
 //! Every refusal is `R_NOT_TRUSTED`, the same answer for every plane, and is audited
 //! [`AUDIT_DESTINATION_UNVERIFIED`].
@@ -152,22 +155,12 @@ fn judged(
 pub struct SeatVerify {
     /// The kernel's trust judge. `None` = no durable trust record is attached: no book holds a
     /// subject, so none is decided by one.
-    book: Option<Arc<TrustBook>>,
-    audit: Arc<TrustAudit>,
-    plane: Arc<str>,
+    pub(crate) book: Option<Arc<TrustBook>>,
+    pub(crate) audit: Arc<TrustAudit>,
+    pub(crate) plane: Arc<str>,
 }
 
 impl SeatVerify {
-    /// The Verify of plane instance `plane` over the kernel's trust judge `book`.
-    #[must_use]
-    pub fn new(book: Option<Arc<TrustBook>>, plane: &str) -> Self {
-        Self {
-            book,
-            audit: Arc::new(TrustAudit::tracing()),
-            plane: Arc::from(plane),
-        }
-    }
-
     /// THE VERIFY STEP for `subject`, a member the seat composed from config, attempted with the
     /// target's TGT_* `flags`.
     pub fn member(&self, subject: &str, flags: u32) -> Result<Origin, Unverified> {

@@ -58,7 +58,7 @@ impl OriginalConfigPrecondition {
         if self.count == 0 {
             return Err(Box::new(refusal(
                 428,
-                "invalid_request",
+                "precondition_required",
                 "if_match_required",
                 "this write needs one strong If-Match config ETag",
             )));
@@ -170,6 +170,17 @@ fn refusal(status: u16, code: &str, reason: &str, message: &str) -> Response {
     )
 }
 
+/// A DELETE of a hook the base config file owns is refused with a terminal `conflict` whatever the
+/// `If-Match` says: no fresher ETag makes it deletable, so the retryable stale-ETag answer must not
+/// outrank it. The handler judges the ownership first and the version after.
+fn base_owned_hook_delete(method: &Method, rel: &str, app: &App) -> bool {
+    *method == Method::DELETE
+        && rel
+            .strip_prefix(crate::v1::contract::PATH_HOOKS)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .is_some_and(|name| app.base_hook_names.contains(name))
+}
+
 /// Compares `If-Match` to the config generation. A match is rewritten to the process-local
 /// `config_version` the handlers still compare, so their own check cannot fail on the same read.
 fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Response>> {
@@ -177,7 +188,7 @@ fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Res
         if app.require_if_match && guarded(req.method(), rel) {
             return Err(Box::new(refusal(
                 428,
-                "invalid_request",
+                "precondition_required",
                 "if_match_required",
                 "this write needs an `If-Match` header carrying the ETag of the resource it changes",
             )));
@@ -201,6 +212,9 @@ fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Res
     }
     let current = config_etag(app);
     if bare != current {
+        if base_owned_hook_delete(req.method(), rel, app) {
+            return Ok(());
+        }
         return Err(Box::new(err_json_cond(
             &AdminError::VersionConflict(format!(
                 "If-Match {bare} is stale (current is {current})"
@@ -449,7 +463,19 @@ async fn idempotent(
         framed.extend_from_slice(component);
     }
     let fingerprint = busbar_contract::digest::sha256(&framed);
-    let now = busbar_kernel::store::now();
+    // The replay window is the store's clock, shared by every node (DES-345 §1), never this node's.
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(why) => {
+            tracing::warn!(error = ?why, "idempotency claim failed; nothing was done");
+            return refusal(
+                503,
+                "unavailable",
+                "service_unavailable",
+                "the Store could not record this Idempotency-Key; nothing was done",
+            );
+        }
+    };
     let claim_key = (principal, format!("op:{key}"));
     // Replay is not a new mutation: its original precondition can be stale precisely because
     // the retained mutation succeeded. Keep replay and exclusion in the one held-claim engine.
@@ -538,7 +564,11 @@ async fn settle(
     claim: &Claim,
     settled: &Settled,
 ) {
-    if let Err(why) = durable::settle(store, claim, busbar_kernel::store::now(), settled).await {
+    let outcome = match durable::store_now(store).await {
+        Ok(now) => durable::settle(store, claim, now, settled).await,
+        Err(why) => Err(format!("{why:?}")),
+    };
+    if let Err(why) = outcome {
         tracing::warn!(error = %why, "the Store did not confirm an Idempotency-Key's outcome; its held exclusion continues to prevent retries");
     }
 }
@@ -743,11 +773,16 @@ pub(crate) async fn get_operation(
         |Extension(p)| p.actor_id().to_string(),
     );
     if query.get("principal").is_some_and(|other| *other != actor) {
-        return refusal(
-            403,
-            "forbidden",
-            "scope_insufficient",
-            "reading another principal's operation needs the full admin scope",
+        let full = crate::v1::contract::Scope::Full.as_str();
+        return gate::with_insufficient_scope_challenge(
+            gate::admin_error_envelope_with(
+                403,
+                "forbidden",
+                Some(gate::REASON_INSUFFICIENT_SCOPE),
+                "reading another principal's operation needs the full admin scope",
+                &gate::scope_details(full),
+            ),
+            full,
         );
     }
     let missing = || err_json(&AdminError::not_found("operation"));
@@ -762,7 +797,18 @@ pub(crate) async fn get_operation(
             "operations are kept in the Store, which is unavailable",
         );
     };
-    let now = busbar_kernel::store::now();
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(why) => {
+            tracing::warn!(error = ?why, "operation lookup failed");
+            return refusal(
+                503,
+                "unavailable",
+                "service_unavailable",
+                "the Store could not read this operation",
+            );
+        }
+    };
     let looked = match durable::lookup(&store, &(actor.clone(), format!("op:{key}")), now).await {
         Ok(Some(looked)) => looked,
         Ok(None) => return missing(),

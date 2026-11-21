@@ -21,11 +21,41 @@ pub(crate) fn store_decode_failed(what: &str, e: &dyn std::fmt::Display) -> Stor
     StorageError::new(format!("oauth_as store: {what} did not decode: {e}"))
 }
 
-/// A form component whose percent-escapes decoded to bytes that are not UTF-8: replaced.
+/// `shared::kind` and `shared::atomic_schema`: the stored name of a kind outside the issuer's
+/// fixed set (the store names none today), composed and leaked once per name on its first sight,
+/// then shared from the table it is kept in.
 #[cold]
 #[inline(never)]
-pub(crate) fn lossy_form_component(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+pub(crate) fn stored_name_first(name: &str, atomic: bool) -> &'static str {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError};
+    static KINDS: Mutex<BTreeMap<Box<str>, &'static str>> = Mutex::new(BTreeMap::new());
+    static ATOMIC: Mutex<BTreeMap<Box<str>, &'static str>> = Mutex::new(BTreeMap::new());
+    let table = if atomic { &ATOMIC } else { &KINDS };
+    let mut names = table.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&stored) = names.get(name) {
+        return stored;
+    }
+    let label = super::shared::LABEL;
+    let stored: &'static str = if atomic {
+        format!("{label}{name}.atomic.v1")
+    } else {
+        format!("{label}{name}")
+    }
+    .leak();
+    names.insert(name.into(), stored);
+    stored
+}
+
+/// `shared`: a name keyed into one of the store's maps (a claim's gate, a subject's client) on its
+/// first sight. A name already keyed is updated where it lies, by its caller.
+#[cold]
+#[inline(never)]
+pub(crate) fn first_keyed<K, V>(map: &mut std::collections::BTreeMap<K, V>, key: &str, value: V)
+where
+    K: Ord + for<'k> From<&'k str>,
+{
+    map.insert(K::from(key), value);
 }
 
 /// The page that shows an authorization refusal the server answered as JSON: its error code (or

@@ -120,7 +120,7 @@ fn core_mints_pkce_in_exactly_one_place() {
 }
 
 #[test]
-#[ignore = "owner: W2-SW-AUTH, #275 (the hosted REDIRECT login BEGIN/COMPLETE through an auth port)"]
+#[ignore = "owner: W2-SW-AUTH hosted login (#275); re-checked 2026-11-20 (NO-SKIP-AUTH): the hosted login still runs the legacy door (busbar-kernel auth/login.rs door_login_call over AuthCalls), AuthPort::login has no production caller outside the caller-connection flow (connections/store.rs) and login_facts::login_failure has none at all, so no hosted REDIRECT BEGIN/COMPLETE reaches an auth port yet (the CONNECT arms above run)"]
 fn hosted_redirect_login_arms() {
     todo!("owner: W2-SW-AUTH (C-LOGIN-PKCE hosted login arm)")
 }

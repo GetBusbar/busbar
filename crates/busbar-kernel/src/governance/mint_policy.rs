@@ -42,12 +42,12 @@ pub struct RoleCeiling {
 impl RoleCeiling {
     /// Each scope kind this ceiling caps, with the values it allows under that kind: every kind each
     /// of its grant fields grants. Empty = the ceiling allows no kind.
-    fn caps(&self) -> impl Iterator<Item = (String, &[String])> {
+    fn caps(&self) -> impl Iterator<Item = (&'static str, &[String])> {
         self.grants.iter().flat_map(|(field, list)| {
             crate::plane_grants::grant::grant_kinds(field)
                 .unwrap_or_default()
                 .iter()
-                .map(move |kind| ((*kind).to_owned(), list.as_slice()))
+                .map(move |kind| (*kind, list.as_slice()))
         })
     }
 
@@ -200,7 +200,7 @@ impl std::fmt::Display for HeldUnion<'_> {
                     }
                     first = false;
                     write!(f, "{kind} [")?;
-                    self.write_values(f, |c| c.cap(&kind))?;
+                    self.write_values(f, |c| c.cap(kind))?;
                     f.write_str("]")?;
                 }
                 Ok(())
