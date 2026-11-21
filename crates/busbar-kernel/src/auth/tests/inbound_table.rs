@@ -788,6 +788,11 @@ fn a_key_without_the_grant_is_answered_insufficient_scope() {
             b"Bearer error=\"insufficient_scope\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"".to_vec()
         )
     );
+    assert_eq!(
+        core_answer::challenge_field(denied, Some(metadata)),
+        Some(declared.fields[1].1.clone()),
+        "the challenge a plane-rendered 403 carries is core's, the same bytes"
+    );
     let other = core_answer::answer(denied, &denied.row(true), "", Some("Basic realm=\"gw\""));
     assert!(
         other
@@ -797,6 +802,22 @@ fn a_key_without_the_grant_is_answered_insufficient_scope() {
         "insufficient_scope is the Bearer scheme's alone: {:?}",
         other.fields
     );
+    assert_eq!(
+        core_answer::challenge_field(denied, Some("Basic realm=\"gw\"")),
+        None
+    );
+    // The 403s that are not a missing grant carry no challenge.
+    for refusal in [
+        Refusal::KeyDisabled,
+        Refusal::GroupFrozen,
+        Refusal::GroupUnknown,
+    ] {
+        assert_eq!(
+            core_answer::challenge_field(refusal, None),
+            None,
+            "{refusal:?}"
+        );
+    }
 }
 
 #[test]

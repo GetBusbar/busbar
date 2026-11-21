@@ -497,17 +497,18 @@ pub(crate) fn trust_list_effect(
 
 /// The trust arms run only for a resolved principal (r3 §4.3): never the unresolved fallback.
 pub(crate) fn trust_actor_unresolved(verb: busbar_core_admin::KernelVerb) -> AdminAnswer {
-    trust_effect(
-        refused_reason(
-            "scope_insufficient",
-            "a trust decision needs a resolved principal",
-            &json::json!({
-                "needed_scope": "full",
-                "needed_verb": busbar_core_admin::verb_name(verb),
-            }),
-        ),
-        "not_applied",
-    )
+    use busbar_kernel::admin::gate;
+    let full = busbar_contract::authz::Scope::Full.as_str();
+    let mut refused = refused_reason(
+        gate::REASON_INSUFFICIENT_SCOPE,
+        "a trust decision needs a resolved principal",
+        &gate::scope_details_for(full, busbar_core_admin::verb_name(verb)),
+    );
+    refused.headers.push((
+        "www-authenticate".to_string(),
+        gate::insufficient_scope_challenge(full),
+    ));
+    trust_effect(refused, "not_applied")
 }
 
 /// The request's `Idempotency-Key`, as [`replayable`] keys it: the operation a decision records.
