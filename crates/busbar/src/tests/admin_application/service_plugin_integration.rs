@@ -70,13 +70,8 @@ struct InventoryReads {
     entered: tokio::sync::Notify,
 }
 impl PluginAdmission for InventoryReads {
-    fn bootstrap_probe_selected(
-        &self,
-        bytes: &[u8],
-        path: &Path,
-        urls: &[String],
-    ) -> Result<bool, Refusal> {
-        self.actual.bootstrap_probe_selected(bytes, path, urls)
+    fn bootstrap_probe_selected(&self, bytes: &[u8], path: &Path) -> Result<bool, Refusal> {
+        self.actual.bootstrap_probe_selected(bytes, path)
     }
     fn is_tarball(&self, file: &str) -> bool {
         self.actual.is_tarball(file)
