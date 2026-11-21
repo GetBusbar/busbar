@@ -686,13 +686,13 @@ impl<H: CustodyHost> Custody<H> {
             name: Box::from(who.name),
             failing: AtomicBool::new(false),
         });
-        // The node's monotonic clock, read once for this resolve and handed to the secret plugin;
+        // The caller's one clock reading for this operation (the node's monotonic clock), handed to the secret plugin;
         // the deadline stays the caller's own.
         let cx = CallCx {
             deadline: who.deadline,
             request_id: who.chain,
             stack,
-            mono_ns: crate::store::monotonic_ns(),
+            mono_ns: who.reading(crate::store::monotonic_ns),
         };
         let seeded = lock(&self.seeds).get(&key.instance).cloned();
         // Plugin-facing: the denial only, never the source's text (step 4).
@@ -802,7 +802,7 @@ impl<H: CustodyHost> Custody<H> {
         let answer = target.port.resolve(cx, reference).await.map_err(denied)?;
         let until = answer
             .lease_s
-            .and_then(|lease| self.host.now().checked_add(Duration::from_secs(lease)));
+            .and_then(|lease| now.checked_add(Duration::from_secs(lease)));
         let held = Held::new(Arc::new(answer.value), until);
         if held.until.is_some() {
             lock(&self.sources).insert(id, held.clone());

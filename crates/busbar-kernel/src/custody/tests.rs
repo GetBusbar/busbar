@@ -76,6 +76,7 @@ struct Vault {
     values: Mutex<Vec<(&'static str, &'static str)>>,
     lease_s: Option<u64>,
     calls: AtomicUsize,
+    mono_ns: AtomicU64,
     fail: Mutex<Option<PortError>>,
 }
 
@@ -85,6 +86,7 @@ impl Vault {
             values: Mutex::new(values.to_vec()),
             lease_s,
             calls: AtomicUsize::new(0),
+            mono_ns: AtomicU64::new(0),
             fail: Mutex::new(None),
         })
     }
@@ -95,6 +97,10 @@ impl Vault {
         values.push((name, value));
     }
 
+    fn mono_ns(&self) -> u64 {
+        self.mono_ns.load(Ordering::SeqCst)
+    }
+
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -103,9 +109,10 @@ impl Vault {
 impl SecretPort for Vault {
     fn resolve<'a>(
         &'a self,
-        _cx: CallCx,
+        cx: CallCx,
         reference: &'a [u8],
     ) -> BoxFut<'a, Result<SecretAnswer, PortError>> {
+        self.mono_ns.store(cx.mono_ns, Ordering::SeqCst);
         self.calls.fetch_add(1, Ordering::SeqCst);
         let answer = match self.fail.lock().expect("fail").take() {
             Some(error) => Err(error),
@@ -198,6 +205,7 @@ fn caller(instance: u64) -> Caller<'static> {
         deadline: Instant::now() + Duration::from_secs(60),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -834,4 +842,40 @@ fn a_leased_secret_is_not_polled() {
     assert_eq!(vault.calls(), 1);
     assert_eq!(value(&fx.resolve(&who, 1).expect("A")), "alpha-7Q2x-lease");
     assert!(report.outcomes().is_empty());
+}
+
+#[test]
+fn caller_reading_is_the_one_clock_reading_a_custody_miss_hands_the_secret_plugin() {
+    let fx = Fixture::new();
+    let vault = Vault::new(&[("db", "sk-live-0042-db")], None);
+    fx.source("vault", 50, Arc::clone(&vault));
+    fx.instance(1);
+    fx.bind(1, 3, source("vault", "db"));
+    let who = Caller {
+        mono_ns: 424_242_424,
+        ..caller(1)
+    };
+    fx.resolve(&who, 3).expect("resolves");
+    assert_eq!(
+        vault.mono_ns(),
+        424_242_424,
+        "the miss reuses the caller's reading, no second one"
+    );
+}
+
+#[test]
+fn caller_reading_absent_takes_one_fresh_nonzero_reading() {
+    let fx = Fixture::new();
+    let vault = Vault::new(&[("db", "sk-live-0043-db")], None);
+    fx.source("vault", 50, Arc::clone(&vault));
+    fx.instance(1);
+    fx.bind(1, 3, source("vault", "db"));
+    let who = caller(1);
+    assert_eq!(who.mono_ns, 0);
+    fx.resolve(&who, 3).expect("resolves");
+    assert_ne!(
+        vault.mono_ns(),
+        0,
+        "core takes one reading; 0 is never a time"
+    );
 }
