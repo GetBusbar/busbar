@@ -163,20 +163,36 @@ impl Durability {
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
         let body = busbar_kernel_audit::notary_key::notary_key_body(linked.record())
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
+        // The certificate is a chain line: the original chain links and witnesses it like any
+        // native line, so certifying this boot's live key keeps original receipts available.
+        let previous = linked
+            .record()
+            .seq
+            .checked_sub(1)
+            .ok_or_else(|| DurabilityLost::observed(token, StepName::Audit))?;
+        if !self
+            .head
+            .original
+            .check_link(previous, linked.record().prev_link)
+        {
+            return Err(DurabilityLost::observed(token, StepName::Audit));
+        }
         let entry = Entry::new(RecordClass::Transaction, body).at(linked_ms / 1_000, 0);
         let run = self
             .journal
             .stage_audit_run(&[entry], linked.record().seq, linked.record().fingerprint.0)
             .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
-        self.record
-            .advance_notary_key(&linked)
-            .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
-        self.head.publish(&Head {
+        let head = Head {
             seq: linked.record().seq,
             node_seq: run.records().first().map_or(0, |row| row.node_seq),
             fp: linked.record().fingerprint.0,
             wall_ms: linked_ms,
-        });
+        };
+        let witness = self.head.original.witness(head, &run, &self.journal);
+        self.record
+            .advance_notary_key(&linked)
+            .map_err(|_| DurabilityLost::observed(token, StepName::Audit))?;
+        self.head.publish_original(head, witness.as_ref());
         Ok((linked.into_record(), run))
     }
 
