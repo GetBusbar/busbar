@@ -288,6 +288,12 @@ fn e2e_plugin_signature_a_sha256_pin_naming_other_bytes_is_refused_at_boot() {
             "the refusal names `{want}`: {output}"
         );
     }
+    for want in ["does not match the pin", "refetch failed"] {
+        assert!(
+            output.contains(want),
+            "the refusal tells the operator the pin rejected the installed bytes (`{want}`): {output}"
+        );
+    }
     assert!(
         !output.contains("was not admitted: tampered"),
         "the archive's signature is its publisher's own; only the pin refused it: {output}"

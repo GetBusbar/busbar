@@ -6,6 +6,10 @@ use std::sync::Arc;
 #[path = "memory_backend.rs"]
 pub(crate) mod memory_backend;
 
+#[cfg(test)]
+#[path = "memory_backup.rs"]
+mod memory_backup;
+
 /// A fresh primitive store for one test: the in-tree in-memory backend (`memory_backend.rs`), the
 /// contract busbar-store-memory serves, with no plugin loaded (core is built and tested solo).
 pub(crate) async fn native_backend() -> Arc<dyn busbar_contract::persistence::PersistenceBackend> {
