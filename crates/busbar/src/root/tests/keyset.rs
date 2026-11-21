@@ -39,6 +39,53 @@ async fn split_binding_retains_the_verified_immutable_deployment_public_history(
     assert_eq!(bound.verification_keys.keys(), &[original]);
 }
 
+/// Production seals live pages under a fresh per-boot key, never the deployment key: the
+/// Bootstrap grant holds the verified deployment key, the notary grant another key each boot.
+#[tokio::test]
+async fn production_binding_seals_live_pages_under_a_per_boot_delegated_key() {
+    use busbar_kernel_audit::{BootstrapSigner, Notary};
+    let core = crate::root::real_store::core().await;
+    let identity = BootIdentity::new(core.clone()).unwrap();
+    let mut first = node(core.clone(), None).await;
+    let (_, bound) = bind_split(&mut first, &identity, &token(), StepName::Meter, NOW)
+        .await
+        .unwrap();
+    let deployment = bound.verification_keys.keys()[0].clone();
+    let bootstrap = BootstrapSigner::new(bound.bootstrap);
+    let live = Notary::new(bound.notary);
+    assert_eq!(bootstrap.key_id(), deployment.key_id());
+    assert_ne!(
+        live.key_id(),
+        deployment.key_id(),
+        "live pages must not be signed by the deployment key"
+    );
+    assert!(bound.verification_keys.get(live.key_id()).is_none());
+    let first_live = live.key_id().to_owned();
+    drained(&first).await;
+    drop(first);
+    let mut restarted = node(core, None).await;
+    let (_, bound) = bind_split(
+        &mut restarted,
+        &identity,
+        &token(),
+        StepName::Meter,
+        NOW + 1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        BootstrapSigner::new(bound.bootstrap).key_id(),
+        deployment.key_id()
+    );
+    let second_live = Notary::new(bound.notary);
+    assert_ne!(second_live.key_id(), deployment.key_id());
+    assert_ne!(
+        second_live.key_id(),
+        first_live,
+        "each boot certifies a fresh live key"
+    );
+}
+
 fn token() -> Grant<DurableWrite> {
     crate::root::kernel::new_kernel().durability_token()
 }
