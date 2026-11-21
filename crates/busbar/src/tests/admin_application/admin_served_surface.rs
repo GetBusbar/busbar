@@ -208,8 +208,6 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         "advanced": {},
         "groups": { "team": { "limits": [] } },
         "identity-providers": {},
-        // The base file defines the hook `base`: a write to it is the base file's to make.
-        "hooks": { "base": { "kind": "tap", "module": "test-hook" } },
     });
     // The fixture's listeners serve plaintext deliberately; the files state that acceptance, so a
     // generation built on them is judged as the serving one was (BUSBAR-3172 otherwise).
@@ -236,8 +234,7 @@ async fn serve(tag: &str, shape: Shape) -> Served {
     let serving = crate::distribution::rig::native_admin::AdminServing::new(
         document,
         crate::root::test_plugins::trusted_config(&directory),
-    )
-    .base_hooks(std::collections::HashSet::from(["base".to_string()]));
+    );
     let serving = if shape.no_overlay {
         serving.without_overlay()
     } else {
@@ -441,9 +438,9 @@ const NOT_FOUND: &str = "not_found";
 const VERSION: &str = "version_conflict";
 const TERMINAL: &str = "conflict";
 
-/// The served root's error cases (governance on, a signing key, the base group `team`, the base
-/// hook `base`). The fixture writes before each batch: groups `og`, `og-child` (parent `og`),
-/// `bound` (a key bound to it), the hook `h1` (a tap), and the keys `live` and `gone` (revoked);
+/// The served root's error cases (governance on, a signing key, the base group `team`). The
+/// fixture writes before each batch: groups `og`, `og-child` (parent `og`), `bound` (a key bound
+/// to it), and the keys `live` and `gone` (revoked);
 /// `{live}` and `{gone}` are their ids. Cases of another root shape follow, each set answered by
 /// a root of its own.
 fn surface_cases() -> Vec<Case> {
@@ -586,19 +583,8 @@ fn surface_cases() -> Vec<Case> {
         c!("key_rotate_unknown", "POST", "/keys/{id}/rotate", format!("/keys/{MISSING_KEY}/rotate"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
         c!("key_revoke_overlong", "POST", "/keys/{id}/revoke", o("/keys/{overlong}/revoke"), None, None, BAD, INVALID, "overlong"),
         c!("key_revoke_unknown", "POST", "/keys/{id}/revoke", format!("/keys/{MISSING_KEY}/revoke"), None, None, MISSING, NOT_FOUND, "unknown_resource"),
-        // hooks the base file defines (`base`) and one written over the API (`h1`, a tap)
-        c!("hooks_post_base_defined", "POST", "/hooks", "/hooks", None, Some(r#"{"name":"base","config":{"kind":"tap","module":"test-hook"}}"#), CONFLICT, TERMINAL, "base_defined"),
-        c!("hooks_post_grant_change", "POST", "/hooks", "/hooks", None, Some(r#"{"name":"h1","config":{"kind":"gate","module":"test-hook"}}"#), CONFLICT, TERMINAL, "grant_change"),
-        c!("hooks_put_unknown", "PUT", "/hooks/{name}", "/hooks/ghost", None, Some(r#"{"config":{"kind":"tap","module":"test-hook"}}"#), MISSING, NOT_FOUND, "unknown_resource"),
-        c!("hooks_put_base_defined", "PUT", "/hooks/{name}", "/hooks/base", None, Some(r#"{"config":{"kind":"tap","module":"test-hook"}}"#), CONFLICT, TERMINAL, "base_defined"),
-        c!("hooks_put_grant_change", "PUT", "/hooks/{name}", "/hooks/h1", None, Some(r#"{"config":{"kind":"gate","module":"test-hook"}}"#), CONFLICT, TERMINAL, "grant_change"),
-        c!("hooks_delete_base_defined", "DELETE", "/hooks/{name}", "/hooks/base", None, None, CONFLICT, TERMINAL, "base_defined"),
-        c!("hook_settings_base_defined", "PATCH", "/hooks/{name}/settings", "/hooks/base/settings", None, Some(r#"{"settings":{}}"#), CONFLICT, TERMINAL, "base_defined"),
-        c!("attach_put_base_defined", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/base/attachments/pools", None, Some(r#"{"position":"last"}"#), CONFLICT, TERMINAL, "base_defined"),
-        c!("attach_put_unconfigured", "PUT", "/hooks/{name}/attachments/{target}", "/hooks/h1/attachments/nosuch", None, Some(r#"{"position":"last"}"#), BAD, INVALID, "invalid_config"),
         c!("attach_delete_bad_target", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/ghost/attachments/pools.", None, None, BAD, INVALID, "malformed_body"),
-        c!("attach_delete_base_defined", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/base/attachments/pools", None, None, CONFLICT, TERMINAL, "base_defined"),
-        c!("attach_delete_unconfigured", "DELETE", "/hooks/{name}/attachments/{target}", "/hooks/h1/attachments/nosuch", None, None, BAD, INVALID, "invalid_config"),
+        c!("hooks_put_unknown", "PUT", "/hooks/{name}", "/hooks/ghost", None, Some(r#"{"config":{"kind":"tap","module":"test-hook"}}"#), MISSING, NOT_FOUND, "unknown_resource"),
         // a plane member's approval (no member of any plane was sighted on this root)
         c!("approve_bad_body", "POST", "/{term}/{name}/approve", "/agents/billing/approve", None, Some("{}"), BAD, INVALID, "malformed_body"),
         c!("approve_unknown", "POST", "/{term}/{name}/approve", "/agents/billing/approve", None, Some(r#"{"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#), MISSING, NOT_FOUND, "unknown_resource"),
@@ -861,12 +847,6 @@ async fn surface_fixture(s: &Served) -> (String, String) {
         r#"{"name":"bound","config":{"parent":"team"}}"#,
     )
     .await;
-    s.must(
-        "POST",
-        "/hooks",
-        r#"{"name":"h1","config":{"kind":"tap","module":"test-hook"}}"#,
-    )
-    .await;
     s.must("POST", "/keys", r#"{"name":"bound-key","group":"bound"}"#)
         .await;
     let id = |body: json::Value| {
@@ -895,7 +875,7 @@ fn class_of(case: &Case) -> Option<busbar_kernel::ratelimit::MutationClass> {
 }
 
 /// Cut `cases` into batches that stay inside one root's mutation budget, leaving room for the
-/// fixture's own writes (eight CRUD mutations); a case of another root shape opens a batch.
+/// fixture's own writes (seven CRUD mutations); a case of another root shape opens a batch.
 fn batches(cases: &[Case]) -> Vec<Vec<Case>> {
     use busbar_kernel::ratelimit::MutationClass;
     let room = |class: MutationClass| match class {
@@ -1238,6 +1218,86 @@ const UNREACHED: &[(&str, &str, &str, &str)] = &[
         "not_loadable",
         "a schema read of an archive in the plugins directory that does not unpack; these roots \
          stage only the signed Store",
+    ),
+    (
+        "POST",
+        "/hooks",
+        "base_defined",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "POST",
+        "/hooks",
+        "grant_change",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "PUT",
+        "/hooks/{name}",
+        "base_defined",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "PUT",
+        "/hooks/{name}",
+        "grant_change",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "DELETE",
+        "/hooks/{name}",
+        "base_defined",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "PATCH",
+        "/hooks/{name}/settings",
+        "base_defined",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "PUT",
+        "/hooks/{name}/attachments/{target}",
+        "base_defined",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "PUT",
+        "/hooks/{name}/attachments/{target}",
+        "invalid_config",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "DELETE",
+        "/hooks/{name}/attachments/{target}",
+        "base_defined",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
+    ),
+    (
+        "DELETE",
+        "/hooks/{name}/attachments/{target}",
+        "invalid_config",
+        "a hook defined (in the base file, or over the API) on an admitted `kind: hook` image; \
+         these roots admit no hook image, and a hook naming none is refused at boot and at \
+         registration",
     ),
 ];
 
