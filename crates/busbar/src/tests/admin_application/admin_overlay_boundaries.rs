@@ -707,7 +707,6 @@ async fn test_admin_v1_config_settings_unresolvable_store_secret_warns_not_rejec
 
     let staged = busbar_kernel::config::overlay::read_async(&overlay)
         .await
-        .ok()
         .and_then(|doc| doc.root)
         .and_then(|root| root.store)
         .and_then(|store| {
