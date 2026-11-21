@@ -241,9 +241,10 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
         .unwrap_or_else(|| panic!("acme is listed: {listed}"));
     let mut included = row["usage"].clone();
     for body in [&mut alone, &mut included] {
-        body.as_object_mut()
-            .unwrap_or_else(|| panic!("a usage body is an object: {body}"))
-            .remove("as_of");
+        assert!(body.is_object(), "a usage body is an object: {body}");
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("as_of");
+        }
     }
     assert_eq!(
         included, alone,
