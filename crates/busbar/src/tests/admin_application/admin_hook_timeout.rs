@@ -117,14 +117,18 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    // The boot export dispatcher: the witness routes stand on the boot App before its routes are
-    // assembled and its listeners planned, as a boot-opened exporter's do.
+    // The boot export dispatcher: the witness routes stand on the boot App once its routes are
+    // assembled and before its listeners are planned, where a boot-opened exporter's stand.
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
         )
-        .edit(|app| app.plugin_routes = metrics_routes()),
+        .assembled(|app| {
+            let routes = metrics_routes();
+            app.boot_route_paths = Arc::new(routes.paths());
+            app.plugin_routes = routes;
+        }),
     )
     .await;
     assert!(
@@ -176,8 +180,7 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     );
     let mut definition = json::json!({
         "kind": "gate", "module": "webrequest", "timeout_ms": 11, "global": true,
-        "settings": {"url": "http://127.0.0.1:1/"},
-        "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}
+        "settings": {"url": "https://127.0.0.1:1/"}
     });
     let created = client
         .post(format!("http://{address}/api/v1/admin/hooks"))
@@ -258,7 +261,7 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     );
     assert_eq!(budget(&handle.load()), next_timeout);
     assert_eq!(handle.load().hook_registry["receiver"].timeout_ms, 29);
-    definition["settings"]["url"] = "http://127.0.0.1:1/".into();
+    definition["settings"]["url"] = "https://127.0.0.1:1/".into();
 
     definition["timeout_ms"] = 0.into();
     let defaulted = client

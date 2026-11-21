@@ -423,8 +423,7 @@ async fn test_admin_v1_audit_records_mutations() {
         .body(
             json::json!({
                 "name": name,
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true,
-                    "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}}
+                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "global": true}
             })
             .to_string(),
         )
@@ -805,8 +804,7 @@ async fn test_admin_v1_base_hook_is_read_only_via_api() {
         .body(
             json::json!({
                 "name": "pii-guard",
-                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "prompt": "no", "global": true,
-                    "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}}
+                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "prompt": "no", "global": true}
             })
             .to_string(),
         )
