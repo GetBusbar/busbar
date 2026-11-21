@@ -109,8 +109,8 @@ impl Held for MediaHeld {
         Box::pin(self.bridge.remote(description))
     }
 
-    fn refusal(&self) -> Option<String> {
-        self.bridge.refusal().map(str::to_owned)
+    fn refusal(&self) -> Option<&str> {
+        self.bridge.refusal()
     }
 
     fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
