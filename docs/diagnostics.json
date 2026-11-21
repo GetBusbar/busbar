@@ -198,7 +198,7 @@
     "slug": "plane-calllog-chain-verify-failed",
     "title": "Plane per-call records failed hash-chain verification on restore (tamper evidence) — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. A principal's persisted plane per-call records were read at boot but do NOT verify against their own hash chain, which is tamper evidence. They are still restored and the chain resumes from the broken tail, because refusing here would convert a detection control into a deletion primitive — anyone able to write to the store could delete a caller's history by corrupting one record.",
+    "summary": "RETIRED. Nothing emits this code. It reported a principal's persisted plane per-call records that did not verify against their own hash chain at boot (tamper evidence); they were restored and the chain resumed from the broken tail.",
     "action": "Nothing emits this code. The per-call log is a plane's declared chained record kind, appended and resumed by the host's generic journal; a chain that does not verify from its stored tail is BUSBAR-2048.",
     "since": "1.6.0",
     "retired": true
@@ -234,7 +234,7 @@
     "slug": "plane-calllog-row-unreadable",
     "title": "Persisted plane per-call record could not be decoded on restore (skipped, not dropped) — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. A principal's persisted plane per-call record could not be decoded at boot — a body from a store format no released build wrote, or a corrupt row. It is COUNTED and SKIPPED per-record rather than allowed to abort the whole rehydrate (which would drop every OTHER principal's working set), but the skip is reported here so a silently lost evidence row is never invisible. Usually an engine-version mismatch or a corrupt store.",
+    "summary": "RETIRED. Nothing emits this code. It reported a persisted plane per-call record that could not be decoded at boot and was counted and skipped rather than abort the whole restore.",
     "action": "Nothing emits this code. The per-call log is a plane's declared chained record kind, appended and resumed by the host's generic journal; a chain that does not verify from its stored tail is BUSBAR-2048.",
     "since": "1.6.0",
     "retired": true
@@ -270,8 +270,8 @@
     "slug": "plane-journal-resume-chain-broken",
     "title": "A plane journal scope failed hash-chain verification on resume (tamper evidence)",
     "severity": "actionable",
-    "summary": "A plane journal scope that had been evicted from the in-memory cache was read back from               the durable store to take its next record, and the persisted tail does NOT verify               against its own hash chain, which is tamper evidence surfaced at runtime rather than at               boot. The chain resumes from the broken tail and the write is not refused, because               refusing here would convert a detection control into a deletion primitive.",
-    "action": "Treat the durable governance store as compromised until explained: capture it for              forensic review before it is overwritten, then restore from a trusted backup once the              cause is understood.",
+    "summary": "A plane journal scope that had been evicted from the in-memory cache was read back from the durable store to take its next record, and the persisted tail does NOT verify against its own hash chain, which is tamper evidence surfaced at runtime rather than at boot. The chain resumes from the broken tail and the write is not refused, because refusing here would convert a detection control into a deletion primitive.",
+    "action": "Treat the durable governance store as compromised until explained: capture it for forensic review before it is overwritten, then restore from a trusted backup once the cause is understood.",
     "since": "1.6.0",
     "retired": false
   },
@@ -690,7 +690,7 @@
     "slug": "config-legacy-overlay-not-imported",
     "title": "A 1.5.5 file overlay held settings this Store had not imported — RETIRED",
     "severity": "fatal",
-    "summary": "RETIRED. Nothing emits this code: serving no longer checks for a 1.5.5 file overlay. The first boot of a 1.5.5 config folds the overlay 1.5.5 read into config.yaml, keeps both originals as `.1.5.5` backups, and a migrated config never reads it again. The number is kept so a log line from a pre-release build still resolves to this page.",
+    "summary": "RETIRED. Nothing emits this code: serving no longer checks for a 1.5.5 file overlay. The first boot of a 1.5.5 config folds the overlay 1.5.5 read into config.yaml, keeps both originals as `.1.5.5` backups, and a migrated config never reads it again. The number is kept so an old log line still resolves to this page.",
     "action": "Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot folds its overlay. See docs/migration-1.6.md.",
     "since": "1.6.0",
     "retired": true
@@ -702,7 +702,7 @@
     "slug": "config-legacy-overlay-not-read",
     "title": "A 1.5.5 overlay input was not read — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. Nothing emits this code: serving no longer looks for 1.5.5 overlay inputs. The first boot of a 1.5.5 config handles them once, in the upgrade, and reports what it did. The number is kept so a log line from a pre-release build still resolves to this page.",
+    "summary": "RETIRED. Nothing emits this code: serving no longer looks for 1.5.5 overlay inputs. The first boot of a 1.5.5 config handles them once, in the upgrade, and reports what it did. The number is kept so an old log line still resolves to this page.",
     "action": "Nothing emits this code. See docs/migration-1.6.md.",
     "since": "1.6.0",
     "retired": true
@@ -1266,7 +1266,7 @@
     "slug": "config-tls-destination-invalid",
     "title": "An outbound.tls destination entry is invalid",
     "severity": "fatal",
-    "summary": "An `outbound.tls.destinations` entry was refused at boot: its `match` is not a host, `*.domain`, IP or CIDR; a `pin_spki_sha256` is not `sha256/<base64>` of 32 bytes; its `client_identity` certificate or key cannot be read or do not belong together; or a `plaintext: true` entry also lists TLS settings. The line names the index and the key, never key material.",
+    "summary": "An `outbound.tls.destinations` entry was refused at boot: its `match` is not a host, `*.domain`, IP or CIDR; a `pin_spki_sha256` is not `sha256/<base64>` of 32 bytes; its `client_identity` certificate or key cannot be read or do not belong together. The line names the index and the key, never key material.",
     "action": "Correct the entry. Client identity keys are read by core from a file or environment variable and are never handed to a plugin.",
     "since": "1.6.0",
     "retired": false
@@ -1327,7 +1327,7 @@
     "title": "A configuration word, section or style changed its owner after it was read",
     "severity": "fatal",
     "summary": "The configuration was read under the grammar its admitted modules declared at that moment. A secret shorthand word, a core grammar role, a plane section or an outbound auth style the configuration uses is declared differently by what admission now gives (plugins.dir changed after the read), or by the Store's plugin version pins at boot, or would be at the next start after a pin. Busbar refuses rather than read a value under one declaration and resolve it under another: a reload or apply is refused and the running generation keeps serving, a boot exits, and a pin is not written. The message names the item and both owners with their files. A module upgraded with an equal declaration never refuses, and an item the configuration does not use never refuses.",
-    "action": "Reload (or restart) to read the configuration again. At boot, make config.yaml's plugins: block admit the same module, write the canonical `{ module: ..., settings: ... }` reference, or start once with --ignore-overlay and remove the pin with POST /api/v1/admin/plugins/rollback.",
+    "action": "Reload (or restart) to read the configuration again. At boot, make config.yaml's plugins: block admit the same module, write the canonical `{ module: ..., settings: ... }` reference, or start once with --config-only and remove the pin with POST /api/v1/admin/plugins/rollback.",
     "since": "1.6.0",
     "retired": false
   },
@@ -1362,7 +1362,7 @@
     "slug": "migrate-path-missing",
     "title": "The retired migration command was given no file to migrate — RETIRED",
     "severity": "fatal",
-    "summary": "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so a log line from a pre-release build still resolves to this page.",
+    "summary": "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.",
     "action": "Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.",
     "since": "1.6.0",
     "retired": true
@@ -1374,7 +1374,7 @@
     "slug": "migrate-source-unreadable",
     "title": "The retired migration command could not read the file it was given — RETIRED",
     "severity": "fatal",
-    "summary": "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so a log line from a pre-release build still resolves to this page.",
+    "summary": "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.",
     "action": "Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.",
     "since": "1.6.0",
     "retired": true
@@ -1386,7 +1386,7 @@
     "slug": "migrate-launch-directory",
     "title": "The retired migration command could not resolve its working directory — RETIRED",
     "severity": "fatal",
-    "summary": "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so a log line from a pre-release build still resolves to this page.",
+    "summary": "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.",
     "action": "Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.",
     "since": "1.6.0",
     "retired": true
@@ -1398,7 +1398,7 @@
     "slug": "migrate-failed",
     "title": "The retired migration command refused the file — RETIRED",
     "severity": "fatal",
-    "summary": "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so a log line from a pre-release build still resolves to this page.",
+    "summary": "RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.",
     "action": "Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.",
     "since": "1.6.0",
     "retired": true
@@ -1458,7 +1458,7 @@
     "slug": "migrate-worker-threads-ignored",
     "title": "BUSBAR_WORKER_THREADS was not a positive integer and was not captured — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. Nothing emits this code. The worker count is no longer a setting, so the migration captures nothing from BUSBAR_WORKER_THREADS: the engine runs one worker per CPU core the process may use. A launcher that still sets the variable starts and says once that it is ignored (BUSBAR-3029).",
+    "summary": "RETIRED. Nothing emits this code: the migration captures nothing from BUSBAR_WORKER_THREADS. It carries `advanced.worker_threads` unchanged, except a 0, which it removes and reports. A launcher that still sets the variable gets one BUSBAR-3029 line at start.",
     "action": "Remove BUSBAR_WORKER_THREADS from the launcher when convenient.",
     "since": "1.6.0",
     "retired": true
@@ -2274,7 +2274,7 @@
     "slug": "breaker-unexpected-state-classify",
     "title": "Unexpected breaker state on classify (fail-safe: deny admission) — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. The breaker classify path read a cell state that is not one of the three valid encodings (Closed/Open/HalfOpen). This is IMPOSSIBLE under the atomic-sentinel invariant, so reaching it means a real invariant break or memory corruption. busbar fails SAFE — treats the cell as never-elapsing Open so admission is denied — rather than panic the dispatching task. Warned once per process; recurrence logs at debug.",
+    "summary": "RETIRED. Nothing emits this code. It reported a breaker classify path that read an invalid cell state and denied admission rather than panic.",
     "action": "Nothing emits this code. The one breaker keeps its cell state behind a lock and answers an unreachable encoding silently, with the same fail-safe result.",
     "since": "1.6.0",
     "retired": true
@@ -2286,7 +2286,7 @@
     "slug": "breaker-unexpected-state-probe",
     "title": "Unexpected breaker state on probe acquisition (fail-safe: refuse) — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. The breaker probe-acquisition path read an unexpected cell state (not Closed/Open/HalfOpen). Impossible under the atomic-sentinel invariant; busbar refuses the probe acquisition (admits nobody) rather than panic the dispatching task. Same invariant-break family as BUSBAR-5041. Warned once per process; recurrence logs at debug.",
+    "summary": "RETIRED. Nothing emits this code. It reported a breaker probe acquisition that read an invalid cell state and refused the probe rather than panic.",
     "action": "Nothing emits this code. The one breaker keeps its cell state behind a lock and answers an unreachable encoding silently, with the same fail-safe result.",
     "since": "1.6.0",
     "retired": true
@@ -2298,7 +2298,7 @@
     "slug": "breaker-unexpected-state-read",
     "title": "Unexpected breaker state on state read (reporting Closed) — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. A breaker cell state read (a total, side-effect-free projection) found an unexpected encoding. Impossible under the atomic-sentinel invariant; busbar reports the benign Closed default rather than panic, keeping the read total for any encoding. Same family as BUSBAR-5041. Warned once per process; recurrence logs at debug.",
+    "summary": "RETIRED. Nothing emits this code. It reported a breaker state read that found an invalid encoding and reported Closed rather than panic.",
     "action": "Nothing emits this code. The one breaker keeps its cell state behind a lock and answers an unreachable encoding silently, with the same fail-safe result.",
     "since": "1.6.0",
     "retired": true
@@ -2310,7 +2310,7 @@
     "slug": "breaker-unexpected-state-record-failure",
     "title": "Unexpected breaker state in record_failure (no-op) — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. The breaker failure-recording path read an unexpected cell state (not Closed/Open/HalfOpen). Impossible under the atomic-sentinel invariant; busbar treats it as a no-op (like the already-Open case) rather than panic the task. Same family as BUSBAR-5041. Warned once per process; recurrence logs at debug.",
+    "summary": "RETIRED. Nothing emits this code. It reported a breaker failure-recording path that read an invalid cell state and did nothing rather than panic.",
     "action": "Nothing emits this code. The one breaker keeps its cell state behind a lock and answers an unreachable encoding silently, with the same fail-safe result.",
     "since": "1.6.0",
     "retired": true
@@ -2574,7 +2574,7 @@
     "slug": "plugin-call-refused-abi-rule",
     "title": "A plugin call was refused by an ABI rule",
     "severity": "actionable",
-    "summary": "A plugin asked for something the ABI does not allow: `dest.judge` under the operator-infrastructure egress class (content-named hosts are judged in the default or open-web class), or a mid-stream upgrade offering a name that is not the dialled host (only a dial to an IP literal may offer another name). The call is refused; the first refusal per instance is logged and audited.",
+    "summary": "A plugin asked for `dest.judge` under the operator-infrastructure egress class, which the ABI does not allow (content-named hosts are judged in the default or open-web class), or under an egress class outside the defined set (refused before any lookup, with no address returned). The call is refused; the first refusal in the process is logged and audited.",
     "action": "Upgrade the plugin to a release built against busbar 1.6.0, or report the plugin to its author.",
     "since": "1.6.0",
     "retired": false
@@ -2598,8 +2598,8 @@
     "slug": "plugin-declares-retired-abi-value",
     "title": "A plugin declares a retired ABI value",
     "severity": "fatal",
-    "summary": "A plugin's Statement or need uses something the 1.6.0 ABI retired: the plane trust role `TRUST_PRIVATE_REACH` (4), or an operator-infrastructure need over a framed transport (`http`, `grpc`) that names no config-declared target (`target_from`). The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The plugin (for a trust role) or the need is refused, naming what it declared. A carrier need (`tcp`, `unix`) without a declared target is deprecated and refused from 1.7.0.",
-    "action": "Upgrade the plugin to a release built against busbar 1.6.0. A plugin author drops the retired role, and declares `target_from` on an operator-infrastructure need.",
+    "summary": "A plugin declared an operator-infrastructure need over a framed transport (`http`, `grpc`) that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.",
+    "action": "Upgrade the plugin to a release built against busbar 1.6.0. A plugin author declares `target_from` on an operator-infrastructure need.",
     "since": "1.6.0",
     "retired": false
   },
@@ -2682,7 +2682,7 @@
     "slug": "approval-ledger-unreachable-refused",
     "title": "Spent-approval ledger unreachable — redemption refused — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. The shared spent-approval ledger could not be reached, so an approval redemption was REFUSED: a ledger that cannot say whether an approval was already spent must not be read as saying it was not (a double-spend on a money-moving tool is the defect the gate exists to stop).",
+    "summary": "RETIRED. Nothing emits this code. It reported an approval redemption refused because the shared spent-approval ledger could not be reached.",
     "action": "Nothing emits this code. A one-time approval is redeemed through the host's records.claim service.",
     "since": "1.6.0",
     "retired": true
@@ -2694,7 +2694,7 @@
     "slug": "plane-calllog-empty-chain",
     "title": "Durable plane call log enumerates a principal with NO records — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. The durable plane call log named a principal and then produced no records for it, so its chain is reopened at seq 1 and the discrepancy is reported rather than skipped. The verifier alone cannot distinguish this from a caller's evidence being deleted wholesale.",
+    "summary": "RETIRED. Nothing emits this code. It reported a durable plane call log that named a principal but produced no records for it.",
     "action": "Nothing emits this code. The per-call log is a plane's declared chained record kind, appended and resumed by the host's generic journal; a chain that does not verify from its stored tail is BUSBAR-2048.",
     "since": "1.6.0",
     "retired": true
@@ -2706,7 +2706,7 @@
     "slug": "plane-calllog-write-failed",
     "title": "Durable plane per-call record could not be written (evidence lost) — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. The durable plane per-call record could NOT be written, so this call is being served but its evidence is being lost. The chain position is unchanged, so the chain stays contiguous — what is missing is this one record, not the ones after it. This can recur per request during a store outage, so it warns on the transition into the failing state and holds subsequent occurrences at debug.",
+    "summary": "RETIRED. Nothing emits this code. It reported a durable plane per-call record that could not be written while the call was still served.",
     "action": "Nothing emits this code. The per-call log is a plane's declared chained record kind, appended and resumed by the host's generic journal; a chain that does not verify from its stored tail is BUSBAR-2048.",
     "since": "1.6.0",
     "retired": true
@@ -2980,10 +2980,10 @@
     "number": 8012,
     "class": "governance",
     "slug": "safe-mode-overlay-quarantined",
-    "title": "IGNORE OVERLAY: config overlay not merged (running on base config alone)",
+    "title": "CONFIG ONLY: config overlay not merged (running on base config alone)",
     "severity": "actionable",
-    "summary": "busbar was booted with `--ignore-overlay`, so the persisted config overlay (API-registered hooks) was NOT merged and busbar is running on the operator-owned base config.yaml/providers.yaml alone. This is the intentional escape hatch for an applied hook that harms traffic and re-applies itself every boot. The overlay in the Store is untouched, not deleted. `GET /api/v1/admin/info` reports `overlay_ignored: true`.",
-    "action": "Operator-requested state. Repair or remove the offending overlay entry, then boot WITHOUT `--ignore-overlay`. An admin reload, apply or config write in this process re-merges the Store overlay and persists to it.",
+    "summary": "busbar was booted with `--config-only`, so the persisted config overlay (API-registered hooks) was NOT merged and busbar is running on the operator-owned base config.yaml/providers.yaml alone. This is the intentional escape hatch for an applied hook that harms traffic and re-applies itself every boot. The overlay in the Store is untouched, not deleted. `GET /api/v1/admin/info` lists an `overlay_ignored` entry under `warnings`.",
+    "action": "Operator-requested state. Repair or remove the offending overlay entry, then boot WITHOUT `--config-only`. An admin reload, apply or config write in this process re-merges the Store overlay and persists to it.",
     "since": "1.6.0",
     "retired": false
   },
@@ -3006,7 +3006,7 @@
     "slug": "open-relay-no-auth",
     "title": "auth.chain is empty — OPEN RELAY (every request admitted unauthenticated)",
     "severity": "actionable",
-    "summary": "The auth chain admits callers that present no credential (`auth: { chain: [anonymous] }`, the operator's explicit open-relay acknowledgement), so every data-plane request is admitted unauthenticated — an OPEN RELAY forwarding anyone's traffic on your upstream credentials. Emitted at ERROR (not warn, which RUST_LOG=error would suppress) and unconditionally on stderr so the state cannot be masked by log configuration. A configuration with no `auth:` block is refused with this code instead of booting: busbar never runs an open relay by omission, and the 1.5.5 upgrade writes no `auth:` block for you (it reports the missing block as an action item with the same remedy). Acceptable only for local development.",
+    "summary": "The auth chain admits callers that present no credential (`auth: { chain: [anonymous] }`, the operator's explicit open-relay acknowledgement), so every data-plane request is admitted unauthenticated — an OPEN RELAY forwarding anyone's traffic on your upstream credentials. Emitted at ERROR (not warn, which an error-only log filter would suppress) and unconditionally on stderr so the state cannot be masked by log configuration. A configuration with no `auth:` block is refused with this code instead of booting: busbar never runs an open relay by omission, and the 1.5.5 upgrade writes no `auth:` block for you (it reports the missing block as an action item with the same remedy). Acceptable only for local development.",
     "action": "Add `auth: { chain: [anonymous] }` explicitly to run an open relay, naming under `auth.role_bindings.anonymous` what such a caller may reach (bannered at every boot and audited as `open_relay` in `node.boot`), or configure a chain (`auth: { chain: [keys] }` with virtual keys minted through the admin API, and/or an auth plugin) before exposing busbar to any untrusted network. This is the same open-relay condition as BUSBAR-4004, surfaced at boot.",
     "since": "1.6.0",
     "retired": false
@@ -3042,7 +3042,7 @@
     "slug": "durable-keys-inert",
     "title": "Durable keys are inert (keys exist but `keys` is not in the running auth chain)",
     "severity": "actionable",
-    "summary": "A durable governance store holds virtual keys, but the running auth chain does not include the `keys` verifier, so those keys enforce nothing — every request bypasses key-based governance. Emitted at ERROR (not warn, which RUST_LOG=error would suppress) and unconditionally on stderr, the same pattern as the open-relay banner, so the inert state cannot be masked by log configuration.",
+    "summary": "A durable governance store holds virtual keys, but the running auth chain does not include the `keys` verifier, so those keys enforce nothing — every request bypasses key-based governance. Emitted at ERROR (not warn, which an error-only log filter would suppress) and unconditionally on stderr, the same pattern as the open-relay banner, so the inert state cannot be masked by log configuration.",
     "action": "Add `keys` to `auth.chain` so the durable keys actually gate traffic, or remove the keys if key-based governance is not intended. Until then, minted keys are dead weight.",
     "since": "1.6.0",
     "retired": false
@@ -3426,8 +3426,8 @@
     "slug": "worker-threads-invalid",
     "title": "Configured worker-thread count is invalid — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. Nothing emits this code. The data-plane worker count is no longer a setting: the engine runs one worker per CPU core the process may use (its CPU affinity and container CPU limit). A configuration carrying `advanced.worker_threads`, or a launcher setting TOKIO_WORKER_THREADS, starts as before and says once that the value is ignored.",
-    "action": "Nothing to do. To run fewer workers, lower the container's CPU limit or the process's CPU affinity.",
+    "summary": "RETIRED. Nothing emits this code. An `advanced.worker_threads` that is not a positive integer is refused when the configuration is read, naming the key. Without it, the engine runs one data worker per CPU core the process may use (its CPU affinity and container CPU limit).",
+    "action": "Nothing emits this code. Set `advanced.worker_threads` to a positive integer, or remove it to run one worker per available CPU core.",
     "since": "1.6.0",
     "retired": true
   },
