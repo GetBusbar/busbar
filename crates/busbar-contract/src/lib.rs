@@ -61,51 +61,119 @@ pub mod size_census {
         }
     }
 
-    /// Stacks of 177..=192 B allocations made while `TRACE` is set, with their counts.
+    /// Stacks of the 177..=192 B blocks allocated while `TRACE` is set and still live, with their
+    /// live counts: a block freed again leaves its stack's count.
     pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static STACKS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+    /// The traced blocks still live: address to its stack's index in `STACKS`.
+    static LIVE: std::sync::Mutex<std::collections::BTreeMap<usize, usize>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    static TRACKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     thread_local! { static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
-    fn trace(size: usize) {
-        if !(177..=192).contains(&size) || !TRACE.load(Ordering::Relaxed) {
-            return;
-        }
+    fn traced(size: usize) -> bool {
+        (177..=192).contains(&size)
+    }
+
+    /// Runs `step` unless this thread is already inside the census (its own allocations).
+    fn outside(step: impl FnOnce()) {
         if INSIDE
             .try_with(|inside| inside.replace(true))
             .unwrap_or(true)
         {
             return;
         }
-        let text = std::backtrace::Backtrace::force_capture().to_string();
-        let frames: Vec<&str> = text
-            .lines()
-            .filter(|line| line.contains("busbar") || line.contains("tokio"))
-            .filter(|line| !line.contains("size_census"))
-            .take(14)
-            .collect();
-        let key = frames.join("\n");
-        if let Ok(mut stacks) = STACKS.lock() {
-            match stacks.iter_mut().find(|(seen, _)| *seen == key) {
-                Some(row) => row.1 += 1,
-                None => stacks.push((key, 1)),
-            }
-        }
+        step();
         let _ = INSIDE.try_with(|inside| inside.set(false));
     }
 
-    /// The stacks traced so far with their counts, most frequent first; clears them.
+    fn trace(size: usize, block: usize) {
+        if !traced(size) || !TRACE.load(Ordering::Relaxed) {
+            return;
+        }
+        outside(|| {
+            let text = std::backtrace::Backtrace::force_capture().to_string();
+            let frames: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("busbar") || line.contains("tokio"))
+                .filter(|line| !line.contains("size_census"))
+                .take(14)
+                .collect();
+            let key = frames.join("\n");
+            let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
+                return;
+            };
+            let at = match stacks.iter().position(|(seen, _)| *seen == key) {
+                Some(at) => at,
+                None => {
+                    stacks.push((key, 0));
+                    stacks.len() - 1
+                }
+            };
+            if let Some(row) = stacks.get_mut(at) {
+                row.1 += 1;
+            }
+            if live.insert(block, at).is_none() {
+                TRACKED.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    }
+
+    fn untrace(size: usize, block: usize) {
+        if !traced(size) || TRACKED.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        outside(|| {
+            let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
+                return;
+            };
+            if let Some(at) = live.remove(&block) {
+                TRACKED.fetch_sub(1, Ordering::Relaxed);
+                if let Some(row) = stacks.get_mut(at) {
+                    row.1 = row.1.saturating_sub(1);
+                }
+            }
+        });
+    }
+
+    /// The stacks of the traced blocks still live, most first; clears the census.
     pub fn take_stacks() -> Vec<(String, u32)> {
-        let mut rows = STACKS
-            .lock()
-            .map(|mut s| std::mem::take(&mut *s))
-            .unwrap_or_default();
+        let mut rows = Vec::new();
+        outside(|| {
+            let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
+                return;
+            };
+            rows = std::mem::take(&mut *stacks);
+            live.clear();
+            TRACKED.store(0, Ordering::Relaxed);
+        });
+        rows.retain(|row| row.1 > 0);
         rows.sort_by_key(|row| std::cmp::Reverse(row.1));
         rows
     }
 
-    fn note(size: usize, sign: i64) {
+    /// One line naming a stack's first two functions and where the first one is.
+    pub fn headline(stack: &str) -> String {
+        let mut functions = stack
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("at "))
+            .map(|line| line.split_once(": ").map_or(line, |(_, name)| name));
+        let place = stack
+            .lines()
+            .map(str::trim)
+            .find_map(|line| line.strip_prefix("at "))
+            .unwrap_or("?");
+        let first = functions.next().unwrap_or("?");
+        let second = functions.next().unwrap_or("?");
+        format!("{first} @ {place} < {second}")
+    }
+
+    fn note(size: usize, sign: i64, block: usize) {
         if sign > 0 {
-            trace(size);
+            trace(size, block);
+        } else {
+            untrace(size, block);
         }
         let at = slot(size);
         COUNT[at].fetch_add(sign, Ordering::Relaxed);
@@ -130,7 +198,7 @@ pub mod size_census {
             // SAFETY: the caller's contract, forwarded.
             let block = unsafe { self.0.alloc(layout) };
             if !block.is_null() {
-                note(layout.size(), 1);
+                note(layout.size(), 1, block.addr());
             }
             block
         }
@@ -139,13 +207,13 @@ pub mod size_census {
             // SAFETY: the caller's contract, forwarded.
             let block = unsafe { self.0.alloc_zeroed(layout) };
             if !block.is_null() {
-                note(layout.size(), 1);
+                note(layout.size(), 1, block.addr());
             }
             block
         }
 
         unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
-            note(layout.size(), -1);
+            note(layout.size(), -1, block.addr());
             // SAFETY: the caller's contract, forwarded.
             unsafe { self.0.dealloc(block, layout) }
         }
@@ -154,8 +222,8 @@ pub mod size_census {
             // SAFETY: the caller's contract, forwarded.
             let moved = unsafe { self.0.realloc(block, layout, new_size) };
             if !moved.is_null() {
-                note(layout.size(), -1);
-                note(new_size, 1);
+                note(layout.size(), -1, block.addr());
+                note(new_size, 1, moved.addr());
             }
             moved
         }
