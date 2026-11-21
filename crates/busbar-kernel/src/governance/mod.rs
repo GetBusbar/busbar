@@ -707,9 +707,16 @@ impl FeeCharge {
 /// rides inside the request's `UsageSink` (dropped when the response stream completes / the request
 /// context unwinds on any error path). The Vec is EMPTY (no allocation) for the common chain with
 /// no concurrent caps.
+///
+/// THE SLOTS ARE FREE AT SETTLEMENT (SESSION-SLOT-ORDER): the admission's money owner frees them
+/// ([`Self::settled`]) in the step that settles the admission's last unit, so a unit that has
+/// settled no longer counts against its group while an owner of its answer (the delivery, a
+/// session's relay) still holds the grant. The drop frees whatever settlement did not.
 #[derive(Default)]
 pub struct AdmitGrant {
     gauges: Vec<Arc<std::sync::atomic::AtomicI64>>,
+    /// The gauges were given back: by settlement or by the drop, whichever came first.
+    freed: std::sync::atomic::AtomicBool,
     charge: FeeCharge,
     /// The governed admission gate's count (SHUTDOWN-HANG F4a), released when the grant drops,
     /// which is after its unit's terminal checkpoint is staged.
@@ -721,6 +728,18 @@ impl AdmitGrant {
         &self.charge
     }
 
+    /// THE ADMISSION SETTLED: its `concurrent` slots are free from now. Called only by the money
+    /// owner once the admission's last unit (the unit and every child sharing its grant) is
+    /// settled, never earlier: a slot freed before settlement would let the group run over its
+    /// cap. Once only: a second call, or the drop after it, gives nothing back.
+    pub(crate) fn settled(&self) {
+        if !self.freed.swap(true, Ordering::AcqRel) {
+            for g in &self.gauges {
+                g.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn held(&self) -> usize {
         self.gauges.len()
@@ -729,9 +748,7 @@ impl AdmitGrant {
 
 impl Drop for AdmitGrant {
     fn drop(&mut self) {
-        for g in &self.gauges {
-            g.fetch_sub(1, Ordering::Relaxed);
-        }
+        self.settled();
     }
 }
 
@@ -936,8 +953,8 @@ pub use state::identity_runtime::{IdentityClaimKey, IdentityMutationGuard};
 pub(crate) use state::key_row_expired;
 pub(crate) use state::native_runtime::{model_lanes, KeyScrape};
 pub use state::{
-    metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyMutationError, MintError,
-    PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
+    metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyEdit, KeyMutationError,
+    MintError, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 pub(crate) use state::{money_refusal, money_view};
 
