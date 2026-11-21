@@ -10,7 +10,7 @@
 #[path = "../../busbar-kernel/src/tests/memory_backend.rs"]
 mod memory_backend;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::crypto::LocalSigner;
@@ -416,13 +416,18 @@ pub fn resolve(
     ];
     let identity = b"identity-records".as_slice();
     let resolver = Resolver::new(host, None).with_principal(SUBJECT, identity);
-    rt.block_on(resolver.resolve(&answer, &lent, &mut HashMap::new(), &mut Default::default()))
-        .into_iter()
-        .map(|p| Piece {
-            flags: p.flags,
-            bytes: p.bytes.as_bytes().to_vec(),
-        })
-        .collect()
+    rt.block_on(resolver.resolve(
+        &answer,
+        &lent,
+        &mut Default::default(),
+        &mut Default::default(),
+    ))
+    .into_iter()
+    .map(|p| Piece {
+        flags: p.flags,
+        bytes: p.bytes.as_bytes().to_vec(),
+    })
+    .collect()
 }
 
 /// The FROM_CORE piece flags in delivery order.

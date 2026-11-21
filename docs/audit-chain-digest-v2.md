@@ -3,7 +3,7 @@
 
 # The busbar audit chain, `busbar.audit.digest.v2`
 
-**`v2` is `v1` less three priced fields. `v1` was never published as a page; this page is the oldest, and it is verify-only (records this build seals use [`v7`](audit-chain-digest-v7.md) and the [link line](audit-link-v1.md)).** A record stores COUNTS
+**`v2` is `v1` less three priced fields. `v1` was never published as a page; this page is the oldest, and it is verify-only (records this build seals are link lines, [`audit-link-v1`](audit-link-v1.md) or, for a unit carrying selected billing, [`audit-link-v2`](audit-link-v2.md); [`v7`](audit-chain-digest-v7.md) is the newest per-record-signed recipe and is also verify-only).** A record stores COUNTS
 and the inputs a price is computed from — the tier, the fee count, the rate card version — never a
 priced figure: money is computed when it is read, from the counts and the rate card in force. So
 `v2` drops `pre_tier`, `priced` and `hooks[].priced_delta` from the `v1` field order and changes
@@ -188,7 +188,8 @@ identically. Elements are framed in order, each element's members in the order b
 Fields 21–24 repeat once per usage line, 37 once per hook, 40 once per child unit.
 
 `subject_tag` is one of `principal`, `arrival`, `node`, `aggregate`; `subject_value` is the
-pseudonym for a principal, the node's number for a node, and empty otherwise. `outcome`, `step`,
+principal identifier (the governance key id, not a pseudonym) for a principal, the node's number
+for a node, and empty otherwise. `outcome`, `step`,
 `finish` and `lines[].source` are frozen text spellings the node publishes verbatim — you never need
 to derive them, only to frame what you were given.
 
@@ -385,8 +386,9 @@ Three tests hold this section down, in
 
 * `the_published_table_reproduces_the_published_examples_digest` — the page checks out on its own
   terms, over committed artifacts only, with no chain sealed and no source consulted.
-* `the_published_table_still_describes_what_this_build_seals` — a record sealed by this build,
-  published through the range read, and re-digested **from the table above**. This is the one that
+* `the_published_table_still_describes_what_this_build_seals` — a record sealed by this build and
+  re-labelled as the `v7` line the previous build sealed, published through the range read, and
+  re-digested **from the `v7` page's table**. This is the one that
   catches a build whose field order drifted: such a build agrees with itself perfectly, so every
   other test in the crate stays green.
 * `the_published_key_set_checks_the_published_examples_signature` — the derived key identifier and
@@ -398,11 +400,14 @@ The page cannot drift from the code without one of these going red.
 
 ## 8. Versioning
 
-Every published body names `"recipe": "busbar.audit.digest.v2"` and
-`"signature_domain": "busbar.audit.record.v1"`. A verifier should refuse a recipe it does not know
-rather than guess.
+The example bodies on this page name `"recipe": "busbar.audit.digest.v2"` and
+`"signature_domain": "busbar.audit.record.v1"`, as a node sealing `v2` served them. A node of this
+build answers the head and key-set reads under `busbar.audit.digest.v7` and the range read under
+the link recipe's envelope (`busbar.audit.link.v1`, signature domain `busbar.audit.stamp.v1`), and
+every record in a range body names the recipe IT was sealed under in its own `recipe` member, which
+is not a digest input. A verifier should refuse a recipe it does not know rather than guess.
 
-`v2` lives **beside** the later pages: a `v2` body is checked by this page, whose field order has
+`v2` lives **beside** the later pages: a `v2` record is checked by this page, whose field order has
 not changed and never will. The signature domain did not move, because what is signed did
 not change — the digest's hex text — only which fields the digest is taken over, and the body's
 `recipe` member says which. The `v1` digest a fully populated record froze is still reproduced, from
@@ -411,6 +416,6 @@ a `v2` record with the three figures put back, by
 `crates/busbar-kernel/src/tests/members/audit/record_tests.rs` — which is also what proves `v2` is `v1`
 less those three fields and nothing else.
 
-A future recipe gets a new name and lives **beside** these two. The field order here never changes:
+A future recipe gets a new name and lives **beside** these. The field order here never changes:
 moving it would make every chain already on disk report its own history as tampered at the next
 boot, which is the one migration this contract may never make quietly.

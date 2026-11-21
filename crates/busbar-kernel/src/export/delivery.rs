@@ -132,14 +132,31 @@ pub fn count_custody(instance: &str, stream: ExportStream, level: u32) {
     let Some(level) = custody_level_token(level) else {
         return;
     };
-    metrics::counter!(
-        EXPORT_CUSTODY_TOTAL,
-        "instance" => instance.to_owned(),
-        "stream" => stream.as_token(),
-        "level" => level
-    )
-    .increment(1);
+    let stream = stream.as_token();
+    // The read guard ends with this block: the first sight below takes the write lock.
+    let kept = {
+        let held = CUSTODY_COUNTERS.read().unwrap_or_else(|p| p.into_inner());
+        match held
+            .get(instance)
+            .and_then(|levels| levels.get(&(stream, level)))
+        {
+            Some(counter) => {
+                counter.increment(1);
+                true
+            }
+            None => false,
+        }
+    };
+    if !kept {
+        crate::cold::host::export_custody_first(instance, stream, level);
+    }
 }
+
+/// `busbar_export_custody_total`: instance -> (stream, level) -> the counter handle its first
+/// answer registered. A counted answer borrows the instance's name; only the first copies it.
+pub(crate) static CUSTODY_COUNTERS: crate::telemetry::Handles<
+    foldhash::HashMap<(&'static str, &'static str), metrics::Counter>,
+> = std::sync::LazyLock::new(std::sync::RwLock::default);
 
 /// What a delivery told the breaker about the sink's backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
