@@ -390,26 +390,32 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
         ),
     )
     .await;
-    // These are separately configured instances of the actual loaded OIDC module.
-    let identify = |token: &str| {
-        let headers = axum::http::HeaderMap::from_iter([(
-            axum::http::header::AUTHORIZATION,
-            format!("Bearer {token}").parse().unwrap(),
-        )]);
-        let door =
-            busbar_kernel::auth::admin_verdict(&app, "POST", "/api/v1/admin/keys", &headers).door;
-        assert!(busbar_kernel::auth::admin_door_admits(
-            &door,
-            "POST",
-            "/api/v1/admin/keys"
-        ));
-        busbar_kernel::auth::effect::actor(&door)
-            .unwrap()
-            .to_owned()
-    };
-    let actor_a = identify(&token_a);
-    let actor_b = identify(&token_b);
     let served = prepared.serve(app).await;
+    // These are separately configured instances of the actual loaded OIDC module, each judged by
+    // the served generation's native admin authority over a charged request, as the admin
+    // listener judges it.
+    let identify = |token: String| {
+        let kept: &crate::distribution::rig::native_admin::Kept = &served;
+        async move {
+            let door = crate::distribution::rig::native_admin::admin_door(
+                kept,
+                "POST",
+                "/api/v1/admin/keys",
+                &token,
+            )
+            .await;
+            assert!(busbar_kernel::auth::admin_door_admits(
+                &door,
+                "POST",
+                "/api/v1/admin/keys"
+            ));
+            busbar_kernel::auth::effect::actor(&door)
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let actor_a = identify(token_a.clone()).await;
+    let actor_b = identify(token_b.clone()).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let mint = |tok: &str| {
@@ -511,26 +517,32 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         ),
     )
     .await;
-    // These are separately configured instances of the actual loaded OIDC module.
-    let identify = |token: &str| {
-        let headers = axum::http::HeaderMap::from_iter([(
-            axum::http::HeaderName::from_static("authorization"),
-            format!("Bearer {token}").parse().unwrap(),
-        )]);
-        let door =
-            busbar_kernel::auth::admin_verdict(&app, "GET", "/api/v1/admin/info", &headers).door;
-        assert!(busbar_kernel::auth::admin_door_admits(
-            &door,
-            "GET",
-            "/api/v1/admin/info"
-        ));
-        busbar_kernel::auth::effect::actor(&door)
-            .unwrap()
-            .to_owned()
-    };
-    let actor_a = identify(&token_a);
-    let actor_b = identify(&token_b);
     let served = prepared.serve(app).await;
+    // These are separately configured instances of the actual loaded OIDC module, each judged by
+    // the served generation's native admin authority over a charged request, as the admin
+    // listener judges it.
+    let identify = |token: String| {
+        let kept: &crate::distribution::rig::native_admin::Kept = &served;
+        async move {
+            let door = crate::distribution::rig::native_admin::admin_door(
+                kept,
+                "GET",
+                "/api/v1/admin/info",
+                &token,
+            )
+            .await;
+            assert!(busbar_kernel::auth::admin_door_admits(
+                &door,
+                "GET",
+                "/api/v1/admin/info"
+            ));
+            busbar_kernel::auth::effect::actor(&door)
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let actor_a = identify(token_a.clone()).await;
+    let actor_b = identify(token_b.clone()).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     assert_ne!(
