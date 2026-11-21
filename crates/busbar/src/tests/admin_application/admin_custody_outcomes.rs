@@ -320,7 +320,9 @@ async fn app() -> (
         .publishers
         .push(busbar_kernel::config::PluginPublisher {
             name: "third-party".into(),
-            plugins: vec![module.clone()],
+            // The publisher signs both staged archives (the Store and the token verifier), so its
+            // scope names both; the trust policy still refuses anything else it might sign.
+            plugins: vec![module.clone(), oidc_module.clone()],
             keys: vec![busbar_kernel::config::PluginPublisherKey {
                 public_key: hex::encode(plugins::key(0x33).verifying_key().as_bytes()),
                 revoked: false,
