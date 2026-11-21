@@ -371,15 +371,19 @@ nor a loopback/Unix destination is an automatic exemption in this gate. Signatur
 independent of transport policy.
 
 **Limits:** this gate is not evidence that every runtime socket and carrier has passed the same
-end-to-end check. `PinnedKeyVerifier` layers a pin over chain/name verification; it is not a
-pin-only verifier (`crates/busbar-core-connector/src/tls/client.rs`). A listener with no TLS config
-currently gets identity/plaintext connection security (`crates/busbar-core-connector/src/off_path/tls.rs`, `prepare`). A TLS-capable
+end-to-end check. A pin on an `outbound.tls.destinations` entry is layered over chain/name
+verification; with `verify: pin` the peer is verified by its pinned key alone
+(`PinnedKeyVerifier`, `crates/busbar-core-connector/src/tls/client.rs`). The listener TLS seam
+refuses a binding with no TLS config (`crates/busbar-core-connector/src/off_path/tls.rs`,
+`prepare`); a root listener serves plaintext only on its `listen_insecure_transport` /
+`admin_listen_insecure_transport` acceptance, or when bound to loopback alone, which the boot
+warns about (`crates/busbar-kernel/src/config/listener_acceptance.rs`). A TLS-capable
 adapter, valid TLS config and a crypto backend are not evidence that a live socket performed
 the required handshake.
 
-**Required:** every kind must verify TLS by default, with explicit, scoped and audited
-acceptance where verified TLS is impossible; the approved pin-only option also needs
-implementation and qualification. Qualify all ingress/egress paths, STARTTLS, datagrams, pool
+**Release gate:** every kind must verify TLS by default, with explicit, scoped and audited
+acceptance where verified TLS is impossible; the pin-only option (`verify: pin`) also needs
+runtime qualification. Qualify all ingress/egress paths, STARTTLS, datagrams, pool
 reuse and failure paths on the assembled runtime. These requirements remain required for 1.6.0;
 the limits above do not waive them.
 
