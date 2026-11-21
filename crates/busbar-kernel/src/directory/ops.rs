@@ -257,7 +257,7 @@ async fn lookup(
     let Some(owner) = owner else {
         return domain(out, dir::NOT_FOUND);
     };
-    let id = String::from_utf8(owner.expose(&crate::seal::lend()).clone())
+    let id = String::from_utf8(owner.into_exposed(&crate::seal::lend()))
         .map_err(|_| NeedErr::Unavailable)?;
     let raw = cx
         .scope()
