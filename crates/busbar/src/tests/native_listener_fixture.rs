@@ -238,19 +238,28 @@ fn in_own_process() -> bool {
             .args(["--exact", &name, "--nocapture"])
             .env(CHILD, "1")
             .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("start the fixture test in its own process"),
     );
-    let mut stdout = child.0.stdout.take().expect("the fixture child's output");
-    // Ends when the child's end of the pipe closes: at its exit, or once it is killed.
-    let reader = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut output = Vec::new();
-        stdout
-            .read_to_end(&mut output)
-            .expect("read the fixture child's output");
-        String::from_utf8_lossy(&output).into_owned()
-    });
+    // Each pipe is read on its own thread; a read ends when the child's end of the pipe closes:
+    // at its exit, or once it is killed.
+    fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut output = Vec::new();
+            pipe.read_to_end(&mut output)
+                .expect("read the fixture child's output");
+            String::from_utf8_lossy(&output).into_owned()
+        })
+    }
+    let reader = drain(child.0.stdout.take().expect("the fixture child's output"));
+    let errors = drain(
+        child
+            .0
+            .stderr
+            .take()
+            .expect("the fixture child's error output"),
+    );
     let until = std::time::Instant::now() + CHILD_TIMEOUT;
     let status = loop {
         if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
@@ -264,18 +273,30 @@ fn in_own_process() -> bool {
         std::thread::park_timeout(Duration::from_millis(5));
     };
     let output = reader.join().expect("the fixture child's output reader");
-    let status = status
-        .unwrap_or_else(|| panic!("the fixture child timed out after {CHILD_TIMEOUT:?}: {output}"));
+    let errors = errors
+        .join()
+        .expect("the fixture child's error output reader");
+    // The child's first panic, location and message, leads a failure: it is why the child failed.
+    let mut lines = errors.lines();
+    let why = lines
+        .find(|line| line.contains("panicked at"))
+        .map_or_else(String::new, |at| {
+            format!("{} {}", lines.next().unwrap_or(""), at)
+        });
+    let status = status.unwrap_or_else(|| {
+        panic!("the fixture child timed out after {CHILD_TIMEOUT:?}: {why}\n{output}\n{errors}")
+    });
     assert!(
         status.success(),
-        "the fixture child failed: {status}: {output}"
+        "the fixture child failed: {status}: {why}\n{output}\n{errors}"
     );
     assert!(
         output.contains(WITNESS),
-        "the fixture child did not complete its exercise: {output}"
+        "the fixture child did not complete its exercise: {output}\n{errors}"
     );
     // What the child printed (a gate's measured counts) reaches the calling test's output.
     print!("{output}");
+    eprint!("{errors}");
     false
 }
 

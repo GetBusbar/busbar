@@ -71,34 +71,46 @@ pub fn install() {
 /// each admitted plane image that states a provider schema contributes its `D_DIALECT` words
 /// (`root::min3_provider_plan::descriptors`, the same list every configuration read binds). Each word
 /// once, in image order. The kernel's old-interface row list is not consulted: no plane registers there.
+fn plane_dialects() -> &'static [std::collections::BTreeSet<String>] {
+    static PLANES: std::sync::OnceLock<Vec<std::collections::BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    PLANES.get_or_init(|| {
+        install();
+        let process = crate::root::boot::images::process().expect("the process plugin resources");
+        let plugins = busbar_kernel::config::PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let files = crate::root::boot::images::prepare(
+            &process,
+            &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+        )
+        .map_err(|refusal| refusal.0)
+        .expect("the linked images prepare as the start stage prepares them");
+        let planes = crate::root::min3_provider_plan::descriptors(&files)
+            .expect("the linked plane images describe their provider planes");
+        planes.into_iter().map(|plane| plane.dialects).collect()
+    })
+}
+
 pub fn provider_dialects() -> Vec<&'static str> {
-    static DIALECTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    DIALECTS
-        .get_or_init(|| {
-            install();
-            let process =
-                crate::root::boot::images::process().expect("the process plugin resources");
-            let plugins = busbar_kernel::config::PluginsCfg {
-                enabled: false,
-                ..Default::default()
-            };
-            let files = crate::root::boot::images::prepare(
-                &process,
-                &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
-            )
-            .map_err(|refusal| refusal.0)
-            .expect("the linked images prepare as the start stage prepares them");
-            let planes = crate::root::min3_provider_plan::descriptors(&files)
-                .expect("the linked plane images describe their provider planes");
-            let mut out: Vec<String> = Vec::new();
-            for dialect in planes.into_iter().flat_map(|plane| plane.dialects) {
-                if !out.contains(&dialect) {
-                    out.push(dialect);
-                }
-            }
-            out
-        })
+    let mut out: Vec<&'static str> = Vec::new();
+    for dialect in plane_dialects().iter().flatten() {
+        if !out.contains(&dialect.as_str()) {
+            out.push(dialect);
+        }
+    }
+    out
+}
+
+/// The dialects the llm pools speak: the words of the one plane image that declares `anthropic` (the
+/// LLM plane's word set; the decisions and streaming planes declare their own and are not pool
+/// dialects). Fixtures that need "a protocol a model can resolve to" take theirs from here, not from
+/// the all-plane list, whose first word belongs to whichever plane image is linked first.
+pub fn llm_dialects() -> Vec<&'static str> {
+    plane_dialects()
         .iter()
-        .map(String::as_str)
-        .collect()
+        .find(|words| words.iter().any(|w| w.as_str() == "anthropic"))
+        .map(|words| words.iter().map(String::as_str).collect())
+        .expect("the distribution links the llm plane image")
 }

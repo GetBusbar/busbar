@@ -21,7 +21,8 @@ fn a_config_without_a_store_block_is_not_refused_for_its_absence() {
         .expect("host-only fixture resolves");
     assert!(
         validate(&cfg).is_ok(),
-        "the fixture validates with its store"
+        "the fixture validates with its store: {:?}",
+        validate(&cfg)
     );
     cfg.store = None;
     assert!(
