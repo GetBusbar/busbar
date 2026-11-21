@@ -44,7 +44,6 @@ pub const NODE_UNIT: &str = "node";
 pub const AXES: &[(&str, &str, &str)] = &[
     ("protocols", "protocols", "PROTOCOLS"),
     ("protocol-seams", "protocol_seams", "install_protocol_seams"),
-    ("diagnostics", "diagnostics", "DIAGNOSTICS"),
     ("on-host", "on_host", "on_host"),
     ("compose", "compose", "compose"),
 ];
