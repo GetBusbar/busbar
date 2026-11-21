@@ -476,7 +476,11 @@ async fn build_application(
             .iter()
             .any(|requirement| !requirement.format.is_empty())
         {
-            plugins::bootstrap_fresh_application_store(&config, &plugins, &directory).await
+            // A marked auth image: the new namespace takes its continuity receipt.
+            match plugins::provision_fresh_application_store(&config, &plugins, &directory).await {
+                Ok(fresh) => fresh.initialize_principal_format(&config, &plugins).await,
+                Err(error) => Err(error),
+            }
         } else {
             match crate::root::min3_boot::fixture::open(&config, &plugins, rules.clone()).await {
                 Ok(opened) => Ok(opened.admit().await),
