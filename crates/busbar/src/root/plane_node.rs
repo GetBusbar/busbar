@@ -642,7 +642,7 @@ impl Node {
                 unit_key: context.key,
                 incarnation: 0,
                 op_class: RecordOpClass::new(facts.op_class.as_str()),
-                destination: ran.destination(served).map(record_words),
+                destination: ran.destination(served).map(std::borrow::Cow::Borrowed),
                 parent: match context.origin {
                     OriginKind::Nested { parent } => Some(parent),
                     _ => None,
@@ -1343,23 +1343,30 @@ fn seal_lanes(verified: &mut Vec<LaneId>, destinations: &[VerifiedDestination]) 
 }
 
 impl Ran {
-    fn destination<'s>(&self, served: Option<&'s str>) -> Option<&'s str> {
-        let lane = match (self.dialled, served) {
-            (Some(dialled), _) => Some(dialled.as_str()),
-            (None, Some(served)) if verified_lane(&self.verified, served) => Some(served),
-
-            (None, _) => match self.verified.as_slice() {
-                [only] => Some(only.as_str()),
-                _ => None,
-            },
-        };
-        lane
+    /// The lane the unit went to, in its declared words: the dialled lane; else the served lane
+    /// where it is one of the unit's verified lanes (read as that lane's own static words, so a
+    /// record borrows them); else the unit's only verified lane.
+    fn destination(&self, served: Option<&str>) -> Option<&'static str> {
+        if let Some(dialled) = self.dialled {
+            return Some(dialled.as_str());
+        }
+        if let Some(lane) = served.and_then(|served| verified_lane(&self.verified, served)) {
+            return Some(lane);
+        }
+        match self.verified.as_slice() {
+            [only] => Some(only.as_str()),
+            _ => None,
+        }
     }
 }
 
-/// Whether `lane` is one of the unit's own verified lanes (a handful, sealed per unit).
-fn verified_lane(verified: &[LaneId], lane: &str) -> bool {
-    verified.iter().any(|v| v.as_str() == lane)
+/// `lane` as one of the unit's own verified lanes (a handful, sealed per unit), in its declared
+/// words; `None` when it is none of them.
+fn verified_lane(verified: &[LaneId], lane: &str) -> Option<&'static str> {
+    verified
+        .iter()
+        .find(|v| v.as_str() == lane)
+        .map(|v| v.as_str())
 }
 
 #[cfg(test)]
@@ -1529,7 +1536,7 @@ impl Sealing {
         let refused = matches!(outcome, Outcome::Refused(..));
 
         let hook_failed = ran.hooks.iter().any(|hook| hook.failed);
-        let destination = ran.destination(served).map(record_words);
+        let destination = ran.destination(served).map(std::borrow::Cow::Borrowed);
         let controls = Controls {
             policy_epoch: policy_in_force(card, arrived.ms()),
             hooks_applied: ran.hooks,
@@ -1653,14 +1660,6 @@ fn report_lines(report: &Report) -> Vec<RecordLine> {
             }),
     );
     lines
-}
-
-/// The record's own copy of a destination's words: the record outlives the unit (it moves to the
-/// journal), so it owns them; written once into a buffer of their exact length.
-fn record_words(words: &str) -> String {
-    let mut owned = String::with_capacity(words.len());
-    owned.push_str(words);
-    owned
 }
 
 pub(crate) fn card_in_force(

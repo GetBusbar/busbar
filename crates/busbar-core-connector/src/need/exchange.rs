@@ -463,7 +463,7 @@ async fn carried<P: Reply>(
     };
     let located = Located {
         // The SNI name (`to.host`) is read back from the authority (`Located::name`).
-        authority: authority.clone(),
+        authority: crate::native_dial::Authority::of_text(&authority).ok_or(NeedErr::Invalid)?,
         secure: to.https,
         carrier: carrier.carrier,
         scheme: to.scheme,

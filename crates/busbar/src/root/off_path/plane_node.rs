@@ -112,7 +112,7 @@ impl Node {
                 unit_key: self.mint(),
                 incarnation: 0,
                 op_class: RecordOpClass::new(REFUSALS_OP_CLASS),
-                destination: Some(count.listener.to_string()),
+                destination: Some(std::borrow::Cow::Owned(count.listener.to_string())),
                 parent: None,
                 pre_hook_head: None,
                 post_hook_head: None,

@@ -271,9 +271,11 @@ impl crate::Connector {
             return Err(ConnError::Refused);
         }
         let located_secure = located.as_ref().is_some_and(|l| l.secure);
-        let at = located.map(|mut l| {
-            l.authority.make_ascii_lowercase();
-            (owner, need, l.authority)
+        let at = located.map(|l| {
+            // The registration's own copy, held as long as it is sealed (off the request path).
+            let mut authority = l.authority.as_str().to_owned();
+            authority.make_ascii_lowercase();
+            (owner, need, authority)
         });
         let sealed = match (&at, anchors.is_empty()) {
             (_, true) => None,
@@ -360,19 +362,21 @@ impl crate::Connector {
                 .remove(owner, need, member);
             return Ok(());
         }
-        let (mut located, _) = self
+        let (located, _) = self
             .place_of(owner, need, target)
             .flatten()
             .ok_or(ConnError::Refused)?;
         if member.is_empty() {
             return Err(ConnError::Refused);
         }
-        located.authority.make_ascii_lowercase();
+        // The registration's own copy, held as long as it is sealed (off the request path).
+        let mut authority = located.authority.as_str().to_owned();
+        authority.make_ascii_lowercase();
         self.reaching.lock().expect("reach").insert(
             owner,
             need,
             member,
-            (located.authority, located.secure),
+            (authority, located.secure),
         );
         Ok(())
     }

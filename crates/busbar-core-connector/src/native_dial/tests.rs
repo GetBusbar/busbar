@@ -70,7 +70,7 @@ fn every_row_of_the_scheme_table_and_its_default_port() {
     ];
     for (target, authority, name, secure, carrier) in cases {
         let located = locate(target).unwrap_or_else(|why| panic!("{target}: {why}"));
-        assert_eq!(located.authority, authority, "{target}");
+        assert_eq!(located.authority.as_str(), authority, "{target}");
         assert_eq!(located.name(), name, "{target}");
         assert_eq!(located.secure, secure, "{target}");
         assert_eq!(located.carrier, carrier, "{target}");

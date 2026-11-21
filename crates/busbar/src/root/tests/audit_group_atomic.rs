@@ -16,7 +16,7 @@ fn signed_entries(node: u64, count: usize) -> (Vec<Entry>, Vec<AuditRecord>) {
     let records: Vec<_> = (1..=count)
         .map(|seq| {
             let mut inputs = audit_inputs(seq as u64);
-            inputs.what.destination = Some("actual-group-destination".repeat(100));
+            inputs.what.destination = Some("actual-group-destination".repeat(100).into());
             chain.seal(inputs, &audit_pass())
         })
         .collect();

@@ -1158,7 +1158,7 @@ impl Connector {
             .place_of(owner, need, target)
             .ok_or(NeedRefusal::Policy(refusal_text::CHECKS))?
             .ok_or(NeedRefusal::Policy(refusal_text::UNLOCATED))?;
-        endpoint::named(&located.authority).map_err(unlocated)?;
+        endpoint::named(located.authority.as_str()).map_err(unlocated)?;
         if !scheme_admits(egress_class, located.secure) {
             return Err(NeedRefusal::Policy(refusal_text::PLAINTEXT));
         }
@@ -1166,19 +1166,19 @@ impl Connector {
         if let Some(v) = self
             .judge
             .judge_target_static(busbar_kernel::host_services::Destination {
-                authority: &located.authority,
+                authority: located.authority.as_str(),
                 secure: located.secure,
                 egress_class: judged_class,
             })
         {
             return Err(verdict_reason(v, false));
         }
-        if socket::address_of(&located.authority).is_some() {
+        if socket::address_of(located.authority.as_str()).is_some() {
             // The admission's clock memo: either refusal below is its one reading.
             let mut now = None;
             match self.judge.judge_target_all(
                 busbar_kernel::host_services::Destination {
-                    authority: &located.authority,
+                    authority: located.authority.as_str(),
                     secure: located.secure,
                     egress_class: judged_class,
                 },
@@ -1190,14 +1190,14 @@ impl Connector {
                         egress_class,
                         located.secure,
                         (carried && carrier_window_admits(egress_class))
-                            || self.plaintext_admitted(&located.authority)
+                            || self.plaintext_admitted(located.authority.as_str())
                             || self.owner_accepts_plaintext(owner),
                         &[],
                         addr,
                     ) => {}
                 Some(Ok(_)) => {
                     egress_audit::dial_refused(
-                        &located.authority,
+                        located.authority.as_str(),
                         Some(egress_class),
                         "plaintext",
                         Some((owner.0, need.0)),
@@ -1207,7 +1207,7 @@ impl Connector {
                 }
                 Some(Err(v)) => {
                     egress_audit::dial_refused(
-                        &located.authority,
+                        located.authority.as_str(),
                         Some(egress_class),
                         egress_audit::verdict_name(v),
                         Some((owner.0, need.0)),
