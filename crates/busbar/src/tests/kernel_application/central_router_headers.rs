@@ -29,10 +29,12 @@ async fn server_timing_header_absent_by_default_present_when_enabled() {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
@@ -114,10 +116,12 @@ async fn server_timing_header_absent_by_default_present_when_enabled() {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
@@ -220,10 +224,12 @@ async fn no_response_carries_x_busbar_route_headers() {
         settings.is_object(),
         "the actual store settings are an object"
     );
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),

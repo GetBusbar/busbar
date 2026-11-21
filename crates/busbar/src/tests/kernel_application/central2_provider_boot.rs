@@ -33,7 +33,7 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = crate::dist_root_install::provider_dialects()
+    let dialect = crate::dist_root_install::llm_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");
@@ -52,7 +52,7 @@ async fn boot_refuses_a_provider_api_key_that_does_not_resolve() {
             "m-unset": model_for_provider("acme"),
             "m-set": model_for_provider("resolves")
         }},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }))
@@ -129,7 +129,7 @@ async fn boot_starts_a_keyless_lane_declared_none() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let dialect = crate::dist_root_install::provider_dialects()
+    let dialect = crate::dist_root_install::llm_dialects()
         .into_iter()
         .next()
         .expect("the actual distribution declares a provider dialect");
@@ -140,7 +140,7 @@ async fn boot_starts_a_keyless_lane_declared_none() {
     let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
         "pools": {"models": {"m0": model_for_provider("acme")}},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }))

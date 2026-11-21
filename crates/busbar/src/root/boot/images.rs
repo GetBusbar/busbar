@@ -272,12 +272,31 @@ impl FileImages {
             let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
                 .map(|class| (&*class.class, Self::unit_family(class.unit)))
                 .collect();
+            let required: Vec<&str> = describe.required_sections.iter().map(|s| &**s).collect();
+            // The facts its records carry: each fact key it declared for core to fill.
+            let record_attributes: Vec<(&str, busbar_contract::plane::AttributeSource)> =
+                (describe.fact_keys.iter())
+                    .filter_map(|(_, flags, name)| {
+                        use busbar_contract::plane::AttributeSource;
+                        use busbar_plugin_abi::plane::{FK_CORE_NAMED, FK_CORE_SERVED};
+                        let source = if flags & FK_CORE_SERVED != 0 {
+                            AttributeSource::Served
+                        } else if flags & FK_CORE_NAMED != 0 {
+                            AttributeSource::Named
+                        } else {
+                            return None;
+                        };
+                        Some((&**name, source))
+                    })
+                    .collect();
             decls.push(described_plane(&DescribedPlane {
                 instance,
                 section,
                 kinds: &kinds,
                 classes: &classes,
                 legacy: !describe.legacy_classes.is_empty(),
+                required_sections: &required,
+                record_attributes: &record_attributes,
             }));
         }
         install_described_planes(decls)
@@ -375,10 +394,16 @@ impl FileImages {
         cfg: &busbar_kernel::config::RootCfg,
     ) -> Result<BootImages, String> {
         use busbar_plugin_abi::types::KindCode;
-        let store = cfg
-            .store
-            .as_ref()
-            .ok_or_else(busbar_kernel::config::store_required)?;
+        // UD-09: a config that names no store protects no store image (none is admitted for it).
+        let Some(store) = cfg.store.as_ref() else {
+            let proofs = self
+                .proofs
+                .iter()
+                .filter(|(_, proof)| matches!(proof.kind, KindCode::Secret | KindCode::Transport))
+                .map(|(name, proof)| (name.clone(), proof.clone()))
+                .collect();
+            return Ok(BootImages { proofs });
+        };
         let identity = self
             .images
             .identities()
@@ -741,13 +766,28 @@ fn with_http_instances(
             (!paths.is_empty()).then(|| (name.to_owned(), paths))
         })
         .collect();
+    // The top-level sections each instance requires a document to carry (its describe's
+    // D_REQUIRES_SECTION): the read refuses a document omitting one.
+    let required: Vec<(String, Vec<String>)> = sections
+        .names()
+        .filter_map(|name| {
+            let describe = images
+                .described(sections.identity_of_section(name)?)?
+                .plane_describe()?;
+            let required: Vec<String> = (describe.required_sections.iter())
+                .map(|section| section.to_string())
+                .collect();
+            (!required.is_empty()).then(|| (name.to_owned(), required))
+        })
+        .collect();
     let grammar = name_sections(grammar, &by_identity, |identity| {
         proofs.get(identity).and_then(|proof| proof.digest)
     });
     Ok(grammar
         .with_http_instances(serving)
         .with_section_keys(keys)
-        .with_registration_paths(registrations))
+        .with_registration_paths(registrations)
+        .with_required_sections(required))
 }
 
 /// The recognizer's strict-parse Section items are the planes' instance names. A plane the

@@ -40,7 +40,7 @@ struct Fixture {
     gov: Arc<GovState>,
     key: VirtualKey,
     cost: CostModel,
-    app: Arc<busbar_kernel::state::App>,
+    served: crate::distribution::rig::native_admin::ServedAdmin,
     day: u64,
     epoch: u64,
     era: u64,
@@ -67,7 +67,8 @@ impl Fixture {
             settings.is_object(),
             "the actual store settings are an object"
         );
-        let operator = crate::root::test_plugins::bind_operator();
+        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+        let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
         let mut document = serde_json::json!({
             "providers": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
@@ -81,47 +82,15 @@ impl Fixture {
             &directory,
             &[(LANE, PROVIDER)],
         );
-        let deploy = busbar_kernel::config::deploy_from_deserializer(
-            document,
-            &crate::root::boot::axis_test_grammar(),
+        // Served on the native admin listener, where the operator credential is judged (a plain
+        // `axum::serve` of the admin router has no native admin authority and answers it 401).
+        let served = crate::distribution::rig::native_admin::serve(
+            crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+                .without_overlay()
+                .providers(provider_defs),
         )
-        .expect("the product deployment parses");
-        let config = busbar_kernel::config::resolve(&deploy, &provider_defs)
-            .expect("the product deployment resolves");
-        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-        let rules = Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>;
-        let crate::root::min3_boot::fixture::Fixture {
-            backend,
-            rules,
-            owners: _owners,
-        } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-            .await
-            .expect("the configured actual Store opens");
-        let core = crate::root::real_store::core_over(backend).await;
-        let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-            crate::root::test_plugins::plaintext_listeners(config),
-            plugin_config,
-            None,
-            Default::default(),
-            Default::default(),
-            (None, None),
-            None,
-            &rules,
-            Some(core),
-            true,
-        )
-        .await
-        .expect("the actual product builds the usage range deployment");
-        limits.stage_boot();
-        let _book = crate::root::boot::book(&app, &module)
-            .await
-            .expect("the actual application Store binds the dated rate history");
-        limits.keep().await.expect("the product limits commit");
-        if let Some(rotate) = rotate {
-            rotate.await;
-        }
-        let app = Arc::new(app);
+        .await;
+        let app = served.current();
         let gov = app
             .governance
             .as_ref()
@@ -184,7 +153,7 @@ impl Fixture {
             gov,
             key,
             cost,
-            app,
+            served,
             day,
             epoch,
             era,
@@ -215,13 +184,7 @@ impl Fixture {
     }
 
     async fn read(&self) -> Result<json::Value, reqwest::Error> {
-        let (_data, admin, _handle) =
-            busbar_kernel::build_split_routers_with_limits(self.app.clone(), 1 << 20, 0, false);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a port");
-        let address = listener.local_addr().expect("an address");
-        let serving = tokio::spawn(async move { axum::serve(listener, admin).await });
+        let address = self.served.addr;
         let result = crate::root::test_plugins::operator_client()
             .get(format!(
                 "http://{address}/api/v1/admin/usage?window={}",
@@ -232,7 +195,6 @@ impl Fixture {
             .error_for_status()?
             .bytes()
             .await;
-        serving.abort();
         result.map(|body| json::parse_value(&body).expect("the usage view is JSON"))
     }
 }

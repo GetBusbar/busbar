@@ -3,13 +3,18 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonValueTrait};
 
 use crate::root::test_plugins as plugins;
 
-async fn app() -> Arc<busbar_kernel::state::App> {
+/// The served product: the actual root over the actual Store, its admin surface on the native admin
+/// listener (the surface that judges the operator credential), as `busbar` serves it.
+async fn served() -> (
+    SocketAddr,
+    tokio::task::JoinHandle<()>,
+    crate::distribution::rig::native_admin::Kept,
+) {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -31,38 +36,17 @@ async fn app() -> Arc<busbar_kernel::state::App> {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": { "chain": [], "admin_auth": [operator] },
-            "store": { "module": module, "settings": settings },
-            "advanced": {  },
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the door deployment");
-    drop(limits);
-    drop(rotate);
-    Arc::new(app)
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let document = json::json!({
+        "providers": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": { "chain": [], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    crate::distribution::rig::actual_root(document, &directory, &module).await
 }
 
 const LEDGER_PATHS: &[&str] = &[
@@ -104,17 +88,7 @@ async fn ask(addr: SocketAddr, path: &str) -> Answer {
 
 #[tokio::test]
 async fn the_legacy_admin_surface_has_never_heard_of_a_ledger_path() {
-    busbar_core_admin::install();
-
-    let app = app().await;
-    let (_data, admin, _handle) =
-        busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port");
-    let addr = listener.local_addr().expect("an address");
-    let serving = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let (addr, serving, _kept) = served().await;
 
     let unknown = ask(addr, A_PATH_THAT_DOES_NOT_EXIST).await;
     assert_eq!(
@@ -141,16 +115,7 @@ async fn the_legacy_admin_surface_has_never_heard_of_a_ledger_path() {
 
 #[tokio::test]
 async fn the_served_document_describes_the_ledger_views_as_the_loops() {
-    busbar_core_admin::install();
-    let app = app().await;
-    let (_data, admin, _handle) =
-        busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port");
-    let addr = listener.local_addr().expect("an address");
-    let serving = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let (addr, serving, _kept) = served().await;
 
     let served = ask(addr, "/api/v1/admin/openapi.json").await;
     assert_eq!(served.status, 200, "the surface serves its document");
