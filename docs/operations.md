@@ -291,7 +291,7 @@ Inbound TLS, mutual TLS, certificate rotation and connection hardening are on th
 | `/readyz` | Data and admin listeners | Authentication exempt; listener TLS/mTLS still applies. `200 ok` when configured planes, usable lanes, governance custody and journal admission are ready, else `503 not ready`. A side-effect-free snapshot; it does not probe a remote store. Use it for readiness and load-balancer checks. |
 | `/healthz` | Data and admin listeners | Observational response, kept for compatibility. |
 | `/stats` | Data listener | Per-lane health snapshot and pool membership, JSON; behind the auth chain. Field reference: [observability → /stats](observability.md#stats). |
-| `/metrics`, `/metrics/hooks` | Admin listener (always); `/metrics` also on the data listener when a metrics export instance is configured | See [observability → /metrics](observability.md#metrics). |
+| `/metrics`, `/metrics/hooks` | Admin listener only, with admin auth (the data listener never serves them) | See [observability → /metrics](observability.md#metrics). |
 | `/api/v1/admin/*` | Admin listener, default `127.0.0.1:8081` | The configured admin authentication; a network-exposed admin listener requires mTLS unless explicitly waived. |
 
 An upstream outage can make `/readyz` or `/healthz` return `503` while the process is healthy,
@@ -328,8 +328,8 @@ guarantee delivery through an arbitrarily slow external load balancer.
 
 Metrics, `/stats` and the signals to alert on are documented in
 [observability](observability.md): [metrics to watch](observability.md#metrics-to-watch), the
-[metric reference](observability.md#metric-reference), and how `/metrics` is enabled
-([metrics are opt-in](observability.md#metrics-are-opt-in)). Every operator log line carries a
+[metric reference](observability.md#metric-reference), and how `/metrics` is served
+([/metrics](observability.md#metrics)). Every operator log line carries a
 `BUSBAR-NNNN` code; look it up in the [diagnostics catalog](diagnostics.md).
 
 ### Audit flusher stall
