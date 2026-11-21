@@ -1938,6 +1938,7 @@ impl<N: Needs> PlaneAdapter<N> {
             deadline: cx.deadline,
             stack: cx.stack,
             out_of_process: false,
+            mono_ns: cx.mono_ns,
             limits: inst.limits,
         }
     }

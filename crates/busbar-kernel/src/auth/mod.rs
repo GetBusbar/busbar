@@ -105,7 +105,9 @@ pub struct AuthMiddleware {
 
     pub(crate) carriers: Vec<HeaderName>,
 
-    pub(crate) issued: Option<(String, busbar_contract::auth_calls::IssuedShape)>,
+    /// The shapes core mints issued credentials with, per issued kind an admitted auth image declares (IF §12.8),
+    /// loaded once per build from the root ([`crate::preflight::native_issued_shapes`]).
+    pub(crate) issued: crate::issued::IssuedShapes,
 }
 
 pub(crate) struct CredentialReader {
@@ -220,9 +222,11 @@ pub(crate) async fn replay_claimed(
     else {
         return false;
     };
+    // A spend of the same key binds this request when it fell inside the window before `now`, so
+    // after a detected Store restore a request whose window reaches back before it is refused.
     if !matches!(
         crate::persistence::claims::Claims::authorized(core, AUTH_REPLAY_OWNER, AUTH_REPLAY)
-            .redeem(token, expires_at)
+            .redeem_since(token, now.saturating_sub(replay.ttl_secs), expires_at)
             .await,
         Ok(crate::persistence::claims::Outcome::Claimed)
     ) {
@@ -405,12 +409,15 @@ fn without_query_where(
     named: &dyn Fn(&str) -> bool,
 ) -> Option<axum::http::Uri> {
     let query = uri.query()?;
-    let kept = without_query_text_where(query, named)?;
-    // With no pair kept the path is parsed in place; only a kept query needs the joined text.
+    let mut kept = without_query_text_where(query, named)?;
+    // With no pair kept the path is parsed in place; only a kept query needs the joined text,
+    // written in front of the kept pairs in their own buffer.
     let path_and_query = if kept.is_empty() {
         uri.path().parse().ok()?
     } else {
-        format!("{}?{kept}", uri.path()).parse().ok()?
+        kept.insert(0, '?');
+        kept.insert_str(0, uri.path());
+        kept.parse().ok()?
     };
     let mut parts = uri.clone().into_parts();
     parts.path_and_query = Some(path_and_query);
@@ -627,8 +634,10 @@ impl AuthMiddleware {
         carried_credential(&self.carriers, headers)
     }
 
-    pub fn issued_credential(&self) -> Option<(String, busbar_contract::auth_calls::IssuedShape)> {
-        self.issued.clone()
+    /// The issued kinds this build mints and the shape of each (IF §12.8).
+    #[must_use]
+    pub fn issued_shapes(&self) -> &crate::issued::IssuedShapes {
+        &self.issued
     }
 
     pub(crate) fn carriers(&self) -> &[HeaderName] {
@@ -681,6 +690,18 @@ pub(crate) fn principal_from_vkey(key: &crate::governance::VirtualKey) -> Princi
         name: Some(key.name.clone()),
         roles: Vec::new(),
         ttl_secs: None,
+    }
+}
+
+/// The principal a verified identity is: its subject, its roles (the identity's groups) and the
+/// cache life it states. The one place an identity's names are copied into the principal the
+/// request carries on (`Principal` owns them).
+pub(crate) fn principal_of_identity(identity: &busbar_ports::auth::Identity) -> Principal {
+    Principal {
+        id: identity.subject().to_owned(),
+        name: None,
+        roles: identity.groups().map(str::to_owned).collect(),
+        ttl_secs: identity.cache_s().map(u64::from),
     }
 }
 
@@ -1001,12 +1022,7 @@ async fn run_admin_chain(
                         .extend(identity.strip().map(|name| Strip::field(name.to_owned())));
                     let verdict = ChainVerdict::Identified {
                         module: admin_module(name),
-                        principal: Principal {
-                            id: identity.subject().to_owned(),
-                            name: None,
-                            roles: identity.groups().map(str::to_owned).collect(),
-                            ttl_secs: identity.cache_s().map(u64::from),
-                        },
+                        principal: principal_of_identity(identity),
                         resolved: None,
                         signed_authority: None,
                     };
@@ -2488,11 +2504,7 @@ async fn auth_middleware_held(
         }
 
         let method = req.method();
-        let is_mutation = method == axum::http::Method::POST
-            || method == axum::http::Method::PUT
-            || method == axum::http::Method::PATCH
-            || method == axum::http::Method::DELETE;
-        if is_mutation {
+        if crate::ratelimit::admin_request_spends_budget(&app.port_seats, method.as_str(), path) {
             let class =
                 crate::ratelimit::classify_admin_mutation(&app.port_seats, method.as_str(), path);
             let actor = principal.id.as_str();
@@ -2798,7 +2810,7 @@ impl AuthMiddleware {
             }],
             reader_by_carrier: std::iter::once((carrier.clone(), 0)).collect(),
             carriers: vec![carrier],
-            issued: None,
+            issued: crate::issued::IssuedShapes::default(),
         }
     }
 }

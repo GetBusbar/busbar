@@ -533,7 +533,7 @@ where
 ///   slot are busbar-ffi's shims over `Shim<T>` (UNSAFE-MIN r3.1); there is no `migrate` slot (round 31), and
 ///   the `open` answer is INSTANCE then `Open::settled`.
 /// - **Linked plugins** (dist/default) register `&logic_crate::PLUGIN` with the loader (§11.2). There is no symbol.
-/// - **Stamp values:** kind and kind_abi from the kind module; mechanism = 2; layout = semantic = `<kind>::FP`;
+/// - **Stamp values:** kind and kind_abi from the kind module; mechanism = 3 (the core contract, `versions::CORE`); layout = semantic = `<kind>::FP`;
 ///   mechanism_layout = mechanism_semantic = CORE_FP; crypto = `"host"`, except with `out_of_process`, where it is
 ///   the build-time `env!("BUSBAR_PLUGIN_CRYPTO")`; name = the `name:` arm, else `BUSBAR_PLUGIN_NAME`, else the
 ///   logic crate's `CARGO_PKG_NAME`; version = its `CARGO_PKG_VERSION`; build id from `BUSBAR_BUILD_ID`. Every

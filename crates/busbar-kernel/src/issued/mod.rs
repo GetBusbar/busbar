@@ -69,6 +69,7 @@ impl IssuedCredentials for CredentialIssued {
 }
 
 /// Built once by K6 from `Registry::issued_shapes()` after every `add`, before core-admin starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IssuedShapes {
     by_kind: BTreeMap<Box<str>, IssuedShape>,
 }
@@ -86,6 +87,11 @@ impl IssuedShapes {
 
     pub fn get(&self, kind: &str) -> Option<&IssuedShape> {
         self.by_kind.get(kind)
+    }
+
+    /// Every issued kind an admitted auth plugin declares, in name order.
+    pub fn kinds(&self) -> impl Iterator<Item = &str> {
+        self.by_kind.keys().map(|kind| &**kind)
     }
 
     /// The shape to mint for `kind`, or core's refusal text when no admitted auth plugin declares it.
@@ -162,7 +168,7 @@ impl KeyCarriers {
     }
 
     /// The carrier field names, lowercase, in order.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
+    pub fn names(&self) -> impl Iterator<Item = &str> + Clone {
         self.0.iter().map(|name| &**name)
     }
 
