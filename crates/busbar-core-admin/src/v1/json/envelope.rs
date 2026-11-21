@@ -63,6 +63,9 @@ fn details_of(e: &AdminError, reason: Option<&str>) -> busbar_contract::json::Va
             }
             details
         }
+        AdminError::CandidateRefused { cause, detail } => {
+            busbar_contract::json::json!({ "cause": cause, "detail": scrubbed(detail) })
+        }
         _ if matches!(reason, Some("hook_no_ack" | "plugin_rejected")) => {
             busbar_contract::json::json!({ "text": null, "plugin_diag": null })
         }
@@ -73,6 +76,7 @@ fn details_of(e: &AdminError, reason: Option<&str>) -> busbar_contract::json::Va
 fn err_json_tagged(e: &AdminError, cond: Option<Cond>) -> Response {
     let cond = match e {
         AdminError::PluginText { cond, .. } => Some(*cond),
+        AdminError::CandidateRefused { .. } => Some(Cond::ConfigCandidateRefused),
         _ => cond,
     };
     let reason = cond.map(Cond::reason);
