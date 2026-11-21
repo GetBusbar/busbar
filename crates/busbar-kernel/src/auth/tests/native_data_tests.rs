@@ -429,6 +429,7 @@ fn fixture_editing(
         resource: None,
         name: "shared".into(),
         allow_private: false,
+        insecure_transport: None,
         url: Some("https://example.invalid/".into()),
         command: None,
         tls: crate::upstreams::UpstreamTls {
@@ -970,6 +971,23 @@ async fn native_data_publication_before_final_gate_prevents_replay() {
     let pending = f.route.prepare_test(request, selected, cx).await.unwrap();
     handle.swap(app()).await;
     assert!(matches!(pending.complete().await, Err(DataRefused::Policy)));
+    assert_eq!(f.replay.0.load(Ordering::SeqCst), 0);
+}
+
+/// The final gate refuses a request whose deployment epoch is no longer the chain's: that is the
+/// binding's refusal (the request outlived the generation it was prepared under), and the gate
+/// records it as `Binding`, not the `Policy` its closure starts from. Before any replay key is spent.
+#[tokio::test]
+async fn native_data_epoch_mismatch_at_the_final_gate_is_refused_as_binding() {
+    let f = fixture(true);
+    let (request, selected, cx, _owner) = arrival(&f, 1);
+    let deployment = request.binding().app().clone();
+    let pending = f.route.prepare_test(request, selected, cx).await.unwrap();
+    deployment.config_generation.store(8, Ordering::Release);
+    assert!(matches!(
+        pending.complete().await,
+        Err(DataRefused::Binding)
+    ));
     assert_eq!(f.replay.0.load(Ordering::SeqCst), 0);
 }
 
