@@ -880,3 +880,130 @@ async fn a_call_holding_a_child_grant_is_bound_to_its_unit_as_the_childs_parent(
          an ungranted one to nothing"
     );
 }
+
+/// Counts what a hook call registers: counter series by name and labels, and how many values each
+/// histogram series took.
+#[derive(Default)]
+struct Meter(Mutex<std::collections::BTreeMap<String, Arc<std::sync::atomic::AtomicU64>>>);
+impl Meter {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    fn cell(&self, key: &metrics::Key) -> Arc<std::sync::atomic::AtomicU64> {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        )
+    }
+}
+struct Observed(Arc<std::sync::atomic::AtomicU64>);
+impl metrics::HistogramFn for Observed {
+    fn record(&self, _: f64) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+impl metrics::Recorder for Meter {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        metrics::Counter::from_arc(self.cell(key))
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        key: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::from_arc(Arc::new(Observed(self.cell(key))))
+    }
+}
+
+struct Failing;
+impl HookPort for Failing {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+        HookCall::Done(Err(busbar_ports::PortError::Failed {
+            code: busbar_plugin_abi::fail::failed::F_LIMIT,
+            text: "no".into(),
+            retry_after_s: None,
+            backend_status: None,
+            error: None,
+        }))
+    }
+}
+
+/// HOOK-CALL-COUNTERS: every hook call is counted and timed by the hook's configured name and its
+/// call point, and one that produced no answer is also counted as a failure with its reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_hook_call_is_counted_and_timed_and_a_failure_is_named() {
+    let handle = tokio::runtime::Handle::current();
+    let meter = tokio::task::spawn_blocking(move || {
+        let meter = Meter::default();
+        metrics::with_local_recorder(&meter, || {
+            handle.block_on(async {
+                let fixture = Fixture::new();
+                let spy = Arc::new(Spy {
+                    facts: 0,
+                    seen: Mutex::default(),
+                });
+                let fine = configured(spy, PromptAccess::No, UserAccess::No);
+                let failing = configured(Arc::new(Failing), PromptAccess::No, UserAccess::No);
+                for _ in 0..3 {
+                    assert!(fixture.invoke(&fine, &projection()).await.is_ok());
+                }
+                assert!(fixture.invoke(&failing, &projection()).await.is_err());
+            });
+        });
+        meter
+    })
+    .await
+    .unwrap();
+    let route = "{hook=configured-name,point=route}";
+    assert_eq!(meter.get(&format!("busbar_hook_calls_total{route}")), 4);
+    assert_eq!(
+        meter.get(&format!("busbar_hook_call_duration_seconds{route}")),
+        4
+    );
+    assert_eq!(
+        meter.get("busbar_hook_call_failures_total{hook=configured-name,point=route,reason=port}"),
+        1
+    );
+}

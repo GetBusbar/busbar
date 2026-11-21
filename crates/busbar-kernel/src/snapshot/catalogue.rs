@@ -462,6 +462,27 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Fire-and-forget tap notifications dropped because the in-flight cap was reached",
     ),
     row(
+        HOOK_CALLS_TOTAL,
+        Counter,
+        &["hook", "point"],
+        None,
+        "Calls made to a hook, by hook name and call point (route, rewrite, notify); every attempt counts, fallbacks included",
+    ),
+    row(
+        HOOK_CALL_FAILURES_TOTAL,
+        Counter,
+        &["hook", "point", "reason"],
+        None,
+        "Hook calls that produced no answer, by hook name, call point and reason (unconfirmed, unprojected, port)",
+    ),
+    row(
+        HOOK_CALL_DURATION_SECONDS,
+        Histogram,
+        &["hook", "point"],
+        Some(Unit::Seconds),
+        "Hook call duration in seconds, by hook name and call point",
+    ),
+    row(
         HOOK_PROJECT_OVER_CAP_TOTAL,
         Counter,
         &["part"],
