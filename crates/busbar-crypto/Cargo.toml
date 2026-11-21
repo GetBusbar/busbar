@@ -16,21 +16,20 @@ license = "Apache-2.0"
 # build patches its own crate of the same name in. The rev's crates/busbar-crypto-backend tree must equal
 # this commit's (tests/backend_pin.rs): a plugin pinned to this commit builds exactly that backend. A
 # backend change therefore takes two commits: the change, then the bump of this rev to a commit carrying it.
-busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar", rev = "3273932501e3127a5be8e778de7e4b5463e7af4b" }
+busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar", rev = "1ad72e535020946442fec1ea6fa765723fef92e3" }
 zeroize = { version = "1", default-features = false }
 # The listener-ticket key-failure warning (tls::ListenerTickets).
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 # Protocol crates only, with no provider features (the backend turns its provider on).
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
 rustls-pki-types = { version = "1", default-features = false, features = ["std"], optional = true }
-dimpl = { version = "=0.7.4", default-features = false, optional = true }
 # The trust-anchor rule (tls::check_trust_anchor): X.509 decoding only, no crypto features. The one X.509 parser
 # outside the connector's trust store is here, behind the facade (P095-13).
 x509-cert = { version = "0.3", default-features = false, optional = true }
 
 [features]
 # TLS configs, verifiers, the ticketer and the trust-anchor rule, built only through this crate (no public provider).
-tls = ["dep:rustls", "dep:rustls-pki-types", "dep:dimpl", "dep:tracing", "dep:x509-cert", "busbar-crypto-backend/tls"]
+tls = ["dep:rustls", "dep:rustls-pki-types", "dep:tracing", "dep:x509-cert", "busbar-crypto-backend/tls"]
 # The backend conformance suite (src/conformance.rs), for a private backend's CI: it forces neither
 # `tls` nor the backend's `test-support` (DES-3 sign-off on the crypto-seam design).
 conformance = []
