@@ -3473,8 +3473,9 @@ impl ValidateOpened {
         // The registrations' secret references, from the same parse boot opens them from: an unset `env:`, a
         // missing `file:` or an undeclared secret instance refuses here as it refuses the boot.
         for split in declared.values() {
+            let owned = split.secret_refs();
             refusals.extend(busbar_kernel::config_validate::unresolved_refs(
-                split.secret_refs(),
+                owned.iter().map(|(what, r)| (what.clone(), r)),
                 &super::native_secrets::NATIVE,
             ));
         }
