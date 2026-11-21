@@ -214,8 +214,30 @@ impl Telemetry for WalkTelemetry {
         busbar_kernel::telemetry::failover_on(pool, reason);
     }
 
+    /// A fresh Closed→Open trip: counted, and named once (BUSBAR-5038) so the operator learns
+    /// which target of which pool is down.
     fn breaker_trip(&self, pool: &str, destination: DestinationId) {
-        busbar_kernel::telemetry::breaker_trip_on(pool, self.lane(destination));
+        let target = self.lane(destination);
+        busbar_kernel::telemetry::breaker_trip_on(pool, target);
+        busbar_kernel::diag_warn!(
+            busbar_kernel::diagnostics::PLANE_BREAKER_TRIPPED,
+            pool,
+            target,
+            "a pool member's breaker tripped open; dispatches to it fast-fail until its half-open probe recovers it"
+        );
+    }
+
+    /// A fresh hard-down on a definitive auth/billing answer: counted as a trip, and named once
+    /// (BUSBAR-5039).
+    fn breaker_hard_down(&self, pool: &str, destination: DestinationId) {
+        let target = self.lane(destination);
+        busbar_kernel::telemetry::breaker_trip_on(pool, target);
+        busbar_kernel::diag_warn!(
+            busbar_kernel::diagnostics::PLANE_BREAKER_HARD_DOWN,
+            pool,
+            target,
+            "a pool member answered a definitive auth/billing failure; its breaker is hard-down for the sticky cooldown"
+        );
     }
 
     /// `depth` is this generation's own pool copy's depth; the node's depth (what `/stats`, the
