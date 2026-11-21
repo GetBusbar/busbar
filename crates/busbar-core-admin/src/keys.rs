@@ -808,9 +808,11 @@ pub(crate) struct IssuedAnswer<'s> {
 /// secret in it) as JSON, then `token` and, for a mint that issued a credential, `issued`, each
 /// secret escaped by [`push_json_string`] into the same wiped buffer. No `Value` tree, `String` or
 /// encoder temporary ever holds a secret, so nothing is freed in the clear. `None` only when `view`
-/// is not an object or the memory cannot be had.
-pub(crate) fn secret_key_answer<V: serde::Serialize + ?Sized>(
-    view: &V,
+/// is not an object or the memory cannot be had. The view is a serde_json tree, so serde_json writes
+/// it, as [`json_response`] writes every other key answer: under `arbitrary_precision` only
+/// serde_json knows its own number token, and any other writer spells a number as a marker map.
+pub(crate) fn secret_key_answer(
+    view: &Value,
     token: &str,
     issued: Option<IssuedAnswer<'_>>,
 ) -> Option<SecureVec> {
@@ -818,7 +820,7 @@ pub(crate) fn secret_key_answer<V: serde::Serialize + ?Sized>(
         out.extend(bytes).ok()
     }
     let mut out = SecureVec::new();
-    busbar_contract::json::to_writer(&mut out, view).ok()?;
+    serde_json::to_writer(&mut out, view).ok()?;
     if out.as_slice().first() != Some(&b'{') || out.as_slice().last() != Some(&b'}') {
         return None;
     }
