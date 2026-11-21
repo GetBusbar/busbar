@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::application;
 use busbar_core_oauth2::config::OauthAsCfg;
 use std::sync::Arc;
 
@@ -13,6 +12,7 @@ async fn serve() -> (String, Arc<busbar_kernel::state::App>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
+    let (admin_listener, admin_listen) = super::bind_admin().await;
     let origin = format!("http://{}", listener.local_addr().expect("address"));
     let config = OauthAsCfg {
         default_grant: vec![SCOPE.into()],
@@ -22,31 +22,10 @@ async fn serve() -> (String, Arc<busbar_kernel::state::App>) {
         public_url: &origin,
         block: &config,
     };
-    let app = application(Some(deployment), None).await;
-    let router = busbar_kernel::build_router(Arc::clone(&app));
-    // The production listener stamps each request with its socket peer, which is what a registration
-    // is charged to; a bare `axum::serve` stamps none, and every caller would share one budget.
-    let router = router.layer(axum::middleware::from_fn(stamp_peer));
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .expect("serve");
-    });
+    let app =
+        super::application_with_resource_auth_at(Some(deployment), false, &admin_listen).await;
+    super::serve_split(Arc::clone(&app), listener, admin_listener, false);
     (origin, app)
-}
-
-async fn stamp_peer(
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    mut request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    request
-        .extensions_mut()
-        .insert(busbar_kernel::auth::login_limits::ClientAddr(peer));
-    next.run(request).await
 }
 
 /// The status and body of a registration.
