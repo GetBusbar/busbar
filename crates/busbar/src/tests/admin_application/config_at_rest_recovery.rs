@@ -280,10 +280,12 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             .send()
             .await
             .unwrap();
+        let first_status = first.status();
+        let first_body = first.text().await.unwrap_or_default();
         assert_eq!(
-            first.status(),
+            first_status,
             StatusCode::OK,
-            "{failure}: first reload commits even with maintenance debt"
+            "{failure}: first reload commits even with maintenance debt: {first_body}"
         );
         // The reply has completed its failed maintenance pass. Allow an independent
         // identity read to inspect the retained ciphertext before retrying reload.
