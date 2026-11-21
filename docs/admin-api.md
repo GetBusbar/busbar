@@ -156,6 +156,20 @@ in that observation. Concurrent appends and evictions can duplicate or skip rows
 a null `next_cursor` is only the observed end. A syntactically valid legacy offset
 cursor is not bound to its list or filters; foreign-token rejection is not promised.
 
+Every node writes its admin audit to a chain of its own (`chain` on each row: the
+node id, or `admin` for the single chain a 1.5.5 store carried); `seq` and
+`prev_hash` count within that chain, so verify each chain separately. With a store
+attached, `GET /audit` reads the store in both orders. Without `chain=` it is the
+fleet view: every chain merged by `at_ms` (or `ts`), then chain, then `seq`; an
+ascending read of several chains never reports `complete: true`, because a node
+can commit a row behind a cursor already past it. With `chain=<id>` it is that
+chain in `seq` order, and `complete` keeps its meaning. Each page's `chains` lists
+every chain of the unfiltered view with `retained_from`, `retained_to`,
+`retained_count` and `head_hash`; a count below `retained_to - retained_from + 1`
+means rows are missing inside the range. In the fleet view `returned_*` and
+`retained_*` are the `seq` of the first and last row in their own chains. `chain`, `chains` and
+`chain=` arrived at revision 10.
+
 `GET /audit/range?from=F&to=T` reads the **separate sealed unit audit chain**, in
 ascending audit position. Keep the original inclusive `from` and `to` unchanged
 and round-trip each `next_cursor` as `cursor` until it is null, even if `records`

@@ -51,10 +51,15 @@ pub struct ColdRecordReceipt {
     pub reason: String,
 }
 
-/// Hash the exact effective store configuration selected for this cold process.
+/// Hash the exact effective store configuration selected for this cold process. This is the one
+/// canonical (recursively key-sorted, compact) Store binding that `--transition-action inspect`
+/// prints as `store_config_sha256`, so the operator copies it into the receipt unchanged. Sorting
+/// here keeps the two equal even where preserve_order is feature-unified into the product.
 #[must_use]
 pub fn store_fingerprint(store: &serde_json::Value) -> String {
-    hex::encode(Sha256::digest(store.to_string().as_bytes()))
+    let mut canonical = store.clone();
+    canonical.sort_all_objects();
+    hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
 }
 
 const RECEIPTS: NamespaceId = NamespaceId(*b"busbar.bootstrp1");
