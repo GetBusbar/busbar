@@ -276,7 +276,7 @@ What a client does with it:
 |---|---|
 | 1 | `GET /info` `api_revision` and `build` (`{auth_modules, hook_plugins, weighted_floor}`); the `Idempotency-Key` header declared on `POST /trust/approve` and `POST /trust/revoke`; `provider` on each row of the `core/routing` view `pools` |
 | 2 | The enum values of `OperationState` (the `state` of `GET /operations/{key}`) are now `applied`, `rejected` and `in_flight`. Revision 1 documents listed them as `__applied`, `__rejected` and `__in_flight`, by mistake: the engine has always sent `applied`, `rejected` and `in_flight`, and the wire did not change. A client that saw revision 1 treats `__applied`, `__rejected` and `__in_flight` as the same states as `applied`, `rejected` and `in_flight` |
-| 3 | (pre-release) `POST /agents/{name}/approve`, replaced at revision 7 |
+| 3 | Only in 1.6 pre-release builds: `POST /agents/{name}/approve`, replaced at revision 7 |
 | 4 | `delivery` on each `GET /records` unit record |
 | 5 | `issue` on `POST /keys` and `issued` on its answer (replacing the 1.5.5 `issue_aws_credential`); the `egress.*` audit actions |
 | 6 | `by_member` on `GET /usage` (replacing the 1.5.5 per-model rows and `tokens_*` fields) |
