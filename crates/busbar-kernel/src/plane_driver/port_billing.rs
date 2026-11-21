@@ -292,6 +292,9 @@ impl PortBilling {
     /// Open an ordinary child under its live parent's actual admission and rate era. The
     /// money book checks the complete verified key and parent provenance before sharing its
     /// fee participation and governor hold. A missing, ended or foreign parent opens nothing.
+    /// A parent that is itself a live child (a grandchild's nest) shares its original's
+    /// admission, which its child rides too: no second admission, fee or hold
+    /// ([`PlaneMoney::lineage_money`]).
     pub fn child(
         &self,
         parent: UnitKey,
@@ -299,7 +302,7 @@ impl PortBilling {
         instance: &str,
         classes: Arc<[String]>,
     ) -> Result<Unit, busbar_contract::caps::ReasonCode> {
-        let admitted = self.money.parent_money(parent, key)?;
+        let admitted = self.money.lineage_money(parent, key)?;
         // v1.5.5: a child nested after its parent's budget is spent is refused and charged
         // nothing. The child shares the parent's admission, so only the budget is read.
         if admitted.budget_spent(&self.gov).is_some() {
