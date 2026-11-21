@@ -558,8 +558,8 @@ fn first_party_signed_by(
     key: &crate::root::loader::sign::SigningKey,
     artifact: &[u8],
 ) -> crate::root::loader::sign::Manifest {
-    use crate::root::loader::sign::{sign, Manifest, FIRST_PARTY_PUBLISHER};
-    sign(
+    use crate::root::loader::sign::{seal_test_artifact, Manifest, FIRST_PARTY_PUBLISHER};
+    seal_test_artifact(
         key,
         Manifest {
             name: "busbar-harness-seam-plugin".into(),
