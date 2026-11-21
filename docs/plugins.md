@@ -700,3 +700,28 @@ passed; opening, readiness and backend failures can still prevent boot.
 The admin API exposes the same manifest-only catalog (`GET /api/v1/admin/plugins?type=store`) and
 can install or remove tarballs remotely through the identical trust gate; see
 [admin-api.md](admin-api.md).
+
+## Versioning a plugin's settings and data
+
+Core converts the keys it owns. Everything inside your plugin's settings block, and everything your
+plugin stores for itself, is yours to convert. Core keeps no version of a plugin's settings and
+never reads a block's format: it hands the bag to `open` and writes back whatever `open` says is the
+canonical bag. See [Upgrading Busbar](upgrading.md) for what the operator sees.
+
+- **The format marker.** Put a whole-number `format` key in your settings bag. A bag with no marker
+  is the shape your first release read (format 0). Each time a release changes what an old bag
+  means, raise the number and add one conversion step from the previous number.
+- **`open` is the migration.** Convert an older bag in `open`, on every load path (boot, reload,
+  admin install), then serve. A current bag is one marker read and no write. A bag newer than your
+  plugin knows is refused `R_VERSION` with text starting `NEWER`, and nothing is written. Hand the
+  converted bag back through `settled` (`abi::settled::config`, `abi::settled::core_cfg`).
+- **One golden per rung.** For each format your plugin still reads, keep one old bag in your tests
+  and the exact bag it must convert to. A conversion is never edited after it ships; a later change
+  is a new rung with its own golden.
+- **The adopted-root landing is frozen.** If your plugin adopts a root core used to own, the
+  `D_ADOPTS_ROOT` target and the `D_LEGACY_CLASS` map describe the shape core's step lands the old
+  section in. That landing is your first rung and may never be edited. A later restructure is a
+  new rung in your own conversion, never a change to those declarations.
+
+This binary does not yet have `D_FORMATS`, the SDK `ladder` helper or `FMT_CHECK_SETTLES`; the
+ladder is written by hand in `open` until they land.
