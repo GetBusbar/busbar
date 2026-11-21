@@ -470,7 +470,6 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
- "serde_json",
  "smallvec",
  "socket2",
  "time",
