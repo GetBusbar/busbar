@@ -469,6 +469,10 @@ impl Books for Pending {
     fn refused(&self, why: super::usage::UsageInvalid, usage: &super::usage::SessionUsage) {
         if let Some(books) = self.ordinary_books() {
             books.refused(why, usage);
+        } else if why == super::usage::UsageInvalid::Class {
+            if let Some(books) = self.books() {
+                books.undeclared(usage);
+            }
         }
     }
     fn dialled(&self) {
