@@ -83,7 +83,7 @@ The thousands digit is the area.
 | [BUSBAR-3029](/docs/1.6/errors/BUSBAR-3029/) | A retired launch environment variable is set (converted or ignored) | 1.6.0 |
 | [BUSBAR-3030](/docs/1.6/errors/BUSBAR-3030/) | An auth plugin states the operator credential but is not first-party (ignored) | 1.6.0 |
 | [BUSBAR-3101](/docs/1.6/errors/BUSBAR-3101/) | A registration is named with a reserved word | 1.6.0 |
-| [BUSBAR-3102](/docs/1.6/errors/BUSBAR-3102/) | A model definition is invalid | 1.6.0 |
+| [BUSBAR-3102](/docs/1.6/errors/BUSBAR-3102/) | A model definition is invalid — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3103](/docs/1.6/errors/BUSBAR-3103/) | A model, pool or provider is named after a reserved route prefix | 1.6.0 |
 | [BUSBAR-3104](/docs/1.6/errors/BUSBAR-3104/) | A pool shares its name with a provider or a model | 1.6.0 |
 | [BUSBAR-3105](/docs/1.6/errors/BUSBAR-3105/) | A pool's member list is invalid | 1.6.0 |
