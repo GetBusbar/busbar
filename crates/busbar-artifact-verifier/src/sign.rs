@@ -722,13 +722,15 @@ pub struct TrustPolicy {
     /// automatic "plugin >= binary version" floor would have rejected every correctly-signed
     /// current first-party release and was removed before 1.5.0 shipped.
     pub binary_version: String,
-    /// PER-PLUGIN first-party anti-downgrade OVERRIDES: the explicit, audited rollback pins (1.5.0).
+    /// PER-PLUGIN anti-downgrade OVERRIDES for every trusted publisher (the name is historical): the
+    /// explicit, audited rollback pins (1.5.0).
     /// `name` -> the pinned minimum version. A pin REPLACES that name's automatic high-water floor
     /// ([`first_party_high_water`](Self::first_party_high_water)) — it is how an operator rolls a
-    /// first-party plugin back on purpose. Scoping per name keeps a rollback of plugin A from ever
+    /// trusted plugin (Busbar or a configured publisher) back on purpose. Scoping per name keeps a rollback of plugin A from ever
     /// changing what plugin B is allowed to be.
     pub first_party_floors: BTreeMap<String, String>,
-    /// The FIRST-PARTY ANTI-DOWNGRADE FLOOR: per-plugin-name HIGH-WATER MARKS — `name` -> the
+    /// The AUTOMATIC ANTI-DOWNGRADE FLOOR of every trusted publisher (Busbar and those configured in
+    /// `publishers`; the name is historical): per-plugin-name HIGH-WATER MARKS — `name` -> the
     /// highest `version` of that name this deployment has actually SEEN AND LOADED.
     ///
     /// This is the control `docs/plugins.md` security-model item 3 promises. A validly-signed but OLD
@@ -756,7 +758,7 @@ pub struct TrustPolicy {
     /// ANTI-DOWNGRADE floors: plugin `name` -> minimum acceptable `version`. A floored name must
     /// PROVE (via a trusted signature over a manifest at/above the floor) that it meets the floor;
     /// anything else is a hard reject no opt-in flag can relax. Applies to first- and third-party
-    /// alike (first-party has no automatic floor).
+    /// alike, beside the automatic high-water floor.
     pub min_versions: BTreeMap<String, String>,
 }
 
@@ -1630,7 +1632,8 @@ enum Untrusted {
 ///     version of that name this deployment has seen and loaded. An explicit rollback pin
 ///     ([`TrustPolicy::first_party_floors`]) replaces that floor for the pinned name.
 ///     [`TrustPolicy::binary_version`] is NOT a floor.
-///   * A publisher in `publishers` whose signature verifies -> TRUSTED (third-party allowlisted).
+///   * A publisher in `publishers` whose signature verifies -> TRUSTED (third-party allowlisted),
+///     held to the same automatic high-water floor and rollback pin as first-party.
 ///   * Unsigned unknown-publisher code needs `allow_untrusted`; known-invalid proof always refuses.
 ///   * Unknown-publisher signature text is unverified -> [`Verdict::Allowed`] only under `allow_untrusted`; else
 ///     [`Rejected`].
@@ -1875,7 +1878,15 @@ pub(crate) fn evaluate_against_with_evidence(
         })
     };
 
-    if let Ok(true) = trusted_or_untrusted {
+    // Every TRUSTED publisher, Busbar and operator-configured alike, is held to its automatic
+    // high-water mark: an old validly signed release is a replay whoever signed it. An
+    // `allow_untrusted` admission proves no version, so it carries no automatic floor.
+    if let Ok(first_party) = trusted_or_untrusted {
+        let who = if first_party {
+            "first-party"
+        } else {
+            "trusted-publisher"
+        };
         let pinned = policy.first_party_floors.get(&manifest.name);
         let floor = pinned
             .or_else(|| policy.first_party_high_water.get(&manifest.name))
@@ -1887,15 +1898,15 @@ pub(crate) fn evaluate_against_with_evidence(
             pinned.is_some() && !busbar_artifact_metadata::semver::valid_authored(floor);
         if !floor.is_empty() && (unreadable_pin || !version_at_least(&manifest.version, floor)) {
             let why = if pinned.is_some() {
-                "the PINNED first-party rollback floor"
+                "the PINNED rollback floor"
             } else {
                 "the highest version of this plugin this deployment has seen and loaded"
             };
             return Err(Rejected::new(
                 RejectKind::AntiDowngrade,
                 format!(
-                    "first-party plugin '{}' version {} is below the required first-party floor {} \
-                     ({why}) (first-party anti-downgrade). A validly-signed but OLD release is \
+                    "{who} plugin '{}' version {} is below the required {who} floor {} \
+                     ({why}) ({who} anti-downgrade). A validly-signed but OLD release is \
                      still a signed artifact an attacker can replay, so this is a hard reject no \
                      trust opt-in can relax. To install this version DELIBERATELY, roll the plugin \
                      back explicitly (the audited plugins.rollback admin action), which replaces \

@@ -26,6 +26,7 @@ const fn plane(key: &'static str, term: &'static str) -> PlaneDeclaration {
         fee_units: &[],
         metric_families: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         record_kinds: &[],
         required_config_sections: &[],
         trust_keys: &[],
@@ -84,4 +85,20 @@ fn kinds_lists_root_terms_usage_has_no_token_fields() {
         schemas.get("ModelUsageView").is_none(),
         "usage still serves a per-model row"
     );
+}
+
+/// E14 (DESIGN-REFINE section 16): discovery lists a linked plane whose section the document does
+/// not write as `served: false`, and one it writes as `served: true`.
+#[test]
+fn an_unopened_plane_is_listed_served_false() {
+    use busbar_contract::json::Map;
+    for (configured, want) in [(false, false), (true, true)] {
+        let mut row = Map::new();
+        crate::v1::json::kinds::plane_row_members(&mut row, &PLANES[1], configured);
+        assert_eq!(
+            row.get(&"root_term").and_then(|v| v.as_str()),
+            Some("tools")
+        );
+        assert_eq!(row.get(&"served").and_then(|v| v.as_bool()), Some(want));
+    }
 }

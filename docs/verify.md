@@ -1,10 +1,12 @@
 # Verifying a busbar release
 
-Every busbar release can be checked without trusting GitHub, Docker Hub or this website. Each check
+Every busbar release can be checked without trusting a registry or this website. Each check
 below names the key it relies on and what it proves.
 
 **What protects you, and what doesn't.** These signatures protect you only if you check them. If you
-pull `latest` or download a binary without verifying it, you are trusting the registries.
+pull `latest` or download a binary without verifying it, you are trusting the registries. The installer, [`install.sh`](../install.sh) (served byte-identical at
+`https://getbusbar.com/install.sh`), verifies the cosign signature on `SHA256SUMS` and then the
+checksum of the archive, and refuses to install on any mismatch.
 
 ## The keys
 
@@ -22,11 +24,13 @@ refuses a plugin signed by it. Upgrade rather than keep a 1.5.x binary that trus
 
 ## A binary
 
-Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), then:
+Releases are served from our own host, `https://getbusbar.com/download/<project>/<tag>/<file>` (for the
+engine, `https://getbusbar.com/download/busbar/v<V>/`), not from GitHub Releases; container images are
+on Docker Hub only. Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), then:
 
 ```sh
 V=1.6.0
-base=https://github.com/GetBusbar/busbar/releases/download/v$V
+base=https://getbusbar.com/download/busbar/v$V
 curl -fsSLO "$base/SHA256SUMS" -fsSLO "$base/SHA256SUMS.sigstore.json" -fsSLO "$base/busbar-x86_64-unknown-linux-gnu.tar.gz"
 curl -fsSLo engine-artifacts.pub "https://raw.githubusercontent.com/GetBusbar/busbar/v$V/release/engine-artifacts.pub"
 cosign verify-blob --key engine-artifacts.pub --bundle SHA256SUMS.sigstore.json SHA256SUMS
@@ -40,6 +44,9 @@ sha256sum -c SHA256SUMS --ignore-missing          # macOS: shasum -a 256 -c SHA2
 `SHA256SUMS` lists every asset of the release, including the CycloneDX SBOM `busbar-v<V>.cdx.json`,
 the admin API document `busbar-openapi-v<V>.json` and the per-crate unsafe-code counts
 `busbar-v<V>.unsafe-report.tsv`.
+
+The Windows zip is not code-signed (no Authenticode). Install it with Scoop (see
+[getting started](getting-started.md)), and check it against the same cosign-signed `SHA256SUMS`.
 
 ## Build provenance
 
@@ -111,7 +118,7 @@ cosign records each signature above in the public [Rekor](https://search.sigstor
 by the sha256 of `SHA256SUMS` or by the image digest. If you find a busbar release that has no log
 entry, or a log entry signed by our key with no matching release, tell security@getbusbar.com.
 
-## What a 1.6.0 release does not prove
+## Outside the 1.6.0 verification scope
 
 - **Reproducibility is not proven.** No independent rebuild comparison is published for 1.6.0.
 - **The release key is held by the release pipeline.** It signs only in the production release

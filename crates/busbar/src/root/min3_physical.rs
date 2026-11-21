@@ -615,6 +615,35 @@ pub(crate) fn assemble_slot(
         let chain = owners
             .auth
             .data_chain(owners.epoch, target.auth_instances())?;
+        // A listing other planes declare too is sealed on this one line and lists, per declarer,
+        // the members of that declarer's walk kind: a key granted any declarer's kind passes the
+        // kind judgement here; a key granted none of them is refused 403. A declarer that cannot
+        // be found adds no kind (it can only refuse more, never admit more).
+        let listing_kinds: Arc<[Box<str>]> = dispatch
+            .listings
+            .sealed_on(&seat.instance, target.mounted().route)
+            .map(|shared| {
+                shared
+                    .declarers
+                    .iter()
+                    .skip(1)
+                    .filter_map(|(instance, route)| {
+                        seats
+                            .iter()
+                            .find(|other| &other.instance == instance)?
+                            .driver
+                            .routes()
+                            .data
+                            .iter()
+                            .find(|mounted| mounted.route == *route)?
+                            .record
+                            .scope
+                            .walk
+                            .clone()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let native = NativeDataRoute::bind(
             app,
             seat,
@@ -625,6 +654,7 @@ pub(crate) fn assemble_slot(
                 chain: Arc::new(chain),
                 keys: Arc::clone(&owners.keys),
                 routes: Arc::clone(&seat.request_routes),
+                listing_kinds,
             },
         )
         .map_err(|_| {
