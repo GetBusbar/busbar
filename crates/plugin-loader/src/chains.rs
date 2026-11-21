@@ -128,6 +128,7 @@ impl Needs for DeniedNeeds {
 }
 
 use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::host_side::watch::ENTRY_OPEN;
 use busbar_plugin_abi::records::{
     tag, CoreCfgRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer,
@@ -461,6 +462,69 @@ fn plan_error(text: String) -> OpenError {
         text,
         error: None,
     }
+}
+
+/// #430: the first pointer under `at` of a settled answer whose string holds a value resolved for its
+/// instance (`scrub`), outside the image's D_SECRET_PATH `secret_paths` and other than the string the
+/// operator wrote at that pointer (`operator`, the bag as written).
+fn resolved_secret_at(
+    node: &json::Value,
+    at: &mut String,
+    operator: Option<&json::Value>,
+    secret_paths: &[&str],
+    scrub: &Scrub,
+) -> Option<String> {
+    if secret_paths
+        .iter()
+        .any(|pattern| under_pattern(pattern, at))
+    {
+        return None;
+    }
+    let mark = at.len();
+    if let Some(text) = node.as_str() {
+        let written = operator
+            .and_then(|bag| json::pointer(bag, at.as_str()))
+            .and_then(|value| value.as_str());
+        return (written != Some(text) && scrub.holds(text)).then(|| at.clone());
+    }
+    if let Some(object) = node.as_object() {
+        for (key, child) in object.iter() {
+            at.push('/');
+            at.push_str(&key.replace('~', "~0").replace('/', "~1"));
+            // A key is written back too: it may hold no resolved value either.
+            let found = if scrub.holds(key)
+                && !operator.is_some_and(|bag| json::pointer(bag, at.as_str()).is_some())
+            {
+                Some(at.clone())
+            } else {
+                resolved_secret_at(child, at, operator, secret_paths, scrub)
+            };
+            at.truncate(mark);
+            if found.is_some() {
+                return found;
+            }
+        }
+    } else if let Some(items) = node.as_array() {
+        for (index, child) in items.iter().enumerate() {
+            at.push('/');
+            at.push_str(&index.to_string());
+            let found = resolved_secret_at(child, at, operator, secret_paths, scrub);
+            at.truncate(mark);
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    None
+}
+
+/// Whether `pointer` is at or under a D_SECRET_PATH `pattern` (`*` stands for any one step).
+fn under_pattern(pattern: &str, pointer: &str) -> bool {
+    let mut steps = pointer.split('/').skip(1);
+    pattern
+        .split('/')
+        .skip(1)
+        .all(|want| steps.next().is_some_and(|step| want == "*" || want == step))
 }
 
 fn visit(
@@ -1216,7 +1280,7 @@ impl Registry {
         if quarantined {
             return Err(OpenError::Call(CallError::Quarantined));
         }
-        self.settle(s, id, &answer.answer())?;
+        self.settle(s, id, &answer.answer(), &described, &scrub)?;
         Ok(Opened {
             instance,
             answer,
@@ -1228,7 +1292,18 @@ impl Registry {
 
     /// Round 31: CONFIG and CORE_CFG* of an OK open answer mapped back through the binder's reference map and
     /// kept for `take_settled`. A refused inverse mapping is CONFIG and the instance never serves.
-    fn settle(&self, s: &InstanceSpec<'_>, id: u64, answer: &Answer<'_>) -> Result<(), OpenError> {
+    /// #430: the answer is written back to config.yaml, so it may hold no value resolved for this instance
+    /// (every one custody or a D_REF_PATH binding handed it is in its scrub set) outside the image's declared
+    /// D_SECRET_PATH positions, unless the operator wrote that same string there. Refused CONFIG naming the
+    /// instance and the pointer, never the value; nothing is kept.
+    fn settle(
+        &self,
+        s: &InstanceSpec<'_>,
+        id: u64,
+        answer: &Answer<'_>,
+        described: &Described,
+        scrub: &Scrub,
+    ) -> Result<(), OpenError> {
         let fault = |e: RecErr| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e)));
         let Some(out) = for_purpose(answer.records(), s.purpose == OpenPurpose::ConvertUnstamped)
             .map_err(|_| {
@@ -1257,8 +1332,23 @@ impl Registry {
                 .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
                 .map_err(|e| bind_error(s.name, e))?,
         );
-        json::parse_value(config_json.as_slice())
+        let settled = json::parse_value(config_json.as_slice())
             .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
+        let leaked = |at: &str| {
+            plan_error(format!(
+                "{}: the settled configuration holds a secret value resolved for this instance at \
+                 {at}, a position the image does not declare secret; nothing is written back",
+                s.name
+            ))
+        };
+        let operator = json::parse_value(s.config_json).ok();
+        let secret_paths: Vec<&str> = described.paths(tag::D_SECRET_PATH).collect();
+        let mut at = String::new();
+        if let Some(pointer) =
+            resolved_secret_at(&settled, &mut at, operator.as_ref(), &secret_paths, scrub)
+        {
+            return Err(leaked(&pointer));
+        }
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;
@@ -1268,11 +1358,31 @@ impl Registry {
                 .split_at_checked(name_len)
                 .ok_or_else(|| fault(RecErr::Size))?;
             match self.binder.unbind_refs(id, value) {
-                Ok(value_json) => core_cfg.push(CoreCfg {
-                    section: head.section,
-                    name: String::from_utf8_lossy(name).into(),
-                    value_json: SecureVec::from(value_json),
-                }),
+                Ok(value_json) => {
+                    let section = head.section;
+                    let held = match json::parse_value(&value_json) {
+                        Ok(value) => {
+                            let mut at = String::new();
+                            resolved_secret_at(&value, &mut at, None, &[], scrub)
+                        }
+                        Err(_) => scrub
+                            .holds(&String::from_utf8_lossy(&value_json))
+                            .then(String::new),
+                    }
+                    .or_else(|| {
+                        scrub
+                            .holds(&String::from_utf8_lossy(name))
+                            .then(String::new)
+                    });
+                    if let Some(pointer) = held {
+                        return Err(leaked(&format!("CORE_CFG section {section}{pointer}")));
+                    }
+                    core_cfg.push(CoreCfg {
+                        section,
+                        name: String::from_utf8_lossy(name).into(),
+                        value_json: SecureVec::from(value_json),
+                    });
+                }
                 Err(e) => {
                     return Err(bind_error(s.name, e));
                 }
