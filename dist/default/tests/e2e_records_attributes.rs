@@ -27,7 +27,7 @@ mod e2e_support;
 use std::collections::BTreeSet;
 
 use busbar_contract::json::json;
-use e2e_support::{chat_answer, llm, post_json, Key, Node, Scripted};
+use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Scripted};
 use serde_json::Value;
 
 /// The model `e2e_support::llm` configures, and the pool over it.
@@ -36,6 +36,19 @@ const POOL: &str = "e2e";
 /// Calls named at the model, then at the pool.
 const DIRECT: usize = 2;
 const THROUGH_POOL: usize = 3;
+
+/// The deployment: one keyless OpenAI provider on a loopback upstream (its plaintext accepted by
+/// the operator, a key of `pools:`), the model [`MODEL`] on it, priced, and the pool [`POOL`] over it.
+fn llm(tag: &str, upstream: &Scripted) -> Deployment {
+    Deployment::new(tag)
+        .keyless_provider("mock", "openai", &upstream.url(""))
+        .section(&format!(
+            "pools:\n  models:\n    {MODEL}:\n      provider: mock\n  {POOL}:\n    members:\n      \
+             - {{ model: {MODEL} }}\n  insecure_transport: {{ accept: plaintext, reason: \"loopback \
+             scripted upstream\" }}\n  rate_card:\n{}  fees: {{ per_request: 0 }}\n",
+            common::llm_card::lane(MODEL, 2000, 8000)
+        ))
+}
 
 fn chat(model: &str) -> Vec<u8> {
     format!(r#"{{"model":"{model}","messages":[{{"role":"user","content":"ping"}}]}}"#).into_bytes()
@@ -59,7 +72,7 @@ fn admin_ok(node: &Node, path: &str) -> Value {
 /// the model, [`THROUGH_POOL`] at the pool, every one served.
 fn served_node(tag: &str) -> (Scripted, Node, Key) {
     let upstream = Scripted::start(200, &chat_answer(7, 3));
-    let node = llm(tag, &upstream, None).boot();
+    let node = llm(tag, &upstream).boot();
     let key = node.mint(&json!({ "name": tag, "allowed_pools": ["*"] }));
     for (model, calls) in [(MODEL, DIRECT), (POOL, THROUGH_POOL)] {
         for call in 0..calls {
@@ -248,7 +261,7 @@ mod e2e_records_attributes {
     #[test]
     fn the_served_document_names_no_model_or_pool_on_the_records_wire() {
         let upstream = Scripted::start(200, &chat_answer(1, 1));
-        let node = llm("records-doc", &upstream, None).boot();
+        let node = llm("records-doc", &upstream).boot();
         let document = admin_ok(&node, "/api/v1/admin/openapi.json");
         let record = &document["components"]["schemas"]["UnitRecord"];
         assert!(record.is_object(), "the document declares UnitRecord");
