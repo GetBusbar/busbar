@@ -223,6 +223,75 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
     let _ = export::KIND;
 }
 
+/// The retire phase: each tag the growth replaces is on its kind's retired list, its number reserved forever
+/// (D9). Red until the old items leave their blocks.
+#[test]
+fn every_replaced_tag_is_retired() {
+    let expect: &[(&str, &[u16], &[(&str, u16)])] = &[
+        (
+            "plane",
+            plane::RETIRED_TAGS,
+            &[
+                ("UP_* 0x0107", 0x0107),
+                ("UP_* 0x0108", 0x0108),
+                ("UP_* 0x0109", 0x0109),
+                ("CAT_MODEL", 0x0115),
+                ("MINT", 0x011D),
+                ("MINTED", 0x011E),
+                ("CONNECT", 0x0121),
+                ("CONNECT_ANS", 0x0122),
+                ("MT_SCOPE", 0x0126),
+                ("MT_AUDIENCE", 0x0127),
+                ("CN_UPSTREAM", 0x0128),
+                ("CN_RETURN_TO", 0x0129),
+                ("MT_PREFIX", 0x014F),
+                ("MT_RECORD", 0x0150),
+                ("RESOURCE_DIALECT", 0x016E),
+                ("RESOURCE_MODEL", 0x016F),
+                ("RESOURCE_POOL", 0x0172),
+                ("D_DIALECT", 0x0181),
+                ("D_DIALECT_AUTH", 0x0186),
+                ("DA_KEY_HEADER", 0x0187),
+                ("DA_OWN_HEADER", 0x0188),
+                ("DA_PASSTHROUGH_HEADER", 0x0189),
+                ("DA_FAMILY", 0x018A),
+                ("DA_SIGN_SERVICE", 0x018B),
+                ("DA_REGION_AFTER", 0x018C),
+                ("DA_REGION_DEFAULT", 0x018D),
+                ("D_ROUTE_CRED_HEADER", 0x018E),
+                ("D_ROUTE_CHALLENGE", 0x019B),
+            ],
+        ),
+        (
+            "auth",
+            auth::RETIRED_TAGS,
+            &[
+                ("D_CRED_HEADER", 0x0180),
+                ("L_CODE_CHALLENGE", 0x0129),
+                ("L_CODE_VERIFIER", 0x012B),
+            ],
+        ),
+        (
+            "hook",
+            hook::RETIRED_TAGS,
+            &[("C_MODEL", 0x0101), ("B_POOL", 0x010B)],
+        ),
+    ];
+    let mut missing = Vec::new();
+    for &(kind, retired, tags) in expect {
+        for &(name, tag) in tags {
+            if !retired.contains(&tag) {
+                missing.push(format!("{kind}::{name} {tag:#06x}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "not yet retired: {}",
+        missing.join(", ")
+    );
+}
+
 /// DESIGN-REVIEW E01-C4: the legacy-class map migrate reads, in the plane's describe range.
 #[test]
 fn legacy_class() {

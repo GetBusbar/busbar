@@ -2397,6 +2397,7 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
         groups: Vec::new(),
         phase: Vec::new(),
         child_dispatch: None,
+        expose_message: false,
     }
 }
 
