@@ -57,12 +57,14 @@ const CIMD_CLIENT_ID: &str = "https://1.2.3.4/oauth-client";
 /// The path of [`CIMD_CLIENT_ID`] on its host.
 const CIMD_PATH: &str = "/oauth-client";
 
-/// A node whose issuer serves: the MCP plane's audience on the data listener (a protected resource
-/// the issuer grants for) and the issuer's block letting a self-registered client ask for
+/// A node whose issuer serves: the MCP plane's `/mcp` route (route 2) bound to its audience on the
+/// data listener (a protected resource the issuer grants for; core reads an audience only from
+/// `routes.<id>.audience`, CC-53) and the issuer's block letting a self-registered client ask for
 /// [`SCOPE`].
 fn issuing(tag: &str) -> Deployment {
     Deployment::new(tag).section(&format!(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{{data_port}}/mcp\"\n\
+        "tools:\n  canonical_uri: \"http://127.0.0.1:{{data_port}}/mcp\"\n  \
+         routes:\n    \"2\": {{ audience: \"http://127.0.0.1:{{data_port}}/mcp\" }}\n\
          oauth_as: {{ default_grant: [{SCOPE}] }}\n"
     ))
 }
