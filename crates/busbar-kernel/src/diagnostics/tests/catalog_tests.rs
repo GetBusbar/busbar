@@ -311,6 +311,30 @@ fn the_deleted_router_chain_offload_codes_are_retired() {
     }
 }
 
+/// 1.6.0 removed `--ignore-overlay` (it is a usage error naming `--config-only`), so no catalogue
+/// entry may tell an operator to use it and 8012 must name the flag that causes it.
+#[test]
+fn no_diagnostic_names_the_removed_ignore_overlay_flag() {
+    for diagnostic in REGISTRY {
+        for (field, text) in [
+            ("title", diagnostic.title),
+            ("summary", diagnostic.summary),
+            ("action", diagnostic.action),
+        ] {
+            assert!(
+                !text.contains("ignore-overlay"),
+                "{} {field} names the removed --ignore-overlay flag: {text}",
+                diagnostic.banner()
+            );
+        }
+    }
+    let ignored = &OVERLAY_IGNORED;
+    assert!(
+        ignored.summary.contains("--config-only") && ignored.action.contains("--config-only"),
+        "8012 names the flag that causes it"
+    );
+}
+
 /// THE CATALOG ADVERTISES ONLY WHAT IS EMITTED. Every live (not retired) built-in code must have an
 /// emitter in the shipped source: its const named (`diag_warn!(NAME, ..)`, `NAME.coded(..)`), its
 /// typed constructor called (`coded::name(..)`), or its `BUSBAR-NNNN` spelled in code. A live code
