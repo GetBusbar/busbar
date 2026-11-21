@@ -26,13 +26,19 @@ pub(crate) fn adjustment_slot(key_id: &str, lane: &str, era: impl Into<RawRateEr
 /// `ledger_adjust`: the metering lane a row of `model` served by `provider` is recorded under: a
 /// named plane's lane is `plane SEP model`; any other row is its model name, borrowed. Off the
 /// request path: read by the operator usage adjustments and the admin usage view.
+///
+/// The exact inverse of the writer (`GovState::meter_classes`): a unit on a plane-qualified lane
+/// `plane SEP subject` is metered as `(subject, plane)`, so a row whose provider is a plane key is
+/// that plane's lane. The fallback plane is no exception: its units are laned and its card is
+/// priced under its own key like any plane's, so reading its rows as unqualified lanes priced them
+/// against no card (a silent 0, #42). A row on an unqualified lane carries its upstream provider.
 #[must_use]
 pub fn metering_lane<'a>(model: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
     if model.contains(crate::governance::PLANE_LANE_SEP) {
         return std::borrow::Cow::Borrowed(model);
     }
     match crate::plane_driver::registry::plane_decl_for(provider) {
-        Some(decl) if !decl.fallback => std::borrow::Cow::Owned(format!(
+        Some(decl) => std::borrow::Cow::Owned(format!(
             "{}{}{model}",
             decl.key,
             crate::governance::PLANE_LANE_SEP
