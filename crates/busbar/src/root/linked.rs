@@ -93,6 +93,7 @@ pub fn register_stores() {
 
         in_process_auth: None,
         native_auth: Some(crate::root::native_operator::answers_auth),
+        native_issued: Some(crate::root::native_operator::issued_shapes),
         config_projection: Some(crate::root::door_steps::door_config),
         admitted_grammar: Some(crate::root::boot::admitted_grammar),
     });
@@ -268,6 +269,13 @@ fn linked_images() -> &'static [busbar_kernel::preflight::LinkedImage] {
                     identity: admitted.identity().to_owned(),
                     alias: row.alias.to_owned(),
                     kind: crate::root::loader::admit::kind_word(admitted.kind()),
+                    former_names: admitted
+                        .plugin()
+                        .former_names()
+                        .split(',')
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                 })
             })
             .collect()

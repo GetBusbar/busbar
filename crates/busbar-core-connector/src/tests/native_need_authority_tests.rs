@@ -18,7 +18,7 @@ use busbar_kernel::plugin_records::{
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller, InstanceLimits};
 use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_loader::instance::{
-    Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
+    Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry,
 };
 use busbar_ports::binder::RefSource;
 use busbar_ports::CallCx;
@@ -213,7 +213,7 @@ impl NeedIo for Io {
             conn: (),
             alpn: "".into(),
             resumed: false,
-            channel_binding: Box::default(),
+            channel_binding: crate::tls::client::EndPointBinding::default(),
         })
     }
     async fn upgrade(&self, _: (), _: TlsPlan<'_>, _: Duration) -> Result<Dialled<()>, NeedErr> {
@@ -312,6 +312,17 @@ impl PluginRecords for DeniedRecords {
         _key: &[u8],
         _value: &[u8],
         _ttl_s: u64,
+    ) -> impl core::future::Future<Output = Result<(), RecordsDenied>> + Send {
+        std::future::ready(Err(RecordsDenied::Unavailable))
+    }
+    fn put_retained(
+        &self,
+        _who: &Caller<'_>,
+        _scope: Scope,
+        _key: &[u8],
+        _value: &[u8],
+        _ttl_s: u64,
+        _max: u64,
     ) -> impl core::future::Future<Output = Result<(), RecordsDenied>> + Send {
         std::future::ready(Err(RecordsDenied::Unavailable))
     }
@@ -440,6 +451,16 @@ impl Harness {
         name: &str,
         config: busbar_contract::json::Value,
     ) -> Arc<dyn busbar_ports::secret::SecretPort> {
+        self.try_open(name, config)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+    }
+
+    async fn try_open(
+        &self,
+        name: &str,
+        config: busbar_contract::json::Value,
+    ) -> Result<Arc<dyn busbar_ports::secret::SecretPort>, OpenError> {
         let bytes = busbar_contract::json::to_vec(&config).unwrap();
         let spec = InstanceSpec {
             purpose: OpenPurpose::Canonical,
@@ -454,7 +475,6 @@ impl Harness {
         self.registry
             .open_secret(&spec, &self.needs, &self.refs)
             .await
-            .unwrap_or_else(|error| panic!("{name}: {error:?}"))
     }
 }
 
@@ -584,13 +604,32 @@ async fn real_native_driver_admits_exact_check_authority_before_network_and_cust
     assert_eq!(harness.effects.snapshot(), [3, 1, 2, 3, 0]);
     assert_eq!(harness.effects.status_only.load(Ordering::SeqCst), 1);
     // Checked privileges still pass immutable metadata, own-listener and class4 address policy.
-    for (index, (dest, class, additional_dns)) in [
-        ("169.254.169.254:443", 2, 0),
-        ("private.example:9443", 2, 1),
-        (host, 4, 1),
-    ]
-    .into_iter()
-    .enumerate()
+    // A CHECK declaring a cloud-metadata endpoint is refused at open (KA-F34, BUSBAR-3132), before
+    // any lookup, dial or custody: no instance exists to try it.
+    let before = harness.effects.snapshot();
+    let metadata = "169.254.169.254:443";
+    match harness
+        .try_open(
+            "protected-metadata",
+            json!({
+                "check_op":"open","check_dest":metadata,"check_class":2,"check_tls":1,
+                "op":"open","dest":metadata,"class":2,"tls":1
+            }),
+        )
+        .await
+    {
+        Err(OpenError::Config { text, .. }) => assert!(
+            text.starts_with("BUSBAR-3132: protected-metadata ")
+                && text.contains("cloud-metadata host '169.254.169.254'"),
+            "{text}"
+        ),
+        Err(other) => panic!("a metadata endpoint must be refused as BUSBAR-3132: {other:?}"),
+        Ok(_) => panic!("an instance declaring a cloud-metadata endpoint opened"),
+    }
+    assert_eq!(harness.effects.snapshot(), before);
+    for (index, (dest, class, additional_dns)) in [("private.example:9443", 2, 1), (host, 4, 1)]
+        .into_iter()
+        .enumerate()
     {
         let mut expected = harness.effects.snapshot();
         expected[0] += additional_dns;

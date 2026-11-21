@@ -36,12 +36,13 @@ use busbar_contract::abi::host::conn::connector::{
 };
 use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
-    ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
+    ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, OwnedHead, PieceKind, PollConns,
 };
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::services::Caller;
 use busbar_contract::transport::wire::WireStatusClass;
 use busbar_core_connector::child_job::ContainedChild;
+use busbar_kernel::auth_bindings::native::NativeCredential;
 use busbar_kernel::channels::budget::InstanceBudget;
 use busbar_kernel::channels::carrier::{ChannelDriver, Events};
 use busbar_kernel::channels::signals::SignalRegistry;
@@ -136,6 +137,74 @@ pub(crate) struct SeatShared {
     /// The serving kernel's trust judge, which every seat's walk runs Verify against (ONE-PATH step
     /// 2). `None` = no durable trust record is attached: no book holds a destination.
     pub(crate) trust: Option<Arc<busbar_kernel::trust::book::TrustBook>>,
+    /// Each instance's registration auth bindings, by the registration's destination: the binding
+    /// its `auth:` names, opened in this generation's auth set. A registration with none is absent.
+    pub(crate) registration_auth: BTreeMap<String, Arc<RegistrationAuth>>,
+}
+
+/// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
+/// `min3_outbound_auth::prepare`). Each holds the auth instance and asks it per attempt; no binding
+/// holds a credential's bytes, and the plane is handed none.
+pub(crate) type RegistrationAuth =
+    BTreeMap<busbar_kernel_egress::ports::DestinationId, busbar_kernel::plane_driver::AuthBinding>;
+
+/// The selected auth rows of `instance`'s registrations whose `auth:` binds a shared credential
+/// (`Declared::resolve_bindings` already ran): one per pool that walks the registration, its own
+/// pool and every section pool naming it, each selecting the auth instance the binding names. A
+/// per-caller binding (`upstream_credentials: connection`) has no row: it presents the caller's
+/// own grant ([`SeatPool::presenting`] marks its route `connection_required`), never a shared one.
+pub(crate) fn registration_rows(
+    instance: &str,
+    declared: &busbar_kernel::upstreams::Declared,
+    pool: &SeatPool,
+    sections: Option<&BTreeMap<String, ConfiguredSectionPool>>,
+) -> Vec<super::min3_outbound_auth::SelectedRow> {
+    use super::min3_outbound_auth::{SelectedRow, Selection};
+    use busbar_kernel::auth_bindings::native::SelectedRouteKey;
+    let mut rows = Vec::new();
+    for member in &pool.members {
+        let Some(auth) = declared
+            .definitions
+            .get(&member.upstream)
+            .and_then(|def| def.auth.clone())
+            .filter(|auth| !auth.caller)
+        else {
+            continue;
+        };
+        let mode = declared
+            .parsed
+            .get(&member.upstream)
+            .and_then(|cfg| cfg.upstream_credentials)
+            .unwrap_or(busbar_contract::config::UpstreamCreds::Own);
+        let lane = format!(
+            "{instance}{}{}",
+            busbar_kernel::governance::PLANE_LANE_SEP,
+            member.upstream
+        );
+        let walked = sections.into_iter().flatten().filter(|(name, section)| {
+            name.as_str() != instance
+                && section
+                    .pool
+                    .members
+                    .iter()
+                    .any(|listed| *listed == *member.upstream)
+        });
+        for pool in std::iter::once(instance).chain(walked.map(|(name, _)| name.as_str())) {
+            rows.push(SelectedRow {
+                key: SelectedRouteKey {
+                    plane: instance.into(),
+                    pool: pool.into(),
+                    member: lane.as_str().into(),
+                },
+                destination: member.destination,
+                upstream: member.upstream.clone(),
+                selection: Selection::Instance(auth.instance.clone()),
+                mode,
+                cache_max_s: auth.cache_max_s,
+            });
+        }
+    }
+    rows
 }
 
 /// What one seat runs over.
@@ -360,7 +429,17 @@ pub(crate) struct UpstreamHttp {
     table: ConnTable,
     needs: BTreeMap<Box<str>, NeedId>,
     accept: Accept,
+    /// Each registration's shared auth binding (the one its walked route carries), by its name: the
+    /// destination it is selected under and the binding. A registration whose `auth:` binds a
+    /// credential and has none here is never sent bare.
+    bound: BTreeMap<Box<str>, HeldAuth>,
 }
+
+/// One registration's auth binding on a held request: its destination and the binding itself.
+type HeldAuth = (
+    busbar_kernel_egress::ports::DestinationId,
+    busbar_kernel::plane_driver::AuthBinding,
+);
 
 /// `path` joined onto `base` (one `/` between them).
 fn joined(base: &str, path: &str) -> String {
@@ -379,6 +458,123 @@ fn head_target(url: &str) -> &str {
         Some(at) => &rest[at..],
         None => "/",
     }
+}
+
+impl UpstreamHttp {
+    /// The credential a held request to `upstream` presents, asked of the auth instance its
+    /// registration's `auth:` binds, through the binding's handle, for this request's own
+    /// `target`, exactly as its walked route asks it per attempt; `None` when the registration
+    /// binds none. Fail-closed: a per-caller binding (a held channel carries no caller grant), a
+    /// binding this seat did not open, and a failed credential call are each `Unavailable`, so the
+    /// request is never sent bare.
+    async fn credential(
+        &self,
+        upstream: &UpstreamDef,
+        request: &HeldRequest<'_>,
+        target: &str,
+    ) -> Result<Option<NativeCredential>, RecordsDenied> {
+        use busbar_kernel::auth_bindings::native::SelectedCredential;
+        use busbar_kernel::plane_driver::AuthBinding;
+        use busbar_plugin_abi::types::{Bytes, Pair, Str};
+        let Some(auth) = upstream.auth.as_ref() else {
+            return Ok(None);
+        };
+        let refused = |why: &str| {
+            tracing::warn!(
+                instance = %self.instance,
+                upstream = %upstream.name,
+                "a held upstream request was refused: {why}"
+            );
+            RecordsDenied::Unavailable
+        };
+        if auth.caller {
+            return Err(refused(
+                "its registration presents each caller's own connection, which a held channel does not carry",
+            ));
+        }
+        let Some((destination, AuthBinding::Native(rows))) = self.bound.get(&*upstream.name) else {
+            return Err(refused("its registration's auth binding was not opened"));
+        };
+        let member = format!(
+            "{}{}{}",
+            self.instance,
+            busbar_kernel::governance::PLANE_LANE_SEP,
+            upstream.name
+        );
+        let Ok(SelectedCredential::Required(binding)) =
+            rows.select(&self.instance, &member, *destination)
+        else {
+            return Err(refused(
+                "its registration's auth binding selects no credential",
+            ));
+        };
+        // The one list the binding is lent: the plane's lines, read in place.
+        let mut headers = Vec::with_capacity(request.headers.len());
+        busbar_kernel::auth::upstream_binding::upstream_head(
+            &mut headers,
+            request.headers.iter().map(|(name, value)| Pair {
+                name: Str::new(name),
+                value: Bytes::new(value),
+            }),
+            std::iter::empty(),
+        );
+        // A held request carries no body.
+        let input = busbar_ports::auth::UpstreamIn {
+            method: request.method,
+            url: target,
+            headers: &headers,
+            body_sha256: binding
+                .needs_body_hash()
+                .then(|| busbar_contract::crypto::sha256(&[])),
+            caller_cred: &[],
+            scope: None,
+            caller_grant: None,
+            min_valid_s: 0,
+        };
+        let cx = busbar_ports::CallCx {
+            deadline: std::time::Instant::now() + Duration::from_millis(HELD_OPEN_MS),
+            request_id: 0,
+            stack: Default::default(),
+            mono_ns: 0,
+        };
+        binding
+            .credential(cx, &input)
+            .await
+            .map(Some)
+            .map_err(|_| refused("its registration's credential is unavailable"))
+    }
+}
+
+/// The head a held request opens with: the credential's lines first, then the plane's own lines,
+/// less any the credential names, any line a framer owns (when a credential rides) and any
+/// sealed-fields line the plane wrote; then the credential's names on the one sealed-fields line,
+/// as a walked route's head carries them. Answers whether the head requires a secured connection.
+fn held_head(request: &HeldRequest<'_>, credential: Option<NativeCredential>) -> (OwnedHead, bool) {
+    use busbar_contract::conn::{is_sealed_fields_field, SEALED_FIELDS_FIELD};
+    let mut head = OwnedHead::with_capacity(request.headers.len() + 2);
+    let bound = credential.is_some();
+    let (sealed, require_secure) = credential.as_ref().map_or((Vec::new(), false), |found| {
+        (found.sealed_names(), found.require_secure())
+    });
+    if let Some(found) = credential {
+        found.append_to(&mut head);
+    }
+    for (name, value) in &request.headers {
+        let dropped = is_sealed_fields_field(name.as_bytes())
+            || (bound
+                && (busbar_kernel::auth::upstream_binding::framer_owned(name)
+                    || sealed.iter().any(|own| own.eq_ignore_ascii_case(name))));
+        if !dropped {
+            head.push((*name).to_owned(), value.to_vec());
+        }
+    }
+    if !sealed.is_empty() {
+        head.push(
+            SEALED_FIELDS_FIELD.to_owned(),
+            sealed.join(",").into_bytes(),
+        );
+    }
+    (head, require_secure)
 }
 
 impl HeldHttp for UpstreamHttp {
@@ -408,15 +604,16 @@ impl HeldHttp for UpstreamHttp {
                 );
                 return Err(RecordsDenied::Unavailable);
             }
+            let credential = self.credential(upstream, &request, &target).await?;
+            let (head, require_secure) = held_head(&request, credential);
             let conn = self
                 .table
                 .conns
-                .open(
+                .open_owned(
                     self.owner,
                     need,
                     &OpenDesc {
                         target: &target,
-                        fields: &request.headers,
                         timeout_ms: HELD_OPEN_MS,
                         method: request.method.as_bytes(),
                         head_target: head_target(&target).as_bytes(),
@@ -424,6 +621,9 @@ impl HeldHttp for UpstreamHttp {
                         plaintext_accepted: !names_tls(&target),
                         ..OpenDesc::default()
                     },
+                    head,
+                    require_secure,
+                    None,
                 )
                 .map_err(|_| RecordsDenied::Unavailable)?;
             let mut body = HeldBody {
@@ -760,50 +960,21 @@ fn breaker_of(
     }
 }
 
-/// A section pool's core-owned `breaker:` block (the top-level pools' key), lifted off before the
-/// plane sees its section ([`plane_section`]).
+/// A section pool's core-owned `breaker:` block (the section pools' key): read for its walk, and
+/// never handed to the plane (the section's `pools` are core's words, [`plane_section`]).
 const SECTION_POOL_BREAKER_KEY: &str = "breaker";
 
-/// The section a plane is handed: as written, with each section pool's core-owned words lifted off.
-/// Its `breaker:` block goes to its walk, never to the plane; each member reaches the plane as its
-/// bare name (its tier is the walk's). A section that states no pool is handed as written.
+/// The section a plane is handed: its block as written under `section_key`, less core's own words
+/// (G1, ARCH-PLAN D1: `busbar_kernel::config::prepass::plane_bag`): the section's `hooks`,
+/// `upstream_credentials`, `usage_observations`, `pools` and `work`, beside the card, fees,
+/// transport acceptance and routes the read already lifted. The same bag the document read carries
+/// (`DeployCfg::door_sections`); each plane key reaches the plane as written, in its order. Core
+/// keeps reading every lifted word from its own view of the section.
 pub(crate) fn plane_section(
+    section_key: &str,
     section: &busbar_contract::yaml::Value,
 ) -> busbar_contract::yaml::Value {
-    use busbar_contract::section::{
-        POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY, RESERVED_POOLS_KEY,
-    };
-    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
-    let mut handed = section.clone();
-    let Some(pools) = handed
-        .get_mut(RESERVED_POOLS_KEY)
-        .and_then(|pools| pools.as_mapping_mut())
-    else {
-        return handed;
-    };
-    for pool in pools.values_mut() {
-        let Some(fields) = pool.as_mapping_mut() else {
-            continue;
-        };
-        fields.remove_key(SECTION_POOL_BREAKER_KEY);
-        let Some(members) = fields
-            .get_key_mut(POOL_MEMBERS_KEY)
-            .and_then(|members| members.as_sequence_mut())
-        else {
-            continue;
-        };
-        for member in members.iter_mut() {
-            let bare = member
-                .get(POOL_MEMBER_NAME_KEY)
-                .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if let Some(bare) = bare {
-                *member = Value::from(bare);
-            }
-        }
-    }
-    handed
+    busbar_kernel::config::prepass::plane_bag(section_key, section)
 }
 
 /// The section pools this seat walks: each pool keeps only its members that are walked URL
@@ -994,11 +1165,14 @@ fn extend_catalog(
                     .associations
                     .get(&(name.clone(), qualified.clone()))
                     .ok_or("catalog pool member has no sealed association")?;
+                // The member's capacities (`capacity.<name>=<decimal>` tags) are what a plane's
+                // needs (W_NEEDS) are met by; a capacity tag core cannot read refuses the pool.
                 let mut walked = busbar_kernel_egress::Member::new(
                     association.destination,
                     qualified,
                     member.weight,
-                );
+                )
+                .with_capacity_tags(member.tags.iter().map(String::as_str))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
                 walked.context_max = association.context_max.map(|limit| limit as u64);
                 walked.passthrough = association.credential_mode
@@ -1103,6 +1277,7 @@ fn breaker_policy(
 /// that reaches no destination would serve it uncapped.
 fn lifetime_budgets(
     catalog: Option<&CatalogSeat>,
+    retained: &super::adapters::RetainedBreaker,
 ) -> Result<
     Vec<(
         busbar_kernel_breaker::DestinationId,
@@ -1124,13 +1299,12 @@ fn lifetime_budgets(
             .associations
             .get(pair)
             .ok_or("a model's max_requests has no sealed destination to cap")?;
-        let budget = by_model.entry(target.model.as_str()).or_insert_with(|| {
-            Arc::new(busbar_kernel_breaker::budget::LifetimeBudget::limited(
-                target.max_requests,
-            ))
-        });
+        let budget = by_model
+            .entry(target.model.as_str())
+            .or_insert_with(|| retained.carried_budget(target.model.as_str(), target.max_requests));
         budgets.push((association.destination, Arc::clone(budget)));
     }
+    retained.keep_budgets_of(&by_model.keys().copied().collect());
     Ok(budgets)
 }
 
@@ -1265,7 +1439,7 @@ fn egress_of(
             (hard_down_cooldown_secs, max_honored_retry_after_secs),
         )
         .map_err(|why| format!("plane `{instance}`: {why}"))?;
-    for (destination, budget) in lifetime_budgets(catalog)? {
+    for (destination, budget) in lifetime_budgets(catalog, retained)? {
         breaker
             .share_budget(destination, budget)
             .map_err(|why| format!("plane `{instance}`: {why}"))?;
@@ -1433,7 +1607,47 @@ pub(crate) fn compose(
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
-    let registration = Arc::new(SeatPool::of(instance, upstreams)?);
+    let mut registration = SeatPool::of(instance, upstreams)?;
+    // Each registration's shared auth binding, opened in this generation's auth set, rides its
+    // route: the walk asks the bound instance for the credential per attempt, so neither the
+    // route nor the plane ever holds its bytes. A registration whose `auth:` binds a shared
+    // credential and has no binding here does not compose: it is never dialled bare.
+    let bindings = shared.registration_auth.get(instance);
+    for (destination, binding) in bindings.into_iter().flat_map(|bound| bound.iter()) {
+        registration
+            .routes
+            .get_mut(destination)
+            .ok_or_else(|| {
+                format!("plane {instance}: a registration auth binding has no registration route")
+            })?
+            .auth = Some(binding.clone());
+    }
+    for member in &registration.members {
+        let shared_binding = upstreams
+            .get(&member.upstream)
+            .and_then(|def| def.auth.clone())
+            .is_some_and(|auth| !auth.caller);
+        let bound = registration
+            .routes
+            .get(&member.destination)
+            .is_some_and(|route| route.auth.is_some());
+        if shared_binding && !bound {
+            return Err(format!(
+                "plane {instance}: registration `{}` binds `auth:`, but no auth binding was opened for it",
+                member.upstream
+            ));
+        }
+    }
+    let registration = Arc::new(registration);
+    // Held HTTP channels present the same binding the walked route carries.
+    let held_auth: BTreeMap<Box<str>, HeldAuth> = registration
+        .members
+        .iter()
+        .filter_map(|member| {
+            let auth = registration.routes.get(&member.destination)?.auth.clone()?;
+            Some((member.upstream.clone(), (member.destination, auth)))
+        })
+        .collect();
     let catalog = shared.catalogs.get(instance);
     let mut pool = SeatPool {
         pool: registration.pool.clone(),
@@ -1541,6 +1755,7 @@ pub(crate) fn compose(
                 table: table.clone(),
                 needs: registration_needs,
                 accept,
+                bound: held_auth,
             });
             let walk: Arc<dyn PortUpstream> = Arc::new(walk);
             (Some(walk), Some(held), probes)

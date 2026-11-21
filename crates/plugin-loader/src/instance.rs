@@ -1024,13 +1024,17 @@ impl Registry {
                         .ok()
                 })
                 .map_or(0, |p| p.mask);
+            let metrics = metric_sink(KindCode::Hook, spec.name, &opened.described.metrics)?;
             self.remember(&spec, KindCode::Hook, &needs, &refs, None);
-            let port: Arc<dyn HookPort> = Arc::new(crate::adapters::hook::HookAdapter::new(
-                proxy,
-                Arc::clone(&needs),
-                points,
-                opened.errors,
-            ));
+            let port: Arc<dyn HookPort> = Arc::new(
+                crate::adapters::hook::HookAdapter::new(
+                    proxy,
+                    Arc::clone(&needs),
+                    points,
+                    opened.errors,
+                )
+                .recording(metrics),
+            );
             Ok((port, limits))
         })
     }
@@ -1244,6 +1248,44 @@ impl Registry {
                     spec.name, spec.identity
                 ))),
             }
+        })
+    }
+
+    /// 1.6 growth (`auth::tag::D_JUDGE_CREDENTIAL`): whether the admitted auth image `identity` states that its
+    /// `check` judges `style`'s credential at config time.
+    pub fn judges_credential(&self, identity: &str, style: &str) -> bool {
+        self.images.entries.iter().any(|e| {
+            e.described.kind == KindCode::Auth
+                && &*e.identity == identity
+                && e.described.items.iter().any(|(t, b)| {
+                    *t == busbar_plugin_abi::auth::tag::D_JUDGE_CREDENTIAL && b == style.as_bytes()
+                })
+        })
+    }
+
+    /// 1.6 growth, the pure config-time credential judgement (`--validate`): when the auth image `s.identity`
+    /// names states D_JUDGE_CREDENTIAL for `style`, one DRY_RUN `check` over `s`'s bag with every D_SECRET_PATH
+    /// node resolved through `refs` (bound as a D_REF_PATH node: the value as a JSON string, scrubbed from any
+    /// text the image answers). `Ok(true)`: the image judged and accepted it; `Ok(false)`: it states no such
+    /// item and was not called; `Err`: its refusal (`OpenError::Config` carries its text). Core reads nothing of
+    /// the credential; no instance is built and the check makes no Need.
+    pub fn judge_credential(
+        &self,
+        s: &InstanceSpec<'_>,
+        style: &str,
+        refs: &Arc<dyn RefSource>,
+    ) -> BoxFut<'_, Result<bool, OpenError>> {
+        let judged = self.judges_credential(s.identity, style);
+        let refs = Arc::clone(refs);
+        let owned = OwnedSpec::new(s);
+        Box::pin(async move {
+            if !judged {
+                return Ok(false);
+            }
+            let spec = owned.spec();
+            self.dry_run_with::<k::Auth>(&spec, &*refs, chains::Secrets::Resolved)
+                .await
+                .map(|_| true)
         })
     }
 
@@ -1609,27 +1651,31 @@ impl Described {
     }
 
     /// Where this image's registration-walk members sit in its block: its D_UPSTREAM_PATH pointers,
-    /// unless it states dialects (D_DIALECT). A plane that states dialects walks provider-backed
-    /// members, and the members at its D_UPSTREAM_PATH are resolved by the provider catalog
-    /// ([`Self::member_paths`]), never split as registrations (ROOT-TERM-CUT G4).
+    /// unless they are provider-backed catalog members ([`Self::member_paths`]: a plane stating
+    /// dialects AND the provider schema the catalog judges them by, ROOT-TERM-CUT G4). A plane that
+    /// states dialects without a provider schema (the MCP and A2A planes) keeps its inline entries
+    /// as registrations, so core strips its own keys (url, tls, allow_private, auth) from each
+    /// before the plane reads it, as from an unnamed library entry (LINE-INLINE-CORE-KEYS).
     pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
-        let walks_registrations = self
-            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
-            .next()
-            .is_none();
+        let walks_registrations = !self.walks_provider_members();
         self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_registrations)
     }
 
-    /// Where a plane that states dialects keeps its provider-backed members (its D_UPSTREAM_PATH
-    /// pointers), for the provider catalog; none for any other image (ROOT-TERM-CUT G4).
+    /// Where a plane that states dialects and a provider schema keeps its provider-backed members
+    /// (its D_UPSTREAM_PATH pointers), for the provider catalog; none for any other image
+    /// (ROOT-TERM-CUT G4).
     pub fn member_paths(&self) -> impl Iterator<Item = &str> {
-        let walks_members = self
-            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
-            .next()
-            .is_some();
+        let walks_members = self.walks_provider_members();
         self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_members)
+    }
+
+    /// The catalog reads this plane's members: it states dialect words (D_DIALECT) and the provider
+    /// schema (D_PROVIDER_SCHEMA) the catalog judges a member's plane-owned keys by.
+    fn walks_provider_members(&self) -> bool {
+        use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA};
+        self.paths(D_DIALECT).next().is_some() && self.paths(D_PROVIDER_SCHEMA).next().is_some()
     }
 
     /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
@@ -1644,6 +1690,13 @@ impl Described {
         caller_upstreams: &[Box<str>],
         name: &str,
     ) -> Result<(), OpenError> {
+        if self.kind == KindCode::Export {
+            // The pull scopes core's metric producers declare, at each D_SCOPES_PATH (export only).
+            for p in self.paths(busbar_plugin_abi::export::tag::D_SCOPES_PATH) {
+                chains::set_at(v, p, producer_scopes(), name)?;
+            }
+            return Ok(());
+        }
         if self.kind != KindCode::Plane {
             return Ok(());
         }
@@ -1672,6 +1725,20 @@ impl Described {
         let frame = chains::frame(&self.items);
         crate::adapters::plane::decode_describe(Records::new(&frame), self.methods, self.facts).ok()
     }
+}
+
+/// The D_SCOPES_PATH value: `[{"scope": n, "path": "/.."}, ..]`, one per producer-declared pull scope.
+fn producer_scopes() -> json::Value {
+    let scopes = busbar_ports::export::PRODUCER_SCOPES
+        .iter()
+        .map(|s| {
+            let mut scope = json::Map::new();
+            scope.insert("scope", json::Value::from(s.scope));
+            scope.insert("path", json::Value::from(s.path));
+            json::Value::from(scope)
+        })
+        .collect::<Vec<json::Value>>();
+    json::Value::from(scopes)
 }
 
 /// Indices into the `instances` slice given to `boot_plan`, in execution order, with the r6 phase of each.
@@ -1769,7 +1836,11 @@ impl ErrorBook {
             _ => {
                 if !latch.load(Ordering::Relaxed) {
                     latch.store(true, Ordering::Relaxed);
-                    tracing::warn!(number = n, "plugin error number not declared");
+                    busbar_contract::diag_warn!(
+                        busbar_contract::diagnostic::PLUGIN_ERROR_NUMBER_UNDECLARED,
+                        number = n,
+                        "plugin error number not declared"
+                    );
                 }
                 None
             }
@@ -2565,6 +2636,40 @@ fn not_this_kind() -> OpenError {
     OpenError::Call(CallError::Fault(
         busbar_plugin_abi::fail::FaultReason::BadInstance,
     ))
+}
+
+/// The sink an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
+/// process recorder core installed, asked with the instance's admitted D_METRIC declarations under its configured
+/// name. `None` when core installed no recorder or the image declared no metric, so such an instance pays nothing
+/// per call. A recorder that refuses declarations admission accepted fails the open.
+fn metric_sink(
+    kind: KindCode,
+    name: &str,
+    metrics: &[MetricInfo],
+) -> Result<Option<Arc<dyn busbar_ports::metric::MetricSink>>, OpenError> {
+    let Some(sinks) = busbar_ports::metric::sinks() else {
+        return Ok(None);
+    };
+    if metrics.is_empty() {
+        return Ok(None);
+    }
+    let keys: Vec<Vec<&str>> = metrics
+        .iter()
+        .map(|m| m.label_keys.iter().map(|k| &**k).collect())
+        .collect();
+    let decls: Vec<busbar_ports::metric::MetricDecl<'_>> = metrics
+        .iter()
+        .zip(&keys)
+        .map(|(m, keys)| busbar_ports::metric::MetricDecl {
+            id: m.id,
+            kind: m.kind,
+            name: &m.name,
+            label_keys: keys,
+        })
+        .collect();
+    sinks
+        .sink(kind, name, &decls)
+        .map_err(|refused| OpenError::Unknown(refused.0))
 }
 
 /// Every `{"$secret": n}` handle in a bound config.
