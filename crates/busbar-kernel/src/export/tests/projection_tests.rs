@@ -373,6 +373,7 @@ fn fields_override_replaces_the_default_set_rather_than_adding_to_it() {
             "ts".to_string(),
             "prev_hash".to_string(),
             "kind".to_string(),
+            "node_id".to_string(),
         ]),
         false,
         &mut errors,
@@ -385,7 +386,8 @@ fn fields_override_replaces_the_default_set_rather_than_adding_to_it() {
             ExportField::Ts,
             ExportField::Seq,
             ExportField::PrevHash,
-            ExportField::Kind
+            ExportField::Kind,
+            ExportField::NodeId
         ],
         "the override must be exhaustive"
     );
@@ -434,7 +436,13 @@ fn projected_record_cannot_carry_an_ungranted_field() {
         "some-event-sink",
         None,
         Some(&["events".to_string()]),
-        Some(&["seq".into(), "ts".into(), "prev_hash".into(), "kind".into()]),
+        Some(&[
+            "seq".into(),
+            "ts".into(),
+            "prev_hash".into(),
+            "kind".into(),
+            "node_id".into(),
+        ]),
         false,
         &mut errors,
     );
@@ -445,6 +453,7 @@ fn projected_record_cannot_carry_an_ungranted_field() {
         .set(ExportField::Ts, 1_700_000_000u64)
         .set(ExportField::PrevHash, "abc")
         .set(ExportField::Kind, "key.delete")
+        .set(ExportField::NodeId, "node-a")
         .set(ExportField::Actor, "admin@example.com")
         .set(ExportField::Resource, "key:k1");
     let payload: json::Value = json::parse_value(&rec.finish().line).unwrap();
@@ -452,7 +461,7 @@ fn projected_record_cannot_carry_an_ungranted_field() {
     let obj = payload.as_object().expect("an object");
     let mut keys: Vec<&str> = obj.iter().map(|(k, _)| k).collect();
     keys.sort();
-    assert_eq!(keys, vec!["kind", "prev_hash", "seq", "ts"]);
+    assert_eq!(keys, vec!["kind", "node_id", "prev_hash", "seq", "ts"]);
 
     let bytes = json::to_string(&payload).unwrap();
     assert!(!bytes.contains("admin@example.com"), "{bytes}");

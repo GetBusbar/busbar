@@ -207,6 +207,41 @@ fn generated_key_persists_and_reloads() {
     assert!(v.verify(&tok, 1000, None).is_ok());
 }
 
+/// ENGINE-IDENTITY-PROOF: the engine identity key is a function of the signing secret alone, is
+/// neither the token key nor any plane subkey (not even one named like its label), and signs the
+/// statement it is given under the public half it answers.
+#[test]
+fn engine_identity_key_derives_from_the_signing_secret_alone() {
+    let s = signer();
+    let (public, signature) = s.sign_engine_identity(b"statement");
+    let again = TokenSigner::from_secret_bytes(&[7u8; 32], "another-kid");
+    assert_eq!(
+        again.sign_engine_identity(b"other").0,
+        public,
+        "the identity depends on the secret, not the kid or the statement"
+    );
+    let expected = SigningKey::from_seed(&engine_identity_seed(&[7u8; 32]))
+        .unwrap()
+        .verifying_key();
+    assert_eq!(expected.to_bytes(), public);
+    assert!(expected.verify_strict(b"statement", &signature).is_ok());
+    assert!(expected.verify_strict(b"statemenT", &signature).is_err());
+    assert_ne!(s.verifying_key().to_bytes(), public, "not the token key");
+    for domain in ["busbar/engine-identity/v1", "busbar-engine-identity/v1", ""] {
+        let subkey = SigningKey::from_seed(&s.derived_subkey_seed(domain))
+            .unwrap()
+            .verifying_key();
+        assert_ne!(subkey.to_bytes(), public, "plane domain {domain:?}");
+    }
+    assert_ne!(
+        TokenSigner::from_secret_bytes(&[8u8; 32], DEFAULT_KID)
+            .sign_engine_identity(b"statement")
+            .0,
+        public,
+        "rotating the signing key changes the identity"
+    );
+}
+
 #[test]
 fn signer_debug_redacts_key() {
     let s = signer();
