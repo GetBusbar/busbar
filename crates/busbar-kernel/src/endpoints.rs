@@ -45,8 +45,13 @@ pub async fn stats(
         })
         .collect();
 
+    // A key granted every pool reaches a lane that sits in no pool as well.
+    let reaches_every_pool = gov
+        .key
+        .as_ref()
+        .is_some_and(|key| crate::plane_grants::grant::Grants::of(key).reaches_every("pool"));
     let lane_visible = |i: usize| -> bool {
-        if !restricted {
+        if !restricted || reaches_every_pool {
             return true;
         }
         view.pools()

@@ -59,6 +59,13 @@ impl<'k> Grants<'k> {
         }
     }
 
+    /// Whether the grant reaches every item of `kind` (`["*"]` alone): what an item outside any
+    /// named group, such as a lane in no pool, is judged by.
+    #[must_use]
+    pub fn reaches_every(&self, kind: &str) -> bool {
+        !self.admin && !kind.is_empty() && matches!(self.kind(kind), Reach::All)
+    }
+
     /// Whether the grant reaches any item of `kind` at all: what is judged before the plane
     /// names the item. Necessary, never sufficient: the item is judged by [`Self::permits`].
     #[must_use]
