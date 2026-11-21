@@ -23,7 +23,7 @@
 //! The IF names no bound for a session that holds a channel and is not detached; [`HELD_MAX`] bounds it too (design
 //! note in PLANE-DRIVER.md).
 
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -402,7 +402,7 @@ impl CarrierSession {
         effects: &dyn Effects,
         books: &dyn Books,
     ) -> Result<(), SessionError> {
-        let started = Instant::now();
+        let started = super::timing::traced_now();
         let mut signals: Option<(Registered, mpsc::Receiver<Signalled>)> = None;
         let mut registered = false;
         let mut expires = started + HELD_MAX;
