@@ -24,6 +24,44 @@ fn no_plane(_: &str) -> Option<PlaneDeclaration> {
     None
 }
 
+/// The fallback plane (the one an unqualified lane belongs to), declaring its records carry the
+/// member that served them as `model` and the member the request named as `pool`.
+fn fallback(key: &str) -> Option<PlaneDeclaration> {
+    use busbar_contract::plane::{AttributeSource, RecordAttribute};
+    const ATTRIBUTES: &[RecordAttribute] = &[
+        RecordAttribute {
+            name: "model",
+            source: AttributeSource::Served,
+        },
+        RecordAttribute {
+            name: "pool",
+            source: AttributeSource::Named,
+        },
+    ];
+    key.is_empty().then_some(PlaneDeclaration {
+        key: "fallback-plane",
+        fallback: true,
+        config_section: "fallback-plane",
+        scope_kinds: &[],
+        subject_noun: "member",
+        admin_noun: "member",
+        audit_kind: "member",
+        signing_domain: None,
+        signing_kid_prefix: None,
+        owned_config_sections: &[],
+        billable_classes: &[],
+        class_parents: &[],
+        fee_units: &[],
+        metric_families: &[],
+        record_kinds: &[],
+        required_config_sections: &[],
+        trust_keys: &[],
+        served_op_classes: &[],
+        record_attributes: ATTRIBUTES,
+        caller_credential_refusal: None,
+    })
+}
+
 /// One unit sealed at `wall_ms`, under recipe v7's facts.
 fn inputs_at(unit: u64, wall_ms: u64) -> AuditInputs {
     let mut inputs = audit_inputs(unit);
@@ -201,12 +239,24 @@ async fn records_filters_exact() {
     assert!(seqs(&body).is_empty());
     let (_, body) = page(&view, "?to_ms=3000").await;
     assert_eq!(seqs(&body), vec![1, 2], "to_ms bounds arrivals before it");
-    let (_, body) = page(&view, "?target=upstream-a&model=upstream-a&instance=pools").await;
+    let (_, body) = page(&view, "?target=upstream-a&instance=pools").await;
     assert_eq!(
         seqs(&body).len(),
         6,
-        "target, model and instance from the sealed lane"
+        "target and instance from the sealed lane"
     );
+    let (_, body) = page(&view, "?model=upstream-a").await;
+    assert_eq!(
+        body["error"]["code"], "invalid_request",
+        "`model` is no core filter: the plane's facts are `attr.<name>`"
+    );
+    let (status, _) = page(&view, "?attr.model=upstream-a").await;
+    assert_eq!(
+        status, 400,
+        "an attribute no registered plane declares is refused, never read as no filter"
+    );
+    let (status, _) = page(&view, "?attr.Model=upstream-a").await;
+    assert_eq!(status, 400, "an attribute name is a declarable fact name");
     let (status, _) = page(&view, "?modle=upstream-a").await;
     assert_eq!(status, 400, "a mistyped filter never widens a read");
     let (status, _) = page(&view, "?limit=1001").await;
@@ -310,7 +360,6 @@ fn pre_v7_records_never_resolve_from_config() {
     assert_eq!(record.arrived_at_ms, 1_700_000_000_250);
     assert_eq!(record.arrived_at_precision, "ms");
     assert_eq!(record.group.as_deref(), Some("team-a"));
-    assert_eq!(record.pool.as_deref(), Some("default"));
     assert_eq!(record.provider.as_deref(), Some("acme"));
     assert_eq!(
         record.unit,
@@ -318,7 +367,20 @@ fn pre_v7_records_never_resolve_from_config() {
     );
     assert_eq!(record.key.as_deref(), Some("pseudonym-1"));
     assert_eq!(record.target.as_deref(), Some("upstream-a"));
-    assert_eq!(record.model.as_deref(), Some("upstream-a"));
+    assert!(
+        record.attributes.is_empty(),
+        "a record of no declared plane carries no attributes: {:?}",
+        record.attributes
+    );
+    let (record, _) = project(&v7, &fallback);
+    assert_eq!(
+        record.attributes,
+        [("model", "upstream-a"), ("pool", "default")]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .into(),
+        "the declared attributes, by the plane's names: the served lane's subject and the \
+         member the request named, from the sealed bytes"
+    );
     assert_eq!(record.instance.as_deref(), Some("pools"));
     assert_eq!(
         record.kind, None,
@@ -335,16 +397,17 @@ fn pre_v7_records_never_resolve_from_config() {
     assert_eq!(record.arrived_at_ms, old.wall * 1_000);
     assert_eq!(record.arrived_at_precision, "s");
     assert_eq!(
-        (record.group, record.pool, record.provider),
-        (None, None, None),
+        (record.group, record.provider),
+        (None, None),
         "never resolved from current config"
     );
     assert_eq!(record.unit, None, "no sealed incarnation, no unit id");
     assert_eq!(record.unit_key, "1", "the unit key is still served");
+    let (record, _) = project(&old, &fallback);
     assert_eq!(
-        record.model.as_deref(),
-        Some("upstream-a"),
-        "the sealed lane"
+        record.attributes,
+        [("model".to_owned(), "upstream-a".to_owned())].into(),
+        "the sealed lane's subject; the request's member was not sealed before v7"
     );
     assert!(record.timing.is_none());
 }
@@ -657,4 +720,212 @@ fn records_name_the_client_a_core_issued_token_was_minted_for() {
         Some("client-7f3a"),
         "{served}"
     );
+}
+
+// ------------------------------------------------------------------------------------------------
+// GET /records/stream (owner rule 41): the same records, live, resumed from `Last-Event-ID`.
+// ------------------------------------------------------------------------------------------------
+
+mod live_stream {
+    use super::*;
+    use std::time::Duration;
+
+    use axum::http::HeaderMap;
+    use busbar_kernel::governance::drain::ShutdownIntent;
+
+    use crate::root::units_admin::live::records_stream;
+
+    const STALL: Duration = Duration::from_secs(30);
+
+    fn planes() -> crate::root::units_admin::PlaneLookup {
+        Arc::new(no_plane)
+    }
+
+    fn resuming(id: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "last-event-id",
+            id.parse().expect("an event id is a header value"),
+        );
+        headers
+    }
+
+    /// One event of a stream: its `id` (none on the closing event), its name and its data.
+    #[derive(Debug)]
+    struct Event {
+        id: Option<String>,
+        name: String,
+        data: Value,
+    }
+
+    /// The whole body of a stream that has ended, as its events (comment lines dropped).
+    async fn events(response: axum::response::Response) -> Vec<Event> {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("the stream's body");
+        let text = String::from_utf8(bytes.to_vec()).expect("an event stream is text");
+        text.split("\n\n")
+            .filter_map(|block| {
+                let (mut id, mut name, mut data) = (None, None, None);
+                for line in block.lines() {
+                    if let Some(value) = line.strip_prefix("id: ") {
+                        id = Some(value.to_string());
+                    } else if let Some(value) = line.strip_prefix("event: ") {
+                        name = Some(value.to_string());
+                    } else if let Some(value) = line.strip_prefix("data: ") {
+                        data = Some(json::parse_value(value.as_bytes()).expect("data is JSON"));
+                    }
+                }
+                Some(Event {
+                    id,
+                    name: name?,
+                    data: data?,
+                })
+            })
+            .collect()
+    }
+
+    fn record_seqs(events: &[Event]) -> Vec<u64> {
+        events
+            .iter()
+            .filter(|event| event.name == "record")
+            .map(|event| event.data["seq"].as_str().unwrap().parse().unwrap())
+            .collect()
+    }
+
+    fn closed_by(events: &[Event]) -> &str {
+        let last = events
+            .last()
+            .expect("a stream that ended has a closing event");
+        assert_eq!(
+            last.name, "close",
+            "the last event closes the stream: {events:?}"
+        );
+        last.data["reason"]
+            .as_str()
+            .expect("a closing event names its reason")
+    }
+
+    /// A reader that reads nothing holds at most one page: the producer queues that page, waits
+    /// the stall, then queues `close` with `slow_reader` and ends. The reader that comes back with
+    /// the last id it took gets the next record, and nothing it already had.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_reader_holds_one_page_is_closed_as_slow_and_resumes_after_its_last_event() {
+        let memory = Arc::new(Memory::sealed((1..=12).map(|n| n * 1_000)));
+        let view: Arc<dyn AuditView> = memory.clone();
+
+        let response = records_stream(
+            Arc::clone(&view),
+            planes(),
+            Some("limit=4"),
+            &HeaderMap::new(),
+            STALL,
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/event-stream",
+            "the stream is an event stream"
+        );
+        // Nobody reads for twice the stall.
+        tokio::time::sleep(STALL * 2).await;
+        let first = events(response).await;
+        assert_eq!(
+            record_seqs(&first),
+            vec![1, 2, 3, 4],
+            "one page and no more waited for the reader: {first:?}"
+        );
+        assert_eq!(closed_by(&first), "slow_reader");
+        assert_eq!(
+            first.len(),
+            5,
+            "the page, then the closing event: {first:?}"
+        );
+        assert_eq!(
+            first[3].id.as_deref(),
+            Some(format!("rc1.{NODE:016x}.5").as_str()),
+            "an event's id is the position after its record"
+        );
+
+        let last = first[3].id.clone().unwrap();
+        let response = records_stream(
+            view,
+            planes(),
+            Some("limit=4"),
+            &resuming(&last),
+            STALL,
+            None,
+        )
+        .await;
+        tokio::time::sleep(STALL * 2).await;
+        let again = events(response).await;
+        assert_eq!(
+            record_seqs(&again),
+            vec![5, 6, 7, 8],
+            "the reconnect resumes after the last event read: {again:?}"
+        );
+        assert_eq!(closed_by(&again), "slow_reader");
+    }
+
+    /// A reader that keeps reading is served every record, the ones sealed while it waits
+    /// included, in chain order, until the node drains; the drain closes it as `draining`.
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_is_served_every_record_as_it_is_sealed_until_the_node_drains() {
+        let memory = Arc::new(Memory::sealed((1..=3).map(|n| n * 1_000)));
+        let view: Arc<dyn AuditView> = memory.clone();
+        let (drain, draining) = tokio::sync::watch::channel(ShutdownIntent::Serving);
+
+        let response = records_stream(
+            view,
+            planes(),
+            None,
+            &HeaderMap::new(),
+            STALL,
+            Some(draining),
+        )
+        .await;
+        let reader = tokio::spawn(events(response));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        memory.seal(4_000);
+        memory.seal(5_000);
+        crate::root::durability::records_pulse().notify_waiters();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        drain
+            .send(ShutdownIntent::Operator)
+            .expect("the stream holds the drain input");
+        let served = reader.await.expect("the reader");
+        assert_eq!(record_seqs(&served), vec![1, 2, 3, 4, 5], "{served:?}");
+        assert_eq!(closed_by(&served), "draining");
+    }
+
+    /// The stream refuses what `GET /records` refuses: another node's position, a malformed one,
+    /// and `wait`, which a stream does not take.
+    #[tokio::test]
+    async fn the_stream_refuses_a_foreign_or_malformed_position_and_wait() {
+        let view: Arc<dyn AuditView> = Arc::new(Memory::sealed([1_000]));
+        for (query, headers, reason) in [
+            (
+                None,
+                resuming("rc1.00000000000000aa.1"),
+                Some("cursor_mismatch"),
+            ),
+            (None, resuming("nonsense"), Some("malformed_cursor")),
+            (Some("wait=5"), HeaderMap::new(), None),
+            (Some("pool=x"), HeaderMap::new(), None),
+        ] {
+            let response =
+                records_stream(Arc::clone(&view), planes(), query, &headers, STALL, None).await;
+            assert_eq!(response.status(), 400, "{query:?} {headers:?}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = json::parse_value(&body).expect("the refusal is the admin envelope");
+            assert_eq!(body["error"]["code"], "invalid_request");
+            if let Some(reason) = reason {
+                assert_eq!(body["error"]["reason"], reason, "{body}");
+            }
+        }
+    }
 }

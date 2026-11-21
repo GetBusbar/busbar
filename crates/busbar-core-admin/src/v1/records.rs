@@ -83,12 +83,8 @@ pub struct UnitRecord {
     pub instance: Option<String>,
     /// The sealed destination lane.
     pub target: Option<String>,
-    /// The model, derived from the sealed destination.
-    pub model: Option<String>,
     /// Sealed (`v7`); null before.
     pub provider: Option<String>,
-    /// Sealed (`v7`); null before.
-    pub pool: Option<String>,
     /// Sealed (`v7`); null before.
     pub group: Option<String>,
     /// The `/keys` id of the caller; null for an arrival that never resolved.
@@ -100,7 +96,9 @@ pub struct UnitRecord {
     pub user: Option<String>,
     /// The allow-listed request labels (empty unless `records.labels` names some).
     pub labels: BTreeMap<String, String>,
-    /// The instance's projected facts (empty until the kind declares `record_attributes`).
+    /// The facts the instance's plane declared its records carry (its `/kinds` row's
+    /// `record_attributes`), each under the plane's name, from the record's sealed bytes: core
+    /// names none of them. Empty for a kind that declares none.
     pub attributes: BTreeMap<String, String>,
     /// `completed`, `refused`, `failed`, `aborted` or `timed_out`.
     pub outcome: &'static str,
