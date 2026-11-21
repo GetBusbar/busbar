@@ -198,7 +198,7 @@ impl KernelServices {
         let Some((authority, request_id)) = granted.filter(|(a, _)| a.admits(ruling)) else {
             return Ran::Now(Stored::refused(NO_TRUST_DECISION_GRANT));
         };
-        let key_text = trust_key(caller.namespace(), key.counterparty, key.item);
+        let key_text = trust_key(caller.namespace(), key.counterparty, key.item).to_string();
         let attempt = DecisionAttempt {
             instance: caller.namespace().to_string(),
             counterparty: key.counterparty.to_string(),
