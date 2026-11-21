@@ -387,6 +387,8 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "config.apply",
     "config.document",
     "config.egress_proxy",
+    "config.insecure_transport_accepted",
+    "config.insecure_transport_removed",
     "config.reload",
     "config.rollback",
     "config.settings",
