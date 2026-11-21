@@ -75,10 +75,13 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
+    let (
+        crate::root::min3_boot::fixture::Admitted {
+            core: anchor,
+            rules,
+        },
+        serving,
+    ) = crate::root::test_plugins::bootstrap_fresh_application_store_serving(
         &config,
         &plugin_config,
         &directory,
@@ -110,19 +113,10 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         rotate.await;
     }
     // The deployment's data chain, as root installs `App::native_data` (BA-F-9): its OIDC
-    // instance opened as serving opens it. A line session is judged by it.
+    // instance opened as serving opens it, over the one Store open the app holds. A line session
+    // is judged by it.
     let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
-    let (store, serving) = crate::root::min3_boot::fixture::open(
-        &auth_cfg,
-        &crate::root::test_plugins::trusted_config(&directory),
-        Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>,
-    )
-    .await
-    .expect("the actual root admits the signed OIDC product")
-    .admit_serving()
-    .await;
     let auth = serving
         .auth(&auth_cfg, &app)
         .await
@@ -144,7 +138,6 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     (
         app,
         NativeAuth {
-            _store: store,
             _serving: serving,
             _auth: auth,
         },
@@ -154,7 +147,6 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
 /// The native auth owners the deployment's data chain verifies with, held for as long as its app
 /// is used.
 struct NativeAuth {
-    _store: crate::root::min3_boot::fixture::Admitted,
     _serving: crate::root::min3_boot::fixture::ServingFixture,
     _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
 }

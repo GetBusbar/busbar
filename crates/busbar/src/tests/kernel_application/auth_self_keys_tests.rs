@@ -661,6 +661,8 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         )
         .await
         .expect("the actual Store is provisioned through its primitive observer");
+        // Serving over this one admitted Store: the native data chain below opens through it.
+        let serving = fresh.serving();
         let crate::root::min3_boot::fixture::Admitted {
             core: anchor,
             rules,
@@ -697,7 +699,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             app,
             &busbar_kernel::config::resolve(&deploy, &Default::default())
                 .expect("the product deployment resolves"),
-            &directory,
+            serving,
             &["corp"],
         )
         .await;
@@ -902,6 +904,8 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             )
             .await
             .expect("the actual Store is provisioned through its primitive observer");
+            // Serving over this one admitted Store: the native data chain below opens through it.
+            let serving = fresh.serving();
             let crate::root::min3_boot::fixture::Admitted {
                 core: anchor,
                 rules,
@@ -938,7 +942,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 app,
                 &busbar_kernel::config::resolve(&deploy, &Default::default())
                     .expect("the product deployment resolves"),
-                &directory,
+                serving,
                 &["corp"],
             )
             .await;
