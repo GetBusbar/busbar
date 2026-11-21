@@ -8,7 +8,7 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 #[test]
-#[ignore = "owner: W1-K6; re-checked 2026-11-16, W2-SW-AUTH: the cache is on dev (busbar-kernel custody/cred.rs, with the single-flight, refresh-ahead, failure-window, cap and max-hold rules unit-tested in custody/cred_tests.rs) but nothing outside tests constructs a CredCache or calls auth_bindings::upstream_credential (no production caller; the live outbound path predates the AuthPort), so the end-to-end arms wait on the auth switch-over (draft MR !2481); (h), (l) and (m) also need the auth-oauth and auth-header images and a counting allocator"]
+#[ignore = "owner: crates/busbar boot arm + #217 images; re-checked 2026-11-20 (NO-SKIP-AUTH): the cache is live (crates/busbar root/min3_boot.rs builds the one CredCache for the native outbound bindings, busbar-kernel auth_bindings/native.rs; single-flight, refresh-ahead, failure window, cap and max-hold are unit-tested in custody/cred_tests.rs), so the end-to-end arms are a booted gateway's, built only by crates/busbar (a bin crate this crate cannot depend on); (h), (l) and (m) also need the auth-oauth and auth-header images (plugin repos)"]
 fn credential_cache_core_arms() {
     todo!("owner: W1-K6 (C-CRED-CACHE)")
 }
