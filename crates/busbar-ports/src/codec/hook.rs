@@ -121,9 +121,7 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
 fn candidate(w: &mut impl Writer, c: &CandidateIn<'_>) -> Result<(), Full> {
     // The tail is nested records after the Pod: a Pod head cannot ride `put_nested`.
     let mut tail = Reply::new();
-    // The member's name: C_MEMBER is the generic view's record; C_MODEL carries the same name for
-    // a hook built before it, until E01 phase 2 retires C_MODEL.
-    tail.put_text(tag::C_MODEL, c.model)?;
+    // The member.s name, the generic view.s record.
     tail.put_text(tag::C_MEMBER, c.model)?;
     tail.put_text(tag::C_PROVIDER, c.provider)?;
     if let Some(t) = c.tier {
@@ -169,9 +167,6 @@ fn budget(w: &mut impl Writer, b: &BudgetIn<'_>) -> Result<(), Full> {
     tail.put_text(tag::B_PERIOD, b.period)?;
     if let Some(g) = b.group {
         tail.put_text(tag::B_GROUP, g)?;
-    }
-    if let Some(p) = b.pool {
-        tail.put_text(tag::B_POOL, p)?;
     }
     w.put_pod_tail(tag::BUDGET, &rec, tail.as_bytes())
 }
@@ -315,7 +310,6 @@ mod tests {
                 id: "b1",
                 period: "day",
                 group: Some("g"),
-                pool: None,
                 remaining_micros: 100,
                 spend_micros_at_current_rate: Some(30),
                 window_start_s: 1234,
@@ -324,7 +318,6 @@ mod tests {
                 id: "b2",
                 period: "month",
                 group: None,
-                pool: Some("pl"),
                 remaining_micros: -1,
                 spend_micros_at_current_rate: None,
                 window_start_s: 5,
@@ -395,7 +388,6 @@ mod tests {
         assert_eq!(
             inner_tags,
             [
-                tag::C_MODEL,
                 tag::C_MEMBER,
                 tag::C_PROVIDER,
                 tag::C_TIER,
@@ -406,23 +398,22 @@ mod tests {
             ]
         );
         assert_eq!(inner[0].1, b"m0");
-        assert_eq!(inner[1].1, b"m0");
-        assert_eq!(inner[3].1, b"gold");
+        assert_eq!(inner[2].1, b"gold");
         let nested0 = Records::new(tail0).collect::<Result<Vec<_>, _>>().unwrap();
-        let (t0, c0) = nested0[6].pod_tail::<CostTermRec>().unwrap();
+        let (t0, c0) = nested0[5].pod_tail::<CostTermRec>().unwrap();
         assert_eq!(
             (t0.price_per_unit, t0.expected_units, t0.flags),
             (0.5, 10.0, 0)
         );
         assert_eq!(c0, b"input");
-        let (t1, c1) = nested0[7].pod_tail::<CostTermRec>().unwrap();
+        let (t1, c1) = nested0[6].pod_tail::<CostTermRec>().unwrap();
         assert!(t1.price_per_unit.is_nan());
         assert_eq!(t1.flags, abi::COST_UNPRICED);
         assert_eq!(c1, b"output");
         // A candidate with no tier has no C_TIER record.
         let (_, tail1) = all[7].pod_tail::<CandidateRec>().unwrap();
         let t: Vec<u16> = recs(tail1).iter().map(|r| r.0).collect();
-        assert_eq!(t, [tag::C_MODEL, tag::C_MEMBER, tag::C_PROVIDER]);
+        assert_eq!(t, [tag::C_MEMBER, tag::C_PROVIDER]);
         // Budgets.
         let (b1, bt1) = all[8].pod_tail::<BudgetRec>().unwrap();
         assert_eq!(
@@ -439,7 +430,7 @@ mod tests {
         let (b2, bt2) = all[9].pod_tail::<BudgetRec>().unwrap();
         assert_eq!((b2.spend_micros_at_current_rate, b2.flags), (0, 0));
         let t: Vec<u16> = recs(bt2).iter().map(|r| r.0).collect();
-        assert_eq!(t, [tag::B_ID, tag::B_PERIOD, tag::B_POOL]);
+        assert_eq!(t, [tag::B_ID, tag::B_PERIOD]);
         // The conversation is the CONTENT document, its type stated just before it.
         let (head, kind) = all[10]
             .pod_tail::<busbar_plugin_abi::records::FactTextRec>()
@@ -472,8 +463,7 @@ mod tests {
 
     /// ARCH-E13 (CC-17, the generic hook view, docs/plugin-interface-1.6-growth.md "Hook (kind 4)"):
     /// every candidate names its member as C_MEMBER, the record the shipped hooks select and forward
-    /// a member by (hook-complexity's tier lists, hook-webrequest's `member`). C_MODEL rides beside
-    /// it until E01 phase 2 retires it.
+    /// a member by (hook-complexity's tier lists, hook-webrequest's `member`).
     #[test]
     fn a_candidate_names_its_member() {
         let cands = [CandidateIn {

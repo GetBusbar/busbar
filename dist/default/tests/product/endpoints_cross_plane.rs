@@ -672,6 +672,7 @@ async fn with_listing_door(
             section: DoorSection::new(decl.door, section, busbar_contract::yaml::Value::Null),
             facing,
             opened: true,
+            refused_ms: 0,
         }),
     );
     app
