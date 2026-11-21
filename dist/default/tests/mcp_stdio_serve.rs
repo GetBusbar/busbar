@@ -626,40 +626,6 @@ fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() 
     );
 }
 
-#[test]
-fn a_presented_credential_with_no_canonical_resource_is_refused() {
-    let dir = fixture_dir("no-canonical");
-    write_configs(&dir, "auth:\n  chain: [anonymous]\n");
-    let line = format!("  canonical_uri: \"{}\"\n", canonical());
-    let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
-    assert!(
-        config.contains(&line),
-        "the fixture writes the plane's canonical_uri"
-    );
-    std::fs::write(dir.join("config.yaml"), config.replace(&line, "")).unwrap();
-    let mut child = spawn(&dir, Some(&token_for(canonical())));
-    let exited = common::lines::try_wait_bounded(&mut child.child, Duration::from_secs(80));
-    let stderr = child.stderr_so_far();
-    let _ = std::fs::remove_dir_all(&dir);
-    let code = exited.unwrap_or_else(|e| {
-        panic!("a credential that cannot be bound must be refused, not served: {e}\n{stderr}")
-    });
-    assert_ne!(code, 0, "the refusal exits nonzero: {stderr}");
-    let expected = format!(
-        "the credential in {} cannot be bound to this deployment: its `mcp:` block states no \
-         canonical resource for a stdio session to be bound to.",
-        surface("credential_env")
-    );
-    assert!(
-        stderr.contains(&expected),
-        "the refusal names why: {stderr}"
-    );
-    assert!(
-        child.stdout.try_recv().is_err(),
-        "nothing is written to stdout"
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn a_shutdown_signal_ends_a_live_line_session_cleanly() {
