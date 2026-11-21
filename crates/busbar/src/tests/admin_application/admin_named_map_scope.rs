@@ -26,6 +26,26 @@ async fn test_admin_v1_named_map_rejects_an_under_scoped_caller() {
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
     common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    // The deployment's `prometheus` export is a separately installed plugin: its MIN-3 image (the
+    // export-prometheus row of scripts/test-libs.sh) is staged beside the Store, signed as the
+    // fixture publisher, so the configured export resolves to an installed plugin.
+    let prometheus_path = std::env::var_os("BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB")
+        .map(std::path::PathBuf::from)
+        .expect("BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB names the actual prometheus export image");
+    let prometheus_module = crate::root::test_plugins::native_image(&prometheus_path).name;
+    std::fs::write(
+        directory.join(format!("{prometheus_module}.tar.gz")),
+        crate::root::test_plugins::signed(
+            &crate::dist_root_install::release_key(),
+            crate::root::test_plugins::native_manifest(
+                "export",
+                &prometheus_path,
+                crate::root::test_plugins::FIXTURE_PUBLISHER,
+            ),
+            &std::fs::read(&prometheus_path).expect("the actual prometheus image reads"),
+        ),
+    )
+    .expect("stage the actual prometheus export image");
     let viewer_token = common::credentials::token_for("viewers", &["viewers"], AUDIENCE);
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
