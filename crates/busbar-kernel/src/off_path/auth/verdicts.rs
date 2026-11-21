@@ -14,13 +14,16 @@ impl<V: Clone + Send + Sync + 'static, O: Clone + Send + Sync + 'static> Verdict
     /// Rule 6: drop every cached identity of the instance and move its epoch, so no lead begun before fills;
     /// standing leads and their followers stay (they live in the lead table). The instance's record is made if
     /// it has none, so a lead that read its epoch before the record existed is still discarded.
-    pub fn flush(&self, auth_instance: u64) {
+    /// Answers how many cached identities were dropped.
+    pub fn flush(&self, auth_instance: u64) -> usize {
         let mut book = self.write(auth_instance);
         let keys = book.entry(auth_instance).or_default();
         keys.epoch.fetch_add(1, Ordering::Relaxed);
+        let dropped = keys.ring.len();
         keys.ring.clear();
         keys.index.clear();
         keys.hand = 0;
+        dropped
     }
 
     /// The watchdog tick (rule 4, VerifyBook's `expire`): a lapsed lead passes to its first live follower, or
@@ -56,5 +59,40 @@ impl<V: Clone + Send + Sync + 'static, O: Clone + Send + Sync + 'static> Verdict
             book.retain(|_, keys| !keys.ring.is_empty() || keys.epoch.load(Ordering::Relaxed) != 0);
         }
         handed
+    }
+}
+
+/// Every opened native auth instance's verdict-cache partition, by its identity-provider name: what
+/// `POST /auth/cache/flush` drops, the instant revocation of the credential cache's allow window
+/// (docs/admin-api.md). Built once per candidate over its opened instances (`min3_admin_auth`);
+/// the request path never reads it.
+pub struct NativeVerdicts {
+    cache: std::sync::Arc<dyn crate::auth::verdicts::VerdictCache>,
+    instances: Vec<(Box<str>, u64)>,
+}
+
+impl NativeVerdicts {
+    /// The partitions of `instances` (name, auth instance id) in `cache`.
+    pub fn new(
+        cache: std::sync::Arc<dyn crate::auth::verdicts::VerdictCache>,
+        instances: impl IntoIterator<Item = (Box<str>, u64)>,
+    ) -> Self {
+        Self {
+            cache,
+            instances: instances.into_iter().collect(),
+        }
+    }
+
+    /// Rule 6's flush of the instance `module` names (every instance when `None`); answers how many
+    /// cached identities were dropped. A name no opened instance carries drops nothing.
+    pub fn flush(&self, module: Option<&str>) -> u64 {
+        let mut dropped = 0u64;
+        for (name, id) in &self.instances {
+            if module.is_none_or(|wanted| wanted == &**name) {
+                let count = self.cache.flush_instance(*id);
+                dropped = dropped.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+            }
+        }
+        dropped
     }
 }
