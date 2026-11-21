@@ -981,6 +981,38 @@
         ],
         "type": "object"
       },
+      "AuditChainSpan": {
+        "description": "One chain as a page observed it: what is retained of it and its newest record.",
+        "properties": {
+          "chain": {
+            "description": "The chain (see `AuditEntry::chain`).",
+            "type": "string"
+          },
+          "head_hash": {
+            "description": "The `hash` of the chain's newest retained record.",
+            "type": "string"
+          },
+          "retained_count": {
+            "description": "How many of the chain's records are retained, as a decimal string. Less than\n`retained_to - retained_from + 1` means records are missing inside the retained range.",
+            "type": "string"
+          },
+          "retained_from": {
+            "description": "Lowest and highest retained `seq` of the chain, as decimal strings.",
+            "type": "string"
+          },
+          "retained_to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "chain",
+          "retained_from",
+          "retained_to",
+          "retained_count",
+          "head_hash"
+        ],
+        "type": "object"
+      },
       "AuditData": {
         "additionalProperties": true,
         "description": "Members typed per action (the `x-busbar-audit-actions` catalogue); `{}` when the action has none.",
@@ -991,6 +1023,11 @@
         "properties": {
           "action": {
             "description": "The action, `noun.verb` (e.g. `hook.register`, `hook.delete`).",
+            "type": "string"
+          },
+          "chain": {
+            "default": "admin",
+            "description": "The chain this record belongs to: the node id of the node that wrote it (`node_<16 hex>`), or\n`admin` for the deployment's single chain from before per-node chains (1.5.5 and earlier\n1.6 builds; closed, never appended to by a node). Every node writes its own chain; `seq` and\n`prev_hash` are positions within this chain only.",
             "type": "string"
           },
           "at_ms": {
@@ -1108,7 +1145,7 @@
             "type": "array"
           },
           "seq": {
-            "description": "Monotonic sequence number (1-based). It continues across restart: the chain is one durable log.",
+            "description": "Monotonic sequence number within `chain` (1-based).",
             "format": "uint64",
             "minimum": 0,
             "type": "integer",
@@ -1150,6 +1187,7 @@
           }
         },
         "required": [
+          "chain",
           "seq",
           "ts",
           "action",
@@ -1185,6 +1223,13 @@
       "AuditPageView": {
         "description": "`GET /audit`: the cursor-paginated audit-log envelope (`{items, next_cursor}`, hand-rolled in the\naudit handler).",
         "properties": {
+          "chains": {
+            "description": "Every chain the unfiltered view holds (one per node that wrote, plus `admin` when the\ndeployment's single pre-node chain is retained), by chain id.",
+            "items": {
+              "$ref": "#/components/schemas/AuditChainSpan"
+            },
+            "type": "array"
+          },
           "complete": {
             "description": "Always false: this live filtered inventory does not prove complete audit coverage.",
             "type": "boolean"
@@ -1202,7 +1247,7 @@
             ]
           },
           "retained_from": {
-            "description": "Lowest/highest sequence in the unfiltered ring under the same lock as items.",
+            "description": "The `seq` of the oldest/newest record of the unfiltered view (in its own chain), observed\nwith the items. Per-chain bounds are in `chains`.",
             "type": [
               "string",
               "null"
@@ -1218,7 +1263,7 @@
             "type": "string"
           },
           "returned_from": {
-            "description": "Actual lowest/highest returned sequence, null for an empty page.",
+            "description": "The `seq` of the first/last returned record (in its own chain), null for an empty page.",
             "type": [
               "string",
               "null"
@@ -1231,7 +1276,7 @@
             ]
           },
           "semantics": {
-            "description": "`live_offset` (legacy): concurrent appends/evictions may duplicate or skip rows across pages.\n`keyset`: a page resumes strictly after the last `seq`, so no row is duplicated or skipped.",
+            "description": "`live_offset` (legacy): concurrent appends/evictions may duplicate or skip rows across pages.\n`keyset`: a page resumes strictly after the last row's position (its `seq` when one `chain`\nis read, its fleet position otherwise), so no retained row is duplicated.",
             "type": "string"
           },
           "truncated": {
@@ -1245,6 +1290,7 @@
           "returned_to",
           "retained_from",
           "retained_to",
+          "chains",
           "retention_limit",
           "semantics",
           "complete",
@@ -12976,6 +13022,15 @@
             "description": "Seconds (0..30) to hold an `order=asc` read open for the next row when none is ready",
             "in": "query",
             "name": "wait",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Read one chain only (a node id, or `admin` for the single chain from before per-node chains), in `seq` order. Without it the read is the fleet view: every node's chain merged by time",
+            "in": "query",
+            "name": "chain",
             "required": false,
             "schema": {
               "type": "string"
@@ -44856,6 +44911,11 @@
                             "contains": {
                               "const": "prev_hash"
                             }
+                          },
+                          {
+                            "contains": {
+                              "const": "node_id"
+                            }
                           }
                         ],
                         "type": "array"
@@ -45180,6 +45240,7 @@
                           "enum": [
                             "actor",
                             "kind",
+                            "node_id",
                             "outcome",
                             "prev_hash",
                             "resource",
@@ -45225,6 +45286,7 @@
                           "enum": [
                             "actor",
                             "kind",
+                            "node_id",
                             "outcome",
                             "prev_hash",
                             "resource",
@@ -45273,6 +45335,7 @@
                             "ingress_protocol",
                             "kind",
                             "latency_ms",
+                            "node_id",
                             "outcome",
                             "pool",
                             "prev_hash",
@@ -45323,6 +45386,7 @@
                             "ingress_protocol",
                             "kind",
                             "latency_ms",
+                            "node_id",
                             "outcome",
                             "pool",
                             "prev_hash",
@@ -45369,6 +45433,7 @@
                           "enum": [
                             "actor",
                             "kind",
+                            "node_id",
                             "outcome",
                             "prev_hash",
                             "resource",
@@ -45415,6 +45480,7 @@
                           "enum": [
                             "actor",
                             "kind",
+                            "node_id",
                             "outcome",
                             "prev_hash",
                             "resource",
@@ -45464,6 +45530,7 @@
                             "ingress_protocol",
                             "kind",
                             "latency_ms",
+                            "node_id",
                             "outcome",
                             "pool",
                             "prev_hash",
@@ -45515,6 +45582,7 @@
                             "ingress_protocol",
                             "kind",
                             "latency_ms",
+                            "node_id",
                             "outcome",
                             "pool",
                             "prev_hash",
@@ -45547,6 +45615,7 @@
                       "ingress_protocol",
                       "kind",
                       "latency_ms",
+                      "node_id",
                       "outcome",
                       "pool",
                       "prev_hash",
@@ -45691,14 +45760,16 @@
                   "kind",
                   "actor",
                   "resource",
-                  "outcome"
+                  "outcome",
+                  "node_id"
                 ],
                 "fields_override": true,
                 "name": "events",
                 "pinned_fields": [
                   "seq",
                   "ts",
-                  "prev_hash"
+                  "prev_hash",
+                  "node_id"
                 ],
                 "produced_fields": [
                   "seq",
@@ -45707,7 +45778,8 @@
                   "kind",
                   "actor",
                   "resource",
-                  "outcome"
+                  "outcome",
+                  "node_id"
                 ]
               }
             ]
