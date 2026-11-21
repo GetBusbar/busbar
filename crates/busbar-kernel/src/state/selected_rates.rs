@@ -25,17 +25,17 @@ pub struct SelectedRateAdmission {
 pub(crate) enum SelectedRateRejected {
     Policy {
         reason: SelectedPolicyRefusal,
-        prepared: PreparedRateAttempt,
+        prepared: Box<PreparedRateAttempt>,
     },
-    Rate(RateRejected),
+    Rate(Box<RateRejected>),
 }
 
 pub(crate) enum SelectedCommitRejected {
     Policy {
         reason: SelectedPolicyRefusal,
-        prepared: PreparedRateAttempt,
+        prepared: Box<PreparedRateAttempt>,
     },
-    Rate(RateRejected),
+    Rate(Box<RateRejected>),
     Money(NativeCommitError),
 }
 
@@ -70,17 +70,22 @@ impl SelectedRateAdmission {
         let Some(policy) = &current.selected_policy else {
             return Err(SelectedCommitRejected::Policy {
                 reason: SelectedPolicyRefusal::InvalidBinding,
-                prepared,
+                prepared: Box::new(prepared),
             });
         };
         let resolved = match policy.resolve_current(&current, &prepared, now) {
             Ok(resolved) => resolved,
-            Err(reason) => return Err(SelectedCommitRejected::Policy { reason, prepared }),
+            Err(reason) => {
+                return Err(SelectedCommitRejected::Policy {
+                    reason,
+                    prepared: Box::new(prepared),
+                })
+            }
         };
         let Some(governance) = &current.governance else {
             return Err(SelectedCommitRejected::Policy {
                 reason: SelectedPolicyRefusal::InvalidBinding,
-                prepared,
+                prepared: Box::new(prepared),
             });
         };
         let current_reservation = governance
@@ -112,17 +117,22 @@ impl SelectedRateAdmission {
         let Some(policy) = &current.selected_policy else {
             return Err(SelectedRateRejected::Policy {
                 reason: SelectedPolicyRefusal::InvalidBinding,
-                prepared,
+                prepared: Box::new(prepared),
             });
         };
         let resolved = match policy.resolve_current(&current, &prepared, now) {
             Ok(resolved) => resolved,
-            Err(reason) => return Err(SelectedRateRejected::Policy { reason, prepared }),
+            Err(reason) => {
+                return Err(SelectedRateRejected::Policy {
+                    reason,
+                    prepared: Box::new(prepared),
+                })
+            }
         };
         let Some(governance) = &current.governance else {
             return Err(SelectedRateRejected::Policy {
                 reason: SelectedPolicyRefusal::InvalidBinding,
-                prepared,
+                prepared: Box::new(prepared),
             });
         };
         governance

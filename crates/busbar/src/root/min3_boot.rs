@@ -293,6 +293,9 @@ pub(crate) struct Booted {
     pub(crate) deployment: [u8; 16],
     /// Durable WORK of every seat: what the recovery scheduler scans ([`recover_ports`]).
     work: Arc<StoreWork>,
+    /// The metric sinks this generation's opens staged, published once it serves
+    /// ([`Self::publish_metrics`]).
+    metrics: Mutex<Option<busbar_kernel::recorder::StagedMetrics>>,
 }
 
 impl std::fmt::Debug for Booted {
@@ -304,10 +307,18 @@ impl std::fmt::Debug for Booted {
 }
 
 impl Booted {
-    pub(crate) fn has_exports(&self) -> bool {
-        self._opened
-            .iter()
-            .any(|(_, _, port)| matches!(port, Some(OpenedPort::Export(_))))
+    /// Publishes the metric sinks this generation's opens staged into the process recorder (once:
+    /// the generation now serves). A generation that never serves never publishes, so a refused
+    /// candidate leaves the live series as they were (DES-NATIVE-HOOKS-PARITY r3 B-3).
+    pub(crate) fn publish_metrics(&self) {
+        let staged = self
+            .metrics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(staged) = staged {
+            staged.publish(busbar_kernel::recorder::process());
+        }
     }
 
     /// The boot's one summary line: what ran, never a value.
@@ -591,16 +602,16 @@ pub(super) fn plane_instances(
             continue;
         };
         // The section reaches the plane as written but for core's words
-        // (`plane_seats::plane_section`: the section's `hooks:` and `usage_observations:`,
-        // a pool's `breaker:` and a member's tier): the plane owns and validates the rest of its documented block,
-        // `canonical_uri` included (core also reads the audience off it, [`plane_audiences`]).
+        // (`plane_seats::plane_section`: the section's `hooks:`, `upstream_credentials:`,
+        // `usage_observations:`, `pools:` and `work:`): the plane owns and validates the rest of its documented block,
+        // `canonical_uri` included (the plane settles it onto core's route audiences, [`settled_route_audiences`]).
         // A credential `${VAR}` fill is bound back to its reference (`filled::plane_bound`), so
         // the plane is handed a handle at a position it declared and never the bytes (F:154).
         // The fill is recorded under the section's document key, which is the instance name
         // only when the grammar records no other key for it.
         let config = busbar_kernel::config::filled::plane_bound_bytes(
             &[grammar.section_key_of(name)],
-            &super::plane_seats::plane_section(section),
+            &super::plane_seats::plane_section(grammar.section_key_of(name), section),
         )
         .map_err(|error| format!("{name}: {error}"))?;
         out.push(Configured {
@@ -838,6 +849,108 @@ pub(crate) fn declared_planes(
     Ok(declarations)
 }
 
+/// Every plane instance's registration `auth:` bindings resolved against the admitted auth images
+/// (IF §12.18 upstream bindings, `upstreams::Declared::resolve_bindings`): each registration's
+/// definition takes its binding (the auth instance, the caller/scoped/per-request flags its style
+/// declares), and each core-vocabulary form (`bearer`, `api_key`, `token_exchange`, `connection`) is
+/// answered with the implicit auth instance it needs, configured as the provider bindings' are: its
+/// credential is the form's secret REFERENCE, which the auth instance resolves through custody when
+/// it opens. No credential value is read here, and none reaches a plane. Also answered: each implicit
+/// instance's admitted style flags, keyed by its name. `operator_names` = the authored auth
+/// instances among `instances` (the ones a registration may name).
+///
+/// # Errors
+/// A registration whose binding names no configured instance, an instance whose module declares no
+/// such style, a form no admitted auth image declares the style of, or a refused credential mode:
+/// the boot is refused (an `auth:` is never dropped and its upstream dialled bare).
+pub(crate) fn registration_bindings(
+    registry: &MinRegistry,
+    instances: &[Configured],
+    operator_names: &std::collections::BTreeSet<String>,
+    declared: &mut std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
+) -> Result<
+    (
+        Vec<Configured>,
+        std::collections::BTreeMap<Box<str>, super::min3_outbound_auth::AdmittedStyle>,
+    ),
+    String,
+> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    struct Operator {
+        name: String,
+        module: String,
+        style: Option<String>,
+        settings_keys: Vec<String>,
+    }
+    let operators = instances
+        .iter()
+        .filter(|one| one.kind == KindCode::Auth && operator_names.contains(&one.name))
+        .map(|one| {
+            let config = busbar_contract::json::parse_value(&one.config)
+                .map_err(|_| format!("auth.{}: its settings are not valid JSON", one.name))?;
+            Ok(Operator {
+                name: one.name.clone(),
+                module: one.identity.clone(),
+                style: config
+                    .get("style")
+                    .and_then(|style| style.as_str())
+                    .map(str::to_owned),
+                settings_keys: config
+                    .get("settings")
+                    .and_then(|settings| settings.as_object())
+                    .map(|settings| settings.iter().map(|(key, _)| key.to_owned()).collect())
+                    .unwrap_or_default(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let views: Vec<_> = operators
+        .iter()
+        .map(|one| busbar_kernel::auth_bindings::OperatorAuth {
+            name: &one.name,
+            module: &one.module,
+            style: one.style.as_deref(),
+            settings_keys: one.settings_keys.iter().map(String::as_str).collect(),
+        })
+        .collect();
+    let styles = registry.outbound_styles();
+    let flags = |module: &str, style: &str| registry.style_flags(module, style);
+    let seal = busbar_kernel::seal::acquire();
+    let mut opened = Vec::new();
+    let mut admitted = std::collections::BTreeMap::new();
+    for (plane, split) in declared.iter_mut() {
+        let implicit = split
+            .resolve_bindings(&styles, &views, &flags)
+            .map_err(|errors| format!("plane `{plane}`: {}", errors.join("; ")))?;
+        for one in implicit {
+            let credential = one
+                .credential
+                .as_ref()
+                .map(|reference| serde_json::to_string(&reference.authoring(&seal)))
+                .transpose()
+                .map_err(|_| {
+                    format!(
+                        "plane `{plane}`: the credential reference of registration `{}` cannot be encoded",
+                        one.upstream
+                    )
+                })?;
+            admitted.insert(
+                one.spec.name.clone(),
+                super::min3_outbound_auth::AdmittedStyle {
+                    flags: registry.style_flags(&one.spec.module, &one.spec.style),
+                },
+            );
+            opened.push(Configured {
+                kind: KindCode::Auth,
+                identity: one.spec.module.to_string(),
+                name: one.spec.name.to_string(),
+                config: one.spec.config_json(credential.as_deref()).into_bytes(),
+                limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+            });
+        }
+    }
+    Ok((opened, admitted))
+}
+
 /// Each plane instance's declared group and registration paths (D_GROUP_PATH, D_UPSTREAM_PATH), read
 /// off its admitted image's description: where the one group reader finds the instance's member
 /// groups ([`super::plane_seats::section_pools`]).
@@ -965,6 +1078,9 @@ fn build(
     // The process's one secret kind, built over the binder and kept for the life of the process.
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()));
+    // The process's one plugin metrics recorder: every instance opened from here on records its declared
+    // METRIC observations into it, and `/metrics/hooks` serves its hooks scope (#456). Installed once.
+    busbar_ports::metric::install(Arc::new(busbar_kernel::recorder::ProcessSinks));
 
     let network = NetworkOwner::Bootstrap(BootstrapConnector::new(network_inputs(cfg, &guard)?));
     let registry = Arc::new(registry);
@@ -1123,7 +1239,8 @@ struct Steps<'r> {
     seat: SeatShared,
     /// Dormant probes prepared while opening seats, consumed only at publication.
     probes: Mutex<Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
-    /// Each plane instance's audience ([`plane_audiences`]): what its seat is bound to.
+    /// Each plane instance's audience: the route audiences its written and settled block binds
+    /// ([`with_route_audiences`], [`settled_route_audiences`]): what its seat is bound to.
     audiences: std::collections::BTreeMap<String, String>,
     /// The generation's `trust:` approvals by plane section key ([`busbar_kernel::config::min3::Min3Config::trust`]):
     /// what [`Steps::admit_trust`] admits each instance's counterparties with.
@@ -1197,7 +1314,10 @@ impl Steps<'_> {
         let approvals = self.trust_approvals.get(section);
         let counterparties = match self.seat.upstreams.get(instance) {
             Some(upstreams) => {
-                super::min3_trust::counterparties(section, upstreams.names(), approvals)?
+                let parties =
+                    super::min3_trust::counterparties(section, upstreams.names(), approvals)?;
+                super::min3_trust::unrooted_items(section, &**upstreams, approvals)?;
+                parties
             }
             None => super::min3_trust::counterparties(section, std::iter::empty(), approvals)?,
         };
@@ -1343,6 +1463,7 @@ impl Steps<'_> {
             table: self.seat.table.clone(),
             section_pools: self.seat.section_pools.clone(),
             trust: self.seat.trust.clone(),
+            registration_auth: self.seat.registration_auth.clone(),
         };
         let wiring = compose_seat(
             &seat,
@@ -1401,6 +1522,7 @@ impl Steps<'_> {
             who.clone(),
         )
         .with_work(Arc::new(DurableDecider::new(work, recovers)))
+        .with_retain_max(driver.retain_max())
         .with_services(entitle::install(
             plane_services(
                 &self.shared.observations,
@@ -1446,35 +1568,64 @@ impl Steps<'_> {
     }
 }
 
-/// A plane section's core-owned audience word: the RFC 8707 resource indicator the plane's routes and
-/// line session are bound to (MCP's documented `mcp.canonical_uri`, docs/mcp.md). Core reads it
-/// ([`plane_audiences`]); the section, key included, still reaches the plane unchanged
-/// ([`plane_instances`]), which validates its own block.
-const AUDIENCE_KEY: &str = "canonical_uri";
-
-/// Each plane section's audience, by instance name. A written audience that is not an absolute
-/// http(s) URI naming an authority, or that carries a fragment (RFC 8707 §2), refuses the boot: a
-/// plane is never served bound to an audience no token can name, nor silently unbound.
-fn plane_audiences(
-    sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
-) -> Result<std::collections::BTreeMap<String, String>, String> {
-    use busbar_contract::yaml::ValueExt as _;
-    let mut audiences = std::collections::BTreeMap::new();
-    for (instance, section) in sections {
-        let Some(written) = section.get(AUDIENCE_KEY) else {
+/// The route audiences (D6 `<term>.routes.<id>.audience`) each plane instance's settled block binds,
+/// by instance name (`plane_of` names the plane instance a settled answer's index is, `None` for any
+/// other kind). Core reads an audience only there (CC-53): a plane's own audience word (MCP's
+/// `canonical_uri`) is the plane's to settle onto its routes, so the boot that first reads a block
+/// still stating it serves the seat bound to what the plane settled (the write-back lands it for the
+/// next boot), and core never reads the word. A settled audience that is not an absolute http(s) URI
+/// naming a host, or carries a fragment (RFC 8707 §2), or sits under a key that is not a route
+/// number, refuses the boot: a plane is never served bound to an audience no token can name, nor
+/// silently unbound.
+fn settled_route_audiences<'i>(
+    settled: &[busbar_migrate::Settled],
+    plane_of: impl Fn(u32) -> Option<&'i str>,
+) -> Result<busbar_kernel::config::min3::RouteAudiences, String> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_kernel::config::prepass::{
+        is_resource_indicator, PLANE_ROUTES_KEY, PLANE_ROUTE_AUDIENCE_KEY,
+    };
+    let mut audiences = busbar_kernel::config::min3::RouteAudiences::new();
+    for answer in settled {
+        let Some(instance) = plane_of(answer.index) else {
             continue;
         };
-        let audience = written
-            .as_str()
-            .filter(|uri| resource_indicator(uri))
-            .ok_or_else(|| {
+        let Some(settings) = answer.settings.as_ref() else {
+            continue;
+        };
+        let bag = busbar_contract::json::parse_value(settings.as_str().as_bytes())
+            .map_err(|_| format!("CONFIG: plane `{instance}` settled invalid settings"))?;
+        let Some(routes) = bag.get(PLANE_ROUTES_KEY).filter(|routes| !routes.is_null()) else {
+            continue;
+        };
+        let routes = routes.as_object().ok_or_else(|| {
+            format!("plane `{instance}`: the settled `{PLANE_ROUTES_KEY}` is not a mapping")
+        })?;
+        for (key, route) in routes.iter() {
+            let id = key.parse::<u32>().map_err(|_| {
                 format!(
-                    "`{instance}.{AUDIENCE_KEY}` must be an absolute http(s) URI naming a host, with \
-                     no fragment (RFC 8707 section 2): it is the audience every token presented to \
-                     `{instance}` must carry"
+                    "plane `{instance}`: the settled `{instance}.{PLANE_ROUTES_KEY}.{key}` is not a \
+                     route number"
                 )
             })?;
-        audiences.insert((*instance).to_owned(), audience.to_owned());
+            let Some(written) = route
+                .get(PLANE_ROUTE_AUDIENCE_KEY)
+                .filter(|audience| !audience.is_null())
+            else {
+                continue;
+            };
+            let audience = written
+                .as_str()
+                .filter(|uri| is_resource_indicator(uri))
+                .ok_or_else(|| {
+                    format!(
+                        "`{instance}.{PLANE_ROUTES_KEY}.{id}.{PLANE_ROUTE_AUDIENCE_KEY}` must be an \
+                         absolute http(s) URI naming a host, with no fragment (RFC 8707 section 2): \
+                         it is the audience every token presented to `{instance}` must carry"
+                    )
+                })?;
+            audiences.insert((Box::from(instance), id), Box::from(audience));
+        }
     }
     Ok(audiences)
 }
@@ -1482,7 +1633,7 @@ fn plane_audiences(
 /// Each plane instance's audience with the route audiences its block binds (D6
 /// `<term>.routes.<id>.audience`, read and checked by `config::min3`) folded in. A seat has one
 /// audience: two routes of one instance bound to two resources, or a route resource beside a different
-/// written section audience, refuse the boot rather than serve one of them unbound.
+/// one already bound, refuse the boot rather than serve one of them unbound.
 fn with_route_audiences(
     mut audiences: std::collections::BTreeMap<String, String>,
     routes: &busbar_kernel::config::min3::RouteAudiences,
@@ -1862,6 +2013,9 @@ pub(crate) struct ServingReady {
     built: Built,
     instances: Vec<Configured>,
     declared: std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
+    /// Each registration's selected auth rows ([`super::plane_seats::registration_rows`]), sealed with
+    /// the catalogs' rows once this generation's auth set is open.
+    registration_rows: Vec<super::min3_outbound_auth::SelectedRow>,
     /// The secret instances the boot opened for a shorthand alone (`{ env: .. }`), with no `secrets.<name>` block in the
     /// document: a conversion has no block of theirs to settle.
     shorthand_only: std::collections::BTreeSet<String>,
@@ -1875,7 +2029,8 @@ pub(crate) struct ServingReady {
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
     /// Each plane section's `pools:`, walked natively (#108, route-classes K2 amendment).
     section_pools: super::plane_seats::SectionPoolsByInstance,
-    /// Each plane section's audience, by instance name ([`plane_audiences`]).
+    /// Each plane instance's audience its written route audiences bind, by instance name
+    /// ([`with_route_audiences`]); the settled ones are folded in before any seat is composed.
     audiences: std::collections::BTreeMap<String, String>,
     _bootstrap_registry: Arc<MinRegistry>,
 }
@@ -1885,12 +2040,13 @@ impl ServingReady {
         Arc::clone(self.candidate_secrets.resolver())
     }
 
-    /// Reserve the complete candidate before any export pump receives a producer handle.
+    /// Reserve the complete candidate before any export pump receives a producer handle: the
+    /// exports this generation opens (a runtime candidate opens none).
     pub(crate) fn export_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.instances
+        self.reserved
             .iter()
-            .filter(|instance| instance.kind == KindCode::Export)
-            .map(|instance| instance.name.clone())
+            .filter(|(_, prepared)| prepared.kind() == KindCode::Export)
+            .map(|(_, prepared)| prepared.name().to_owned())
     }
 }
 
@@ -2129,7 +2285,7 @@ fn prepare_serving_owned(
         .filter(|instance| instance.kind == KindCode::Auth)
         .map(|instance| instance.name.clone())
         .collect();
-    let implicit_auth = provider_plan
+    let mut implicit_auth: std::collections::BTreeSet<String> = provider_plan
         .auth
         .iter()
         .filter(|instance| !authored_auth.contains(&instance.name))
@@ -2140,11 +2296,19 @@ fn prepare_serving_owned(
     if !converting {
         instances.extend(transports::configured(cfg, &registry, &transports)?);
     }
-    let declared = if converting {
+    let mut declared = if converting {
         Default::default()
     } else {
         declared_planes(&registry, &mut instances)?
     };
+    // Each registration's `auth:` is bound before any seat composes over its table, and the
+    // implicit instance its form needs is opened with the operator's: its credential stays a
+    // reference the instance resolves through custody; the plane's bag never held it.
+    let (registration_auth, registration_styles) =
+        registration_bindings(&registry, &instances, &authored_auth, &mut declared)?;
+    implicit_auth.extend(registration_auth.iter().map(|one| one.name.clone()));
+    instances.extend(registration_auth);
+    provider_plan.styles.extend(registration_styles);
     let mut staged_catalogs = std::collections::BTreeMap::new();
     let registrations = declared
         .iter()
@@ -2260,13 +2424,17 @@ fn prepare_serving_owned(
     if let Some(fixed) = &fixed_transports {
         fixed.check(&effective_images, &instances)?;
     }
+    // A runtime candidate (it carries the boot's fixed transports) reopens neither the boot's
+    // physical transports nor its exports: both stay the boot's instances for the process. The
+    // kernel projects the candidate's export routes onto the boot sinks and marks a changed export
+    // membership pending restart.
     let reserved = rest
         .into_iter()
         .filter(|index| {
             fixed_transports.is_none()
                 || instances
                     .get(*index as usize)
-                    .is_none_or(|one| one.kind != KindCode::Transport)
+                    .is_none_or(|one| !matches!(one.kind, KindCode::Transport | KindCode::Export))
         })
         .map(|index| {
             let (_, spec) = specs
@@ -2308,6 +2476,20 @@ fn prepare_serving_owned(
         &cfg.instance_sections(),
         &declared_paths(&registry, &instances)?,
     )?;
+    let registration_rows = declared
+        .iter()
+        .filter_map(|(name, split)| {
+            registrations.get(name).map(|pool| {
+                super::plane_seats::registration_rows(
+                    name,
+                    split,
+                    pool,
+                    section_pools.get(name).map(|pools| pools.as_ref()),
+                )
+            })
+        })
+        .flatten()
+        .collect();
     let built = Built {
         registry,
         sugars,
@@ -2345,6 +2527,7 @@ fn prepare_serving_owned(
             .collect(),
         instances,
         declared,
+        registration_rows,
         leases,
         reserved,
         provisioning,
@@ -2354,10 +2537,7 @@ fn prepare_serving_owned(
         converting,
         normalization_source,
         section_pools,
-        audiences: with_route_audiences(
-            plane_audiences(&cfg.instance_sections())?,
-            &cfg.min3.route_audiences,
-        )?,
+        audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
         _bootstrap_registry: Arc::clone(&sources.registry),
     })
 }
@@ -2471,6 +2651,7 @@ pub(super) async fn finish_with_store(
         built,
         instances,
         declared,
+        registration_rows,
         shorthand_only,
         leases,
         reserved,
@@ -2550,6 +2731,7 @@ pub(super) async fn finish_with_store(
         section_pools,
         // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
+        registration_auth: Default::default(),
     };
     let mut steps = Steps {
         images: &images,
@@ -2589,90 +2771,114 @@ pub(super) async fn finish_with_store(
     let mut export_doors = Vec::new();
     let mut opened_hooks = std::collections::BTreeMap::new();
     let mut opened_planes = Vec::new();
-    for (index, prepared) in reserved {
-        let instance_id = prepared.id();
-        let who = Namespace {
-            plugin: Arc::from(prepared.identity()),
-            name: Arc::from(prepared.name()),
-            instance: prepared.id(),
-            slot: prepared.slot(),
-        };
-        let plane = (prepared.kind() == KindCode::Plane).then(|| who.clone());
-        let port = if prepared.kind() == KindCode::Auth {
-            let prefix = steps.prefix();
-            let needs = built.needs_for(
-                Arc::clone(&prefix),
-                Arc::clone(&records),
-                Arc::clone(&directory),
-            );
-            let opening = built
-                .registry
-                .open_auth_reserved_with_metadata(prepared, &needs, &prefix.refs())
+    // The opens stage their metric sinks: a candidate refused after this point leaves every
+    // live series untouched; its generation publishes them when it serves
+    // (`Booted::publish_metrics`).
+    let (opens, staged_metrics) = busbar_kernel::recorder::staging(async {
+        for (index, prepared) in reserved {
+            let instance_id = prepared.id();
+            let who = Namespace {
+                plugin: Arc::from(prepared.identity()),
+                name: Arc::from(prepared.name()),
+                instance: prepared.id(),
+                slot: prepared.slot(),
+            };
+            let plane = (prepared.kind() == KindCode::Plane).then(|| who.clone());
+            let port = if prepared.kind() == KindCode::Auth {
+                let prefix = steps.prefix();
+                let needs = built.needs_for(
+                    Arc::clone(&prefix),
+                    Arc::clone(&records),
+                    Arc::clone(&directory),
+                );
+                let opening = built
+                    .registry
+                    .open_auth_reserved_with_metadata(prepared, &needs, &prefix.refs())
+                    .await
+                    .map_err(|error| serving_auth_refusal(index, &who.name, &error))?;
+                let port = Arc::clone(&opening.port);
+                opened_auth.push(super::min3_auth::OpenedAuth {
+                    who,
+                    port: opening.port,
+                    methods: opening.methods,
+                    limits: opening.limits,
+                    out_of_process: false,
+                });
+                Some(OpenedPort::Auth(port))
+            } else if prepared.kind() == KindCode::Hook {
+                // The line an admin hook write reads back: its own hook's refused open is
+                // `hook_no_ack`, another's is `config_candidate_refused` naming it.
+                let hook = hooks::open(
+                    &built,
+                    prepared,
+                    steps.prefix(),
+                    Arc::clone(&records),
+                    Arc::clone(&directory),
+                )
                 .await
-                .map_err(|error| serving_auth_refusal(index, &who.name, &error))?;
-            let port = Arc::clone(&opening.port);
-            opened_auth.push(super::min3_auth::OpenedAuth {
-                who,
-                port: opening.port,
-                methods: opening.methods,
-                limits: opening.limits,
-                out_of_process: false,
-            });
-            Some(OpenedPort::Auth(port))
-        } else if prepared.kind() == KindCode::Hook {
-            let hook = hooks::open(
-                &built,
-                prepared,
-                steps.prefix(),
-                Arc::clone(&records),
-                Arc::clone(&directory),
-            )
-            .await
-            .map_err(|error| format!("serving hook {index}: {error:?}"))?;
-            let port = Arc::clone(&hook.port);
-            opened_hooks.insert(hook.who.name.to_string(), hook);
-            Some(OpenedPort::Hook(port))
-        } else {
-            steps
-                .open_reserved(index, prepared)
-                .await
-                .map_err(|error| match (&plane, &error) {
-                    // G:18: a plane refusing its section is reported at the section key's own
-                    // position in config.yaml, in 1.5.5's words.
-                    (Some(who), OpenError::Config { text, .. }) => section_refusal(
-                        &super::migrate::config_text().unwrap_or_default(),
-                        images.grammar.section_key_of(&who.name),
-                        text,
-                    ),
-                    _ => format!("serving open {index}: {error:?}"),
-                })?
-        };
-        if let (Some(who), Some(OpenedPort::Plane(port))) = (plane, &port) {
-            opened_planes.push((index, who, Arc::clone(port)));
+                .map_err(|error| {
+                    busbar_kernel::config::open_refusal::line(
+                        KindCode::Hook.word(),
+                        &who.name,
+                        format_args!(
+                            "serving hook {index}: {}",
+                            super::boot::walk::OpenText(&error)
+                        ),
+                    )
+                })?;
+                let port = Arc::clone(&hook.port);
+                opened_hooks.insert(hook.who.name.to_string(), hook);
+                Some(OpenedPort::Hook(port))
+            } else {
+                let kind = prepared.kind();
+                steps
+                    .open_reserved(index, prepared)
+                    .await
+                    .map_err(|error| match (&plane, &error) {
+                        // G:18: a plane refusing its section is reported at the section key's own
+                        // position in config.yaml, in 1.5.5's words.
+                        (Some(who), OpenError::Config { text, .. }) => section_refusal(
+                            &super::migrate::config_text().unwrap_or_default(),
+                            images.grammar.section_key_of(&who.name),
+                            text,
+                        ),
+                        _ => busbar_kernel::config::open_refusal::line(
+                            kind.word(),
+                            &who.name,
+                            format_args!("serving open {index}: {error:?}"),
+                        ),
+                    })?
+            };
+            if let (Some(who), Some(OpenedPort::Plane(port))) = (plane, &port) {
+                opened_planes.push((index, who, Arc::clone(port)));
+            }
+            if let Some(OpenedPort::Export(port)) = &port {
+                let instance = instances
+                    .get(index as usize)
+                    .ok_or("opened export has no configured owner")?;
+                let disk = Arc::new(super::exports::ports::BoundDisk::new(
+                    instance_id,
+                    Arc::clone(&built.binder),
+                    super::linked::disk_lane(),
+                ));
+                let door = busbar_plugin_loader::export_pump::PortDoor::prepare(
+                    &instance.name,
+                    Arc::clone(port),
+                    disk,
+                    &instance.limits,
+                    export_observers
+                        .observer(&instance.name)
+                        .ok_or("opened export has no reserved observation owner")?,
+                    busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
+                );
+                export_doors.push((instance.name.clone(), door));
+            }
+            opened.push((index, busbar_plugin_loader::instance::BootPhase::Rest, port));
         }
-        if let Some(OpenedPort::Export(port)) = &port {
-            let instance = instances
-                .get(index as usize)
-                .ok_or("opened export has no configured owner")?;
-            let disk = Arc::new(super::exports::ports::BoundDisk::new(
-                instance_id,
-                Arc::clone(&built.binder),
-                super::linked::disk_lane(),
-            ));
-            let door = busbar_plugin_loader::export_pump::PortDoor::prepare(
-                &instance.name,
-                Arc::clone(port),
-                disk,
-                &instance.limits,
-                export_observers
-                    .observer(&instance.name)
-                    .ok_or("opened export has no reserved observation owner")?,
-                busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
-            );
-            export_doors.push((instance.name.clone(), door));
-        }
-        opened.push((index, busbar_plugin_loader::instance::BootPhase::Rest, port));
-    }
+        Ok::<(), String>(())
+    })
+    .await;
+    opens?;
     let walked = super::boot::walk::Booted {
         opened,
         deployment: leases.deployment,
@@ -2900,6 +3106,16 @@ pub(super) async fn finish_with_store(
     // the normalization files it at `trust.<section>.<upstream>` (refusing one that differs from an
     // approval the operator holds), and this boot admits those counterparties with it.
     let settled_approvals = super::min3_trust::settled_approvals(&normalized)?;
+    // CC-53: a plane settles its own audience word onto core's route audiences; this boot binds each
+    // seat to them (the write-back files them for the next), so a plane is never served unbound.
+    let settled_audiences = settled_route_audiences(&normalized, |index| {
+        instances
+            .get(index as usize)
+            .filter(|instance| instance.kind == KindCode::Plane)
+            .map(|instance| instance.name.as_str())
+    })?;
+    steps.audiences =
+        with_route_audiences(std::mem::take(&mut steps.audiences), &settled_audiences)?;
     super::migrate::normalize_settled(
         normalization_source,
         normalized,
@@ -2950,9 +3166,15 @@ pub(super) async fn finish_with_store(
             );
         },
     ));
+    let registered: std::collections::BTreeSet<(Box<str>, busbar_contract::dest::DestinationId)> =
+        registration_rows
+            .iter()
+            .map(|row| (row.key.plane.clone(), row.destination))
+            .collect();
     let rows = staged_catalogs
         .values_mut()
         .flat_map(super::min3_provider_catalog::StagedCatalog::take_auth_rows)
+        .chain(registration_rows)
         .collect();
     let outbound = super::min3_outbound_auth::prepare(
         &provider_plan.bindings,
@@ -2961,6 +3183,17 @@ pub(super) async fn finish_with_store(
         &provider_plan.styles,
         cache,
     )?;
+    for (plane, destination) in registered {
+        let binding = outbound.for_destination(&plane, destination)?;
+        Arc::make_mut(
+            steps
+                .seat
+                .registration_auth
+                .entry(plane.into_string())
+                .or_default(),
+        )
+        .insert(destination, binding);
+    }
     for (name, staged) in staged_catalogs {
         let pools = provider_plan
             .pools
@@ -3019,6 +3252,16 @@ pub(super) async fn finish_with_store(
             framers
         }
     };
+    // CC-44: from here a plugin's FETCH through this generation's Needs rides the admitted client transport its
+    // URL's scheme resolves to (the same carriers, charged to the same account), never a client of core's own.
+    let fetch_storage = super::plane_node::node()
+        .dial_storage()
+        .ok_or("the FETCH transports have no process account: the boot admission is not bound")?;
+    steps
+        .built
+        .network
+        .io()
+        .carry(framers.native_carriers(), fetch_storage);
     let transport_sources = TransportSources {
         framers: framers.clone(),
         configured: instances
@@ -3074,6 +3317,7 @@ pub(super) async fn finish_with_store(
         core,
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
+        metrics: Mutex::new(Some(staged_metrics)),
     });
     // Retain dormant maintenance until root has published the serving routes.
     let mut workers = super::boot::workers::PreparedWorkers::new();
@@ -3083,8 +3327,8 @@ pub(super) async fn finish_with_store(
     }
     let queue: Arc<StorePushQueue> = shared.push.clone();
     // PUSH-DELIVERY: one delivery worker per seat, woken by its own enqueues, over core's one guarded fetch.
-    let fetch: Arc<dyn busbar_kernel::plane_driver::port_fetch::PlaneFetch> =
-        Arc::new(super::push_fetch::ConnectorPlaneFetch::root());
+    let fetch: Arc<busbar_kernel::plane_driver::port_fetch::PlaneFetch> =
+        Arc::new(Arc::new(super::push_fetch::ConnectorPlaneFetch::root()).plane_fetch());
     let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
         Arc::new(RetryPolicyImpl::default());
     for seat in ticking {
@@ -3115,6 +3359,31 @@ fn serving_auth_refusal(index: impl std::fmt::Display, name: &str, error: &OpenE
         "serving auth {index} (identity-providers.{name}): {}",
         super::boot::walk::OpenText(error)
     )
+}
+
+/// `--validate`'s line for a credential judgement (1.6 growth, D_JUDGE_CREDENTIAL): the image's refusal is
+/// BUSBAR config_provider_credential_invalid naming the provider, the style and the reference as the operator wrote
+/// it (`from`, never resolved material), with the image's text verbatim; any other error keeps the binding's
+/// own words.
+fn judged_credential_refusal(
+    provider: &str,
+    style: &str,
+    from: &str,
+    binding: &str,
+    error: &OpenError,
+) -> String {
+    match error {
+        OpenError::Config { text, .. } => {
+            busbar_kernel::diagnostics::coded::config_provider_credential_invalid(format_args!(
+                "provider '{provider}' {style} credential (from {from}) is invalid: {text}"
+            ))
+            .to_string()
+        }
+        _ => format!(
+            "provider '{provider}' {style} binding `auth.{binding}` was refused: {}",
+            super::boot::walk::OpenText(error)
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -3347,11 +3616,13 @@ impl ValidateOpened {
         // plane does not configure refuses here as it refuses the boot.
         for (name, split) in &declared {
             let section = section_of(name);
-            if let Err(refused) = super::min3_trust::counterparties(
-                &section,
-                split.definitions.names(),
-                cfg.min3.trust.get(&section),
-            ) {
+            let approvals = cfg.min3.trust.get(&section);
+            if let Err(refused) =
+                super::min3_trust::counterparties(&section, split.definitions.names(), approvals)
+                    .and_then(|_| {
+                        super::min3_trust::unrooted_items(&section, &split.definitions, approvals)
+                    })
+            {
                 refusals.push(refused);
             }
         }
@@ -3510,12 +3781,35 @@ impl ValidateOpened {
                 public_url: None,
                 caller_upstreams: &[],
             };
+            let described = cfg.grammar().map_or_else(
+                |_| provider.api_key.describe(),
+                |grammar| shorthand_of(&grammar.sugars, &provider.api_key),
+            );
+            let refs = self.prefix.refs();
+            // 1.6 growth (D_JUDGE_CREDENTIAL): an image that states the judgement for this style judges the
+            // resolved credential in its pure DRY_RUN check; its refusal is the provider's credential refusal.
+            // An image that states none is not called, and its `open` below judges what it judges.
+            if let Err(error) = self
+                .built
+                .registry
+                .judge_credential(&spec, &implicit.style, &refs)
+                .await
+            {
+                refusals.push(judged_credential_refusal(
+                    name,
+                    &implicit.style,
+                    &described,
+                    &implicit.name,
+                    &error,
+                ));
+                continue;
+            }
             let needs = self.built.bootstrap_needs_for(Arc::clone(&self.prefix));
             let opened = match self.built.registry.reserve(&spec) {
                 Ok(prepared) => {
                     self.built
                         .registry
-                        .open_auth_reserved(prepared, &needs, &self.prefix.refs())
+                        .open_auth_reserved(prepared, &needs, &refs)
                         .await
                 }
                 Err(error) => Err(error),
@@ -3523,10 +3817,6 @@ impl ValidateOpened {
             let Err(error) = opened else {
                 continue;
             };
-            let described = cfg.grammar().map_or_else(
-                |_| provider.api_key.describe(),
-                |grammar| shorthand_of(&grammar.sugars, &provider.api_key),
-            );
             refusals.push(match &error {
                 OpenError::Config { text, .. } | OpenError::Failed { text, .. }
                     if text.starts_with("credential: ") =>
