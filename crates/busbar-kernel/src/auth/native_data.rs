@@ -499,7 +499,19 @@ impl NativeDataRoute {
             seat.public_url(),
             seat.audience.as_deref(),
             plane_challenge,
-        );
+        )
+        // CORE-SERVE-PRM: a route of a seat bound to a resource under its public URL whose plane
+        // states no challenge is answered with core's, naming the metadata document core serves
+        // for that resource (`resource_metadata`), never with the generic one: the resource is
+        // core's binding (D6), so a plane need not restate it. A chain that never answers 401
+        // writes none.
+        .or_else(|| {
+            (!open)
+                .then(|| {
+                    super::resource_metadata::challenge(seat.public_url(), seat.audience.as_deref())
+                })
+                .flatten()
+        });
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())
             || !seat
