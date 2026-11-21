@@ -206,6 +206,12 @@ Most secrets never need `${VAR}` interpolation at all: credential fields are sec
 (`{ env: VAR }` / `{ file: /path }` / `{ module: <secret-plugin> }`) resolved by the secret
 subsystem at boot. Interpolation remains for non-secret values (hosts, paths, names).
 
+While busbar runs, every secret a plugin reads through its secret handle is re-read every 30
+seconds (a leased value renews at its lease end instead): a rotated `{ file: }` secret reaches the
+plugin's next read with no reload, and the value it replaced stays masked in the plugin's logs. A
+re-read that fails keeps the old value and reports
+[BUSBAR-8028](diagnostics.md#plugin-credential-rotation-failed).
+
 ### Error cases
 
 | Situation | Behavior |
@@ -789,7 +795,7 @@ internal`; no figure moves, only the status and code the caller sees change.
 
 ### `store`
 
-The store as a plugin instance: `{ module, settings }`. **Required in 1.6.0**: a config without a `store:` block is refused (BUSBAR-3120), and the first 1.6.0 boot of a 1.5.5 config inserts `store: {module: memory}`. There is no default store. `memory` is the one store compiled into the binary (keys, usage, and the audit log reset on restart); every durable backend is a `kind: store` plugin, a signed tarball released and documented on its own.
+The store as a plugin instance: `{ module, settings }`. **Optional, and literal**: a config with no `store:` block has no store. No store image is admitted for it, no store instance opens (`busbar --list-plugins` shows none), and the engine still boots and serves; it says once at boot that nothing is kept past the process and that its deployment id changes at every restart. A feature that keeps records past the process is then refused by name at `--validate` and at boot (BUSBAR-3120), each refusal naming the feature's key and `store:` as the remedy: `keys` in `auth.chain` (keys minted by the admin API), self-minted keys (`auth.policy.self_mint` with a sign-in provider in the chain), a group's `limits` or `child_default`, priced usage (a plane's `rate_card` or `fees`), and the core OAuth issuer (`oauth_as:`). With no store the admin API still answers reads; a key mint answers 409 and a config mutation answers its locked-overlay refusal, each naming `store:`. A principal transition is refused at boot. The first 1.6.0 boot of a 1.5.5 config with no block inserts `store: {module: memory}`, which is what 1.5.5 did. There is no default store. `memory` is the one store compiled into the binary (keys, usage, and the audit log reset on restart); every durable backend is a `kind: store` plugin, a signed tarball released and documented on its own.
 
 ```yaml
 store:
@@ -2220,7 +2226,7 @@ restart again.
 
 **The plaintext rule** (every transport, carriers that upgrade later included: postgres,
 valkey/redis, mysql, ldap, vault over `http://`): a connection without TLS is admitted only to an
-instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3160). A provider's token endpoint is dialled by the outbound auth binding Busbar opens for it, which no block names: its acceptance is `providers.<name>.insecure_transport`, admitted for a loopback `token_url` only. Every acceptance, of any instance kind, is logged at every boot and every kept reload (BUSBAR-3162) and writes a `config.insecure_transport_accepted` audit row whose resource is `<kind>:<instance>:accept=<words>`, the kind one of `store`, `secret`, `identity-provider`, `hook`, `export`, `provider` or `plane` (for example `secret:vault:accept=plaintext,unverified_tls`). No loopback address or name is exempt: a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and every such dial writes one `egress.credential_in_clear_admitted` audit record. `plaintext: true` on an `outbound.tls.destinations` entry is refused, naming this acceptance. A
+instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3160). A provider's token endpoint is dialled by the outbound auth binding Busbar opens for it, which no block names: its acceptance is `providers.<name>.insecure_transport`, admitted for a loopback `token_url` only. Every acceptance, of any instance kind, is logged at every boot and every kept reload (BUSBAR-3162) and writes a `config.insecure_transport_accepted` audit row whose resource is `<kind>:<instance>:accept=<words>`, the kind one of `store`, `secret`, `identity-provider`, `hook`, `export`, `provider` or `plane` (for example `secret:vault:accept=plaintext,unverified_tls`). A reload that drops the acceptance of a store, secret, identity-provider, hook, export or provider instance writes one `config.insecure_transport_removed` audit row whose resource is `<kind>:<instance>`. No loopback address or name is exempt: a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and every such dial writes one `egress.credential_in_clear_admitted` audit record. `plaintext: true` on an `outbound.tls.destinations` entry is refused, naming this acceptance. A
 carrier that negotiates TLS in-protocol (a postgres SSLRequest, LDAP StartTLS, a MySQL SSLRequest)
 may make one cleartext write of at most 64 bytes before its upgrade; anything else in clear to a
 non-admitted host is refused. Credentials are never sent in clear to a host that is not loopback,

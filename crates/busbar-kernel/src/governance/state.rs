@@ -217,6 +217,7 @@ impl GovState {
             budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             budget_flush_runner: BudgetFlushRunner::default(),
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
+            storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
             unit_checkpoints,
@@ -1782,6 +1783,17 @@ impl GovState {
     /// weakly. Given by value while the state is built, before it is shared, so every capture
     /// it ever offers has the owner; there is no later bind.
     #[must_use]
+    /// Marks this state as running on the process table of a config that names no `store:` (UD-09).
+    pub fn names_no_store(mut self) -> Self {
+        self.storeless = true;
+        self
+    }
+
+    /// Whether the config names no `store:`, so nothing kept here outlives this process (UD-09).
+    pub fn is_storeless(&self) -> bool {
+        self.storeless
+    }
+
     pub fn with_fee_debt_owner(
         mut self,
         owner: std::sync::Weak<dyn super::fee_debt::FeeDebtAssociate>,

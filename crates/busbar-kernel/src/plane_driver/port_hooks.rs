@@ -14,7 +14,10 @@ use busbar_ports::hook::HookPort;
 use crate::config::{PolicyOnError, PromptAccess, UserAccess};
 use crate::cost::CostModel;
 use crate::hooks::RequestedSignals;
-use crate::snapshot::ROUTE_POLICY_REJECTIONS_TOTAL;
+use crate::snapshot::{
+    HOOK_CALLS_TOTAL, HOOK_CALL_DURATION_SECONDS, HOOK_CALL_FAILURES_TOTAL,
+    ROUTE_POLICY_REJECTIONS_TOTAL,
+};
 
 use super::hooks::{CallerKey, HookRead};
 
@@ -328,6 +331,82 @@ pub struct Call {
     /// The hook definition's `child_dispatch` grant (DESIGN-REFINE section 23): a call made for a
     /// unit is bound to that unit as its child's parent. `None` = the hook's CHILD step is DENIED.
     pub child_dispatch: Option<Arc<crate::hook_child::Grant>>,
+    /// The call's `busbar_hook_call*` series, resolved the first time each call point is made.
+    pub meter: CallMeter,
+}
+
+/// The call points a hook is made at, by `POINT_*` number minus one (route, rewrite, notify).
+const POINT_NAMES: [&str; 3] = ["route", "rewrite", "notify"];
+
+/// Why a call produced no answer: the `reason` label of `busbar_hook_call_failures_total`.
+pub(crate) const FAILURE_REASONS: [&str; 3] = ["unconfirmed", "unprojected", "port"];
+
+/// One call point's series for one hook, resolved once so a call hashes and allocates nothing.
+pub(crate) struct PointMeter {
+    point: &'static str,
+    calls: metrics::Counter,
+    duration: metrics::Histogram,
+    /// By [`FAILURE_REASONS`]. A reason registers its series on its first failure, so a reason
+    /// that never happened never shows as a zero series.
+    failures: [OnceLock<metrics::Counter>; 3],
+}
+
+/// `busbar_hook_calls_total`, `busbar_hook_call_failures_total` and
+/// `busbar_hook_call_duration_seconds` for one configured call: a slot per call point, resolved
+/// when that point is first called. Every later call is a load and an increment.
+#[derive(Default)]
+pub struct CallMeter([OnceLock<PointMeter>; 3]);
+
+impl CallMeter {
+    /// The series of `hook` at `point`; `None` for a point the meter does not name.
+    pub(crate) fn at(&self, hook: &Arc<str>, point: u32) -> Option<&PointMeter> {
+        let at = usize::try_from(point.checked_sub(1)?).ok()?;
+        let slot = self.0.get(at)?;
+        Some(slot.get_or_init(|| {
+            let point = POINT_NAMES[at];
+            PointMeter {
+                point,
+                calls: metrics::counter!(
+                    HOOK_CALLS_TOTAL,
+                    "hook" => Arc::clone(hook),
+                    "point" => point,
+                ),
+                duration: metrics::histogram!(
+                    HOOK_CALL_DURATION_SECONDS,
+                    "hook" => Arc::clone(hook),
+                    "point" => point,
+                ),
+                failures: Default::default(),
+            }
+        }))
+    }
+}
+
+impl PointMeter {
+    /// One call began.
+    pub(crate) fn began(&self) {
+        self.calls.increment(1);
+    }
+
+    /// One call ended after `elapsed`; `failed` indexes [`FAILURE_REASONS`] when it produced no
+    /// answer.
+    pub(crate) fn ended(&self, hook: &Arc<str>, elapsed: Duration, failed: Option<usize>) {
+        self.duration.record(elapsed.as_secs_f64());
+        let Some(slot) = failed.and_then(|reason| Some((reason, self.failures.get(reason)?)))
+        else {
+            return;
+        };
+        let (reason, slot) = slot;
+        slot.get_or_init(|| {
+            metrics::counter!(
+                HOOK_CALL_FAILURES_TOTAL,
+                "hook" => Arc::clone(hook),
+                "point" => self.point,
+                "reason" => FAILURE_REASONS[reason],
+            )
+        })
+        .increment(1);
+    }
 }
 
 impl Call {

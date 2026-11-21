@@ -1302,7 +1302,8 @@ impl super::Connector {
                 target: crate::off_path::conns::owned_bytes(desc.head_target),
                 fields: super::opening_fields(desc.fields, owned),
                 body_len: (!desc.body.is_empty()).then(|| desc.body.len() as u64),
-                budget: (desc.timeout_ms != 0).then(|| Duration::from_millis(desc.timeout_ms)),
+                budget: (desc.timeout_ms != 0)
+                    .then(|| started + Duration::from_millis(desc.timeout_ms)),
                 // A sealed value crosses a connection that is not secured only by the destination's own
                 // acceptance, never the owner-wide one.
                 sealed_in_clear: self.sealed_in_clear(desc, located.authority.as_str()),
