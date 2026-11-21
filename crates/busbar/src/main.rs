@@ -610,7 +610,7 @@ async fn run(
     ) {
         eprintln!("[info] {notice}");
     }
-    let providers_override = argv.providers.as_deref().map(std::path::PathBuf::from);
+    let providers_override = root::migrate::catalog_override(argv);
     let config_path =
         std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
     let ignore_overlay = config_only_requested(std::env::args());
