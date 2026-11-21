@@ -75,37 +75,6 @@ pub struct AdminVerbTable {
     pub class_of: fn(&str) -> Option<crate::ratelimit::MutationClass>,
 }
 
-/// A group change's fresh configuration generation: the generation built, its credential rotation
-/// and its limits, or why it cannot be built.
-pub type GroupGeneration = Result<
-    (
-        App,
-        Option<crate::GovCredentialRotation>,
-        crate::InstalledLimits,
-    ),
-    String,
->;
-
-/// Builds the generation a group change publishes: the serving App's disk documents and Store
-/// overlay with `groups` as the whole group tree, read, resolved and built as a reload is. It is
-/// the admin service's (the kernel cannot name it), registered by the same `install` as the mount.
-pub type GroupGenerationBuilder =
-    fn(
-        std::sync::Arc<App>,
-        std::collections::BTreeMap<String, crate::config::GroupCfg>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = GroupGeneration> + Send>>;
-
-static GROUP_GENERATION: OnceLock<GroupGenerationBuilder> = OnceLock::new();
-
-pub fn install_group_generation(builder: GroupGenerationBuilder) {
-    let _ = GROUP_GENERATION.set(builder);
-}
-
-/// The registered builder of a group change's fresh generation, when the admin service installed one.
-pub(crate) fn group_generation() -> Option<GroupGenerationBuilder> {
-    GROUP_GENERATION.get().copied()
-}
-
 static VERB_TABLE: OnceLock<AdminVerbTable> = OnceLock::new();
 
 pub fn install_admin_verb_table(table: AdminVerbTable) {

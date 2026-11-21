@@ -5,7 +5,7 @@
 //! the real binary. Every later configuration change is built from the files and the Store
 //! overlay: a group write, or a key mint that auto-provisions its group, must never rebuild the
 //! admin chain the operator replaced, which would silently re-admit a credential the operator
-//! shut out. A self-serve sign-in that provisions its user group is served on the native binary.
+//! shut out.
 
 #![cfg(unix)]
 #![cfg(all(
@@ -151,103 +151,4 @@ fn a_mint_auto_provision_keeps_the_admin_chain_put_admin_auth_set() {
         minted.text()
     );
     assert_chain_kept(&node, &key, "after a mint auto-provision");
-}
-
-/// A self-serve sign-in (`POST /auth/token`) whose user group does not exist yet provisions it
-/// under its team and issues the key, on the native binary.
-#[test]
-fn a_self_serve_sign_in_provisions_its_user_group_on_the_native_binary() {
-    const AUDIENCE: &str = "api://admin-live-state";
-    common::credentials::issuer();
-    let images = std::env::temp_dir().join(format!(
-        "busbar-e2e-live-state-idp-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos())
-    ));
-    let plugins = images.join("plugins");
-    std::fs::create_dir_all(&plugins).expect("the plugins directory");
-    let library = common::plugins::token_verifier_cdylib_path().unwrap_or_else(|| {
-        common::plugins::missing(
-            "pinned token-verifying `kind: auth` plugin's",
-            common::plugins::BUILD_PINNED,
-        )
-    });
-    let manifest =
-        common::plugins::native_manifest("auth", &library, common::plugins::FIXTURE_PUBLISHER);
-    let module = manifest.name.clone();
-    let image = std::fs::read(&library).expect("the token-verifying image reads");
-    std::fs::write(
-        plugins.join(format!("{module}.tar.gz")),
-        common::plugins::signed(
-            &common::credentials::harness_release_key(),
-            manifest,
-            &image,
-        ),
-    )
-    .expect("stage the signed token-verifying archive");
-    // JSON is flow YAML: the provider's settings are written as their JSON object.
-    let settings = serde_json::Value::Object(common::credentials::settings(AUDIENCE)).to_string();
-
-    let node = Deployment::new("live-state-self-serve")
-        .identity(
-            "corp",
-            &format!("{{ module: {module}, settings: {settings} }}"),
-        )
-        .chain("[keys, corp]")
-        .auth_lines("  role_bindings:\n    corp:\n      eng: { group: team }\n")
-        .section(&format!(
-            "plugins: {}\n",
-            common::plugins::trusted_config_document(&plugins)
-        ))
-        // The test IdP is a loopback JWKS: the private-address refusal is off for it.
-        .section("outbound:\n  block_private_addresses: false\n")
-        .section("groups:\n  team: { child_default: { limits: [{ budget: 500, per: month }] } }\n")
-        .env(
-            common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
-            &common::credentials::harness_release_key_hex(),
-        )
-        .boot();
-
-    let token = common::credentials::token_for("sam", &["eng"], AUDIENCE);
-    let authorization = bearer(&token);
-    let issued = send(
-        node.data,
-        "POST",
-        "/auth/token",
-        &[("Authorization", authorization.as_str())],
-        b"",
-    );
-    assert_eq!(
-        issued.status,
-        200,
-        "the self-serve sign-in provisions its user group and issues its key: {}",
-        issued.text()
-    );
-    let body = issued.json();
-    let group = body["group"]
-        .as_str()
-        .unwrap_or_else(|| panic!("the issued key states its group: {}", issued.text()))
-        .to_owned();
-    assert!(
-        group.starts_with("user:"),
-        "the key charges through its own user group: {}",
-        issued.text()
-    );
-    let leaf = node.operator("GET", &format!("/api/v1/admin/groups/{group}"), None);
-    assert_eq!(
-        leaf.status,
-        200,
-        "the provisioned user group is published: {}",
-        leaf.text()
-    );
-    assert_eq!(
-        leaf.json()["parent"].as_str(),
-        Some("team"),
-        "the user group is provisioned under its team: {}",
-        leaf.text()
-    );
-    drop(node);
-    let _ = std::fs::remove_dir_all(&images);
 }
