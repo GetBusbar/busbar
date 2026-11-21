@@ -3,3 +3,8 @@ operator_modules: [admin-tokens]
 env:
   VLLM_KEY: "corpus-vllm-key"
   BUSBAR_ADMIN_TOKEN: corpus-admin-token
+# 1.5.5 refused this document too: a config.yaml provider's `api_key` was required (no default;
+# v1.5.5 crates/busbar/src/config/mod.rs:2530 `ProviderDeploy`, "missing field `api_key`") and
+# neither `local` nor `vllm` is a providers.yaml entry (mod.rs:4114). The shipped binary refuses the
+# planned document in its strict parse, the one-line --validate refusal (BUSBAR-3015).
+real_binary_refuses: [BUSBAR-3015]
