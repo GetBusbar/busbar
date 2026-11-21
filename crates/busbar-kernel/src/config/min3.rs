@@ -758,24 +758,22 @@ fn insecure_transport_of(path: &str, value: &YamlValue) -> Result<InsecureTransp
 }
 
 /// The section word a provider's own `insecure_transport` is keyed by in [`InsecureTransportMap`]: (`providers`,
-/// `<p>`), the acceptance of the outbound auth binding core opens for provider `<p>` (`<p>-outbound`).
+/// `<p>`), the acceptance of that connection (PV-2): every dial to the provider's own destination is judged by it
+/// (never another provider's of the same plane), and so is the outbound auth binding core opens for provider `<p>`
+/// (`<p>-outbound`) toward its token endpoint.
 pub const PROVIDERS_SECTION: &str = "providers";
 
-/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` unless the provider's effective
-/// `token_url` (the entry's own over its catalog's) names a loopback host. The acceptance exists for a token
-/// endpoint served in plaintext on the node's own host; plaintext toward any other host is never accepted for
-/// it, whatever the entry says (docs/configuration.md "The plaintext rule"). Loopback is a loopback address
-/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges
-/// the located address again at every dial and sends the credential in clear to loopback alone.
+/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` when the provider's effective `token_url`
+/// (the entry's own over its catalog's) names a host that is not loopback. The acceptance is the connection's own
+/// (PV-2); where the provider also has a token endpoint, that endpoint takes the same acceptance, and plaintext
+/// toward a token endpoint on any other host is never accepted, whatever the entry says (docs/configuration.md
+/// "The plaintext rule"). A provider with no `token_url` is not refused here. Loopback is a loopback address
+/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges the
+/// located address again at every dial and sends a credential in clear to loopback alone (LOOPBACK-PLAINTEXT).
 #[must_use]
 pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
     let at = format!("providers.{name}.insecure_transport");
-    let Some(url) = token_url else {
-        return Some(format!(
-            "BUSBAR-3163: {at} is set, but the provider has no token_url: the acceptance is only for the \
-             provider's own token endpoint on a loopback host. Remove {at}"
-        ));
-    };
+    let url = token_url?;
     let loopback = busbar_contract::net::url_host(url).is_some_and(|host| {
         let host = host.strip_suffix('.').unwrap_or(&host);
         host.eq_ignore_ascii_case("localhost")

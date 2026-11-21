@@ -272,6 +272,7 @@ impl FileImages {
             let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
                 .map(|class| (&*class.class, Self::unit_family(class.unit)))
                 .collect();
+            let required: Vec<&str> = describe.required_sections.iter().map(|s| &**s).collect();
             // The facts its records carry: each fact key it declared for core to fill.
             let record_attributes: Vec<(&str, busbar_contract::plane::AttributeSource)> =
                 (describe.fact_keys.iter())
@@ -294,6 +295,7 @@ impl FileImages {
                 kinds: &kinds,
                 classes: &classes,
                 legacy: !describe.legacy_classes.is_empty(),
+                required_sections: &required,
                 record_attributes: &record_attributes,
             }));
         }
@@ -764,13 +766,28 @@ fn with_http_instances(
             (!paths.is_empty()).then(|| (name.to_owned(), paths))
         })
         .collect();
+    // The top-level sections each instance requires a document to carry (its describe's
+    // D_REQUIRES_SECTION): the read refuses a document omitting one.
+    let required: Vec<(String, Vec<String>)> = sections
+        .names()
+        .filter_map(|name| {
+            let describe = images
+                .described(sections.identity_of_section(name)?)?
+                .plane_describe()?;
+            let required: Vec<String> = (describe.required_sections.iter())
+                .map(|section| section.to_string())
+                .collect();
+            (!required.is_empty()).then(|| (name.to_owned(), required))
+        })
+        .collect();
     let grammar = name_sections(grammar, &by_identity, |identity| {
         proofs.get(identity).and_then(|proof| proof.digest)
     });
     Ok(grammar
         .with_http_instances(serving)
         .with_section_keys(keys)
-        .with_registration_paths(registrations))
+        .with_registration_paths(registrations)
+        .with_required_sections(required))
 }
 
 /// The recognizer's strict-parse Section items are the planes' instance names. A plane the
