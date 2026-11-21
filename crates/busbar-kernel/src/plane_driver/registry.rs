@@ -121,9 +121,8 @@ fn described_plane_decls() -> &'static [&'static PlaneDecl] {
 pub fn install_described_planes(decls: Vec<&'static PlaneDecl>) -> Result<(), String> {
     let mut fallbacks = decls.iter().filter(|d| d.fallback).map(|d| d.key);
     if let (Some(first), Some(second)) = (fallbacks.next(), fallbacks.next()) {
-        return Err(format!(
-            "CONFIG: two admitted planes declare the 1.5.5 count columns (`{first}` and \
-             `{second}`); the unqualified 1.5.5 lanes can belong to only one"
+        return Err(crate::cold::plane_driver::two_fallback_planes(
+            first, second,
         ));
     }
     if DESCRIBED.set(decls.leak()).is_err() {
