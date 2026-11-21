@@ -7,9 +7,11 @@
 //! (§A3 1t). `module:` values and settings bags are left as written: plugins own them (step 2).
 //!
 //! Not here, by the dead-pass rule: nothing converts a marker's input (1a refuses it) or a section a
-//! plane owns (`tools:`, `agents:`: their plane's own `migrate`). The one thing taken out of a 1.5.5
-//! `tools:` section is core's own: its approved tool digests, which 1.6.0 keeps in core's `trust:`
-//! ([`carry_tool_approvals`]); the rest of the section is left for the plane.
+//! plane owns (`tools:`, `agents:`: their plane's own `migrate`). Two things are taken out of a 1.5.5
+//! `tools:` section, both core's own: its approved tool digests, which 1.6.0 keeps in core's `trust:`
+//! ([`carry_tool_approvals`]), and each registration's upstream credential (`token_exchange:`/`aud:`,
+//! `oauth:`), which 1.6.0 keeps as core's `auth` (`crate::upstream_auth_1_5`); the rest of the section
+//! is left for the plane.
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
@@ -36,6 +38,7 @@ pub(crate) fn run(
     crate::retired_carriers::drop_retired(root, resolved, report);
     migrate_plugin_trust(root, resolved, report)?;
     carry_tool_approvals(root, resolved, report);
+    crate::upstream_auth_1_5::carry(root, resolved, report)?;
     drop_overlay_selector(root, report);
     move_login_client_to_settings(root, report)?;
     // `advanced.response_headers.route_policy` (true or false) is carried as written (owner, UD-34):
@@ -114,7 +117,7 @@ fn migrate_plugin_trust(
 /// filed under in 1.6.0 (`trust.<section key>.<upstream>`, docs/configuration.md `### trust`).
 const TOOL_SECTION: &str = "tools";
 /// The members of a 1.5.5 `tools:` section that are not a registration.
-const TOOL_SECTION_MEMBERS: [&str; 6] = [
+pub(crate) const TOOL_SECTION_MEMBERS: [&str; 6] = [
     "hooks",
     "upstream_credentials",
     "endpoint",
