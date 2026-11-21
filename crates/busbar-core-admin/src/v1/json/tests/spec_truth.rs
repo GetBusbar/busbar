@@ -213,9 +213,8 @@ fn discovery_declares_the_plane_members_it_serves() {
     let doc = doc();
     let row = &schema(&doc, "KindsPage")["properties"]["items"]["items"]["properties"];
     for member in ["root_term", "grant_field"] {
-        assert_eq!(
-            row[member]["type"].as_str(),
-            Some("string"),
+        assert!(
+            types_of(&row[member]).contains(&"string"),
             "KindsPage rows declare {member}"
         );
     }

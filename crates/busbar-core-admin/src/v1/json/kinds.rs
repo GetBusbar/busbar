@@ -724,10 +724,9 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
 }
 
 /// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry and the
-/// refresh report. `routes` stays in the shape and is empty: the table of door-era admin routes it
-/// listed is gone, and no native seat ever published into it.
+/// refresh report: its declaration (`facts`) and its last provider refresh. Nothing is served that
+/// core never fills (the door-era `routes`, `collisions`, `claims` and `egress` lists are gone).
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
-    let routes: Vec<Value> = Vec::new();
     let refresh = app
         .plane_refresh
         .snapshot()
@@ -738,11 +737,7 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
         .map_or_else(Value::new_null, |p| super::config_tree::foreign(&p));
     let mut plane = Map::new();
     plane.insert("facts", plane_facts(decl));
-    plane.insert("routes", Value::from(routes));
-    plane.insert("collisions", Value::from(Vec::<Value>::new()));
-    plane.insert("claims", Value::from(Vec::<Value>::new()));
     plane.insert("last_refresh", refresh);
-    plane.insert("egress", Value::from(Vec::<Value>::new()));
     Value::from(plane)
 }
 
@@ -1169,6 +1164,16 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
         .find(|decl| plane_kind(decl.key) == kind)
     {
         row.insert("root_term", Value::from(decl.config_section));
+        // The key member that grants it (ARCH-DECISIONS 8), named where every grant field is
+        // named; a plane that declares no scope kind can be granted by none.
+        let field = decl
+            .scope_kinds
+            .first()
+            .and_then(|kind| busbar_kernel::plane_grants::grant::grant_field(kind));
+        row.insert(
+            "grant_field",
+            field.map_or_else(Value::new_null, |field| Value::from(field.as_str())),
+        );
     }
     row.insert("display", Value::from(display));
     row.insert("instance_count", Value::from(mine.len()));
@@ -1446,6 +1451,8 @@ pub(crate) mod doc {
                 "properties": {
                     "kind": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
                     "category": {"enum": super::CATEGORIES},
+                    "root_term": {"type": "string", "description": "A plane kind only: the one root config term its image declared (its configuration section). Absent on any other kind"},
+                    "grant_field": {"type": ["string", "null"], "description": "A plane kind only: the key member that grants it, `allowed_<root term>` (POST /keys, role bindings); null when the plane declares no kind a grant can name. Absent on any other kind"},
                     "display": {"type": "object", "required": ["label", "plural", "description"], "properties": {"label": {"type": "string"}, "plural": {"type": "string"}, "description": {"type": "string"}}},
                     "instance_count": {"type": "integer", "minimum": 0},
                     "views": {"type": "array", "items": {"type": "object", "description": "A view descriptor"}},
@@ -1495,9 +1502,44 @@ pub(crate) mod doc {
             "config_schema": {"type": ["object", "null"]},
             "state": {"description": "The instance's own state answer; null before it has one"},
             "state_schema": {"type": ["object", "null"]},
-            "runtime": {"type": ["object", "null"], "description": "Closed and core-written for a plugin instance: settings, watchdog, crossings, dispatch, open, records, scrub, plane (each null where it does not apply); null for a core instance"},
+            "runtime": {"type": ["object", "null"], "description": "Closed and core-written for a plugin instance: settings, watchdog, crossings, dispatch, open, records, scrub, plane (each null where it does not apply); null for a core instance", "properties": {
+                "settings": {"description": "Core-written; null where it does not apply"},
+                "watchdog": {"description": "Core-written; null where it does not apply"},
+                "crossings": {"description": "Core-written; null where it does not apply"},
+                "dispatch": {"description": "Core-written; null where it does not apply"},
+                "open": {"description": "Core-written; null where it does not apply"},
+                "records": {"description": "Core-written; null where it does not apply"},
+                "scrub": {"description": "Core-written; null where it does not apply"},
+                "plane": {"type": ["object", "null"], "description": "A plane instance: what core holds about it; null on any other instance", "required": ["facts", "last_refresh"], "properties": {
+                    "facts": {"type": "object", "description": "The plane's declaration", "properties": {
+                        "plane": {"type": "string", "description": "Its registry key"},
+                        "fallback": {"type": "boolean", "description": "Whether the unqualified 1.5.5 lanes are its"},
+                        "config_section": {"type": "string", "description": "The configuration section it declares"},
+                        "root_term": {"type": "string", "description": "Its one root config term (the section it declares)"},
+                        "owned_config_sections": {"type": "array", "items": {"type": "string"}},
+                        "scope_kinds": {"type": "array", "items": {"type": "string"}, "description": "The kinds its grant (`allowed_<root term>`) reaches"},
+                        "subject_noun": {"type": "string"},
+                        "admin_noun": {"type": "string"},
+                        "audit_kind": {"type": "string"},
+                        "signing": {"type": "boolean", "description": "Whether it signs with a domain of its own"},
+                        "billable_classes": {"type": "array", "items": {"type": "object", "required": ["class", "family"], "properties": {"class": {"type": "string"}, "family": {"type": "string"}}}},
+                        "fee_units": {"type": "array", "items": {"type": "string"}},
+                        "metric_families": {"type": "array", "items": {"type": "object", "required": ["name", "kind", "label_keys"], "properties": {"name": {"type": "string"}, "kind": {"type": "string"}, "label_keys": {"type": "array", "items": {"type": "string"}}}}},
+                        "served_op_classes": {"type": "array", "items": {"type": "object", "required": ["op", "name"], "properties": {"op": {"type": "string"}, "name": {"type": "string"}}}},
+                        "record_kinds": {"type": "array", "items": {"type": "string"}}
+                    }},
+                    "last_refresh": {"type": ["object", "null"], "description": "Its last provider-catalog refresh report; null before one"}
+                }}
+            }},
             "provider_protocols": {"type": "array", "items": {"type": "string"}, "description": "A plane instance only: the words a provider entry's `protocol` names this plane by, as the plane's image states them (its dialects, in describe order), each once; empty when it states none. A word two planes state is listed on both. Absent on any other instance"},
-            "health": {"type": "array", "items": {"type": "object", "required": ["check", "status", "observed_at", "detail", "text", "plugin_diag"]}},
+            "health": {"type": "array", "items": {"type": "object", "required": ["check", "status", "observed_at", "detail", "text", "plugin_diag"], "properties": {
+                "check": {"type": "string", "description": "What was checked"},
+                "status": {"type": "string", "description": "`ok` or `failed`"},
+                "observed_at": {"type": "integer", "minimum": 0, "description": "When it was observed, Unix seconds"},
+                "detail": {"description": "What core read"},
+                "text": {"description": "The plugin's own words; null when it gave none"},
+                "plugin_diag": {"description": "The plugin's diagnostic; null when it gave none"}
+            }}},
             "links": {"type": "array", "items": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}},
             "views": {"type": "array", "items": {"type": "object"}},
             "actions": {"type": "array", "maxItems": 1, "items": super::super::instance_settings::action_schema()},
