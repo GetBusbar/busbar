@@ -23,6 +23,10 @@ use crate::persistence::scoped::ScopedStore;
 
 #[path = "cancellation_tests.rs"]
 mod cancellation;
+#[path = "retain_tests.rs"]
+mod retain;
+#[path = "store_clock_tests.rs"]
+mod store_clock;
 
 const START: u64 = 1_800_000_000;
 
@@ -49,6 +53,7 @@ fn caller<'a>(plugin: &'a str, name: &'a str) -> Caller<'a> {
         deadline: std::time::Instant::now(),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }

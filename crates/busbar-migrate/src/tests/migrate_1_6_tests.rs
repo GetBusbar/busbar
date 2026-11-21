@@ -690,3 +690,485 @@ fn a_login_client_that_differs_from_settings_is_refused() {
         "{err}"
     );
 }
+
+/// A 1.5.5 tool server's section, pinned by `pin`, with `tools_allow` as written.
+fn pinned_tool_section(pin: &str, tools_allow: &str) -> String {
+    format!(
+        "tools:\n  hooks: [audit]\n  acme:\n    url: https://tools.example/mcp\n    pin: \
+         {pin}\n    tools_allow:\n{tools_allow}"
+    )
+}
+
+/// A 1.5.5 tool server's section with an authenticity root, with `tools_allow` as written.
+fn tool_section(tools_allow: &str) -> String {
+    pinned_tool_section(
+        "{mechanism: cert_spki, key: \"sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}",
+        tools_allow,
+    )
+}
+
+#[test]
+fn a_1_5_5_tool_approval_at_an_unpinned_server_approves_nothing_after() {
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let (after, report) = passes(
+        &pinned_tool_section(
+            "{mechanism: unpinned}",
+            &format!("      search: {{schema_hash: \"{digest}\"}}\n"),
+        ),
+        &facts(),
+    )
+    .unwrap();
+    assert!(
+        after.get("trust").is_none(),
+        "1.5.5 approved nothing at a registration with no root: {after:?}"
+    );
+    assert!(after
+        .at("tools")
+        .at("acme")
+        .at("tools_allow")
+        .at("search")
+        .get("schema_hash")
+        .is_none());
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("tools.acme.tools_allow.search") && line.contains("root")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_1_5_5_tool_approval_moves_to_core_trust_items() {
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let (after, report) = passes(
+        &tool_section(&format!(
+            "      search: {{schema_hash: \"{digest}\", description: Search.}}\n      send: {{}}\n      \
+             blank: {{schema_hash: \"\"}}\n      odd: {{schema_hash: \"md5:1\"}}\n"
+        )),
+        &facts(),
+    )
+    .unwrap();
+    let items = after.at("trust").at("tools").at("acme").at("items");
+    assert_eq!(
+        items.at("search").as_str(),
+        Some(digest.as_str()),
+        "{after:?}"
+    );
+    for unapproved in ["send", "blank", "odd"] {
+        assert!(
+            items.get(unapproved).is_none(),
+            "{unapproved} approves nothing"
+        );
+    }
+    let allow = after.at("tools").at("acme").at("tools_allow");
+    for tool in ["search", "blank", "odd"] {
+        assert!(
+            allow.at(tool).get("schema_hash").is_none(),
+            "{tool}: {after:?}"
+        );
+    }
+    assert_eq!(
+        allow.at("search").at("description").as_str(),
+        Some("Search.")
+    );
+    assert!(allow.get("send").is_some(), "an allowed tool stays allowed");
+    assert!(after.at("trust").at("tools").get("hooks").is_none());
+    assert_eq!(
+        report
+            .iter()
+            .filter(|line| line.contains("trust.tools.acme.items.search"))
+            .count(),
+        1,
+        "{report:?}"
+    );
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("tools.acme.tools_allow.odd")),
+        "{report:?}"
+    );
+    assert!(
+        report.iter().all(|line| !line.contains(&digest)),
+        "the report names places, never a digest: {report:?}"
+    );
+}
+
+#[test]
+fn a_held_trust_approval_is_kept_over_the_1_5_5_digest() {
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let held = format!("sha256:{}", "cd".repeat(32));
+    let (after, report) = passes(
+        &format!(
+            "{}trust:\n  tools:\n    acme:\n      items: {{search: \"{held}\"}}\n",
+            tool_section(&format!("      search: {{schema_hash: \"{digest}\"}}\n"))
+        ),
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(
+        after
+            .at("trust")
+            .at("tools")
+            .at("acme")
+            .at("items")
+            .at("search")
+            .as_str(),
+        Some(held.as_str()),
+        "the operator's approval in core's trust is never overwritten"
+    );
+    assert!(after
+        .at("tools")
+        .at("acme")
+        .at("tools_allow")
+        .at("search")
+        .get("schema_hash")
+        .is_none());
+    assert_eq!(
+        report
+            .iter()
+            .filter(|line| line.contains("trust.tools.acme.items.search"))
+            .count(),
+        1,
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_current_tools_section_is_the_planes_and_moves_nothing() {
+    let current = format!(
+        "tools:\n  format: 2\n  servers:\n    acme:\n      tools_allow:\n        search: \
+         {{schema_hash: \"sha256:{}\"}}\n",
+        "ab".repeat(32)
+    );
+    let (after, report) = passes(&current, &facts()).unwrap();
+    assert_eq!(after, value(&current));
+    assert!(
+        report.iter().all(|line| !line.contains("trust.tools")),
+        "{report:?}"
+    );
+}
+
+// CORE-MIGRATE-UPSTREAM-AUTH: 1.5.x MCP registration upstream auth (`token_exchange:` + `aud:`, `oauth:`)
+// becomes core's `auth: {token_exchange | connection}` form, with every refusal the mcp plane enforced.
+
+/// A 1.5.5 `tools:` section holding one registration `fs` written as the flow-map body `def`, and
+/// `section` (more section members, flow-map body) beside it.
+fn tool_server(section: &str, def: &str) -> String {
+    format!("tools: {{{section}fs: {{{def}}}}}\n")
+}
+
+const TX_URL: &str = r#"url: "https://mcp.example.com/mcp", pin: {mechanism: unpinned}"#;
+const TX_AUD: &str = r#"aud: "https://mcp.example.com""#;
+const TX: &str = r#"token_exchange: {token_url: "https://as.example.com/token", subject_token: {module: env, settings: {key: BUSBAR_TOKEN}}}"#;
+const OAUTH: &str = r#"oauth: {issuer: "https://login.example.com", resource: "https://mcp.example.com", client_id: busbar, redirect_uri: "https://gw.example.com/connect/callback", authorization_endpoint: "https://login.example.com/authorize", token_endpoint: "https://login.example.com/token", scopes: [repo, "read:user"]}"#;
+
+/// The refusal text of migrating `source`; panics when it migrates.
+fn refused(source: &str) -> String {
+    match passes(source, &facts()) {
+        Err(Refusal::Config(err)) => err,
+        other => panic!("{source}: must be refused, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_1_5_5_token_exchange_registration_migrates_to_cores_auth_form() {
+    let (after, report) = passes(
+        &tool_server("", &format!("{TX_URL}, {TX_AUD}, {TX}")),
+        &facts(),
+    )
+    .unwrap();
+    let fs = after.at("tools").at("fs");
+    // The same form the mcp plane's `an_older_token_exchange_registration_hands_its_exchange_to_core`
+    // hands core: the exchange as written, `aud` as its resource.
+    assert_eq!(
+        fs.at("auth"),
+        &value(
+            r#"{token_exchange: {token_url: "https://as.example.com/token", subject_token: {module: env, settings: {key: BUSBAR_TOKEN}}, resource: "https://mcp.example.com"}}"#
+        ),
+        "{after:?}"
+    );
+    assert!(
+        fs.get("token_exchange").is_none() && fs.get("aud").is_none(),
+        "{after:?}"
+    );
+    assert_eq!(fs.at("url").as_str(), Some("https://mcp.example.com/mcp"));
+    assert_eq!(fs.at("pin").at("mechanism").as_str(), Some("unpinned"));
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("tools.fs.auth.token_exchange")),
+        "{report:?}"
+    );
+    // A stated subject token type is carried, and a loopback http token endpoint is what the plane admitted.
+    let typed = r#"token_exchange: {token_url: "http://127.0.0.1:9000/token", subject_token: {env: BUSBAR_TOKEN}, subject_token_type: "urn:ietf:params:oauth:token-type:jwt"}"#;
+    let (after, _) = passes(
+        &tool_server("", &format!("{TX_URL}, {TX_AUD}, {typed}")),
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(
+        after.at("tools").at("fs").at("auth"),
+        &value(
+            r#"{token_exchange: {token_url: "http://127.0.0.1:9000/token", subject_token: {env: BUSBAR_TOKEN}, subject_token_type: "urn:ietf:params:oauth:token-type:jwt", resource: "https://mcp.example.com"}}"#
+        )
+    );
+}
+
+#[test]
+fn a_1_5_5_oauth_registration_migrates_to_cores_connection_form() {
+    for (section, own) in [
+        ("", "upstream_credentials: connection, "),
+        ("upstream_credentials: connection, ", ""),
+    ] {
+        let (after, report) = passes(
+            &tool_server(section, &format!("{own}{TX_URL}, {TX_AUD}, {OAUTH}")),
+            &facts(),
+        )
+        .unwrap();
+        let fs = after.at("tools").at("fs");
+        let oauth = value(&format!("{{{OAUTH}}}"));
+        assert_eq!(
+            fs.at("auth").at("connection"),
+            oauth.at("oauth"),
+            "{after:?}"
+        );
+        assert_eq!(fs.at("auth").as_mapping().map(Vec::len), Some(1));
+        assert!(
+            fs.get("oauth").is_none() && fs.get("aud").is_none(),
+            "{after:?}"
+        );
+        assert!(
+            report
+                .iter()
+                .any(|line| line.contains("tools.fs.auth.connection")),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn every_1_5_5_upstream_auth_refusal_fires_in_core() {
+    let connection = "upstream_credentials: connection";
+    let cases: Vec<(String, &str)> = vec![
+        // token_exchange: the token URL receives busbar's own subject token.
+        (
+            tool_server(
+                "",
+                &format!(
+                    r#"{TX_URL}, {TX_AUD}, token_exchange: {{token_url: "http://as.example.com/token", subject_token: {{env: T}}}}"#
+                ),
+            ),
+            "token_exchange.token_url",
+        ),
+        (
+            tool_server("", &format!("{TX_URL}, {TX}")),
+            "requires `aud:`",
+        ),
+        (
+            tool_server("", &format!(r#"{TX_URL}, aud: "mcp.example.com", {TX}"#)),
+            "resource indicator",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(r#"{TX_URL}, aud: "https://user@mcp.example.com", {TX}"#),
+            ),
+            "resource indicator",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(
+                    r#"transport: stdio, command: /bin/fs, pin: {{mechanism: unpinned}}, {TX_AUD}, {TX}"#
+                ),
+            ),
+            "no carrier",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(
+                    r#"{TX_URL}, {TX_AUD}, token_exchange: {{token_url: "https://as.example.com/token"}}"#
+                ),
+            ),
+            "subject_token",
+        ),
+        // oauth: only with an effective `connection`.
+        (
+            tool_server("", &format!("{TX_URL}, {OAUTH}")),
+            "`oauth:` requires effective `upstream_credentials: connection`",
+        ),
+        (
+            tool_server("upstream_credentials: own, ", &format!("{TX_URL}, {OAUTH}")),
+            "`oauth:` requires effective `upstream_credentials: connection`",
+        ),
+        (
+            tool_server("", &format!("{connection}, {TX_URL}")),
+            "requires `oauth:`",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(
+                    r#"{connection}, url: "http://mcp.example.com/mcp", pin: {{mechanism: unpinned}}, {OAUTH}"#
+                ),
+            ),
+            "requires an HTTPS MCP endpoint",
+        ),
+        (
+            tool_server(
+                "",
+                &format!("{connection}, {TX_URL}, {TX_AUD}, {TX}, {OAUTH}"),
+            ),
+            "cannot be combined with `token_exchange:`",
+        ),
+        // oauth: secure endpoints, a valid binding and scope tokens.
+        (
+            tool_server(
+                "",
+                &format!(
+                    "{connection}, {TX_URL}, {}",
+                    OAUTH.replace(
+                        "https://login.example.com/token",
+                        "http://login.example.com/token"
+                    )
+                ),
+            ),
+            "invalid `oauth:`",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(
+                    "{connection}, {TX_URL}, {}",
+                    OAUTH.replace(
+                        "https://login.example.com/authorize",
+                        "https://user:pw@login.example.com/authorize"
+                    )
+                ),
+            ),
+            "invalid `oauth:`",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(
+                    "{connection}, {TX_URL}, {}",
+                    OAUTH.replace(
+                        r#"issuer: "https://login.example.com""#,
+                        r#"issuer: "https://login.example.com?tenant=a""#
+                    )
+                ),
+            ),
+            "invalid `oauth:`",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(
+                    "{connection}, {TX_URL}, {}",
+                    OAUTH.replace(
+                        "https://gw.example.com/connect",
+                        "http://gw.example.com/connect"
+                    )
+                ),
+            ),
+            "invalid `oauth:`",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(
+                    "{connection}, {TX_URL}, {}",
+                    OAUTH.replace("client_id: busbar", r#"client_id: """#)
+                ),
+            ),
+            "invalid `oauth:`",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(
+                    "{connection}, {TX_URL}, {}",
+                    OAUTH.replace(r#""read:user""#, r#""read user""#)
+                ),
+            ),
+            "invalid `oauth:`",
+        ),
+        (
+            tool_server(
+                "",
+                &format!(r#"{connection}, {TX_URL}, aud: "https://other.example.com", {OAUTH}"#),
+            ),
+            "`aud:` must exactly match `oauth.resource:`",
+        ),
+        // passthrough: never on a registration, never as the section default.
+        (
+            tool_server("", &format!("upstream_credentials: passthrough, {TX_URL}")),
+            "`upstream_credentials: passthrough` is refused",
+        ),
+        (
+            tool_server(
+                "",
+                &format!("upstream_credentials: passthrough, {TX_URL}, {TX_AUD}, {TX}"),
+            ),
+            "contradicts this registration's `token_exchange:`",
+        ),
+        (
+            tool_server(
+                "upstream_credentials: passthrough, ",
+                &format!("{TX_URL}, {TX_AUD}, {TX}"),
+            ),
+            "`tools.upstream_credentials: passthrough` is refused",
+        ),
+        // The credential is written once.
+        (
+            tool_server(
+                "",
+                &format!(r#"{TX_URL}, {TX_AUD}, {TX}, auth: {{bearer: {{env: B}}}}"#),
+            ),
+            "written once",
+        ),
+    ];
+    for (source, expected) in &cases {
+        let err = refused(source);
+        assert!(err.contains(expected), "{source}\n=> {err}");
+        assert!(
+            err.contains("tools."),
+            "{source}: the refusal names its place: {err}"
+        );
+        for secret in ["as.example.com", "login.example.com/token", "BUSBAR_TOKEN"] {
+            assert!(
+                !err.contains(secret),
+                "{source}: no value is repeated: {err}"
+            );
+        }
+    }
+    // The section default names every registration it would lend the caller's credential to.
+    let err = refused(&tool_server(
+        "upstream_credentials: passthrough, ",
+        &format!("{TX_URL}, {TX_AUD}, {TX}"),
+    ));
+    assert!(
+        err.contains("`tools.fs`") && err.contains("override the `token_exchange:`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_1_5_5_registration_without_upstream_auth_is_left_to_its_plane() {
+    for def in [
+        TX_URL.to_owned(),
+        format!("{TX_URL}, {TX_AUD}"),
+        format!("upstream_credentials: own, {TX_URL}"),
+    ] {
+        let source = tool_server("hooks: [audit], ", &def);
+        let (after, report) = passes(&source, &facts()).unwrap();
+        assert_eq!(after, value(&source), "{source}");
+        assert!(report.is_empty(), "{report:?}");
+    }
+    // A current section is the plane's, as written.
+    let current = format!("tools: {{format: 2, servers: {{fs: {{{TX_URL}, {TX_AUD}, {TX}}}}}}}\n");
+    let (after, _) = passes(&current, &facts()).unwrap();
+    assert_eq!(after, value(&current));
+}

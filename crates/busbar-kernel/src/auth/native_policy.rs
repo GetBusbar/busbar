@@ -11,9 +11,9 @@ use busbar_plugin_abi::fail::refused::R_POLICY;
 use busbar_ports::auth::{AuthIn, Identity};
 
 use super::chain_run::IdentityPolicy;
-use super::{AdminAuthChain, ChainVerdict, Principal};
+use super::{principal_of_identity, AdminAuthChain, ChainVerdict};
 
-enum Surface {
+pub(crate) enum Surface {
     Data,
     Operator {
         chain: Arc<AdminAuthChain>,
@@ -24,54 +24,24 @@ enum Surface {
 
 /// One configured provider, runtime reservation and serving generation. The native identity's
 /// groups feed the same binding table as the existing ingress; no claim grants authority itself.
+///
+/// Built once per chain build, off the request path (`off_path::auth::chain`, `data` and
+/// `operator`).
 pub struct BindingsPolicy {
-    instance: u64,
-    /// The configured provider name, made shared once here: a verdict under it copies nothing.
-    provider: busbar_contract::kept::Text,
-    epoch: u64,
-    current_epoch: Arc<AtomicU64>,
-    bindings: crate::config::RoleBindings,
-    surface: Surface,
+    pub(crate) instance: u64,
+    /// The configured provider name, made shared once at build: a verdict under it copies nothing.
+    pub(crate) provider: busbar_contract::kept::Text,
+    pub(crate) epoch: u64,
+    pub(crate) current_epoch: Arc<AtomicU64>,
+    pub(crate) bindings: crate::config::RoleBindings,
+    pub(crate) surface: Surface,
 }
 
 impl BindingsPolicy {
-    /// Build from the unpublished, complete candidate's data policy. `provider` is its configured
-    /// identity-provider name, never the plugin's canonical image name or an asserted claim.
-    /// `epoch` is the publication owner's admitted generation, not a parallel policy counter.
-    #[must_use]
-    pub fn data(app: &crate::state::App, instance: u64, provider: &str, epoch: u64) -> Self {
-        Self {
-            instance,
-            provider: busbar_contract::kept::Text::from(Arc::<str>::from(provider)),
-            epoch,
-            current_epoch: Arc::clone(&app.config_generation),
-            bindings: app.role_bindings.clone(),
-            surface: Surface::Data,
-        }
-    }
-
-    /// Operator authority and the provider ceiling are the generation's existing admitted values.
-    /// The request's actual method/path determines the required rung and named verb on every call.
-    #[must_use]
-    pub fn operator(app: &crate::state::App, instance: u64, provider: &str, epoch: u64) -> Self {
-        let mut policy = Self::data(app, instance, provider, epoch);
-        policy.surface = Surface::Operator {
-            chain: Arc::clone(&app.admin_modules),
-            principal: crate::config::operator_principal_id().into(),
-            cap: super::module_admin_scope_cap(app, provider),
-        };
-        policy
-    }
-
     fn verdict(&self, identity: &Identity) -> ChainVerdict {
         ChainVerdict::Identified {
             module: self.provider.clone(),
-            principal: Principal {
-                id: identity.subject().to_owned(),
-                name: None,
-                roles: identity.groups().map(str::to_owned).collect(),
-                ttl_secs: identity.cache_s().map(u64::from),
-            },
+            principal: principal_of_identity(identity),
             resolved: None,
             signed_authority: None,
         }
