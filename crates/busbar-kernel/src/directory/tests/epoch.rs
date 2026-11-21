@@ -164,7 +164,7 @@ impl Fixture {
     async fn row(&self, key: &[u8]) -> Option<Vec<u8>> {
         let mut tx = Tx::new(&self.instance.scope);
         tx.read(vec![(DIR, key.to_vec())]).await.expect("read row");
-        tx.get(DIR, key)
+        tx.get(DIR, key).map(<[u8]>::to_vec)
     }
 
     async fn set_epoch(&self, value: &[u8]) {
