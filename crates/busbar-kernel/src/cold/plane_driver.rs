@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! `plane_driver` cold code (LINT-BANS): refusal text and first-sight paths its request-path modules call
+//! out of line. Every fn is `#[cold]` or `#[inline(never)]`; none holds a while/loop or sweeps a
+//! parameter (BP17).
+
+// --- plane_driver::port_egress ---
+
+/// `plane_driver::port_egress`: the audit row of one operator egress (`admin.egress` on
+/// `<instance>:<named>`), applied when the named member answered, rejected when nothing was
+/// reached. Spelled once per operator egress, never on a customer request.
+#[cold]
+pub(crate) fn operator_egress_audit(instance: &str, named: &str, reached: bool, principal: &str) {
+    crate::audit_ring::AUDIT.record_by(
+        "admin.egress",
+        &format!("{instance}:{named}"),
+        if reached {
+            crate::audit_ring::OUTCOME_APPLIED
+        } else {
+            crate::audit_ring::OUTCOME_REJECTED
+        },
+        principal,
+    );
+}
+
+// --- plane_driver::port_session ---
+
+/// `plane_driver::port_session`: the resource of a degraded audit row for a usage class whose
+/// count was rounded (`unit:<unit> class:<class>`), spelled only when a count rounds.
+#[cold]
+pub(crate) fn rounded_class_resource(unit: u64, class: &str) -> Box<str> {
+    format!("unit:{unit} class:{class}").into_boxed_str()
+}
+
+// --- plane_driver::registry ---
+
+/// `plane_driver::registry::install_described_planes`: the start refusal of two admitted planes
+/// that both declare the 1.5.5 count columns.
+#[cold]
+pub(crate) fn two_fallback_planes(first: &str, second: &str) -> String {
+    format!(
+        "CONFIG: two admitted planes declare the 1.5.5 count columns (`{first}` and \
+         `{second}`); the unqualified 1.5.5 lanes can belong to only one"
+    )
+}
