@@ -51,9 +51,12 @@ const SINKS: &[&str] = &[
     "println", "eprintln", "print", "eprint", "dbg", "panic", "info", "warn", "error", "debug",
     "trace", "event",
 ];
-/// Methods whose result is a fresh, bare allocation holding a copy of their receiver. `clone` on an
-/// exposed `&Vec<u8>` or `&String` (or an alias of one) copies the plaintext exactly as `to_vec` does.
-const COPIES: &[&str] = &["to_vec", "to_string", "to_owned", "into_owned", "clone"];
+/// Methods whose result is a fresh, bare allocation holding a copy of their receiver.
+const COPIES: &[&str] = &["to_vec", "to_string", "to_owned", "into_owned"];
+/// Copies judged on a VIEW of the exposed value (see [`view`]): `clone` on an exposed `&Vec<u8>` or
+/// `&String` copies the plaintext exactly as `to_vec` does, but `clone` is also how a holder or a
+/// parsed field is duplicated, so it is a copy only of the exposed value itself.
+const VIEW_COPIES: &[&str] = &["clone"];
 /// Constructors (`<type>::<fn>`) whose result is a fresh, bare allocation holding a copy of their
 /// argument: `Vec::from(exposed.as_slice())` is the same copy as `exposed.to_vec()`.
 const COPY_CALLS: &[(&str, &str)] = &[("Vec", "from"), ("String", "from")];
@@ -282,6 +285,7 @@ impl FnScan<'_> {
             sinks: 0,
             guarded: false,
             exposed_aliases: BTreeSet::new(),
+            views: BTreeSet::new(),
             debug_impl: self.debug_impl,
         };
         stmts.visit_block(body);
@@ -331,6 +335,8 @@ struct StmtScan {
     sinks: usize,
     guarded: bool,
     exposed_aliases: BTreeSet<String>,
+    /// Locals bound to a view of an exposed value itself (`let bytes = row.expose(seal);`).
+    views: BTreeSet<String>,
     debug_impl: bool,
 }
 
@@ -374,6 +380,34 @@ fn guarded_constructor(expr: &syn::Expr) -> bool {
             }
             _ => false,
         }
+}
+
+/// The expression IS the exposed value, seen through a borrow: an `expose`/`expose_own` call, a
+/// local bound to one, or either through `&`, `*`, `?`, parentheses or a borrowing accessor
+/// (`as_slice`, `as_str`, `as_bytes`, `as_ref`, `deref`). A value computed FROM it (a parsed
+/// field, a decoded struct) is not a view: copying it is not a copy of the plaintext row.
+fn view(expr: &syn::Expr, views: &BTreeSet<String>) -> bool {
+    match expr {
+        syn::Expr::MethodCall(c) if c.method == "expose" || c.method == "expose_own" => true,
+        syn::Expr::MethodCall(c)
+            if c.args.is_empty()
+                && matches!(
+                    c.method.to_string().as_str(),
+                    "as_slice" | "as_str" | "as_bytes" | "as_ref" | "deref"
+                ) =>
+        {
+            view(&c.receiver, views)
+        }
+        syn::Expr::Path(p) => p
+            .path
+            .get_ident()
+            .is_some_and(|n| views.contains(&n.to_string())),
+        syn::Expr::Reference(r) => view(&r.expr, views),
+        syn::Expr::Paren(p) => view(&p.expr, views),
+        syn::Expr::Try(t) => view(&t.expr, views),
+        syn::Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => view(&u.expr, views),
+        _ => false,
+    }
 }
 
 /// The call is one of [`COPY_CALLS`] (`Vec::from`, `std::string::String::from`, ...).
@@ -429,6 +463,15 @@ impl<'ast> Visit<'ast> for StmtScan {
             } else {
                 self.exposed_aliases.remove(&name.ident.to_string());
             }
+            let viewed = local
+                .init
+                .as_ref()
+                .is_some_and(|i| view(&i.expr, &self.views));
+            if viewed {
+                self.views.insert(name.ident.to_string());
+            } else {
+                self.views.remove(&name.ident.to_string());
+            }
         }
     }
     fn visit_expr_block(&mut self, block: &'ast syn::ExprBlock) {
@@ -446,10 +489,7 @@ impl<'ast> Visit<'ast> for StmtScan {
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if !self.guarded
             && copy_call(&call.func)
-            && call
-                .args
-                .iter()
-                .any(|arg| exposes(arg, &self.exposed_aliases))
+            && call.args.iter().any(|arg| view(arg, &self.views))
         {
             self.hits += 1;
         }
@@ -466,6 +506,12 @@ impl<'ast> Visit<'ast> for StmtScan {
         if !self.guarded
             && COPIES.contains(&call.method.to_string().as_str())
             && exposes(&call.receiver, &self.exposed_aliases)
+        {
+            self.hits += 1;
+        }
+        if !self.guarded
+            && VIEW_COPIES.contains(&call.method.to_string().as_str())
+            && view(&call.receiver, &self.views)
         {
             self.hits += 1;
         }
@@ -695,9 +741,10 @@ fn credential_typecheck_uses_success_types_and_expression_provenance() {
     );
 }
 
-/// `clone` of exposed bytes (directly or through an alias) and `Vec::from` / `String::from` over
+/// `clone` of exposed bytes (directly or through a local bound to them) and `Vec::from` / `String::from` over
 /// them are copies into a bare allocation, exactly as `to_vec` is; inside a guarded custody
-/// constructor they are not. Cloning the holder itself copies custody, not plaintext.
+/// constructor they are not. Cloning the holder itself copies custody, not plaintext. A value
+/// computed from the exposed bytes (a parsed field, a holder built from it) is not the plaintext row.
 #[test]
 fn credential_typecheck_flags_clone_and_from_copies() {
     let found = planted(
@@ -710,6 +757,8 @@ fn credential_typecheck_flags_clone_and_from_copies() {
         fn custody_from(s: &Secret<Vec<u8>>) { let v = Secret::new(Vec::from(s.expose(pass).as_slice())); }
         fn holder(s: &Secret<Vec<u8>>) { let h = s.clone(); let n = s.expose(pass).len(); }
         fn public(name: &str) { let v = String::from(name); let w = name.to_owned().clone(); }
+        fn derived(s: &Secret<Vec<u8>>) { let rec = decode(s.expose(pass)); keep(rec.id.clone()); let held = Held::new(rec); keep(held.clone()); }
+        fn reborrowed(s: &Secret<Vec<u8>>) -> Result<(), E> { let b = &*s.expose(pass); keep((*b).clone()); Ok(()) }
     "#,
     );
     assert_eq!(
@@ -718,7 +767,8 @@ fn credential_typecheck_flags_clone_and_from_copies() {
             "expose-copy cloned",
             "expose-copy alias_clone",
             "expose-copy from_vec",
-            "expose-copy from_string"
+            "expose-copy from_string",
+            "expose-copy reborrowed"
         ]
     );
 }
