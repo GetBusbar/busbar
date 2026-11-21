@@ -55,6 +55,24 @@ macro_rules! isolated {
             .with_writer(std::io::stderr)
             .try_init();
     };
+    // The child owns the process-global tracing dispatcher itself (it installs its own observer),
+    // so the rig must not install the stderr formatter first.
+    ($child:expr, $witness:expr, own_dispatcher) => {
+        if std::env::var_os($child).is_none() {
+            crate::distribution::rig::run_isolated(
+                $child,
+                $witness,
+                crate::distribution::rig::Isolation {
+                    thread: "the test runner names its exact test thread",
+                    spawn: "start the isolated actual-root case",
+                    timeout: std::time::Duration::from_secs(90),
+                    failed: "the actual-root child failed",
+                    timed_out: "the actual-root child timed out",
+                },
+            );
+            return;
+        }
+    };
 }
 
 /// The messages and deadline of one isolated re-run.
