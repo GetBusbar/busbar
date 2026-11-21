@@ -298,6 +298,9 @@ async fn forbidden_admin_requests_audit_once_per_window() {
             "an authenticated unbound role is forbidden even on an actual ReadOnly GET"
         );
     }
+    busbar_kernel::audit::auditlog::flush_pending()
+        .await
+        .expect("native audit publication");
     let n = busbar_kernel::audit::auditlog::AUDIT_LOG
         .list_filtered(0, busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES, None, None)
         .iter()
