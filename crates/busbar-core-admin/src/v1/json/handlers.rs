@@ -5404,6 +5404,8 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
 
     super::config_forms::insert_core_components(&mut schemas);
     super::contract_metadata::complete(&mut paths, &mut schemas);
+    super::contract_metadata::plane_grants(&mut schemas);
+    super::contract_metadata::listener_surfaces(&mut paths, &mut schemas);
 
     for (path, item) in paths.iter_mut() {
         let Some(item) = item.as_object_mut() else {
@@ -5455,6 +5457,8 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         "paths": paths
     });
     super::evolution::mark_response_enums(&mut doc);
+    super::evolution::open_extensible_enums(&mut doc);
+    super::evolution::mark_time_units(&mut doc);
     doc
 }
 
