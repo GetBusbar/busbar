@@ -18,10 +18,30 @@ use busbar_ports::plane::{
 };
 use busbar_ports::{CallCx, PortError};
 
-use super::{decode_tick, demux, Attached, ChannelAttach, ChannelHost, Held};
+use super::{demux, read_tick, Attached, ChannelAttach, ChannelHost, Held};
 use crate::plane_driver::port_intents::Resolver;
 use crate::plane_driver::port_session::{finish, Calls, Effects, Task};
 use crate::plugin_records::RecordsDenied;
+
+/// What a tick answer asks, as owned lists (the model the borrowed [`super::Tick`] is read into).
+struct TickOut {
+    pushes: Vec<(u64, Vec<u8>)>,
+    emits: Vec<(u64, Vec<u8>)>,
+}
+
+fn decode_tick(answer: &[u8]) -> Result<TickOut, busbar_plugin_abi::records::RecErr> {
+    let tick = read_tick(answer)?;
+    Ok(TickOut {
+        pushes: tick
+            .pushes()
+            .map(|(ttl, recs)| (ttl, recs.to_vec()))
+            .collect(),
+        emits: tick
+            .emits()
+            .map(|(id, bytes)| (id, bytes.to_vec()))
+            .collect(),
+    })
+}
 
 fn refused() -> PortError {
     PortError::Refused {
