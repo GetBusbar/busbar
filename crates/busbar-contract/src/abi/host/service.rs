@@ -31,8 +31,7 @@
 
 use std::os::raw::c_void;
 
-use crate::abi::mechanism::call::{AbiStr, Outcome, RawOutcome, Span};
-use crate::abi::mechanism::check::{self, fault, Dim, Fault, Filled, Rule, MAX_BYTES};
+use crate::abi::mechanism::call::{AbiStr, RawOutcome, Span};
 use crate::abi::mechanism::ticket::{CompletionHandle, HostCtx};
 
 /// A host service: `svc(ctx, in, out)`. `extern "C"`: a panic escaping it aborts.
@@ -125,7 +124,7 @@ impl ServiceOut {
 }
 
 /// One named range of a result's bytes: a key and a value, each a [`Span`] into the bytes
-/// written, or absent (`offset` = [`check::SPAN_ABSENT`], `len` = `0`).
+/// written, or absent (`offset` = [`SPAN_ABSENT`](crate::abi::mechanism::check::SPAN_ABSENT), `len` = `0`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemSpan {
@@ -199,9 +198,9 @@ pub mod op {
     pub const TRUST_SIGHT: u32 = 11;
     /// `trust.due`.
     pub const TRUST_DUE: u32 = 12;
-    /// `verify.lookup`.
+    /// `verify.lookup`: RETIRED. The old service-ABI verdict cache is gone (busbar#268); the number stays reserved and is never reused, so every later op keeps its number.
     pub const VERIFY_LOOKUP: u32 = 13;
-    /// `verify.store`.
+    /// `verify.store`: RETIRED, reserved like [`VERIFY_LOOKUP`].
     pub const VERIFY_STORE: u32 = 14;
     /// `content.scan`.
     pub const CONTENT_SCAN: u32 = 15;
@@ -317,12 +316,13 @@ pub const DEST_REFUSE_PRIVATE: u32 = 2;
 pub const DEST_EXPLAIN: u32 = 4;
 /// [`DestJudgeIn::flags`] (appended in 1.6.0): judge only THE PLAINTEXT RULE for `dest`, the
 /// destination a plugin is about to reach WITHOUT TLS (a `postgres://` URL with
-/// `sslmode=disable`, a `redis://` URL, an `ldap://` URL without StartTLS): [`DEST_ALLOWED`] when
-/// it is loopback (a loopback literal or `localhost`) or an exact `advanced.tls.destinations` entry
-/// admits plaintext to it, else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
+/// `sslmode=disable`, a `redis://` URL, an `ldap://` URL without StartTLS): [`DEST_ALLOWED`] only
+/// when an exact `advanced.tls.destinations` entry admits plaintext to that host or IP (no loopback
+/// address or name is exempt), else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
 /// destination itself is judged again at the dial. A plugin refuses its setting on
-/// [`DEST_PLAINTEXT`] (BUSBAR-3141). A host from before this flag answers FAULT (an unknown flag
-/// bit), so a plugin that needs the answer pins a core that has it.
+/// [`DEST_PLAINTEXT`] (a dial that went ahead would be refused, BUSBAR-5051 verdict `plaintext`).
+/// A host from before this flag answers FAULT (an unknown flag bit), so a plugin that needs the
+/// answer pins a core that has it.
 pub const DEST_PLAINTEXT_INTENT: u32 = 8;
 
 /// `dest.judge` verdict: admissible.
@@ -433,7 +433,7 @@ pub const SIGNED_NOT_BY_ROOT: u64 = 7;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
 pub const SIGNED_MALFORMED_ROOT: u64 = 8;
 
-/// `verify.lookup`: a cached entry.
+/// `verify.lookup` (RETIRED op, value reserved): a cached entry.
 pub const VERIFY_HIT: u64 = 1;
 /// `verify.lookup`: the caller leads.
 pub const VERIFY_LEAD: u64 = 2;
@@ -637,9 +637,9 @@ pub struct HostSlots {
     pub trust_sight: Option<ServiceFn>,
     /// [`op::TRUST_DUE`], in `TrustDueIn`.
     pub trust_due: Option<ServiceFn>,
-    /// [`op::VERIFY_LOOKUP`], in `VerifyLookupIn`.
+    /// [`op::VERIFY_LOOKUP`]: RETIRED, reserved so the table layout is unchanged. A host leaves it NULL (unserved).
     pub verify_lookup: Option<ServiceFn>,
-    /// [`op::VERIFY_STORE`], in `VerifyStoreIn`.
+    /// [`op::VERIFY_STORE`]: RETIRED, reserved like `verify_lookup`.
     pub verify_store: Option<ServiceFn>,
     /// [`op::CONTENT_SCAN`], in `ContentScanIn`.
     pub content_scan: Option<ServiceFn>,
@@ -699,130 +699,4 @@ pub struct HostSlots {
     pub directory_delete: Option<ServiceFn>,
     /// [`op::MIGRATE_ADMIT`], in `MigrateAdmitIn`. A tail addition (MIGRATE-ON-BOOT r34).
     pub migrate_admit: Option<ServiceFn>,
-}
-
-/// What a service's answer may carry beyond the common rules.
-#[derive(Debug, Clone, Copy)]
-struct Shape {
-    /// The buffers the `in` named; `None` = the service writes no buffer.
-    into: Option<ServiceBufs>,
-    /// The READY `value`s the service answers, as `lo..=hi`.
-    values: (u64, u64),
-    /// Whether the service may answer PENDING.
-    may_pend: bool,
-}
-
-/// THE COMMON ANSWER RULES, every service: the return value is authoritative and the mirrored
-/// `outcome` agrees with it; `size` is this `out`'s; PENDING only from a service that may pend and on
-/// a real ticket; the short-buffer rule over the two dimensions; REFUSED carries no `needed_*`; a
-/// READY `value` in the service's range; every span written inside the bytes written.
-///
-/// # Safety
-///
-/// If READY reports a nonzero in-cap span count, `shape.into` must name that many aligned,
-/// initialized `ItemSpan`s, readable without concurrent writes. NULL is rejected before reading.
-unsafe fn answer(
-    ret: RawOutcome,
-    head: &ServiceHead,
-    out: &ServiceOut,
-    shape: Shape,
-) -> Result<Filled, Fault> {
-    let (cap, spans_cap) = shape
-        .into
-        .map_or((0, 0), |b| (b.cap as u64, b.spans_cap as u64));
-    let filled = common(
-        ret,
-        head,
-        out,
-        shape.may_pend,
-        shape.values,
-        (cap, spans_cap),
-    )?;
-    if ret.outcome() == Outcome::Ready {
-        if let Some(b) = shape.into {
-            // SAFETY: the caller's own spans buffer, `spans_cap` long; `reported` checks the count
-            // against it before building the slice.
-            let spans = unsafe {
-                check::reported(
-                    b.spans.cast_const(),
-                    out.items,
-                    spans_cap,
-                    "service.out.items",
-                )
-            }?;
-            for s in spans {
-                check::span(s.key.offset, s.key.len, out.len, "service.out.span.key")?;
-                check::span(
-                    s.value.offset,
-                    s.value.len,
-                    out.len,
-                    "service.out.span.value",
-                )?;
-            }
-        }
-    }
-    Ok(filled)
-}
-
-/// [`answer`]'s rules short of reading any span: the outcome, the size, PENDING, the short-buffer
-fn common(
-    ret: RawOutcome,
-    head: &ServiceHead,
-    out: &ServiceOut,
-    may_pend: bool,
-    values: (u64, u64),
-    (cap, spans_cap): (u64, u64),
-) -> Result<Filled, Fault> {
-    let outcome = ret.outcome();
-    if out.outcome.outcome() != outcome {
-        return Err(fault(Rule::Contradiction, "service.out.outcome"));
-    }
-    if out.size as usize != core::mem::size_of::<ServiceOut>() {
-        return Err(fault(Rule::Foreign, "service.out.size"));
-    }
-    if outcome == Outcome::Pending && (!may_pend || head.handle.ticket.is_none()) {
-        return Err(fault(Rule::Contradiction, "service.out.pending"));
-    }
-    let filled = check::results(
-        outcome,
-        "service.out",
-        &[
-            Dim {
-                written: out.len,
-                needed: out.needed_bytes,
-                cap,
-                max: MAX_BYTES,
-                field: "service.out.needed_bytes",
-            },
-            Dim {
-                written: out.items,
-                needed: out.needed_items,
-                cap: spans_cap,
-                max: MAX_SPANS,
-                field: "service.out.needed_items",
-            },
-        ],
-    )?;
-    if outcome == Outcome::Ready {
-        check::code(out.value, values.0, values.1, "service.out.value")?;
-    }
-    Ok(filled)
-}
-
-/// A service with no buffer and no scalar beyond `values`.
-const fn bare(service: u32, values: (u64, u64)) -> Shape {
-    Shape {
-        into: None,
-        values,
-        may_pend: may_pend(service),
-    }
-}
-
-/// A service writing into `into`.
-const fn into(service: u32, into: ServiceBufs, values: (u64, u64)) -> Shape {
-    Shape {
-        into: Some(into),
-        values,
-        may_pend: may_pend(service),
-    }
 }

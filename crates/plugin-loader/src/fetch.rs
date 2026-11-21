@@ -112,21 +112,35 @@ pub fn fetch_plugins(
 
         let target = dir.join(&spec.filename);
 
+        // An installed file the pin rejects: remembered so a failed refetch still tells the
+        // operator the pin refused the installed bytes (digests are public).
+        let mut rejected_installed: Option<String> = None;
         if let Some(pin) = &spec.sha256 {
             if let Ok(existing) = std::fs::read(&target) {
-                if sha256_hex(&existing).eq_ignore_ascii_case(pin) {
+                let installed = sha256_hex(&existing);
+                if installed.eq_ignore_ascii_case(pin) {
                     outcomes.push(FetchOutcome::Cached {
                         filename: spec.filename.clone(),
                     });
                     continue;
                 }
+                rejected_installed = Some(format!(
+                    "installed {} sha256 {installed} does not match the pin {pin}; ",
+                    spec.filename
+                ));
             }
         }
 
         let bytes = match download(&spec.url) {
             Ok(b) => b,
             Err(e) => {
-                record_problem(&mut errors, &mut outcomes, format!("download failed: {e}"));
+                let context = rejected_installed.unwrap_or_default();
+                let message = if context.is_empty() {
+                    format!("download failed: {e}")
+                } else {
+                    format!("{context}refetch failed: {e}")
+                };
+                record_problem(&mut errors, &mut outcomes, message);
                 continue;
             }
         };
