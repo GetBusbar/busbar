@@ -114,10 +114,7 @@ pub(crate) async fn device_page(
 /// single-use token. First decision wins (`approve_device`/`deny_device` compare-and-swap).
 pub(crate) async fn device_decide(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
-    busbar_kernel::inbound::http_projection::ProjectedForm {
-        headers,
-        value: form,
-    }: busbar_kernel::inbound::http_projection::ProjectedForm<DeviceForm>,
+    projected: Result<busbar_kernel::inbound::http_projection::ProjectedForm<DeviceForm>, Response>,
 ) -> Response {
     let Some(Approving {
         issuer,
@@ -125,6 +122,15 @@ pub(crate) async fn device_decide(
     }) = approving(&app)
     else {
         return not_found();
+    };
+    // The form is read only once the page exists: a dormant page answers as no route whatever
+    // the request carries, so its form's grammar tells nobody it is there.
+    let busbar_kernel::inbound::http_projection::ProjectedForm {
+        headers,
+        value: form,
+    } = match projected {
+        Ok(projected) => projected,
+        Err(refused) => return refused,
     };
     if !same_origin(&headers, admin_origin) {
         return forbidden();
@@ -335,10 +341,10 @@ pub(crate) async fn consent_screen(
 /// that T, can spend it.
 pub(crate) async fn consent_submit(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
-    busbar_kernel::inbound::http_projection::ProjectedForm {
-        headers,
-        value: form,
-    }: busbar_kernel::inbound::http_projection::ProjectedForm<ConsentForm>,
+    projected: Result<
+        busbar_kernel::inbound::http_projection::ProjectedForm<ConsentForm>,
+        Response,
+    >,
 ) -> Response {
     let Some(Approving {
         issuer,
@@ -346,6 +352,15 @@ pub(crate) async fn consent_submit(
     }) = approving(&app)
     else {
         return not_found();
+    };
+    // The form is read only once the page exists: a dormant page answers as no route whatever
+    // the request carries, so its form's grammar tells nobody it is there.
+    let busbar_kernel::inbound::http_projection::ProjectedForm {
+        headers,
+        value: form,
+    } = match projected {
+        Ok(projected) => projected,
+        Err(refused) => return refused,
     };
     if !same_origin(&headers, admin_origin) {
         return forbidden();
