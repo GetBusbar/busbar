@@ -198,9 +198,9 @@ pub mod op {
     pub const TRUST_SIGHT: u32 = 11;
     /// `trust.due`.
     pub const TRUST_DUE: u32 = 12;
-    /// `verify.lookup`.
+    /// `verify.lookup`: RETIRED. The old service-ABI verdict cache is gone (busbar#268); the number stays reserved and is never reused, so every later op keeps its number.
     pub const VERIFY_LOOKUP: u32 = 13;
-    /// `verify.store`.
+    /// `verify.store`: RETIRED, reserved like [`VERIFY_LOOKUP`].
     pub const VERIFY_STORE: u32 = 14;
     /// `content.scan`.
     pub const CONTENT_SCAN: u32 = 15;
@@ -316,9 +316,9 @@ pub const DEST_REFUSE_PRIVATE: u32 = 2;
 pub const DEST_EXPLAIN: u32 = 4;
 /// [`DestJudgeIn::flags`] (appended in 1.6.0): judge only THE PLAINTEXT RULE for `dest`, the
 /// destination a plugin is about to reach WITHOUT TLS (a `postgres://` URL with
-/// `sslmode=disable`, a `redis://` URL, an `ldap://` URL without StartTLS): [`DEST_ALLOWED`] when
-/// it is loopback (a loopback literal or `localhost`) or an exact `advanced.tls.destinations` entry
-/// admits plaintext to it, else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
+/// `sslmode=disable`, a `redis://` URL, an `ldap://` URL without StartTLS): [`DEST_ALLOWED`] only
+/// when an exact `advanced.tls.destinations` entry admits plaintext to that host or IP (no loopback
+/// address or name is exempt), else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
 /// destination itself is judged again at the dial. A plugin refuses its setting on
 /// [`DEST_PLAINTEXT`] (a dial that went ahead would be refused, BUSBAR-5051 verdict `plaintext`).
 /// A host from before this flag answers FAULT (an unknown flag bit), so a plugin that needs the
@@ -433,7 +433,7 @@ pub const SIGNED_NOT_BY_ROOT: u64 = 7;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
 pub const SIGNED_MALFORMED_ROOT: u64 = 8;
 
-/// `verify.lookup`: a cached entry.
+/// `verify.lookup` (RETIRED op, value reserved): a cached entry.
 pub const VERIFY_HIT: u64 = 1;
 /// `verify.lookup`: the caller leads.
 pub const VERIFY_LEAD: u64 = 2;
@@ -637,9 +637,9 @@ pub struct HostSlots {
     pub trust_sight: Option<ServiceFn>,
     /// [`op::TRUST_DUE`], in `TrustDueIn`.
     pub trust_due: Option<ServiceFn>,
-    /// [`op::VERIFY_LOOKUP`], in `VerifyLookupIn`.
+    /// [`op::VERIFY_LOOKUP`]: RETIRED, reserved so the table layout is unchanged. A host leaves it NULL (unserved).
     pub verify_lookup: Option<ServiceFn>,
-    /// [`op::VERIFY_STORE`], in `VerifyStoreIn`.
+    /// [`op::VERIFY_STORE`]: RETIRED, reserved like `verify_lookup`.
     pub verify_store: Option<ServiceFn>,
     /// [`op::CONTENT_SCAN`], in `ContentScanIn`.
     pub content_scan: Option<ServiceFn>,
