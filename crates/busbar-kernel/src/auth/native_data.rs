@@ -1319,6 +1319,7 @@ impl PendingData {
                         || app.config_generation.load(Ordering::Acquire)
                             != self.route.owners.chain.epoch()
                     {
+                        refused = DataRefused::Binding;
                         return Err(DataRefused::Binding);
                     }
                     let resolved = governed_key(app, &self.prepared, &self.route.owners.chain, now)
@@ -1826,6 +1827,11 @@ impl NativeDataAllocation {
     pub fn with_downgrades(mut self, governance: Arc<crate::governance::GovState>) -> Self {
         self.allocation = self.allocation.with_downgrades(governance);
         self
+    }
+
+    /// Top up this node's fleet credit before admission (`RequestAllocation::prepare_fleet_caps`).
+    pub async fn prepare_fleet_caps(&self) {
+        self.allocation.prepare_fleet_caps().await;
     }
 
     /// Transfer the original allocation's one-shot audit registration to Node custody.
