@@ -112,8 +112,19 @@ static bb_status null_empty(const bb_host *h, bb_raw_out *out) {
     return BB_OK;
 }
 
+/* The settings object of a reference: the body of its one CONFIG record (what the engine's secret port sends),
+ * or the bytes themselves when they are not a record (the C host in driver.c passes the object as it is). */
+static bb_bytes settings(bb_bytes b) {
+    bb_rec_head hd;
+    if (b.len < sizeof hd || b.ptr[0] == '{') return b;
+    memcpy(&hd, b.ptr, sizeof hd);
+    if (hd.tag != BB_TAG_CONFIG || hd.len > b.len - sizeof hd) return b;
+    return (bb_bytes){b.ptr + sizeof hd, hd.len};
+}
+
 static bb_status resolve(const void *inst, const bb_host *h, const bb_call *call, bb_raw_out *out) {
-    bb_bytes reference = bb_call_blob(call, 0); /* the secret kind's `resolve`: blob 0 = the reference */
+    /* the secret kind's `resolve`: blob 0 = the reference */
+    bb_bytes reference = settings(bb_call_blob(call, 0));
     (void)inst;
     if (!reference.len || reference.ptr[0] != '{') return bb_fail(h, out, BB_REFUSED, BB_R_INVALID, "not an object");
     if (is(reference, "{\"name\":\"db\"}")) {

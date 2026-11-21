@@ -986,6 +986,38 @@ fn validate_hook_registry(
     Ok(())
 }
 
+/// What a hook write answers when the configuration candidate it built was refused
+/// (DES-NATIVE-HOOKS-PARITY r3 B.2(2)): the edited hook's own refused open is `hook_no_ack`
+/// with the hook's words; another instance's refused open is `config_candidate_refused`, cause
+/// `instance_open_failed`, naming it (never blaming the edited hook); any other refusal of the
+/// candidate is `config_candidate_refused`, cause `candidate_invalid`. `edited` is the hook the
+/// write opens (`None` for a delete, which opens nothing of its own). Nothing was committed.
+pub(crate) fn hook_candidate_refusal(edited: Option<&str>, refused: AdminError) -> AdminError {
+    use busbar_kernel::config::open_refusal;
+    let AdminError::Validation(text) = refused else {
+        return refused;
+    };
+    let hook = busbar_plugin_abi::types::KindCode::Hook.word();
+    if let Some(own) = edited.and_then(|name| open_refusal::own(&text, hook, name)) {
+        return AdminError::plugin_text(
+            crate::v1::contract::taxonomy::Cond::HookNoAck,
+            Some(own.to_owned()),
+            None,
+            None,
+        );
+    }
+    match open_refusal::first(&text) {
+        Some(line) => AdminError::CandidateRefused {
+            cause: "instance_open_failed",
+            detail: line.to_owned(),
+        },
+        None => AdminError::CandidateRefused {
+            cause: "candidate_invalid",
+            detail: text,
+        },
+    }
+}
+
 /// A hook surface change's candidate (a config rollback's retained surface; a hook register,
 /// replace, settings edit or delete): the hook surface over the current disk documents and Store
 /// overlay, read, resolved, built and judged exactly as a reload is. It is never a clone of the
@@ -1442,7 +1474,7 @@ pub(crate) fn project_hook_view(name: &str, cfg: &HookCfg, global_hooks: &[Strin
                 .into_iter()
                 .map(HookStage::as_str)
                 .collect(),
-            on_error: cfg.on_error.clone(),
+            on_error: cfg.on_error().to_owned(),
             on_empty: cfg.on_empty.as_ref().map(|fallback| match fallback {
                 busbar_kernel::config::PolicyOnError::Weighted => "weighted",
                 busbar_kernel::config::PolicyOnError::Reject => "reject",
