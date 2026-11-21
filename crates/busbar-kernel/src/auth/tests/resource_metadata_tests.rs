@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! CORE-SERVE-PRM: where core publishes a seat's protected-resource metadata, the challenge naming
+//! it, and the document itself (RFC 9728).
+
+use super::{challenge, document, path, WELL_KNOWN};
+
+const PUBLIC_URL: &str = "https://gw.example";
+
+/// The document of a resource under the public URL sits at the well-known string followed by the
+/// resource's path below that URL; the resource that is the public URL itself has the bare string.
+#[test]
+fn a_resource_under_the_public_url_is_published_below_the_well_known_string() {
+    for public_url in [PUBLIC_URL, "https://gw.example/"] {
+        assert_eq!(
+            path("https://gw.example/a2a", public_url).as_deref(),
+            Some("/.well-known/oauth-protected-resource/a2a"),
+            "{public_url}"
+        );
+        assert_eq!(
+            path("https://gw.example/svc/agents/x", public_url).as_deref(),
+            Some("/.well-known/oauth-protected-resource/svc/agents/x")
+        );
+        assert_eq!(
+            path("https://gw.example", public_url).as_deref(),
+            Some(WELL_KNOWN)
+        );
+        assert_eq!(
+            path("https://gw.example/", public_url).as_deref(),
+            Some(WELL_KNOWN)
+        );
+    }
+}
+
+/// Core publishes nothing for a resource that is not under the seat's public URL (another origin,
+/// a host that merely starts with the same text), or one no well-known path and challenge can carry.
+#[test]
+fn a_resource_core_does_not_answer_for_has_no_document() {
+    for audience in [
+        "https://tools.example/mcp",
+        "https://gw.example.evil/a2a",
+        "https://gw.exampleX",
+        "http://gw.example/a2a",
+        "https://gw.example/a2a?tenant=a",
+        "https://gw.example/a2a#frag",
+        "https://gw.example/a\"2a",
+        "https://gw.example/a 2a",
+    ] {
+        assert_eq!(path(audience, PUBLIC_URL), None, "{audience}");
+        assert_eq!(
+            challenge(Some(PUBLIC_URL), Some(audience)),
+            None,
+            "{audience}"
+        );
+    }
+    for public_url in ["", "gw.example", "https://", "ftp://gw.example"] {
+        assert_eq!(
+            path("https://gw.example/a2a", public_url),
+            None,
+            "{public_url:?}"
+        );
+    }
+}
+
+/// The challenge names the absolute URL of exactly the document core serves; with no public URL or
+/// no audience there is nothing to name.
+#[test]
+fn the_challenge_names_the_document_core_serves() {
+    for public_url in [PUBLIC_URL, "https://gw.example/"] {
+        assert_eq!(
+            challenge(Some(public_url), Some("https://gw.example/a2a")).as_deref(),
+            Some("Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/a2a\"")
+        );
+    }
+    assert_eq!(challenge(None, Some("https://gw.example/a2a")), None);
+    assert_eq!(challenge(Some(PUBLIC_URL), None), None);
+}
+
+/// RFC 9728 section 2: `resource` always, `authorization_servers` only when one is known (OPTIONAL),
+/// and the one bearer method core reads.
+#[test]
+fn the_document_states_the_resource_its_issuers_and_the_header_bearer_method() {
+    assert_eq!(
+        document("https://gw.example/a2a", &[]).as_deref(),
+        Some(
+            &br#"{"resource":"https://gw.example/a2a","bearer_methods_supported":["header"]}"#[..]
+        )
+    );
+    assert_eq!(
+        document("https://gw.example/a2a", &["https://gw.example"]).as_deref(),
+        Some(
+            &br#"{"resource":"https://gw.example/a2a","authorization_servers":["https://gw.example"],"bearer_methods_supported":["header"]}"#[..]
+        )
+    );
+}

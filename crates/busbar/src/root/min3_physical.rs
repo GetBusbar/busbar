@@ -478,6 +478,26 @@ pub(crate) fn assemble_slot(
     } else {
         prepared
     };
+    // CORE-SERVE-PRM: the protected-resource metadata of every seat bound to a resource under its
+    // public URL, as `min3_listener_plan::core_lines` declares it. Core's issuer is named for a
+    // resource one of whose credential routes is bound under a chain naming `keys`.
+    let issuer = super::resource_metadata_mount::issuer(app.public_url.as_deref());
+    let prepared = prepared.with_core_routes(|routes| {
+        super::resource_metadata_mount::mount_routes(
+            routes,
+            &dispatch.served.ports,
+            &|seat, route| {
+                chains
+                    .get(&(seat.instance.clone(), route))
+                    .is_some_and(|names| {
+                        names
+                            .iter()
+                            .any(|name| name == busbar_kernel::auth::native_chain::KEYS)
+                    })
+            },
+            issuer.as_deref(),
+        )
+    });
     let mut actual_core: Vec<_> = prepared
         .core_lines()
         .map(|(path, method, auth)| (path.to_owned(), method, auth))
