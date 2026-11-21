@@ -107,6 +107,7 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
+        "listen": "127.0.0.1:0",
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
