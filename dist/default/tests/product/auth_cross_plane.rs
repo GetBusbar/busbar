@@ -47,8 +47,10 @@ async fn test_open_door_regardless_of_upstream_creds() {
             ))
             .expect("the fixture provider definition parses"),
         )]);
-        let deploy =
-            crate::distribution::config_validation_application::boot_read(serde_json::json!({
+        let plugin_config = plugins::trusted_config(&directory);
+        let deploy = crate::distribution::config_validation_application::boot_read_under(
+            &plugin_config,
+            serde_json::json!({
                 "providers": { "p": { "api_key": { "file": api_key } } },
                 "auth": { "chain": [] },
                 "store": { "module": module, "settings": settings },
@@ -61,8 +63,9 @@ async fn test_open_door_regardless_of_upstream_creds() {
                         ),
                     },
                 },
-            }))
-            .expect("the product deployment parses");
+            }),
+        )
+        .expect("the product deployment parses");
         let config = busbar_kernel::config::resolve_with_provider_planes(
             &deploy,
             &defs,
@@ -70,7 +73,6 @@ async fn test_open_door_regardless_of_upstream_creds() {
         )
         .expect("the product deployment resolves")
         .config;
-        let plugin_config = plugins::trusted_config(&directory);
         let rules = Arc::new(crate::root::door_steps::Rules::default())
             as Arc<dyn busbar_kernel::appbuild::RootRules>;
         let (app, rotate, limits) = crate::root::real_store::build_app(
