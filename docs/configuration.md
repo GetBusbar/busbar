@@ -206,6 +206,12 @@ Most secrets never need `${VAR}` interpolation at all: credential fields are sec
 (`{ env: VAR }` / `{ file: /path }` / `{ module: <secret-plugin> }`) resolved by the secret
 subsystem at boot. Interpolation remains for non-secret values (hosts, paths, names).
 
+While busbar runs, every secret a plugin reads through its secret handle is re-read every 30
+seconds (a leased value renews at its lease end instead): a rotated `{ file: }` secret reaches the
+plugin's next read with no reload, and the value it replaced stays masked in the plugin's logs. A
+re-read that fails keeps the old value and reports
+[BUSBAR-8028](diagnostics.md#plugin-credential-rotation-failed).
+
 ### Error cases
 
 | Situation | Behavior |
@@ -789,7 +795,7 @@ internal`; no figure moves, only the status and code the caller sees change.
 
 ### `store`
 
-The store as a plugin instance: `{ module, settings }`. **Required in 1.6.0**: a config without a `store:` block is refused (BUSBAR-3120), and the first 1.6.0 boot of a 1.5.5 config inserts `store: {module: memory}`. There is no default store. `memory` is the one store compiled into the binary (keys, usage, and the audit log reset on restart); every durable backend is a `kind: store` plugin, a signed tarball released and documented on its own.
+The store as a plugin instance: `{ module, settings }`. **Optional, and literal**: a config with no `store:` block has no store. No store image is admitted for it, no store instance opens (`busbar --list-plugins` shows none), and the engine still boots and serves; it says once at boot that nothing is kept past the process and that its deployment id changes at every restart. A feature that keeps records past the process is then refused by name at `--validate` and at boot (BUSBAR-3120), each refusal naming the feature's key and `store:` as the remedy: `keys` in `auth.chain` (keys minted by the admin API), self-minted keys (`auth.policy.self_mint` with a sign-in provider in the chain), a group's `limits` or `child_default`, priced usage (a plane's `rate_card` or `fees`), and the core OAuth issuer (`oauth_as:`). With no store the admin API still answers reads; a key mint answers 409 and a config mutation answers its locked-overlay refusal, each naming `store:`. A principal transition is refused at boot. The first 1.6.0 boot of a 1.5.5 config with no block inserts `store: {module: memory}`, which is what 1.5.5 did. There is no default store. `memory` is the one store compiled into the binary (keys, usage, and the audit log reset on restart); every durable backend is a `kind: store` plugin, a signed tarball released and documented on its own.
 
 ```yaml
 store:
