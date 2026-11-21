@@ -217,6 +217,47 @@ pub(crate) mod self_keys {
                     return Ok(txn.done(()));
                 };
 
+                // A deployment started from its files publishes the provision as a fresh
+                // generation built over them and the Store overlay, as the admin mint's provision
+                // does: a copy of the serving App (its native workers already running, its auth
+                // chains bound to the serving epoch) is refused by a native publication. The judged
+                // copy only names the group tree.
+                if let (Some(build), true) = (
+                    crate::admin::seam::group_generation(),
+                    current.config_path.is_some() && current.providers_path.is_some(),
+                ) {
+                    let groups = installed.groups_registry.clone();
+                    let snapshot = Arc::clone(current);
+                    let actor = actor.to_owned();
+                    let origin = format!("group.provision by {actor}");
+                    return Ok(txn.store_write_async(async move {
+                        let (next, rotate, limits) = build(snapshot, groups)
+                            .await
+                            .map_err(crate::config::transaction::TxnError::Validation)?;
+                        let next = Arc::new(next);
+                        let persist =
+                            crate::governance::group_provision::persist_provisioned_group_async(
+                                Arc::clone(&next),
+                                leaf,
+                                actor,
+                            );
+                        Ok(
+                            crate::config::transaction::Outcome::commit_rates_async_then(
+                                next,
+                                persist,
+                                limits,
+                                origin,
+                                async move {
+                                    if let Some(rotate) = rotate {
+                                        rotate.await;
+                                    }
+                                    Ok(crate::config::transaction::Outcome::Value(()))
+                                },
+                            ),
+                        )
+                    }));
+                }
+
                 let persist = crate::governance::group_provision::persist_provisioned_group_async(
                     installed.clone(),
                     leaf,
