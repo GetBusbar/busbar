@@ -244,6 +244,14 @@ role binding's `allowed_pools` exactly as written, and writes `allowed_pools: ["
 later is reachable by no migrated key or binding until you grant it. See the grant rule in
 [configuration](configuration.md#authrole_bindings-provider-scoped-role-policy).
 
+A 1.5.5 pool named like a key the model plane now reads in its `pools:` block (for example
+`discovery` or `webhooks`) is renamed by the upgrade (`discovery_pool`; `discovery_pool_2` when that is
+taken), never refused. The same upgrade rewrites every stored key and role binding that granted the
+old name to grant the new one, so each reaches exactly the pool it reached in 1.5.5. A grant that
+already named the new name, which was no 1.5.5 pool and reached nothing, is removed rather than handed
+the renamed pool. Callers, hooks and `fallback_pool` entries that name the old pool must be updated by
+hand; the upgrade report names each renamed pool.
+
 Hook definitions use `module:` and `phase: [...]`. Old overlay hooks are converted from
 `plugin:` and `at:` during folding. For authored configuration or API requests, use the current
 spellings; for example, `at: response` becomes `phase: [response]`. Read `fires_at` for effective
@@ -325,7 +333,7 @@ plaintext dial of that plane: serve the provider over `https://` and remove it w
 is written for an `https://` provider, into a providers catalog, or where you already wrote the
 plane's `insecure_transport`. A provider sent a credential (an `api_key` other than `none`) at a
 host that is not loopback is not carried: 1.6.0 never sends a credential in clear off loopback
-(BUSBAR-3146), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
+(such a dial is refused, BUSBAR-5051), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
 `api_key: none`. A plaintext provider that no installed plane declares it dials is also reported
 (BUSBAR-3160) with nothing written. A provider whose token endpoint (`token_url`) is `http://` on loopback gets
 the same carried acceptance on its own outbound binding (one BUSBAR-3162 line); a plaintext
@@ -539,7 +547,7 @@ Direct contract plugins must rebuild against the current 1.6 SDK. The retired ho
 callback has been removed; principal scope decisions use the plane `ENTITLE` intent. Admission
 rejects artifacts carrying an earlier common host-table layout fingerprint.
 
-### Removed pre-release limits and drain settings
+### Removed limits and drain settings
 
 `limits.migration_index_bytes`, `limits.migration_value_bytes`,
 `limits.datagram_line_memory_bytes` and `advanced.governance` are not 1.6.0 settings: each is
@@ -696,6 +704,14 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   your convenience. A `transport:` entry in an older configuration that names the module
   `tcp` or `stdio` is removed by the upgrade, with one line in its report. One difference you may notice: a line from a `transport: stdio` server may be
   at most 4 MiB. The stdio plugin's line limit was a setting; that setting is no longer read.
+- **The four exporters 1.5.5 linked in are separately installed plugins.** `prometheus`,
+  `otlp`, `request-log-webhook` and `request-log-file` are `busbar-export-prometheus`,
+  `busbar-export-otlp`, `busbar-export-webhook` and `busbar-export-file`, not linked into the
+  default build. The upgrade keeps each `export:` instance that names one as written and adds
+  `uninstalled: { accept: skip, reason: "..." }` to it, with one report line naming the plugin to
+  install, so the deployment boots. Until that plugin is installed the instance is skipped with
+  a warning at every boot and exports nothing (no `/metrics`, no request log). Install the plugin,
+  then remove the acceptance; see [`export`](configuration.md#export).
 
 ### Requests and callers
 
