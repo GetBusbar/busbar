@@ -942,7 +942,7 @@ async fn rows(
     let seal = crate::seal::lend();
     values
         .into_iter()
-        .map(|value| value.map(|value| value.expose(&seal).clone()))
+        .map(|value| value.map(|value| value.into_exposed(&seal)))
         .collect()
 }
 
