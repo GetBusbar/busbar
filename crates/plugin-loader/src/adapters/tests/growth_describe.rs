@@ -314,3 +314,51 @@ fn a_signed_billed_upgrade_route_with_mask_zero_loads() {
         DescribeInvalid("describe.route_admission")
     );
 }
+
+/// A plane's record attributes (FK_CORE_SERVED, FK_CORE_NAMED) load as declared: text core fills,
+/// one key per source. A key naming both sources, a fill without FK_TEXT, a fill that is also a
+/// label the plane states, and a second key for one source each refuse describe.
+#[test]
+fn record_attribute_fact_keys_load_once_per_source() {
+    let facts = |keys: &[(u32, u32, &[u8])]| {
+        let mut r = Reply::new();
+        route(&mut r, p::AUTH_PRINCIPAL);
+        for &(key, flags, name) in keys {
+            r.put_pod_tail(t::D_FACT_KEY, &p::KeyDeclRec { key, flags }, name)
+                .unwrap();
+        }
+        describe(&r)
+    };
+    let served = p::FK_TEXT | p::FK_CORE_SERVED;
+    let named = p::FK_TEXT | p::FK_CORE_NAMED;
+    let d = facts(&[
+        (0x300, p::FK_TEXT | p::FK_LABEL, &b"ingress"[..]),
+        (0x302, served, &b"model"[..]),
+        (0x303, named, &b"pool"[..]),
+    ])
+    .expect("record attributes load");
+    assert_eq!(
+        d.fact_keys,
+        [
+            (0x300, p::FK_TEXT | p::FK_LABEL, Box::from("ingress")),
+            (0x302, served, Box::from("model")),
+            (0x303, named, Box::from("pool")),
+        ]
+    );
+    for refused in [
+        vec![(0x302, served | p::FK_CORE_NAMED, &b"model"[..])],
+        vec![(0x302, p::FK_CORE_SERVED, &b"model"[..])],
+        vec![(0x302, served | p::FK_LABEL, &b"model"[..])],
+        vec![
+            (0x302, served, &b"model"[..]),
+            (0x303, served, &b"member"[..]),
+        ],
+        vec![(0x302, p::FK_TEXT | 16, &b"model"[..])],
+    ] {
+        assert_eq!(
+            facts(&refused).unwrap_err(),
+            DescribeInvalid("describe.fact_key"),
+            "{refused:?}"
+        );
+    }
+}
