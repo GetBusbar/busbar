@@ -1,0 +1,20 @@
+# 1.5.5: the catalog is named by providers_file, beside this file.
+listen: "127.0.0.1:8080"
+providers_file: fleet-catalog.yaml # the fleet's
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+models:
+  claude:
+    provider: anthropic
+pools:
+  default:
+    members:
+      - model: claude
+store: { module: memory }
