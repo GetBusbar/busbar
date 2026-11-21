@@ -106,6 +106,38 @@ pub(super) fn before_verification(
     data::refusal_response(answer.into_items(), &binding.request().storage())
 }
 
+/// A refusal the walk decided at the plane's FORWARD for a key without the grant carries core's
+/// generic `insufficient_scope` challenge (`port_admission::challenge_scope_refusal`); on a route
+/// that declares its challenge, the declared parameters (`resource_metadata`) are written into it
+/// exactly as core's row 10 answer writes them, and a declared challenge in another scheme sends
+/// none. Any other answer is left as it is.
+pub(super) fn declare_scope_challenge(response: &mut Response, declared: Option<&str>) {
+    use axum::http::header::WWW_AUTHENTICATE;
+    let Some(declared) = declared else {
+        return;
+    };
+    let Some(generic) = core_answer::challenge_field(Refusal::ScopeDenied, None) else {
+        return;
+    };
+    if response
+        .headers()
+        .get(WWW_AUTHENTICATE)
+        .is_none_or(|value| value.as_bytes() != generic.as_slice())
+    {
+        return;
+    }
+    match core_answer::challenge_field(Refusal::ScopeDenied, Some(declared))
+        .and_then(|value| axum::http::HeaderValue::from_bytes(&value).ok())
+    {
+        Some(value) => {
+            response.headers_mut().insert(WWW_AUTHENTICATE, value);
+        }
+        None => {
+            response.headers_mut().remove(WWW_AUTHENTICATE);
+        }
+    }
+}
+
 /// What a refusal after verification is rendered with: the route's plane, on the head it was
 /// lent, with the route's credential carriers withheld.
 pub(super) struct Renderer<'a> {
@@ -119,7 +151,7 @@ pub(super) struct Renderer<'a> {
 /// The answer to `refusal` on a route. Before verification core writes it (the data path's
 /// [`before_verification`] lends a D_REFUSAL_ENVELOPE route's plane the body). After, the plane renders core's record in its dialect where the table says the plane
 /// writes the body; core's shape is used when the plane cannot, and core adds the headers the
-/// row fixes (`Retry-After`, `Allow`) whoever wrote the body.
+/// row fixes (`Retry-After`, `Allow`, `WWW-Authenticate`) whoever wrote the body.
 pub(super) fn route(
     binding: &RequestBinding,
     refusal: Refusal,
@@ -153,6 +185,12 @@ pub(super) fn route(
         }
         if let Some(methods) = row.allow {
             fields.push((b"allow".to_vec(), core_answer::allow_value(methods)));
+        }
+        // The challenge is core's too (owner rule 42: a key without the grant is told
+        // `insufficient_scope` in it, RFC 6750 §3.1), replacing any the plane wrote.
+        if let Some(value) = core_answer::challenge_field(refusal, challenge) {
+            fields.retain(|(name, _)| !name.eq_ignore_ascii_case(b"www-authenticate"));
+            fields.push((b"www-authenticate".to_vec(), value));
         }
     }
     tracing::debug!(

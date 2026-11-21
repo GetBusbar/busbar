@@ -519,7 +519,11 @@ fn an_upstream_answer_is_exchange_zero_with_its_head_fields_and_body() {
 
 #[test]
 fn a_new_exchange_and_its_messages_and_a_cut_are_decoded_in_order() {
-    let plane = Plane::default();
+    // UP_NEW opens an exchange on the current target, which the request's FORWARD set.
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
     pieces(
         &plane,
         vec![vec![
@@ -548,7 +552,10 @@ fn a_new_exchange_and_its_messages_and_a_cut_are_decoded_in_order() {
 
 #[test]
 fn client_head_fields_and_an_exchange_s_fields_do_not_mix() {
-    let plane = Plane::default();
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
     pieces(
         &plane,
         vec![vec![

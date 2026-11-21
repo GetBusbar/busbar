@@ -150,8 +150,31 @@ mod corpus {
         dir
     }
 
-    /// `busbar --validate` on the case: `Err` carries why it is red.
-    fn validate(case: &Case) -> Result<(), String> {
+    /// The host path the case's document names for the signing key (`auth.signing_key: { file: }`),
+    /// when it is a literal absolute path: the deployment's secret, which no test host holds.
+    fn host_key_path(case: &Case) -> Option<String> {
+        let config = String::from_utf8_lossy(case.inputs.get("config.yaml")?).into_owned();
+        let doc: Value = yaml::from_str(&config).ok()?;
+        let path = doc
+            .get("auth")?
+            .get("signing_key")?
+            .get("file")?
+            .as_str()?
+            .to_owned();
+        path.starts_with('/').then_some(path)
+    }
+
+    /// Whether the deployment's signing key exists where the case's document names it.
+    #[derive(Clone, Copy)]
+    enum HostKey {
+        /// The named path is remapped to a per-run temp key file of the shape `--generate-signing-key` writes.
+        Present,
+        /// The named path is remapped to a temp path where no file exists.
+        Absent,
+    }
+
+    /// `busbar --validate` on the case in a fresh directory; `Err` says it wrote to the directory.
+    fn run_validate(case: &Case, key: HostKey) -> Result<std::process::Output, String> {
         let dir = lay_out(case, "validate");
         // A case that takes its state directory from the launcher (`CORPUS_STATE`) is judged in its
         // own directory with the deployment's signing key there, as the served boot holds it: the
@@ -164,6 +187,19 @@ mod corpus {
                 common::chat_spend::signing_key(&dir);
                 dir.display().to_string()
             });
+        // A case that names the key at a fixed host path is judged with that path remapped into its
+        // own directory, so the key is as present (or absent) there as the run states.
+        if let Some(host) = host_key_path(case) {
+            let temp = dir.join("host-signing.key");
+            if matches!(key, HostKey::Present) {
+                let generated = common::chat_spend::signing_key(&dir);
+                std::fs::rename(generated, &temp).expect("the case's signing key");
+            }
+            let config = dir.join("config.yaml");
+            let text = std::fs::read_to_string(&config).expect("the case's config");
+            std::fs::write(&config, text.replace(&host, &temp.display().to_string()))
+                .expect("the remapped config");
+        }
         let before = files(&dir);
         let mut command = Command::new(common::boot::exe());
         command
@@ -189,8 +225,20 @@ mod corpus {
                 after.keys().collect::<Vec<_>>()
             ));
         }
+        Ok(out)
+    }
+
+    /// `busbar --validate` on the case with its signing key present: `Err` carries why it is red.
+    fn validate(case: &Case) -> Result<(), String> {
+        let out = run_validate(case, HostKey::Present)?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         let codes = refusal_codes(&stderr);
+        if out.status.success() && !case.refuses.is_empty() {
+            return Err(format!(
+                "--validate accepted the case, which states it is refused with {:?}: drop the stale `real_binary_refuses`",
+                case.refuses
+            ));
+        }
         if !out.status.success()
             && !case.refuses.is_empty()
             && !codes.is_empty()
@@ -251,6 +299,27 @@ mod corpus {
             red.len(),
             cases.len(),
             red.join("\n")
+        );
+    }
+
+    /// The refusal the remap hides stays shown: with no key where the document names it, the shipped
+    /// binary refuses it, as the last check of the judged document, and nothing else.
+    #[test]
+    fn a_missing_signing_key_is_refused_as_busbar_3015() {
+        let case = cases()
+            .into_iter()
+            .find(|case| case.name == "1.5.5/clean_config")
+            .expect("the clean_config case");
+        let out = run_validate(&case, HostKey::Absent).expect("--validate wrote nothing");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "a missing signing key is refused: {stderr}"
+        );
+        assert_eq!(
+            refusal_codes(&stderr),
+            ["BUSBAR-3015"],
+            "the missing key is the one refusal: {stderr}"
         );
     }
 
