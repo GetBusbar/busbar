@@ -29,6 +29,8 @@ pub fn fault_of(violation: &Violation) -> Option<FaultReason> {
         | Violation::UpstreamOutOfPlace(_)
         | Violation::BadExchange
         | Violation::MissingExchange
+        | Violation::ForwardBesideIntent
+        | Violation::NoTarget
         | Violation::IntentStorm
         | Violation::BadJudge => Some(FaultReason::OnceRule),
     }
