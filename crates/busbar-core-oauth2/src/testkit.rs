@@ -50,14 +50,32 @@ pub(crate) fn awake(
     }
 }
 
+/// One generation built from `build` with `custody`, as core's handle, or the owner's refusal.
+pub(crate) async fn built_in(
+    build: busbar_kernel::issuer::seam::IssuerBuild,
+    custody: Option<std::sync::Arc<crate::issuer::KeyCustody>>,
+) -> Result<busbar_kernel::issuer::seam::IssuerHandle, String> {
+    crate::issuer::generation::<crate::NoConnections>(build, custody)
+        .await
+        .map(|generation| {
+            std::sync::Arc::new(generation) as busbar_kernel::issuer::seam::IssuerHandle
+        })
+}
+
+/// One generation built from `build` with [`custody`], as core's handle, or the owner's refusal.
+pub(crate) async fn built(
+    build: busbar_kernel::issuer::seam::IssuerBuild,
+) -> Result<busbar_kernel::issuer::seam::IssuerHandle, String> {
+    built_in(build, Some(std::sync::Arc::new(custody()))).await
+}
+
 /// One generation built from `build` with [`custody`], as core's handle.
 pub(crate) async fn generation(
     build: busbar_kernel::issuer::seam::IssuerBuild,
 ) -> busbar_kernel::issuer::seam::IssuerHandle {
-    let custody: std::sync::Arc<crate::issuer::KeyCustody> = std::sync::Arc::new(custody());
-    std::sync::Arc::new(
-        crate::issuer::generation::<crate::NoConnections>(build, Some(custody)).await,
-    )
+    built(build)
+        .await
+        .unwrap_or_else(|why| panic!("the generation builds: {why}"))
 }
 
 /// The public client [`code_token`] obtains its tokens as.
