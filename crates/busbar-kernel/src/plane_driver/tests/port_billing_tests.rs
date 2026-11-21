@@ -76,7 +76,7 @@ fn admit<'a>(r: &Rig, group: Option<&str>) -> Admit<'a> {
 }
 
 fn five_tokens() -> SessionUsage {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["requests", "tokens"]);
     usage
         .answer(
             "tokens",
@@ -108,7 +108,7 @@ fn a_cancelled_unit_is_closed_by_its_settlement_too() {
     let r = rig(BTreeMap::new());
     let unit = r.billing.open(admit(&r, None)).unwrap();
     unit.money
-        .ended(&unit.ctx, Ending::Failed, &SessionUsage::new(), None);
+        .ended(&unit.ctx, Ending::Failed, &SessionUsage::default(), None);
     r.billing.settle(unit.ctx.key, super::end_of(502, true));
     assert_eq!(r.money.open_units(), 0);
 }

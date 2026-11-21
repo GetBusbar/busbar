@@ -3087,6 +3087,55 @@ async fn an_uncounted_native_unit_nothing_ran_under_is_charged_nothing() {
     );
 }
 
+/// PROOF-006 / PROOF-082 (LEDGER M-4), ON THE FEE RULE EVERY NATIVE SEAT BILLS UNDER
+/// (`FeeRefund::PlaneFeeUnits`: root `listener_native_data.rs`, `port_mount.rs`). The rule
+/// decided for PROOF-006 is v1.5.5's (`an_estimated_local_unit_is_still_charged`): a local answer
+/// that reported only an estimate is a delivered request and is still charged it, so it counts
+/// against every request limit. An estimate bills no usage and is no report of a fee unit, so
+/// the plane's flat fee is not kept for it.
+#[tokio::test]
+async fn an_estimate_only_native_local_answer_keeps_its_request_under_the_plane_fee_rule() {
+    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    admit(&r);
+    let estimated = [UnitCount {
+        class: INPUT,
+        source: UNITS_ESTIMATED,
+        amount: 500,
+    }];
+    let _ = r.money.checkpoint(&ctx(1), &estimated);
+    r.money.settle_end_as(
+        UnitKey::new(1),
+        crate::plane_driver::port_billing::end_of(200, true),
+    );
+    let (tokens, spend) = usage(&r).await;
+    assert_eq!(tokens, Count::from(0u64), "an estimate bills no usage");
+    assert_eq!(requests(&r).await, 1, "its request stays charged");
+    assert_eq!(
+        spend, 0,
+        "an estimate reports no fee unit, so no fee is kept"
+    );
+    assert_eq!(r.money.open_units(), 0, "its money facts closed at its end");
+}
+
+/// LEDGER M-3, the seam half of the case the listener settles as ran (a native session that
+/// answered with no count), on the native fee rule: it is charged no money (no usage, its fee
+/// back) and its request stays counted against the key's limits, as the owner ruled for a count
+/// that bills nothing (count_tokens, 19 Nov 17:47: "counted as a request, no token billing").
+#[tokio::test]
+async fn an_uncounted_native_local_answer_that_ran_is_charged_no_money_and_keeps_its_request() {
+    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    admit(&r);
+    r.money.settle_end_as(
+        UnitKey::new(1),
+        crate::plane_driver::port_billing::end_of(200, true),
+    );
+    let (tokens, spend) = usage(&r).await;
+    assert_eq!(tokens, Count::from(0u64), "nothing was reported");
+    assert_eq!(spend, 0, "no fee unit was reported, so no fee is kept");
+    assert_eq!(requests(&r).await, 1, "a unit that ran counts its request");
+    assert_eq!(r.money.open_units(), 0, "its money facts closed at its end");
+}
+
 /// MONEY-OWED `an_ungrouped_key_is_authed_but_unlimited_and_admission_never_blocks`: a key with
 /// no group passes admission however much it has spent, while the deployment holds a group whose
 /// budget is one cent, and every admission still accrues its fee.

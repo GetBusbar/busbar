@@ -32,7 +32,7 @@ pub(crate) async fn exchange(
     // sender-constrained presentation no proof can help (no authorization server), or a bound
     // token presented as a bearer, is refused here and told why; a DPoP presentation this
     // deployment can prove is proven once, by the data chain's judgement below.
-    let provable = app.oauth_as.is_some() && crate::auth::dpop::dpop_token(req.headers()).is_some();
+    let provable = app.issuer.is_some() && crate::auth::dpop::dpop_token(req.headers()).is_some();
     if !provable {
         if let crate::auth::dpop::SenderConstraint::Refused(reason) = crate::auth::dpop::judge(
             &app,
@@ -50,7 +50,7 @@ pub(crate) async fn exchange(
                 );
             }
             // With no authorization server no proof can help, so the caller is told so.
-            let reason = if app.oauth_as.is_none() {
+            let reason = if app.issuer.is_none() {
                 crate::auth::dpop::Refusal::Unverifiable
             } else {
                 reason
@@ -100,12 +100,7 @@ pub(crate) async fn exchange(
     let identity = prepared.identity();
     let verdict = super::ChainVerdict::Identified {
         module: prepared.provider_text(),
-        principal: super::Principal {
-            id: identity.subject().to_owned(),
-            name: None,
-            roles: identity.groups().map(str::to_owned).collect(),
-            ttl_secs: identity.cache_s().map(u64::from),
-        },
+        principal: super::principal_of_identity(identity),
         resolved: None,
         signed_authority: None,
     };
