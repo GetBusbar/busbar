@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "native_store_startup.rs"]
 mod native_fixture;
-pub(crate) use native_fixture::core_over;
+pub(crate) use native_fixture::{core_over, started};
 
 /// Build a canonical fixture reference from the admitted source owner's grammar.
 pub fn source_reference(
