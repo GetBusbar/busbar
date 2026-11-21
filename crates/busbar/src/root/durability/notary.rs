@@ -126,6 +126,8 @@ impl HeadFeed {
         }
     }
 
+    /// Bind to the Bootstrap key itself (`key_cert = 0` pages): the fixtures' signer layout.
+    #[cfg(test)]
     pub(super) fn bind_original(
         &self,
         journal: Arc<RuntimeJournal>,
