@@ -903,7 +903,12 @@ async fn claim_in_store(
     key: (String, String),
     fingerprint: [u8; 32],
 ) -> Result<Result<Claim, Refused>, crate::idempotency::BindingMismatch> {
-    durable::claim_bound(&store, &key, fingerprint, busbar_kernel::store::now()).await
+    // The replay window is the store's clock, shared by every node (DES-345 §1), never this node's.
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    durable::claim_bound(&store, &key, fingerprint, now).await
 }
 
 async fn settle_in_store(
@@ -914,7 +919,11 @@ async fn settle_in_store(
     let Some(claim) = claim else {
         return;
     };
-    if let Err(why) = durable::settle(&store, &claim, busbar_kernel::store::now(), &settled).await {
+    let outcome = match durable::store_now(&store).await {
+        Ok(now) => durable::settle(&store, &claim, now, &settled).await,
+        Err(why) => Err(format!("{why:?}")),
+    };
+    if let Err(why) = outcome {
         diag_error!(ADMIN_STORE_OPERATION_FAILED, operation = "idempotency.settle", error = %why, "the store did not keep an Idempotency-Key's outcome; a retry is refused as in flight until the claim lapses");
     }
 }
