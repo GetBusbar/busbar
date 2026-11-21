@@ -109,12 +109,20 @@ impl ServingFixture {
             });
         }
         let owners = crate::root::min3_admin_auth::owners(app, &cfg.min3, &opened, records)?;
+        // The fields the chain's `keys` member reads a key from, as serving composes its set.
+        let key_carriers = cfg
+            .auth
+            .as_ref()
+            .map(|auth| auth.key_carriers())
+            .transpose()?
+            .unwrap_or_default();
         let set = crate::root::min3_auth::AuthSet::new(
             opened,
             &provisioning.holds,
             owners,
             Duration::from_secs(cfg.min3.unknown_key_refresh_s),
-        )?;
+        )?
+        .reading_keys_from(key_carriers);
         Ok(AuthFixture {
             set: Arc::new(set),
             _owners: Arc::clone(&self.owners),
