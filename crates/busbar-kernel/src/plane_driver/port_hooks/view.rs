@@ -139,6 +139,7 @@ mod tests {
             fallbacks: Vec::new(),
             strategy: None,
             child_dispatch: None,
+            meter: Default::default(),
         };
         let facts = vec![
             (PJ_END_USER, FactVal::Text("private-user".into())),
@@ -165,6 +166,7 @@ mod tests {
             fallbacks: Vec::new(),
             strategy: None,
             child_dispatch: None,
+            meter: Default::default(),
         }
     }
 
