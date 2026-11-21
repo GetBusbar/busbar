@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **A credential without the grant is told `insufficient_scope`, in the spec's words (admin API revision 13).**
+  1.6.0 Changed: an admin call whose credential authenticated but lacks the scope is `403 forbidden` with reason `insufficient_scope` (was `scope_insufficient`), `details.required_scope` and `details.required_verb` (were `needed_scope` and `needed_verb`), and `WWW-Authenticate: Bearer error="insufficient_scope", scope="<required_scope>"` (RFC 6750 §3.1). A data-plane key without the grant for what it names (and a verified identity whose roles earn no key) is `403` with `error="insufficient_scope"` in the Bearer challenge (the route's declared parameters, such as MCP's `resource_metadata`, kept) and `insufficient_scope` as core's body code (was `permission_denied`). A guarded config write without the `If-Match` that `auth.require_if_match: true` requires is `428 precondition_required` (RFC 6585 §3; was `invalid_request`). Refusals are unchanged: only their codes, header and body shape.
+
 - **An admin hook write reopens the hook before it answers.**
   1.6.0 Changed: `POST /hooks`, `PUT` and `DELETE /hooks/{name}` and `PATCH /hooks/{name}/settings` build a new configuration generation as a reload does, opening every hook it leaves with its settings, persisting the overlay, then publishing; the next call runs on the reopened hook and a deleted hook is closed. The edited hook's own refused open answers `400` `hook_no_ack`; any other refusal of the candidate answers the new reason `config_candidate_refused` (`details: {cause, detail}`, admin API revision 12). Nothing commits on a refusal and the running generation keeps serving; a refused write leaves the hooks' metric series as they were.
 
