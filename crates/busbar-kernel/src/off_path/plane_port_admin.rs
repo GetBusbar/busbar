@@ -9,7 +9,7 @@
 use busbar_contract::route::{method_bit, PATH_PATTERN};
 
 use crate::plane_driver::port::{HttpHead, HttpIn, PortSeat, ServeIn, Served};
-use crate::plane_driver::port_admin::{joined, matching, plane_headers, AdminAnswer, AdminRequest};
+use crate::plane_driver::port_admin::{joined, matching, AdminAnswer, AdminRequest};
 use crate::plane_driver::port_auth::{Credentials, Principal, Subject};
 use crate::plane_driver::port_egress::{OperatorEgress, OperatorUpstream};
 
@@ -161,4 +161,18 @@ pub async fn answer(seats: &[PortSeat], request: AdminRequest) -> Option<AdminAn
             (502, Vec::new(), Vec::new())
         }
     })
+}
+
+/// The head fields a plane's admin route is handed: everything the request carried except a
+/// client credential, in the order it arrived. The floor is the data path's one strip set
+/// ([`crate::plane_driver::port::is_client_credential`]: core's own fields and every carrier an
+/// admitted auth instance declares); [`answer`] also strips every carrier the admin gate consumed
+/// ([`AdminRequest::consumed`]) before the head is copied for the plane. The gate has judged the
+/// credential already and the plane is told only that the caller is the operator
+/// (`Credentials::operator`) and who the gate admitted ([`AdminRequest::principal`]); the secret
+/// itself never crosses to the plane. Off the data path: its one caller is [`answer`], once per
+/// operator request on the admin listener.
+pub(crate) fn plane_headers(mut headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    headers.retain(|(name, _)| !crate::plane_driver::port::is_client_credential(name));
+    headers
 }
