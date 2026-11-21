@@ -519,7 +519,11 @@ fn an_upstream_answer_is_exchange_zero_with_its_head_fields_and_body() {
 
 #[test]
 fn a_new_exchange_and_its_messages_and_a_cut_are_decoded_in_order() {
-    let plane = Plane::default();
+    // UP_NEW opens an exchange on the current target, which the request's FORWARD set.
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
     pieces(
         &plane,
         vec![vec![
@@ -548,7 +552,10 @@ fn a_new_exchange_and_its_messages_and_a_cut_are_decoded_in_order() {
 
 #[test]
 fn client_head_fields_and_an_exchange_s_fields_do_not_mix() {
-    let plane = Plane::default();
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
     pieces(
         &plane,
         vec![vec![
@@ -1456,6 +1463,16 @@ fn a_data_unit_runs_the_attempt_walk_only_in_the_cohort_its_selection_names() {
         !attempts_driven(Some(false), true),
         "no selection to prepare the cohort from"
     );
+}
+
+/// W_SIGHT is read as the FACT 1 it is stated as; any other shape, or its absence, is no sighting.
+#[test]
+fn the_sighting_want_is_read_only_as_a_stated_one() {
+    use busbar_plugin_abi::plane::W_SIGHT;
+    assert!(Wants::from_facts(&[(W_SIGHT, FactVal::U(1))]).sight);
+    assert!(!Wants::from_facts(&[(W_SIGHT, FactVal::U(0))]).sight);
+    assert!(!Wants::from_facts(&[(W_SIGHT, FactVal::Text("1".into()))]).sight);
+    assert!(!Wants::from_facts(&[(W_UPSTREAM, FactVal::Text("a".into()))]).sight);
 }
 
 // ---- a target reached with the caller's own credential (DESIGN-REFINE section 13) ---------------------

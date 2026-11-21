@@ -528,6 +528,8 @@ struct Sink {
     ended: Arc<std::sync::atomic::AtomicBool>,
     /// Charges the plane whose session writes to this sink.
     fault: PlaneFault,
+    /// The request's cancellation ([`ClientSink::cut`]); `None` where the sink serves no request.
+    cut: Option<tokio_util::sync::CancellationToken>,
 }
 
 fn fields(source: &StorageSource, fields: HeadFields) -> Result<(HeaderMap, StorageCredit), ()> {
@@ -666,6 +668,10 @@ impl ClientSink for Sink {
         }
         Poll::Ready(true)
     }
+
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.cut.clone()
+    }
 }
 
 /// A DATA request its route's chain denied (credential, policy or replay) is answered with the
@@ -780,8 +786,13 @@ impl ClientProducer {
 }
 
 impl ClientPipe {
-    /// `fault`: how the plane whose session writes to this pipe is charged ([`plane_fault`]).
-    pub(super) fn open(source: StorageSource, fault: PlaneFault) -> (Self, ClientProducer) {
+    /// `fault`: how the plane whose session writes to this pipe is charged ([`plane_fault`]);
+    /// `cut`: the request's cancellation, when the pipe serves one ([`ClientSink::cut`]).
+    pub(super) fn open(
+        source: StorageSource,
+        fault: PlaneFault,
+        cut: Option<tokio_util::sync::CancellationToken>,
+    ) -> (Self, ClientProducer) {
         let (head_tx, head) = oneshot::channel();
         let (body_tx, body) = mpsc::channel(1);
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -794,6 +805,7 @@ impl ClientPipe {
             }),
             ended: ended.clone(),
             fault,
+            cut,
         });
         (
             Self {
@@ -1032,6 +1044,9 @@ pub(super) async fn prepare_for(
             }),
             ended: ended.clone(),
             fault: plane_fault(&seat),
+            // A cut core decides (revoked, disabled, rotated or expired key, drain) lets the
+            // session's far end go at once, so the unit settles at the cut.
+            cut: Some(binding.cancellation()),
         });
         // An upgrade request's caller side: this same sink until the plane commits with a 101, the
         // session's messages after it (`listener_native_handover.rs`).
@@ -1163,6 +1178,10 @@ pub(super) async fn prepare_for(
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         crate::root::port_mount::retry_header(&mut response, wait);
+                        super::answer::declare_scope_challenge(
+                            &mut response,
+                            data_route.challenge(),
+                        );
                         let status = response.status().as_u16();
                         let physical = retirement.refuse().map_err(|_| InputError::Invalid)?;
                         output_authority = Some(DataAuthority::Refused(physical));
@@ -1249,6 +1268,7 @@ mod tests {
             }),
             ended: ended.clone(),
             fault: Arc::new(|reason| panic!("a valid answer charged its plane: {reason:?}")),
+            cut: None,
         };
         // The producer is a task on this same runtime: it waits for the body's one slot, it does not block.
         let producer = tokio::spawn(async move {
@@ -1313,6 +1333,7 @@ mod tests {
         let (pipe, producer) = ClientPipe::open(
             source(),
             Arc::new(move |reason| into.lock().unwrap().push(reason)),
+            None,
         );
         (charged, pipe, producer)
     }

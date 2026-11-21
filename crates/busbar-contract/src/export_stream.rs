@@ -52,9 +52,11 @@ pub enum ExportStream {
     /// Per-request WHO — the pseudonymization switch: a sink without it gets the same records with
     /// nobody's name attached.
     Identity = 6,
-    /// Request content. Highest sensitivity.
+    /// Reserved: request content, superseded by [`ExportStream::Content`] and never produced. The
+    /// number stays (never renumbered or reused); a `prompts` subscription is refused at config load.
     Prompts = 7,
-    /// Response content. Highest sensitivity.
+    /// Reserved: response content, superseded by [`ExportStream::Content`] and never produced. The
+    /// number stays (never renumbered or reused); a `completions` subscription is refused at config load.
     Completions = 8,
     /// Request and response content as chunked lines, one stream (IF r33 section 49). Highest
     /// sensitivity. 7 and 8 stay reserved for `prompts` and `completions`, which are never produced.
