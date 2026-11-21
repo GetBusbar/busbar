@@ -5,6 +5,31 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use crate::root::test_plugins as plugins;
 
+/// The isolated child's first panic, read from its stderr while it runs and handed over once
+/// the stream ends, as `<file>:<line>:<column>: <message>` so a failure summary that keeps only
+/// the head of the parent's message still shows where the child stopped and why.
+fn child_panic(stderr: std::process::ChildStderr) -> std::sync::mpsc::Receiver<String> {
+    let (sent, panic) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let read = std::io::BufReader::new(stderr).read_to_end(&mut bytes);
+        let text = String::from_utf8_lossy(&bytes);
+        let found = match text.split_once("panicked at ") {
+            Some((_, after)) => match after.split_once(":\n") {
+                Some((place, message)) => {
+                    let file = place.rsplit('/').next().unwrap_or(place);
+                    format!("{file}: {message}")
+                }
+                None => after.to_string(),
+            },
+            None => format!("no panic on the child's stderr ({read:?})"),
+        };
+        let _ = sent.send(found);
+    });
+    panic
+}
+
 #[tokio::test]
 async fn test_admin_v1_config_versions_rollback_and_diff() {
     const CHILD: &str = "BUSBAR_ADMIN_HOOK_B9423EB3E455";
@@ -27,9 +52,11 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
                 .args(["--exact", &name, "--nocapture"])
                 .env(CHILD, "1")
                 .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .expect("start the isolated actual-root case"),
         );
+        let panic = child_panic(child.0.stderr.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
@@ -44,7 +71,10 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
                     .unwrap();
                 assert!(
                     status.success(),
-                    "the actual-root child failed: {status}: {output}"
+                    "{} (the actual-root child failed: {status}): {output}",
+                    panic
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
                     output.contains(WITNESS),
@@ -247,9 +277,11 @@ async fn test_admin_v1_config_plane_golden_path() {
                 .args(["--exact", &name, "--nocapture"])
                 .env(CHILD, "1")
                 .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .expect("start the isolated actual-root case"),
         );
+        let panic = child_panic(child.0.stderr.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
@@ -264,7 +296,10 @@ async fn test_admin_v1_config_plane_golden_path() {
                     .unwrap();
                 assert!(
                     status.success(),
-                    "the actual-root child failed: {status}: {output}"
+                    "{} (the actual-root child failed: {status}): {output}",
+                    panic
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
                     output.contains(WITNESS),
@@ -473,9 +508,11 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                 .args(["--exact", &name, "--nocapture"])
                 .env(CHILD, "1")
                 .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .spawn()
                 .expect("start the isolated actual-root case"),
         );
+        let panic = child_panic(child.0.stderr.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
@@ -490,7 +527,10 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                     .unwrap();
                 assert!(
                     status.success(),
-                    "the actual-root child failed: {status}: {output}"
+                    "{} (the actual-root child failed: {status}): {output}",
+                    panic
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
                     output.contains(WITNESS),
