@@ -211,18 +211,18 @@ fn wrong_store_namespace_and_missing_quiescence_do_not_consume_receipt() {
 #[test]
 fn cold_receipt_binds_the_store_config_sha256_printed_by_inspect() {
     const STORE: &str = r#"{"module":"opaque-store","settings":{"z":1,"nested":{"b":2,"a":1}}}"#;
-    let settings: json::Value = json::parse_str(STORE).unwrap();
-    let reordered: json::Value =
-        json::parse_str(r#"{"settings":{"nested":{"a":1,"b":2},"z":1},"module":"opaque-store"}"#)
-            .unwrap();
+    let settings: json::Value = json::parse_typed(STORE.as_bytes()).unwrap();
+    let reordered: json::Value = json::parse_typed(
+        r#"{"settings":{"nested":{"a":1,"b":2},"z":1},"module":"opaque-store"}"#.as_bytes(),
+    )
+    .unwrap();
     let seal = crate::seal::acquire();
     let typed: Option<crate::config::StoreCfg> =
         Some(busbar_contract::yaml::from_str(STORE).unwrap());
     let typed = typed.as_ref().map(|store| store.authoring(&seal));
     // The exact value `inspect` prints, and the Value startup fingerprints (main.rs).
     let inspected = crate::governance::principal_transition::store_fingerprint(&typed).unwrap();
-    let effective = json::to_value(&typed).unwrap();
-    assert_eq!(store_fingerprint(&effective).unwrap(), inspected);
+    assert_eq!(store_fingerprint(&typed).unwrap(), inspected);
     assert_eq!(store_fingerprint(&reordered).unwrap(), inspected);
     assert_eq!(store_fingerprint(&settings).unwrap(), inspected);
 
@@ -231,7 +231,7 @@ fn cold_receipt_binds_the_store_config_sha256_printed_by_inspect() {
     let mut receipt = fixture.receipt();
     receipt.store_config_sha256 = inspected;
     fixture
-        .arm_receipt(&host, receipt, &store_fingerprint(&effective).unwrap())
+        .arm_receipt(&host, receipt, &store_fingerprint(&typed).unwrap())
         .unwrap();
 
     // An operator cannot call a Rust function: the runbook names the shipped command and field.
