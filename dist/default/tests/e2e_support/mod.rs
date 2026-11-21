@@ -761,7 +761,10 @@ pub fn llm_with(
 ) -> Deployment {
     // A loopback plaintext upstream takes no credential: a keyed provider there is never dialled.
     let deployment = Deployment::new(tag).keyless_provider("mock", "openai", &upstream.url(""));
-    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n";
+    // The pools section accepts its loopback plaintext upstream (as every loopback LLM e2e test does):
+    // without it the dial is refused (`egress.insecure_transport_refused`) and the pool has no upstream.
+    let models = "pools:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n  \
+                  models:\n    test-model:\n      provider: mock\n";
     match gate {
         None => deployment.section(&format!(
             "{models}  e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
