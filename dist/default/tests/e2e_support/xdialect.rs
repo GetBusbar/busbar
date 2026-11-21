@@ -71,9 +71,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Map, Value, json};
+use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
 use busbar_plugin_test::spec::{
-    self, AT_ROUTE, Case, Cell, Expect, MessageKind, Mode, Refusal, Shapes, Side, Table,
+    self, Case, Cell, Expect, MessageKind, Mode, Refusal, Shapes, Side, Table, AT_ROUTE,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use tokio_tungstenite::tungstenite::Message;
@@ -2257,7 +2257,7 @@ fn deploy(text: &str) -> Result<Deploy, String> {
             other => {
                 return Err(format!(
                     "deploy.yaml: far end {dialect}'s transport `{other}` is not http or ws"
-                ));
+                ))
             }
         };
         far_ends.push((dialect.to_owned(), ws));
@@ -2346,13 +2346,9 @@ impl<'t> Matrix<'t> {
         for image in &plan.stage {
             deployment = match image.as_str() {
                 "ws-transport" => deployment.staged_image("transport", super::WS_TRANSPORT_IMAGE),
-                "webhook-signature" => {
-                    deployment.staged_image("auth", super::WEBHOOK_SIGNATURE_IMAGE)
-                }
+                "webhook-signature" => deployment.staged_image("auth", super::WEBHOOK_SIGNATURE_IMAGE),
                 "webrequest-hook" => deployment.staged_image("hook", super::WEBREQUEST_HOOK_IMAGE),
-                other => panic!(
-                    "XDIALECT {plane}: deploy.yaml stages `{other}`, which this harness does not have"
-                ),
+                other => panic!("XDIALECT {plane}: deploy.yaml stages `{other}`, which this harness does not have"),
             };
         }
         for (name, protocol, far_end) in &plan.providers {
@@ -2603,7 +2599,7 @@ impl<'t> Matrix<'t> {
                             format!("{}'s spelling has no `route`", cell.upstream),
                         )],
                     ]
-                    .concat();
+                    .concat()
                 }
             };
             let answer = &up["answer"];
@@ -2659,7 +2655,7 @@ impl<'t> Matrix<'t> {
                                     ),
                                 )],
                             ]
-                            .concat();
+                            .concat()
                         }
                     };
                     let (frames, messages) = match scripted_events(answer) {
@@ -2960,7 +2956,7 @@ async fn ws_session(
             return Ok(Answered {
                 status,
                 ..Answered::default()
-            });
+            })
         }
     };
     let mut read = Answered {
