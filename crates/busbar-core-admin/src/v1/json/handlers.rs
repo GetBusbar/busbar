@@ -4541,8 +4541,18 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                         json!({"type": "string", "pattern": "^[0-9a-fA-F]{40}$"})
                     } else if *name == "limit" {
                         // One rule (v1/json/cursor.rs `limit`): a decimal integer, clamped to
-                        // 1..=1000; anything else is 400 `invalid_query_value`.
-                        json!({"type": "integer", "minimum": 1, "maximum": 1000})
+                        // 1..=LIST_LIMIT_MAX; anything else is 400 `invalid_query_value`. The
+                        // default is the one the list's handler passes to `cursor::window`.
+                        use crate::v1::contract::{
+                            LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, VERSIONS_LIMIT_DEFAULT,
+                        };
+                        let default = if *path == "/config/versions" {
+                            VERSIONS_LIMIT_DEFAULT
+                        } else {
+                            LIST_LIMIT_DEFAULT
+                        };
+                        json!({"type": "integer", "default": default, "minimum": 1,
+                               "maximum": LIST_LIMIT_MAX})
                     } else {
                         json!({"type": "string"})
                     };
