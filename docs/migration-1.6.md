@@ -539,7 +539,7 @@ Direct contract plugins must rebuild against the current 1.6 SDK. The retired ho
 callback has been removed; principal scope decisions use the plane `ENTITLE` intent. Admission
 rejects artifacts carrying an earlier common host-table layout fingerprint.
 
-### Removed pre-release limits and drain settings
+### Removed limits and drain settings
 
 `limits.migration_index_bytes`, `limits.migration_value_bytes`,
 `limits.datagram_line_memory_bytes` and `advanced.governance` are not 1.6.0 settings: each is
