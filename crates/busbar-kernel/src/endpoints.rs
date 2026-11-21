@@ -11,6 +11,7 @@ use busbar_contract::json::{json, Value};
 use crate::governance::{pool_allowed, GovCtx};
 use busbar_kernel::store::now;
 
+use crate::plane_driver::port_egress::LaneHealth;
 use crate::state::App;
 
 pub async fn stats(
@@ -267,6 +268,18 @@ impl ProbeState {
                 since_ms,
             });
         }
+        if let Some(LaneHealth::DownSince(since)) = seats_usable(app, crate::store::now()) {
+            out.push(NotReady {
+                diagnostic: &crate::diagnostics::READINESS_NO_USABLE_LANES,
+                // A start the breaker does not know (restored suppressed) is no later than the
+                // time these inputs were bound.
+                since_ms: if since == 0 {
+                    self.bound_ms
+                } else {
+                    since.saturating_mul(1000)
+                },
+            });
+        }
         out
     }
 }
@@ -295,10 +308,7 @@ pub async fn readyz(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
 ) -> Response {
-    // WIP: no usable lanes moves into `readiness` once the breaker states when it began; until
-    // then it is judged here as before.
-    let ready = probes.is_some_and(|axum::Extension(probes)| probes.readiness(&app).is_empty())
-        && seats_usable(&app, now()) != Some(false);
+    let ready = probes.is_some_and(|axum::Extension(probes)| probes.readiness(&app).is_empty());
     if ready {
         (StatusCode::OK, "ok").into_response()
     } else {
@@ -313,8 +323,10 @@ pub async fn readyz(
 /// open. One clock reading per answer.
 pub async fn healthz(crate::state::CurrentApp(app): crate::state::CurrentApp) -> Response {
     match seats_usable(&app, now()) {
-        Some(true) => (StatusCode::OK, "ok").into_response(),
-        Some(false) => (StatusCode::SERVICE_UNAVAILABLE, "no usable lanes").into_response(),
+        Some(LaneHealth::Usable) => (StatusCode::OK, "ok").into_response(),
+        Some(LaneHealth::DownSince(_)) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "no usable lanes").into_response()
+        }
         None => match first_unopened_plane(&app) {
             Some((key, _)) => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -326,21 +338,24 @@ pub async fn healthz(crate::state::CurrentApp(app): crate::state::CurrentApp) ->
     }
 }
 
-/// The lane health of every seat of `app` at `at`: `None` = no seat walks a member; else whether a
-/// member of some seat is usable ([`crate::plane_driver::port_egress::PortUpstream::usable`]).
-fn seats_usable(app: &App, at: u64) -> Option<bool> {
-    let mut walked = false;
-    for usable in app
+/// The lane health of every seat of `app` at `at`: `None` = no seat walks a member; `Usable` = a
+/// member of some seat is usable ([`crate::plane_driver::port_egress::PortUpstream::usable`]);
+/// else down since the last of every seat's members went down.
+fn seats_usable(app: &App, at: u64) -> Option<LaneHealth> {
+    let mut down = None;
+    for health in app
         .port_seats
         .iter()
         .filter_map(|seat| seat.upstream.as_ref()?.usable(at))
     {
-        if usable {
-            return Some(true);
+        match health {
+            LaneHealth::Usable => return Some(LaneHealth::Usable),
+            LaneHealth::DownSince(since) => {
+                down = Some(down.map_or(since, |last: u64| last.max(since)))
+            }
         }
-        walked = true;
     }
-    walked.then_some(false)
+    down.map(LaneHealth::DownSince)
 }
 
 /// The first configured plane whose door slot did not open, and the Unix ms its refusal began.

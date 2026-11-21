@@ -113,8 +113,8 @@ impl Breaker for BreakerAdapter {
             .observe(pool, destination, outcome, &self.1, now, token)
     }
 
-    fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
-        self.0.suppressing(destination, now)
+    fn suppressed_since(&self, destination: DestinationId, now: u64) -> Option<u64> {
+        self.0.suppressed_since(destination, now)
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {
