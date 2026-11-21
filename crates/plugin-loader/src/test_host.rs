@@ -134,7 +134,7 @@ impl NativeStores {
 /// A binder for a store that binds nothing: its config passes through unchanged and no secret, trust, dest or
 /// reference position is bound (a local file store's `db_path`, the bench's in-memory store). A declared position
 /// that holds a value is refused, so a store that needs custody is never opened over it.
-struct PlainBinder;
+pub(crate) struct PlainBinder;
 
 impl busbar_ports::binder::ConfigBinder for PlainBinder {
     fn bind(

@@ -126,6 +126,10 @@ pub struct MemberRoute {
     /// by that framer); a need not listed dials [`Self::base_url`]. Composed where the route is built
     /// ([`Self::ride_websocket`]), from core's scheme table.
     pub spelled: Vec<(NeedId, String)>,
+    /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
+    /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
+    /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
+    pub accept: Option<busbar_plugin_abi::host_side::caller::Accept>,
 }
 
 /// The need a far request opens on: its id, its keep rule and the base URL it dials.
@@ -1998,7 +2002,9 @@ impl EgressFarEnd<'_> {
         let mut url_buf = UrlBuf::lend(&self.url);
         join_into(&mut url_buf.buf, base_url, &request.target);
         let url = url_buf.buf.as_str();
-        if !dial_admitted(self.route.accept, url) {
+        // The dial is judged by its own connection's acceptance (the member's route), else its plane section's
+        // (the unit's): one connection's acceptance never reaches another connection's dial.
+        if !dial_admitted(route.accept.unwrap_or(self.route.accept), url) {
             let destination = split(url).0.rsplit('@').next().unwrap_or_default();
             // TRANSPORT-SECURITY-POLICY §4 "Visibility": every refusal is an audit row, as the connector writes
             // for a Need (`dest:<host>:<instance>`; the walk's pool is the plane instance's).
