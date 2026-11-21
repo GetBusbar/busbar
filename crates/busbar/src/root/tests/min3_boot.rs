@@ -447,6 +447,7 @@ fn the_boot_types_only_the_declared_registration_table() {
 #[test]
 fn a_registration_naming_a_providers_entry_takes_its_connection_from_the_library() {
     use busbar_contract::json::JsonValueTrait as _;
+    use busbar_kernel::upstreams::Upstreams as _;
     use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
     let described = |items: &[(u16, &str)]| busbar_plugin_loader::instance::Described {
         kind: KindCode::Plane,
