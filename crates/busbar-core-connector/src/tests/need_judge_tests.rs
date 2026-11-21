@@ -366,3 +366,41 @@ async fn a_need_never_reaches_the_engines_own_ports_as_the_root_composes_the_gua
     }
     assert_eq!(judged, (5 + 1) * (6 + 5));
 }
+
+/// Rule 37: an OIDC issuer is judged under the private-address rule whichever class its documents go out in. With
+/// `ca_cert_pem` (a pinned destination) auth-oidc states the default class, without it the open-web class; under the
+/// shipped default (`block_private_addresses: true`) both refuse a private or loopback issuer, and only a
+/// deployment that turns the rule off reaches one. The operator-infrastructure class is the one that may.
+#[tokio::test]
+async fn an_issuer_pinned_by_its_own_ca_stays_under_the_private_address_rule() {
+    use busbar_contract::conn::codes::{
+        EGRESS_DEFAULT, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
+    };
+    const ISSUER_PORT: u16 = 8443;
+    let private = [
+        ("10.1.2.3", "10.1.2.3"),
+        ("idp.corp.example", "192.168.4.5"),
+        ("idp.loopback.example", "127.0.0.1"),
+    ];
+    for class in [EGRESS_DEFAULT, EGRESS_OPEN_WEB] {
+        assert!(
+            crate::guard::PRIVATE_REFUSED_IN.contains(&class),
+            "class {class} is held by the private-address rule"
+        );
+        for &(target, answer) in &private {
+            let seen = Arc::default();
+            let judge = composed_judge(&own_doors_deployment(true), answer, &seen);
+            assert_eq!(
+                judge.dial(target, ISSUER_PORT, class, OWNER).await,
+                Err(NeedErr::Denied),
+                "class {class}: {target} ({answer}) reached under the shipped default"
+            );
+            let judge = composed_judge(&own_doors_deployment(false), answer, &seen);
+            assert!(
+                judge.dial(target, ISSUER_PORT, class, OWNER).await.is_ok(),
+                "class {class}: {target} ({answer}) with the rule turned off"
+            );
+        }
+    }
+    assert!(!crate::guard::PRIVATE_REFUSED_IN.contains(&EGRESS_OPERATOR_INFRASTRUCTURE));
+}
