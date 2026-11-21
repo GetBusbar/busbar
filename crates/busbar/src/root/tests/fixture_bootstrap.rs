@@ -71,7 +71,9 @@ impl Fixture {
 
     /// Admit the exact backend once, retaining its native image and secret owners for serving.
     pub(crate) async fn admit_serving(self) -> (Admitted, ServingFixture) {
-        let core = crate::root::real_store::core_over(self.backend).await;
+        // Through `started`: a second node over the same dataset waits on a first-start owner that
+        // has not published, so each admitted node publishes its first start.
+        let core = crate::root::real_store::started(self.backend).await;
         let serving = ServingFixture {
             owners: self.owners,
             core: Arc::clone(&core),
