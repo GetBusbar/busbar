@@ -2833,7 +2833,7 @@ impl KernelServices {
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
         unit: Option<u64>,
-        observation: busbar_contract::observation::Observation,
+        observation: busbar_contract::observation::Observation<'static>,
         done: busbar_contract::services::ObservationDone,
     ) -> Result<(), &'static str> {
         self.observation_submit(caller, ticket, unit, observation, done)
