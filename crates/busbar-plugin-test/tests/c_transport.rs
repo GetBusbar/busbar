@@ -534,10 +534,51 @@ fn transport_verify_options() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
 }
 
+/// TRANSPORT-SECURITY-POLICY §8 test 12: the three transport actions (`config.insecure_transport_accepted`,
+/// `config.insecure_transport_removed`, `egress.insecure_transport_refused`) are in the kernel's closed audit
+/// catalogue and in the committed admin document's `x-busbar-audit-actions`, each with its noun and a `data`
+/// schema.
 #[test]
-#[ignore = "owner: W1-K8C (waits for MR !2617, the transport audit actions in the kernel's AUDIT_ACTIONS (audit/auditlog.rs) and the admin `x-busbar-audit-actions` component, to land on dev)"]
 fn audit_actions_catalogue() {
-    todo!("owner: W1-K8C (C-TRANSPORT)")
+    use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+    const ACTIONS: [(&str, &str); 3] = [
+        ("config.insecure_transport_accepted", "config"),
+        ("config.insecure_transport_removed", "config"),
+        ("egress.insecure_transport_refused", "egress"),
+    ];
+    let kernel = busbar_kernel::audit::auditlog::AUDIT_ACTIONS;
+    let document = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../busbar-core-admin/src/v1/json/openapi.json"
+    ))
+    .expect("the committed admin document");
+    let document = json::parse_value(&document).expect("the admin document is JSON");
+    let published = document
+        .get("components")
+        .and_then(|c| c.get("x-busbar-audit-actions"))
+        .and_then(|t| t.as_object())
+        .expect("components.x-busbar-audit-actions");
+    for (action, noun) in ACTIONS {
+        assert!(
+            kernel.contains(&action),
+            "{action} is in the kernel's AUDIT_ACTIONS"
+        );
+        let entry = published
+            .get(&action)
+            .unwrap_or_else(|| panic!("{action} is published in x-busbar-audit-actions"));
+        assert_eq!(
+            entry.get("noun").and_then(|n| n.as_str()),
+            Some(noun),
+            "{action}"
+        );
+        assert!(
+            entry
+                .get("data_schema")
+                .and_then(|s| s.as_object())
+                .is_some(),
+            "{action} has a data schema"
+        );
+    }
 }
 
 #[test]
