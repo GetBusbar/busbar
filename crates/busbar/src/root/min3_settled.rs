@@ -17,9 +17,7 @@ pub(super) fn answer(
 ) -> Result<busbar_migrate::Settled, String> {
     let config = json::parse_value(settled.config_json.as_slice())
         .map_err(|_| format!("CONFIG: instance {index} returned invalid CONFIG"))?;
-    let registrations: Vec<_> = described
-        .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
-        .collect();
+    let registrations: Vec<_> = described.registration_paths().collect();
     let core = busbar_kernel::upstreams::core_secret_paths(&config, &registrations)
         .map_err(|errors| format!("CONFIG: instance {index}: {}", errors.join("; ")))?;
     let consumed = busbar_kernel::upstreams::core_field_paths(&config, &registrations)
@@ -55,8 +53,9 @@ pub(super) fn answer(
         })
         .unwrap_or_default();
     let (path, placement) = match instance.kind {
+        // A plane's block is written under its section key (its root term), never its instance name.
         KindCode::Plane => (
-            vec![instance.name.clone()],
+            vec![super::section_key(described, &instance.name)],
             busbar_migrate::BagPlacement::Block,
         ),
         KindCode::Store => (
@@ -67,10 +66,27 @@ pub(super) fn answer(
             vec!["secrets".to_owned(), instance.name.clone()],
             busbar_migrate::BagPlacement::Settings,
         ),
-        // LEGACY-KEYFILE-MARKER r2 §6: an auth binding's `config:` object `{style, credential, settings}`.
+        // An authored auth instance is `identity-providers.<name>: {module, settings}`, the only place
+        // the 1.6 reader takes one from (`auth:` is the inbound chain and refuses any other key). A
+        // provider's implicit binding never reaches here: it files as the provider's `api_key`.
         KindCode::Auth => (
-            vec!["auth".to_owned(), instance.name.clone()],
-            busbar_migrate::BagPlacement::Config,
+            vec!["identity-providers".to_owned(), instance.name.clone()],
+            busbar_migrate::BagPlacement::Settings,
+        ),
+        // An export sink is `export.<name>: {module, settings, ..}` in 1.5.5 and 1.6 alike: its settled
+        // bag replaces `settings` and leaves the block's core keys (`streams`, `insecure_transport`, ..)
+        // as written. Its references come back in the operator's form, under the same guards.
+        KindCode::Export => (
+            vec!["export".to_owned(), instance.name.clone()],
+            busbar_migrate::BagPlacement::Settings,
+        ),
+        // A hook is `hooks.<name>: {module, kind, settings, ..}` in 1.5.5 and 1.6 alike (the
+        // instance is named by its key, `min3_hooks::configured`): its settled bag replaces
+        // `settings` and leaves the definition's core keys (`kind`, `on_error`, `prompt`, ..) as
+        // written, under the same guards as an export sink's.
+        KindCode::Hook => (
+            vec!["hooks".to_owned(), instance.name.clone()],
+            busbar_migrate::BagPlacement::Settings,
         ),
         _ => {
             return Err(format!(
@@ -103,6 +119,32 @@ pub(super) fn answer(
         core_cfg,
         allowed_lifts,
         known_secrets,
+    })
+}
+
+/// LEGACY-KEYFILE-MARKER r2 §6 for core's implicit binding of provider `provider`: its settled
+/// `credential` is filed as `providers.<provider>.api_key`, the documented 1.6 shape (the binding has
+/// no authored block of its own). The caller has run the marked-slot guard over this answer.
+pub(super) fn provider_credential(
+    index: u32,
+    provider: &str,
+    settled: Settled,
+) -> Result<busbar_migrate::Settled, String> {
+    if !settled.core_cfg.is_empty() {
+        return Err(format!(
+            "CONFIG: instance {index}: a provider's credential binding answered core config"
+        ));
+    }
+    let settings = core::str::from_utf8(settled.config_json.as_slice())
+        .map_err(|_| format!("CONFIG: instance {index} returned invalid CONFIG"))?;
+    Ok(busbar_migrate::Settled {
+        index,
+        path: vec!["providers".to_owned(), provider.to_owned()],
+        placement: busbar_migrate::BagPlacement::ProviderCredential,
+        settings: Some(SecureString::from(settings)),
+        core_cfg: Vec::new(),
+        allowed_lifts: Default::default(),
+        known_secrets: Vec::new(),
     })
 }
 
@@ -162,7 +204,8 @@ fn expand(
     Ok(())
 }
 
-/// Pure post-LIFT validation; no secret resolution, backend read or plugin entry.
+/// Pure post-LIFT validation; no secret resolution, backend read or plugin entry. `planes` holds each
+/// plane's section key (where its settled block sits) and its registration pointers.
 pub(super) fn candidate(text: &str, planes: &[(String, Vec<String>)]) -> Result<(), String> {
     use busbar_contract::yaml::ValueExt;
     let resolved = SecureString::from(busbar_kernel::config::interpolate_env(text)?);

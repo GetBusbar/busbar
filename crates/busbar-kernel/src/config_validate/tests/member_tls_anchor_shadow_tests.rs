@@ -19,8 +19,25 @@ use busbar_contract::secret_ref::Sugars;
 
 use crate::plugin_config::{BindError, Binder, ConfigBinder};
 
-/// A PEM certificate bundle the binder takes as a trust anchor.
-const GOOD_PEM: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+/// A PEM certificate bundle the binder takes as a trust anchor: a real CA in force (P095-13: an anchor is judged
+/// as a certificate, so a CERTIFICATE section whose body is no certificate is not one). One text per process, so
+/// every bind of it in a test reads one anchor.
+fn good_pem() -> &'static str {
+    use busbar_contract::crypto::testing::rcgen;
+    static PEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PEM.get_or_init(|| {
+        let key = rcgen::KeyPair::generate().expect("a CA key");
+        let mut params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Member Root");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2045, 1, 1);
+        params.self_signed(&key).expect("the CA").pem()
+    })
+}
 
 /// Texts no D_TRUST_PATH position may hold: not PEM, empty, a private key where a CA belongs, a
 /// certificate section whose body does not decode, and a value that is not text.
@@ -73,7 +90,7 @@ fn refused_at(result: Result<Vec<u8>, BindError>, want: &str, what: &str) {
 fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections() {
     let b = binder();
     let running = json!({"members": [
-        {"name": "a", "tls": {"ca_cert_pem": GOOD_PEM}},
+        {"name": "a", "tls": {"ca_cert_pem": good_pem()}},
         {"name": "b"},
     ]});
     bind(&b, 1, &running, MEMBER_TLS).expect("the running members' bundle binds");
@@ -81,7 +98,7 @@ fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections
 
     for (what, bad) in refused_anchors() {
         let candidate = json!({"members": [
-            {"name": "a", "tls": {"ca_cert_pem": GOOD_PEM}},
+            {"name": "a", "tls": {"ca_cert_pem": good_pem()}},
             {"name": "b", "tls": {"ca_cert_pem": bad}},
         ]});
         refused_at(
@@ -118,7 +135,7 @@ fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections
 #[test]
 fn an_owned_anchor_the_boot_would_refuse_is_refused_by_the_same_rule() {
     let at = "/owned/tls/ca_cert_pem";
-    let good = json!({"owned": {"tls": {"ca_cert_pem": GOOD_PEM}}});
+    let good = json!({"owned": {"tls": {"ca_cert_pem": good_pem()}}});
 
     let running = binder();
     bind(&running, 1, &good, OWNED_ANCHOR).expect("the boot binds a usable anchor");
@@ -153,6 +170,15 @@ fn an_owned_anchor_the_boot_would_refuse_is_refused_by_the_same_rule() {
 /// binding named as the operator principal is refused by name; any other role name is not.
 #[test]
 fn a_role_shadowing_the_operator_principal_is_refused() {
+    // The operator binding is process-global and the first one stands: this test runs with it as its own.
+    super::own_process::own_process(
+        module_path!(),
+        "a_role_shadowing_the_operator_principal_is_refused",
+        role_shadowing_walk,
+    );
+}
+
+fn role_shadowing_walk() {
     use crate::config::{AuthCfg, AuthChainEntry, RoleBindingCfg, KEYS_MODULE};
     crate::test_hooks::operator::bind();
     let principal = crate::config::operator_principal_id();
@@ -163,7 +189,7 @@ fn a_role_shadowing_the_operator_principal_is_refused() {
 
     let errors_with_role = |role: &str| {
         let deploy: crate::config::DeployCfg =
-            busbar_contract::json::from_value(&json!({"providers": {}, "models": {}}))
+            busbar_contract::json::from_value(&json!({"providers": {}}))
                 .expect("the config parses");
         let mut cfg =
             crate::config::resolve(&deploy, &Default::default()).expect("the config resolves");

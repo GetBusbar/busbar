@@ -448,3 +448,69 @@ fn configured_member_dialect_selects_its_own_image_local_auth_row() {
         .any(|instance| instance.name.as_ref() == "p-anthropic-outbound"
             && instance.style.as_ref() == "api-key"));
 }
+
+/// P095-16 (docs/configuration.md, "Per-provider deployment overrides" and the deployment `auth` row):
+/// a deployment `auth` that names no authored instance but a style word an admitted auth plugin
+/// declares binds that style, as a catalog style does: core's implicit `<p>-outbound` with the
+/// provider's api_key and forwarded keys.
+#[test]
+fn a_deployment_style_word_binds_the_style_as_the_catalog_style_does() {
+    let mut p = provider("p", "openai");
+    p.auth = ProviderAuth::Instance("bearer");
+    p.scope = Some("s");
+    let providers = [p];
+    let members = [member("llm1", "p")];
+    let (rows, styles) = (rows(), styles());
+    let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
+    assert_eq!(got.implicit.len(), 1);
+    let one = &got.implicit[0];
+    assert_eq!(
+        (&*one.name, &*one.module, &*one.style),
+        ("p-outbound", "hdr", "bearer")
+    );
+    assert!(matches!(&one.credential, CredentialFrom::ProviderApiKey(name) if &**name == "p"));
+    assert_eq!(
+        got.by_attempt.values().map(|v| &**v).collect::<Vec<_>>(),
+        ["p-outbound"]
+    );
+}
+
+/// An authored auth instance of the same name wins over the style word: the provider binds that
+/// instance and core opens no implicit binding for it.
+#[test]
+fn an_authored_instance_named_like_a_style_word_wins() {
+    let mut p = provider("p", "openai");
+    p.auth = ProviderAuth::Instance("bearer");
+    let providers = [p];
+    let members = [member("llm1", "p")];
+    let (rows, styles) = (rows(), styles());
+    let op = [OperatorAuth {
+        name: "bearer",
+        module: "hdr",
+        style: Some("bearer"),
+        settings_keys: Vec::new(),
+    }];
+    let got = bind_providers(&plan(&members, &providers, &rows, &styles, &op)).unwrap();
+    assert!(got.implicit.is_empty());
+    assert_eq!(
+        got.by_attempt.values().map(|v| &**v).collect::<Vec<_>>(),
+        ["bearer"]
+    );
+}
+
+/// A deployment `auth` that is neither an authored instance nor a declared style stays an instance
+/// name: no implicit binding is invented for it.
+#[test]
+fn an_unknown_deployment_auth_word_is_not_made_a_style() {
+    let mut p = provider("p", "openai");
+    p.auth = ProviderAuth::Instance("no-such-style");
+    let providers = [p];
+    let members = [member("llm1", "p")];
+    let (rows, styles) = (rows(), styles());
+    let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
+    assert!(got.implicit.is_empty());
+    assert_eq!(
+        got.by_attempt.values().map(|v| &**v).collect::<Vec<_>>(),
+        ["no-such-style"]
+    );
+}

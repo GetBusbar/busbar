@@ -21,7 +21,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use busbar_kernel_ledger::cost::{Author, CardEntryDraft, History, RateCard, RawRateEra};
+use busbar_kernel_ledger::cost::{Author, History, PriceEntryDraft, RateCard, RawRateEra};
 use busbar_kernel_ledger::usage::FeeEras;
 
 #[cfg(not(target_env = "msvc"))]
@@ -85,7 +85,7 @@ fn history(n: u64) -> History {
             (_, 0) => (from, Some(from + 750)),
             _ => (from, None),
         };
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from,
             effective_until,
             card: RateCard::absent(0),

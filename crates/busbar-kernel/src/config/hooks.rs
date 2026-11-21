@@ -4,7 +4,6 @@
 use serde::{Deserialize, Serialize};
 
 use super::groups::GroupCfg;
-use super::pools::{STRATEGY_CHEAPEST, STRATEGY_FASTEST, STRATEGY_LEAST_BUSY, STRATEGY_USAGE};
 use super::PolicyOnError;
 
 /// One entry in the top-level `hooks:` NAMED-DEFINITION map (1.5.3). The map KEY is the hook
@@ -47,7 +46,8 @@ pub struct HookDefCfg {
     /// Gate decision deadline in ms (default 1).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
-    /// Gate failure posture (`reject` | `nothing` | named fallback chain). Default `nothing`.
+    /// Gate failure posture (`reject` | `nothing` | named fallback chain). Default `reject` for a
+    /// `prompt: rw` hook, `nothing` otherwise ([`default_on_error`]).
     #[serde(default)]
     pub on_error: Option<OnErrorCfg>,
     /// Gate restrict empty-intersection behavior.
@@ -69,6 +69,11 @@ pub struct HookDefCfg {
     /// [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// DESIGN-REFINE section 23: the one child request core runs for this hook (`need::op::CHILD`),
+    /// on the serving plane's root term, route and member the operator names here. Core's key, never
+    /// part of `settings`; judged by [`crate::hook_child::check_grant`]. Absent = no child.
+    #[serde(default)]
+    pub child_dispatch: Option<crate::hook_child::Grant>,
 }
 
 pub type HookDefs = indexmap::IndexMap<String, HookDefCfg>;
@@ -221,8 +226,15 @@ pub const CORE_HOOK_PHASES: &[HookStage] = &[
     HookStage::Response,
 ];
 
-pub fn default_on_error() -> String {
-    ON_ERROR_NOTHING.to_string()
+/// The `on_error` a hook that names none runs under. A `prompt: rw` hook fails closed (`reject`): a
+/// rewrite that cannot be applied must not relay the content it was meant to change (issue #460,
+/// DES-a2a-rq C1). Every other grant keeps `nothing`.
+pub fn default_on_error(prompt: PromptAccess) -> &'static str {
+    if prompt.can_rewrite() {
+        ON_ERROR_REJECT
+    } else {
+        ON_ERROR_NOTHING
+    }
 }
 
 pub const ON_ERROR_WEIGHTED: &str = "weighted";
@@ -240,22 +252,26 @@ pub fn on_error_terminal(name: &str) -> Option<PolicyOnError> {
     }
 }
 
+/// The only hook names core reserves of its own: the `on_error` terminals. Every other reserved word
+/// belongs to an admitted plugin (see [`is_reserved_hook_name`]); core lists none.
 pub const RESERVED_HOOK_NAMES: &[&str] = &[
     ON_ERROR_WEIGHTED,
     ON_ERROR_REJECT,
     ON_ERROR_FIRST,
     ON_ERROR_NOTHING,
-    STRATEGY_CHEAPEST,
-    STRATEGY_FASTEST,
-    STRATEGY_LEAST_BUSY,
-    STRATEGY_USAGE,
-    "tokens",
 ];
 
+/// Whether `name` cannot name a hook: an `on_error` terminal, the operator's auth word, or a word an
+/// admitted hook image declares of itself (`D_WORD`), so a hook can never shadow a declared word.
 pub fn is_reserved_hook_name(name: &str) -> bool {
-    RESERVED_HOOK_NAMES.contains(&name) || (!name.is_empty() && name == super::operator_provider())
+    RESERVED_HOOK_NAMES.contains(&name)
+        || (!name.is_empty() && name == super::operator_provider())
+        || crate::preflight::builtin_ranking_known(name)
 }
 
+/// RETIRING (ARCH-E13): the 1.5.5 hook-name word space, kept only until its readers (the
+/// `config` re-export and two frozen-word tests) move to [`is_reserved_hook_name`]; then deleted.
+/// Nothing at run time reads it.
 pub const FROZEN_HOOK_NAME_WORD_SPACE: &[&str] = &[
     "cheapest",
     "fastest",
@@ -272,9 +288,8 @@ pub const FROZEN_HOOK_NAME_WORD_SPACE: &[&str] = &[
 pub type HookRegistry = std::collections::HashMap<String, HookCfg>;
 
 /// A named entry in the top-level `hooks:` registry — a single hook (tap or gate) and the `kind: hook`
-/// PLUGIN that backs it. A hook is now a dlopen plugin under the hybrid ABI (the 1.5.0 retirement of
-/// the out-of-process socket/webhook transport): exactly ONE `plugin:` reference names the signed
-/// plugin (by manifest name/alias), loaded like a store/auth plugin. Shared runtime knobs carry over
+/// PLUGIN that backs it. A hook is a plugin behind the plugin ABI: exactly ONE `plugin:`
+/// reference names the signed plugin (by manifest name/alias), loaded like a store/auth plugin. Shared runtime knobs carry over
 /// from the 1.2.1 policy block. A pool references a GATE by name via its `hook:` key; global taps/gates
 /// via `global_hooks:` (or inline `global: true`).
 #[derive(Debug, Deserialize, Clone)]
@@ -284,31 +299,31 @@ pub struct HookCfg {
     pub kind: HookKind,
 
     /// The `kind: hook` PLUGIN backing this hook, by signed-manifest name or alias — resolved against
-    /// the same validated plugin registry that store/auth plugins load through (fail-closed: an
-    /// unresolvable or wrong-kind reference refuses to boot). This REPLACES the retired
-    /// `socket`/`webhook` out-of-process transports: a hook now runs in-process behind the frozen
-    /// plugin ABI. Required and non-empty.
+    /// the same validated plugin registry every plugin kind loads through (fail-closed: an
+    /// unresolvable or wrong-kind reference refuses to boot). Required and non-empty.
     ///
     /// Serialized as `module`, matching the other plugin-backed configuration sections.
     #[serde(rename = "module")]
     pub plugin: String,
 
     /// Hard wall-clock deadline for a gate decision, in milliseconds (default 1). An in-process gate
-    /// is microseconds; RAISE it for a hook plugin that does real work (a DB/network/model call).
+    /// is microseconds; RAISE it for a hook plugin that does real work (a store, network or upstream call).
     /// On timeout the decision is coerced to `on_error` and the request proceeds.
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
-    /// Fallback when a GATE times out/errors/saturates — a NAME resolved against the same registry
-    /// as any hook (default `weighted` = proceed as busbar normally would). Reserved terminals:
+    /// Fallback when a GATE times out/errors/saturates, or its rewrite cannot be applied — a NAME
+    /// resolved against the same registry as any hook. Absent: [`default_on_error`] for this hook's
+    /// `prompt` grant (`reject` for `rw`, `nothing` otherwise); read it through
+    /// [`HookCfg::on_error`]. Reserved terminals:
     /// `nothing` (do not participate — a failing gate drops out and cannot displace another gate's
     /// verdict; the posture for non-routing gates like compressors) | `weighted` (same behavior,
     /// named as the ordering floor) | `reject` (fail closed — security gates set this) | `first`.
     /// Any other name is a
-    /// fallback HOOK (a built-in ranking strategy or another gate) fired when this one fails; its
+    /// fallback HOOK (another gate, or a word an admitted hook image declares) fired when this one fails; its
     /// own `on_error` chains further, and boot validation proves every chain terminates (unknown
     /// names, taps, and cycles are boot errors).
-    #[serde(default = "default_on_error")]
-    pub on_error: String,
+    #[serde(default)]
+    pub on_error: Option<String>,
     /// PROMPT access grant: `no` (default, shape-only) | `ro` (read prompt content) | `rw` (read +
     /// may `rewrite` the body). The single trust ladder for request content; `rw` is how a gate is
     /// granted rewrite. Immutable after registration. `rw` on a tap is a config error.
@@ -367,6 +382,11 @@ pub struct HookCfg {
     /// One-shot migration normalizes an old single-stage selection into this list.
     #[serde(default)]
     pub phase: Vec<HookStage>,
+    /// The hook definition's `child_dispatch` grant (DESIGN-REFINE section 23), carried from
+    /// [`HookDefCfg::child_dispatch`]. `None` = the hook's CHILD step is DENIED. Immutable after
+    /// registration.
+    #[serde(default)]
+    pub child_dispatch: Option<crate::hook_child::Grant>,
 }
 impl HookCfg {
     /// Borrow the exact authoring representation under concrete kernel authority.
@@ -380,7 +400,7 @@ impl HookCfg {
             #[serde(rename = "module")]
             plugin: &'a String,
             timeout_ms: &'a u64,
-            on_error: &'a String,
+            on_error: &'a str,
             prompt: &'a PromptAccess,
             user: &'a UserAccess,
             priority: &'a u16,
@@ -391,12 +411,14 @@ impl HookCfg {
             default: &'a bool,
             groups: &'a Vec<String>,
             phase: &'a Vec<HookStage>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            child_dispatch: &'a Option<crate::hook_child::Grant>,
         }
         View {
             kind: &self.kind,
             plugin: &self.plugin,
             timeout_ms: &self.timeout_ms,
-            on_error: &self.on_error,
+            on_error: self.on_error(),
             prompt: &self.prompt,
             user: &self.user,
             priority: &self.priority,
@@ -407,11 +429,20 @@ impl HookCfg {
             default: &self.default,
             groups: &self.groups,
             phase: &self.phase,
+            child_dispatch: &self.child_dispatch,
         }
     }
 }
 
 impl HookCfg {
+    /// The `on_error` this hook runs under: the configured one, else the default for its `prompt`
+    /// grant ([`default_on_error`]).
+    pub fn on_error(&self) -> &str {
+        self.on_error
+            .as_deref()
+            .unwrap_or_else(|| default_on_error(self.prompt))
+    }
+
     /// Whether this hook observes at `stage`.
     pub fn fires_at_stage(&self, stage: HookStage) -> bool {
         let phases = if self.phase.is_empty() {
@@ -462,3 +493,7 @@ pub fn default_policy_timeout_ms() -> u64 {
 #[cfg(test)]
 #[path = "tests/hooks.rs"]
 mod default_on_error_tests;
+
+#[cfg(test)]
+#[path = "tests/child_dispatch.rs"]
+mod child_dispatch;

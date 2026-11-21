@@ -49,24 +49,28 @@ impl RequestRoutes {
         };
         // The admission rule again, on the current key and the request's own selection:
         // a key narrowed after admission loses the walk (K2, PM ruling 1 on #462).
-        let allowed =
-            |name: &str| self.scope_admits(current_key, request.selection.as_deref(), name);
-        if let RequestDomain::Registration(name) = request.domain() {
-            return self.registration.as_ref().is_some_and(|registration| {
-                &registration.pool == name
-                    && selected_pool == registration.pool
-                    && allowed(name)
-                    && registration
-                        .members
-                        .iter()
-                        .any(|m| &*m.upstream == member_name)
-            });
-        }
-        if let RequestDomain::NamedPool(name) = request.domain() {
-            if self.section_pools.contains_key(name) {
+        let selection = request.selection.as_deref();
+        let allowed = |name: &str| self.scope_admits(current_key, selection, name);
+        let RequestDomain::Named(name) = request.domain() else {
+            return false;
+        };
+        // The same one lookup admission resolved the name through.
+        let registered = |member: &str| {
+            self.registration.as_ref().is_some_and(|registration| {
+                selected_pool == registration.pool
+                    && registration.members.iter().any(|m| &*m.upstream == member)
+            })
+        };
+        let (initial, pool) = match self.held(name) {
+            None => return false,
+            Some(Held::Registration) => return allowed(name) && registered(member_name),
+            // A member walked on its own reaches that member alone, on its own grant.
+            Some(Held::Member(_)) => {
+                return member_name == name && allowed(name) && registered(member_name);
+            }
+            Some(Held::Section) => {
                 // A section walk reaches its own pool and that pool's one fallback; the current
                 // key must still hold both and the selected member (#108).
-                let selection = request.selection.as_deref();
                 let fallback = self
                     .section_pools
                     .get(name)
@@ -80,24 +84,12 @@ impl RequestRoutes {
                         member_name,
                     );
             }
-        }
+            Some(Held::Catalog(initial, pool)) => (initial, pool),
+        };
         let Some(catalog) = &self.catalog else {
             return false;
         };
-        let selector = match request.domain() {
-            RequestDomain::NamedPool(name) | RequestDomain::DirectModel(name) => name,
-            _ => return false,
-        };
-        let Some(initial) = catalog.select(selector) else {
-            return false;
-        };
-        let Some(pool) = catalog.pools().get(initial) else {
-            return false;
-        };
-        if !matches!((request.domain(), &pool.kind),
-            (RequestDomain::NamedPool(a), RouteKind::NamedPool(b)) |
-            (RequestDomain::DirectModel(a), RouteKind::DirectModel(b)) if a == b)
-        {
+        if catalog_name(&pool.kind) != name {
             return false;
         }
         let mut at = initial;
@@ -106,10 +98,7 @@ impl RequestRoutes {
             let Some(pool) = catalog.pools().get(at) else {
                 return false;
             };
-            let name = match &pool.kind {
-                RouteKind::NamedPool(name) | RouteKind::DirectModel(name) => name,
-            };
-            if !allowed(name) {
+            if !allowed(catalog_name(&pool.kind)) {
                 return false;
             }
             if at == selected_pool {

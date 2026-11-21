@@ -9,7 +9,7 @@
 //! knows DPoP, and the door decides three things before the chain runs:
 //!
 //! 1. **A DPoP presentation.** With an authorization server configured: exactly one proof,
-//!    verified by the plane through the seam (`oauth_as::seam::AsPlaneSeam::verify_dpop`:
+//!    verified by the issuer of core credentials (`issuer::seam::judge`:
 //!    signature, `htm`, `htu`, `iat` window, `ath`, single-use `jti`, and the proof key's
 //!    thumbprint equal to the token's `cnf.jkt`). Proven, the token goes to the chain exactly as a
 //!    bearer would, so the chain still verifies its signature, issuer and audience. Anything else
@@ -132,12 +132,6 @@ pub(crate) fn dpop_token(headers: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case(DPOP_SCHEME) && !token.is_empty()).then_some(token)
 }
 
-/// The DPoP-scheme token as the candidate's custody keeps it past the request: the one owned copy,
-/// moved at once into a `Secret`.
-pub(crate) fn dpop_credential(headers: &HeaderMap) -> Option<String> {
-    dpop_token(headers).map(|token| token.to_string())
-}
-
 pub(crate) async fn judge<'h>(
     app: &crate::state::App,
     method: &Method,
@@ -155,10 +149,9 @@ pub(crate) async fn judge_method<'h>(
     headers: &'h HeaderMap,
     surface: Surface,
 ) -> SenderConstraint<'h> {
-    let no_authorization_server = app.oauth_as.is_none();
+    let no_authorization_server = app.issuer.is_none();
     if let Some(token) = dpop_token(headers) {
-        let (Some(plane), Some(seam)) = (app.oauth_as.as_ref(), crate::oauth_as::seam::seam())
-        else {
+        let Some(issuer) = app.issuer.as_ref() else {
             return refused(Refusal::Unverifiable, surface, no_authorization_server);
         };
 
@@ -170,16 +163,32 @@ pub(crate) async fn judge_method<'h>(
         let Some(proof) = proof else {
             return refused(Refusal::ProofFailed, surface, no_authorization_server);
         };
-        let presented = crate::oauth_as::seam::DpopPresentation {
-            method,
-            path,
-            token,
-            proof,
+        // The proof names the URL the request was received at: core's public origin and the path
+        // as received (RFC 9449 s4.3 (9)). With no public URL there is no issuer identity, so
+        // nothing can be proven.
+        let Some(url) = app
+            .public_url
+            .as_deref()
+            .and_then(|public| super::native_dpop::received_at(public, path))
+        else {
+            return refused(Refusal::ProofFailed, surface, no_authorization_server);
         };
-        return if (seam.verify_dpop)(plane, presented).await {
-            SenderConstraint::Proven(token)
-        } else {
-            refused(Refusal::ProofFailed, surface, no_authorization_server)
+        let Some(authorization) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) else {
+            return refused(Refusal::ProofFailed, surface, no_authorization_server);
+        };
+        let fields = [("authorization", authorization), ("dpop", proof)];
+        let presented = crate::issuer::seam::Presentation {
+            method,
+            url: &url,
+            fields: &fields,
+        };
+        // Only a live grant whose bound key this very proof possessed goes on; the chain then
+        // judges the token as any bearer.
+        return match crate::issuer::seam::judge(issuer, presented).await {
+            crate::issuer::seam::IssuerVerdict::Live(issued) if issued.bound => {
+                SenderConstraint::Proven(token)
+            }
+            _ => refused(Refusal::ProofFailed, surface, no_authorization_server),
         };
     }
 

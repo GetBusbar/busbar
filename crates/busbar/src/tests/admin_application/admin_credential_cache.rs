@@ -2,8 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::json::JsonValueTrait as _;
-use std::collections::HashSet;
-use std::sync::Arc;
 
 use busbar_contract::json;
 
@@ -28,16 +26,17 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
 
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -61,50 +60,14 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
     document["auth"]["role_bindings"] = json::json!({
         "test-scope-module": { "admins": { "admin_scope": "full" }, "viewers": { "admin_scope": "read-only" } },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store opens the configuration authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
 
-    let app = crate::root::real_store::hydrated(Arc::new(app)).await;
     let target_token = common::credentials::token_for("cache-target", &["admins"], AUDIENCE);
     let omitted_token =
         common::credentials::token_for("cache-omitted", &["admins"], "api://omitted-cache");
@@ -129,26 +92,8 @@ async fn filtered_credential_flush_uses_actual_admin_and_data_caches() {
             busbar_contract::auth_calls::Verified::Identity(_)
         ));
     }
-    let verdict = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        busbar_kernel::auth::AuthMiddleware::run_chain_on_request_path(
-            &app.auth,
-            Some(target_token),
-            Default::default(),
-            app.governance.clone(),
-            None,
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        verdict,
-        busbar_kernel::auth::ChainVerdict::Identified { .. }
-    ));
-    let router = busbar_kernel::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let serving = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, serving, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let flush = |token: String, body: json::Value| {
         client

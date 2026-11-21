@@ -54,6 +54,9 @@ fn secret_and_identity_forms_match_owning_parsers_and_scope_ceiling() {
         json!({"module":"example","settings":{"opaque":1}}),
         json!({"module":"example","browser_login":{"client_secret":"inline"}}),
         json!({"module":"example","browser_login":{"client_secret":{"env":"CLIENT"},"client_id":null}}),
+        json!({"module":"example","browser_login":{"client_id":"busbar-web"}}),
+        json!({"module":"example","browser_login":{}}),
+        json!({"module":"example","browser_login":{"max_failures":3,"failure_window":"15m"}}),
         json!({"module":"example","unexpected":true}),
     ] {
         let actual = serde_json::from_value::<IdentityProviderCfg>(case.clone()).is_ok_and(|cfg| {
@@ -120,7 +123,7 @@ fn auth_role_forms_match_owned_grammar_and_policy_prepass() {
         json!({"unknown":true}),
     ] {
         let actual = busbar_kernel::config::deploy_from_deserializer(
-            json!({"providers":{},"models":{},"auth":case.clone()}),
+            json!({"providers":{},"auth":case.clone()}),
             &busbar_kernel::config::Grammar::empty(),
         )
         .is_ok();

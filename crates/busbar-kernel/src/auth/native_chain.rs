@@ -66,6 +66,10 @@ pub struct NativeChain {
     /// The chain names the built-in member `keys`: core's own verifier of the tokens core signs
     /// (`auth::native_keys`). Only a data chain can; the operator chain never has it.
     keys: bool,
+    /// The request fields `keys` takes a core-issued key from: the `keys` chain entry's `carriers`
+    /// setting (operator config, KR-B9), `authorization` alone when it names none. Core keeps no
+    /// list of vendor key fields of its own.
+    key_carriers: crate::issued::KeyCarriers,
 }
 
 /// The built-in members a data chain names beside its opened instances.
@@ -106,6 +110,12 @@ pub const ANONYMOUS: &str = "anonymous";
 /// not a chain member: no operator names it, and it is never the anonymous principal.
 pub const TICKET: &str = "ticket";
 
+/// The reserved provider name of a credential core's issuer issued (DESIGN-REFINE R22): its scopes
+/// are the roles it asserts under this name, granted exactly as a provider's roles are, through
+/// `auth.role_bindings.oauth_as.<scope>`. It is not a chain member and no identity provider may
+/// answer to it: only the built-in member `keys` admits such a credential.
+pub const ISSUED: &str = "oauth_as";
+
 /// The load refusal of an explicitly empty chain. An empty list is what a templating slip
 /// produces, and everywhere else an empty list means none: here it would mean everyone.
 pub const EMPTY_CHAIN_REFUSED: &str =
@@ -132,6 +142,7 @@ impl NativeChain {
             anonymous: false,
             // SECURITY: the admin listener's chain never judges a core-minted token.
             keys: false,
+            key_carriers: crate::issued::KeyCarriers::default(),
         }
     }
 
@@ -216,6 +227,8 @@ impl NativeChain {
                 // The word is the built-in member's: no instance may answer to it, or its
                 // principals would earn the open relay's binding.
                 || opened.who.name.as_ref() == ANONYMOUS
+                // Nor to the issued credentials' reserved name, or they would earn their scopes.
+                || opened.who.name.as_ref() == ISSUED
                 || !ids.insert(opened.who.instance)
                 || !names.insert(opened.who.name.as_ref())
                 || opened.methods
@@ -232,7 +245,28 @@ impl NativeChain {
             data: true,
             anonymous,
             keys,
+            key_carriers: crate::issued::KeyCarriers::default(),
         })
+    }
+
+    /// This data chain's `keys` member reads a core-issued key from `carriers` (the `keys` chain
+    /// entry's `carriers` setting, [`crate::config::AuthCfg::key_carriers`]) instead of
+    /// `authorization` alone. A chain that does not name `keys` reads no key whatever is given.
+    #[must_use]
+    pub fn reading_keys_from(mut self, carriers: crate::issued::KeyCarriers) -> Self {
+        self.key_carriers = carriers;
+        self
+    }
+
+    /// Whether `name` (any case) is a field the chain's `keys` member reads a key from. Always
+    /// false for a chain that does not name `keys`.
+    pub fn reads_key_carrier(&self, name: &str) -> bool {
+        self.keys && self.key_carriers.reads(name)
+    }
+
+    /// The fields the chain's `keys` member reads a key from (none for a chain without `keys`).
+    pub fn key_carriers(&self) -> impl Iterator<Item = &str> {
+        self.key_carriers.names().filter(|_| self.keys)
     }
 
     /// The identity of a caller whose core-signed token the built-in member `keys` verified
@@ -253,6 +287,28 @@ impl NativeChain {
             cutoff: None,
             core: Some(core),
             origin: Origin::Keys,
+        })
+    }
+
+    /// The identity of a caller whose credential core's issuer answered live for the route
+    /// (`auth::native_keys::admit_issued`): the subject the issuer names, attributed to the
+    /// reserved provider [`ISSUED`], its scopes the roles it asserts. It belongs to no instance and
+    /// carries no replay key; the issuer's standing ends where the grant's does.
+    pub(crate) fn issued_identity(
+        self: &Arc<Self>,
+        cx: CallCx,
+        request: Arc<ChargedRequestSnapshot>,
+        issued: crate::issuer::seam::Issued,
+    ) -> Arc<PreparedNativeIdentity> {
+        Arc::new(PreparedNativeIdentity {
+            chain: Arc::clone(self),
+            instance: None,
+            request,
+            identity: busbar_ports::auth::Identity::of_subject(&issued.subject),
+            cx,
+            cutoff: None,
+            core: None,
+            origin: Origin::Issued(issued),
         })
     }
 
@@ -350,6 +406,15 @@ impl NativeChain {
         })
     }
 
+    /// KA-F9/F45 (E02): the `WWW-Authenticate` text the first instance of the chain that states
+    /// one declares (`D_CHALLENGE`), with its `{public_url}` and `{mount}` words unwritten. The
+    /// challenge of a route's 401 comes from the instances bound to it, not from the plane.
+    pub fn challenge(&self) -> Option<&str> {
+        self.instances
+            .iter()
+            .find_map(|instance| instance.opened.port.challenge())
+    }
+
     /// Every D_CRED_HEADER its instances declare, in chain order (duplicates possible).
     pub fn carriers(&self) -> impl Iterator<Item = &str> {
         self.instances
@@ -369,15 +434,21 @@ impl NativeChain {
                 .all(|instance| !instance.opened.port.cred_headers().is_empty())
     }
 
+    /// Whether the chain reads a credential from header `name`: one its instances declare
+    /// (D_CRED_HEADER), or a field its `keys` member reads a key from (its configured carriers).
+    /// Every scan of a head's credentials (presented, audience, sender constraint, core's own
+    /// keys) reads exactly these, so a credential is never admitted by moving it to a field one
+    /// scan skips.
     pub fn reads_header(&self, name: &str) -> bool {
-        self.instances.iter().any(|instance| {
-            instance
-                .opened
-                .port
-                .cred_headers()
-                .iter()
-                .any(|header| header.eq_ignore_ascii_case(name))
-        })
+        self.reads_key_carrier(name)
+            || self.instances.iter().any(|instance| {
+                instance
+                    .opened
+                    .port
+                    .cred_headers()
+                    .iter()
+                    .any(|header| header.eq_ignore_ascii_case(name))
+            })
     }
 
     pub async fn prepare_snapshot(
@@ -474,6 +545,7 @@ impl NativeChain {
                     deadline: cx.deadline,
                     stack: cx.stack,
                     out_of_process: opened.out_of_process,
+                    mono_ns: cx.mono_ns,
                     limits: opened.limits,
                 });
             }
@@ -509,6 +581,7 @@ fn caller(instance: &AuthInstance, cx: CallCx) -> Caller<'_> {
         deadline: cx.deadline,
         stack: cx.stack,
         out_of_process: opened.out_of_process,
+        mono_ns: cx.mono_ns,
         limits: opened.limits,
     }
 }
@@ -539,6 +612,9 @@ enum Origin {
     Anonymous,
     /// The built-in member `keys` verified a core-signed token.
     Keys,
+    /// The built-in member `keys` admitted a credential core's issuer answered live for the route:
+    /// the facts the issuer asserts about it.
+    Issued(crate::issuer::seam::Issued),
     /// A core ticket admitted the request.
     Ticket {
         /// The issuer's governed key as it stands now.
@@ -623,6 +699,7 @@ impl PreparedNativeIdentity {
         match (&self.instance, &self.origin) {
             (Some(instance), _) => &instance.opened.who.name,
             (None, Origin::Keys) => KEYS,
+            (None, Origin::Issued(_)) => ISSUED,
             (None, Origin::Ticket { .. }) => TICKET,
             (None, Origin::Anonymous | Origin::Instance) => ANONYMOUS,
         }
@@ -634,6 +711,7 @@ impl PreparedNativeIdentity {
                 busbar_contract::kept::Text::from(Arc::clone(&instance.opened.who.name))
             }
             (None, Origin::Keys) => busbar_contract::kept::Text::fixed(KEYS),
+            (None, Origin::Issued(_)) => busbar_contract::kept::Text::fixed(ISSUED),
             (None, Origin::Ticket { .. }) => busbar_contract::kept::Text::fixed(TICKET),
             (None, Origin::Anonymous | Origin::Instance) => {
                 busbar_contract::kept::Text::fixed(ANONYMOUS)
@@ -651,7 +729,7 @@ impl PreparedNativeIdentity {
     pub(crate) fn ticket_key(&self) -> Option<&Arc<busbar_contract::records::VirtualKey>> {
         match &self.origin {
             Origin::Ticket { key, .. } => Some(key),
-            Origin::Instance | Origin::Anonymous | Origin::Keys => None,
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
         }
     }
     /// The record its plane stored with the ticket that admitted this request (empty when it
@@ -659,12 +737,33 @@ impl PreparedNativeIdentity {
     pub(crate) fn ticket_record(&self) -> Option<&[u8]> {
         match &self.origin {
             Origin::Ticket { record, .. } => Some(&record[..]),
-            Origin::Instance | Origin::Anonymous | Origin::Keys => None,
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
         }
     }
     /// The core-signed token the built-in member `keys` verified for this identity, if it is one.
     pub(crate) fn core_key(&self) -> Option<&super::native_keys::CoreKey> {
         self.core.as_ref()
+    }
+    /// What core's issuer asserts about the credential that admitted this identity, if one did.
+    pub(crate) fn issued(&self) -> Option<&crate::issuer::seam::Issued> {
+        match &self.origin {
+            Origin::Issued(issued) => Some(issued),
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Ticket { .. } => None,
+        }
+    }
+    /// When the standing of `key`, the governed key this identity earned, ends (Unix seconds;
+    /// `None` = no expiry): the row's `expires_at`, or the expiry of the core-signed token or of
+    /// the issued grant that admitted it, whichever is first.
+    pub(crate) fn standing_until(&self, key: &busbar_contract::records::VirtualKey) -> Option<u64> {
+        let token = self
+            .core
+            .as_ref()
+            .map(super::native_keys::CoreKey::expires_at)
+            .or_else(|| self.issued().map(|issued| issued.live_until_s));
+        match (key.expires_at, token) {
+            (Some(row), Some(token)) => Some(row.min(token)),
+            (row, token) => row.or(token),
+        }
     }
     pub fn identity(&self) -> &busbar_ports::auth::Identity {
         &self.identity
@@ -679,6 +778,13 @@ impl PreparedNativeIdentity {
                 .identity
                 .expires_at_s()
                 .is_some_and(|until| now_s >= until)
+            // VF_LIVE_UNTIL (KA-F7): the verifying instance's stated standing has ended.
+            || self
+                .identity
+                .live_until_s()
+                .is_some_and(|until| now_s >= until)
+            // The issuer's grant has ended.
+            || self.issued().is_some_and(|issued| now_s >= issued.live_until_s)
             || self.cutoff.is_some_and(|until| now_s >= until)
             || std::time::Instant::now() >= self.cx.deadline
             || self.instance.as_ref().is_some_and(|instance| {

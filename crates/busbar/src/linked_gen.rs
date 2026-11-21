@@ -55,7 +55,9 @@ const MIN3_AXIS: &str = "min3-images";
 
 /// The axes of the old plugin interface (each linked a crate's memory-ABI `door`), retired with it: a
 /// row still on one is a manifest that predates the cut, refused rather than silently dropped. Every
-/// plugin links as a MIN-3 image on `min3-images`.
+/// plugin links as a MIN-3 image on `min3-images`. The generator axes no manifest row uses (`protocols`,
+/// `protocol-seams`, `diagnostics`, `on-host`, `compose`, `plane`, `claims`) are retired the same way: one arrival
+/// interface (ONE-PATH.md).
 pub const RETIRED_AXES: &[&str] = &[
     "stores",
     "transport",
@@ -63,6 +65,13 @@ pub const RETIRED_AXES: &[&str] = &[
     "plane-door",
     "export-doors",
     "auths",
+    "protocols",
+    "protocol-seams",
+    "diagnostics",
+    "on-host",
+    "compose",
+    "plane",
+    "claims",
 ];
 
 /// The manifest table that assigns the outbound carriers.
@@ -182,6 +191,62 @@ pub fn installed_carrier_rows(manifest: &str) -> Vec<(String, &'static str, Stri
     out
 }
 
+/// The manifest table that names the plugins this distribution RETIRED (decision 16): what they did is now the
+/// engine's own, so a deployment that still names one is told so and is otherwise unaffected.
+pub const RETIRED_TABLE: &str = "package.metadata.busbar.retired-plugins";
+
+/// The manifest table that says, for each row of [`RETIRED_TABLE`], what serves instead (the notice's words).
+pub const RETIRED_NOTICE_TABLE: &str = "package.metadata.busbar.retired-plugins-notice";
+
+/// THE RETIRED TABLE: `(identity, every other spelling, what serves instead)` for each row of [`RETIRED_TABLE`], in
+/// manifest order. Retirement is a fact the distribution states in packaging, as it states which image carries
+/// each carrier: the root's source names no plugin. A row is `<identity> = "<spelling> <spelling> ..."`, its
+/// notice `<identity> = "<what serves instead>"` in [`RETIRED_NOTICE_TABLE`]. Refused: a row with no notice, a
+/// notice with no row, an empty notice, one spelling under two rows, and a retired name this build also links (a
+/// linked row's key or package: a living plugin is never retired).
+pub fn retired_rows(manifest: &str) -> Vec<(String, Vec<String>, String)> {
+    let plugins = metadata_map(manifest, "package.metadata.busbar.linked");
+    let notices = metadata_map(manifest, RETIRED_NOTICE_TABLE);
+    let mut out: Vec<(String, Vec<String>, String)> = Vec::new();
+    for (identity, spelled) in metadata_map(manifest, RETIRED_TABLE) {
+        let serves = notices
+            .iter()
+            .find(|(named, _)| *named == identity)
+            .map(|(_, serves)| serves.clone())
+            .unwrap_or_else(|| {
+                panic!(
+                    "Cargo.toml: retired plugin `{identity}` has no `[{RETIRED_NOTICE_TABLE}]` row"
+                )
+            });
+        assert!(
+            !serves.is_empty(),
+            "Cargo.toml: retired plugin `{identity}` has an empty notice"
+        );
+        let names: Vec<String> = spelled.split_whitespace().map(str::to_string).collect();
+        for name in std::iter::once(&identity).chain(&names) {
+            assert!(
+                !out.iter()
+                    .any(|(other, spellings, _)| other == name || spellings.contains(name)),
+                "Cargo.toml: `{name}` is a spelling of two retired plugins"
+            );
+            assert!(
+                !plugins
+                    .iter()
+                    .any(|(feature, krate)| feature == name || krate == name),
+                "Cargo.toml: `{name}` is retired in `[{RETIRED_TABLE}]` and linked by this build"
+            );
+        }
+        out.push((identity, names, serves));
+    }
+    for (identity, _) in &notices {
+        assert!(
+            out.iter().any(|(retired, _, _)| retired == identity),
+            "Cargo.toml: `[{RETIRED_NOTICE_TABLE}]` names `{identity}`, which `[{RETIRED_TABLE}]` does not retire"
+        );
+    }
+    out
+}
+
 pub fn metadata_value(manifest: &str, table: &str, key: &str) -> Option<String> {
     let header = format!("[{table}]");
     let mut in_table = false;
@@ -246,7 +311,7 @@ pub fn ident(krate: &str) -> String {
 
 /// The axes whose `linked_axis_<axis>` cfg a build declares (the composition root's sources gate
 /// on them) and sets when an enabled row names the axis.
-pub const CFG_AXES: &[&str] = &[MIN3_AXIS, "protocols"];
+pub const CFG_AXES: &[&str] = &[MIN3_AXIS];
 
 /// THE BUILD'S CFGS: every manifest-driven cfg build.rs declares, each with whether this feature
 /// set sets it. build.rs declares every name and sets the ones that are on, from this one table, so
@@ -479,6 +544,20 @@ pub fn linked_source(
         out.push_str(&format!(
             "    crate::root::min3_framers::InstalledCarrier {{ carrier: ::busbar_plugin_abi::plane::{constant}, \
              identity: {identity:?} }},\n"
+        ));
+    }
+    out.push_str("];\n");
+
+    // THE RETIRED TABLE: in every build (a deployment may name a retired plugin whatever this build links).
+    out.push_str(
+        "/// The plugins this distribution retired (`[package.metadata.busbar.retired-plugins]`): each one's\n\
+         /// identity, its other spellings and what serves instead.\n\
+         static RETIRED_PLUGINS: &[crate::root::retired_carriers::RetiredPlugin] = &[\n",
+    );
+    for (identity, names, serves) in retired_rows(manifest) {
+        out.push_str(&format!(
+            "    crate::root::retired_carriers::RetiredPlugin {{ identity: {identity:?}, names: &{names:?}, \
+             serves: {serves:?} }},\n"
         ));
     }
     out.push_str("];\n");

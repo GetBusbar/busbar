@@ -54,9 +54,9 @@ BUSBAR-4010	admin-forbidden-suppressed	1.6.0
 BUSBAR-4011	keys-in-chain-passthrough-conflict	1.6.0
 BUSBAR-4012	self-subject-unsafe	1.6.0
 BUSBAR-4013	egress-apikey-invalid-bytes	1.6.0
-BUSBAR-4014	egress-oauth-token-invalid-bytes	1.6.0
-BUSBAR-4015	egress-oauth-empty-token	1.6.0
-BUSBAR-4016	egress-oauth-mint-failed	1.6.0
+BUSBAR-4014	egress-credential-invalid-bytes	1.6.0
+BUSBAR-4015	egress-credential-empty	1.6.0
+BUSBAR-4016	egress-credential-mint-failed	1.6.0
 BUSBAR-4017	trust-sweep-not-attempted	1.6.0
 BUSBAR-4018	trust-sweep-contact-failed	1.6.0
 BUSBAR-4019	trust-upstream-drifted	1.6.0
@@ -196,7 +196,7 @@ BUSBAR-3403	migrate-launch-directory	1.6.0
 BUSBAR-3404	migrate-failed	1.6.0
 BUSBAR-3405	migrate-refresh-ttl-meaning-changed	1.6.0
 BUSBAR-3406	migrate-admin-scope-widened	1.6.0
-BUSBAR-3407	migrate-empty-allowed-pools-flipped	1.6.0
+BUSBAR-3407	migrate-empty-grant-list-flipped	1.6.0
 BUSBAR-3408	migrate-ungoverned-binding-added	1.6.0
 BUSBAR-3409	migrate-worker-threads-ignored	1.6.0
 BUSBAR-9101	cli-unrecognized-argument	1.6.0

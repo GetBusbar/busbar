@@ -4,7 +4,7 @@ version = "1.6.0"
 publish = false            # internal workspace crate; never goes to crates.io
 edition = "2021"
 rust-version = "1.97"
-description = "The busbar OAuth 2.1 authorization-server plane (`oauth_as:`), off unless configured. Depends one-way on busbar-core."
+description = "Core's issuer of OAuth 2.1 grants: always linked, serving while public_url, the core store and a route admitting core-issued credentials exist; optional settings under `oauth_as:`. Depends one-way on busbar-kernel."
 license = "Apache-2.0"
 
 [lib]

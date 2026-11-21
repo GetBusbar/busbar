@@ -13,10 +13,11 @@
 //!   `render(RENDER_CATALOG)` (`ServeIn.models`, core's `catalog_names`). A request with no governance context lists
 //!   nothing (fail closed), never every model.
 //! - A route the data chain does not gate (OPTIONAL, or PRINCIPAL beside TICKET) takes the principal its credential
-//!   names, resolved here through the same chain ([`chain_principal`]); an anonymous request stays anonymous and a
-//!   credential the chain refuses is a refusal of the route's class.
-//! - AUTH_SIGNED_INGRESS runs the Standard Webhooks check and the replay claim ([`signed_of`]) before admission. The
-//!   route's webhook secret has no configured source yet, so a signed route admits nothing until one is stated.
+//!   names, as the native chain resolved it before the plane saw a byte ([`seen_of`]; the mount runs no chain of
+//!   its own): an anonymous request stays anonymous and a credential nothing resolved is a refusal of the route's
+//!   class.
+//! - AUTH_SIGNED_INGRESS admits nothing here: a signed route is verified only by its bound auth instance on the native
+//!   path (D6), before the plane sees a byte; core keeps no signature scheme of its own.
 //! - ROUTE_ADMIN is served on the admin listener, not here (`port_admin`, installed at boot).
 //!
 //! - ROUTE_UPGRADE (§12.27) is sealed as a line of its plane ([`guest_lines`]) and served by the native listener:
@@ -35,10 +36,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_contract::route::{METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT};
-use busbar_contract::secret_ref::SecretRef;
-use busbar_kernel::auth::{AuthPrincipal, ChainHead, IdentityRefusal};
 use busbar_kernel::governance::{GovCtx, LimitBlocked};
-use busbar_kernel::ingress::signed_ingress;
 use busbar_kernel::plane_driver::dispatch::LaneQualifier;
 use busbar_kernel::plane_driver::port::{
     HttpHead, HttpIn, PortSeat, ServeError, ServeIn, Served, Unit,
@@ -47,18 +45,15 @@ use busbar_kernel::plane_driver::port_admin;
 use busbar_kernel::plane_driver::port_admission::{AdmittedUnit, Pending};
 use busbar_kernel::plane_driver::port_auth::{self, Credentials, Presented, Principal, Subject};
 use busbar_kernel::plane_driver::port_billing::{end_of, PortBilling};
-use busbar_kernel::plane_driver::port_intents::Namespace;
 use busbar_kernel::plane_driver::port_routes::Mounted;
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
 use busbar_kernel::plane_driver::request_admission::RequestAllocation;
 use busbar_kernel::plane_driver::{HeadFields, NativeAdmissionError};
-use busbar_kernel::plane_grants::{IngressVerifier, ReplayGuard};
 use busbar_kernel::plane_routes::{PlaneReqCtx, PlaneResponse, PlaneRouteFuture, PlaneRouteSpec};
 use busbar_kernel::state::{App, AppHandle};
 use busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL;
 use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
 use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_SIGNED_INGRESS};
-use busbar_plugin_abi::types::{Bytes as WireBytes, Pair, Str};
 use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
 
@@ -101,19 +96,146 @@ pub(crate) const LINE_OFFERED: busbar_contract::route::AuthPoints =
 /// The routes whose effective chain is not the data chain (§12.11), by plane instance and route id:
 /// `Some(chain)`, or `None` for a route that is not served (not mounted at all). Resolved once per
 /// candidate, kept by the listener plan's assembly only.
-pub(crate) type RouteChains = std::collections::BTreeMap<
-    String,
-    std::collections::BTreeMap<u32, Option<Vec<super::serve::ChainAuth>>>,
->;
+pub(crate) type RouteChains =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<u32, Option<OwnChain>>>;
+
+/// A route's own effective chain: its opened instances (the guest line's chain entries) and the
+/// built-in members it names (`keys`), which name no opened instance and so are never a guest
+/// line's entry, but are bound into the route's data chain exactly as the data chain's are.
+#[derive(Debug, Default)]
+pub(crate) struct OwnChain {
+    pub(crate) entries: Vec<super::serve::ChainAuth>,
+    pub(crate) built_in: Vec<String>,
+}
+
+/// One listing path more than one plane declares (`ROUTE_CATALOG` on one path, one verb set, one
+/// caller class, one credential carrier, one chain): the plane whose line the request is sealed on,
+/// then the other declaring planes, each by (instance, route id), in the order the listing is
+/// arbitrated ([`guest_lines`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SharedListing {
+    pub(crate) declarers: Vec<(String, u32)>,
+}
+
+/// Every listing path more than one plane declares on one listener.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SharedListings(Vec<SharedListing>);
+
+impl SharedListings {
+    /// The listing sealed on (`instance`, `route`)'s line, when other planes declare it too.
+    pub(crate) fn sealed_on(&self, instance: &str, route: u32) -> Option<&SharedListing> {
+        self.0.iter().find(|shared| {
+            shared
+                .declarers
+                .first()
+                .is_some_and(|(i, r)| i == instance && *r == route)
+        })
+    }
+
+    /// Whether (`instance`, `route`) is served on another plane's line of the same listing: it has
+    /// no line, mount or refusal of its own.
+    pub(crate) fn rides(&self, instance: &str, route: u32) -> bool {
+        self.0.iter().any(|shared| {
+            shared
+                .declarers
+                .iter()
+                .skip(1)
+                .any(|(i, r)| i == instance && *r == route)
+        })
+    }
+}
+
+/// Whether `route`'s record walks the kind core's own table is judged under
+/// (`endpoints::CORE_TABLE_KIND`): the declarer of a shared listing that core's own table lists for.
+fn walks_core_table(route: &Mounted) -> bool {
+    route.record.scope.walk.as_deref() == Some(busbar_kernel::endpoints::CORE_TABLE_KIND)
+}
 
 /// The same native route table admitted by the driver seals physical listener claims. The
 /// route id is the renderer's native selector; native render has no legacy dialect number.
 /// A route in `route_chains` runs its own effective chain; every other one runs `chain`.
+///
+/// A listing (`ROUTE_CATALOG`) that more than one plane declares on one path, under one verb set,
+/// caller class, credential carrier and chain, is sealed as ONE line: its first declarer's, the
+/// plane walking the kind core's own table lists first ([`walks_core_table`], the listing core
+/// served before any other plane declared the path), then the order the planes were opened. The
+/// request is arbitrated between the declarers when it is served
+/// (`listener_native_unbilled::listing`). Two such routes that differ in any of those are two lines
+/// and the guest list refuses them as it refuses any two claimants on one path.
 pub(crate) fn guest_lines(
     seats: &[PortSeat],
     chain: &[super::serve::ChainAuth],
     route_chains: &RouteChains,
-) -> Vec<busbar_kernel::guest::Line> {
+) -> (Vec<busbar_kernel::guest::Line>, SharedListings) {
+    let built = plane_lines(seats, chain, route_chains);
+    let mut ride = vec![false; built.len()];
+    let mut shared = Vec::new();
+    for (i, (line, first)) in built.iter().enumerate() {
+        let Some(first) = first else {
+            continue;
+        };
+        if ride[i] {
+            continue;
+        }
+        let mut group: Vec<usize> = vec![i];
+        for (j, (other, listing)) in built.iter().enumerate().skip(i + 1) {
+            let Some(listing) = listing else {
+                continue;
+            };
+            let same = !ride[j]
+                && other.claimant != line.claimant
+                && other.route.methods == line.route.methods
+                && other.route.path_form == line.route.path_form
+                && other.route.path == line.route.path
+                && other.auth == line.auth
+                && listing.mounted.effective == first.mounted.effective
+                && listing.mounted.cred_header == first.mounted.cred_header
+                && listing.own_chain == first.own_chain;
+            if same && !group.iter().any(|k| built[*k].0.claimant == other.claimant) {
+                group.push(j);
+            }
+        }
+        if group.len() < 2 {
+            continue;
+        }
+        // The plane walking core's own table's kind first, then the order the planes were opened.
+        group.sort_by_key(|k| {
+            !built[*k]
+                .1
+                .as_ref()
+                .is_some_and(|listing| walks_core_table(listing.mounted))
+        });
+        for k in &group[1..] {
+            ride[*k] = true;
+        }
+        shared.push(SharedListing {
+            declarers: group
+                .iter()
+                .filter_map(|k| {
+                    let (line, _) = &built[*k];
+                    let busbar_kernel::guest::Claimant::Plane(instance) = &line.claimant else {
+                        return None;
+                    };
+                    Some((instance.clone(), line.route.rung))
+                })
+                .collect(),
+        });
+    }
+    let lines = built
+        .into_iter()
+        .zip(ride)
+        .filter(|(_, rides)| !rides)
+        .map(|((line, _), _)| line)
+        .collect();
+    (lines, SharedListings(shared))
+}
+
+/// Every served data and upgrade route of `seats` as its line, with its mount when it is a listing.
+fn plane_lines<'s>(
+    seats: &'s [PortSeat],
+    chain: &[super::serve::ChainAuth],
+    route_chains: &RouteChains,
+) -> Vec<(busbar_kernel::guest::Line, Option<Listing<'s>>)> {
     use busbar_contract::route::{method_bit, PATH_EXACT, PATH_PATTERN};
     use busbar_kernel::guest::{Claimant, Line, LineAuth, Route};
     seats
@@ -131,7 +253,7 @@ pub(crate) fn guest_lines(
                     // A route that is not served is not mounted (§12.11 as ruled).
                     let (chain, own_chain) = match own.and_then(|own| own.get(&route.route)) {
                         Some(None) => return None,
-                        Some(Some(own)) => (own.as_slice(), true),
+                        Some(Some(own)) => (own.entries.as_slice(), true),
                         None => (chain, false),
                     };
                     // A signed route's line names its own chain (the readers of its signature
@@ -142,7 +264,12 @@ pub(crate) fn guest_lines(
                     let methods = methods_of(route.methods)
                         .into_iter()
                         .fold(0, |mask, method| mask | method_bit(method.as_str()));
-                    (methods != 0).then(|| Line {
+                    let listing = route.catalog.then(|| Listing {
+                        mounted: route,
+                        own_chain: own_chain
+                            .then(|| chain.iter().map(|(name, _)| name.clone()).collect()),
+                    });
+                    let line = Line {
                         route: Route {
                             methods,
                             path_form: if route.pattern.contains('{') {
@@ -163,10 +290,18 @@ pub(crate) fn guest_lines(
                         },
                         upgrade: None,
                         offered: LINE_OFFERED,
-                    })
+                    };
+                    (methods != 0).then_some((line, listing))
                 })
         })
         .collect()
+}
+
+/// What a listing's line is compared by beside the line itself: its mount, and the chain it runs
+/// when it is its own (`None`: the data chain).
+struct Listing<'s> {
+    mounted: &'s Mounted,
+    own_chain: Option<Vec<String>>,
 }
 
 /// The credential the request carries: the route's own header when it names one (`D_ROUTE_CRED_HEADER`), else the
@@ -234,12 +369,16 @@ pub(crate) fn render_kernel_refusal(
 
 pub(crate) fn refusal_specs(
     seats: &[PortSeat],
+    listings: &SharedListings,
 ) -> Vec<busbar_kernel::plane_routes::PlaneRefusalSpec> {
     use busbar_kernel::plane_routes::{DoorRouteId, PlaneRefusalSpec};
     let mut out = Vec::new();
     for seat in seats {
         for route in &seat.driver.routes().data {
-            if auth_of(route.effective) != RouteAuth::Key {
+            // A listing served on another plane's line is refused in that plane's words alone.
+            if auth_of(route.effective) != RouteAuth::Key
+                || listings.rides(&seat.instance, route.route)
+            {
                 continue;
             }
             for method in methods_of(route.methods) {
@@ -286,55 +425,82 @@ fn http_in(ctx: &mut PlaneReqCtx) -> HttpIn {
     )
 }
 
-/// The client's end of a streamed reply (`ClientSink`): the plane's first head decides the response, every later
-/// body or message item feeds its body as it is written. Trailers and the end mark carry nothing on HTTP/1.
+/// The client's end of a streamed reply: the plane's first head decides the response, every later body or
+/// message item feeds its body as it is written. Trailers and the end mark carry nothing on HTTP/1.
+///
+/// The body is a window of one (P-05, #392): a one-slot channel whose room the session's own task polls for
+/// (`poll_reserve`), so at most one item the client has not read is held here; past it the session's write is
+/// `Pending` until the response body took that item, and the items not yet taken stay the session's. Nothing
+/// blocks a worker thread, and a client that stops reading cannot make core retain an upstream's whole stream.
 struct Pipe {
-    head: Mutex<Option<oneshot::Sender<(u16, HeadFields)>>>,
-    body: mpsc::UnboundedSender<Bytes>,
-}
-
-impl ClientSink for Pipe {
-    /// The body channel has no bound here, so items are taken at once and nothing waits.
-    fn poll_items(
-        &self,
-        _cx: &mut std::task::Context<'_>,
-        items: &mut Vec<ToClient>,
-    ) -> std::task::Poll<bool> {
-        std::task::Poll::Ready(self.items(std::mem::take(items)))
-    }
+    head: Option<oneshot::Sender<(u16, HeadFields)>>,
+    body: Option<tokio_util::sync::PollSender<Bytes>>,
 }
 
 impl Pipe {
-    fn items(&self, items: Vec<ToClient>) -> bool {
-        for item in items {
-            match item {
+    /// Takes `items` from the front as the body has room ([`ClientSink::poll_items`]). A body item before the
+    /// head has no response to carry it, and a client that went away (its head or body dropped) wants nothing
+    /// more: both are `Ready(false)`.
+    fn poll_items(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        use std::task::Poll;
+        while let Some(next) = items.first() {
+            let carries = matches!(
+                next,
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } if !bytes.is_empty()
+            );
+            if carries {
+                if self.head.is_some() {
+                    self.body = None;
+                    return Poll::Ready(false);
+                }
+                let Some(body) = self.body.as_mut() else {
+                    return Poll::Ready(false);
+                };
+                match body.poll_reserve(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(_)) => {
+                        self.body = None;
+                        return Poll::Ready(false);
+                    }
+                    Poll::Ready(Ok(())) => {}
+                }
+            }
+            match items.remove(0) {
                 ToClient::Head { status, fields } => {
-                    let sender = self
-                        .head
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take();
-                    if let Some(sender) = sender {
+                    if let Some(sender) = self.head.take() {
                         if sender.send((status, fields)).is_err() {
-                            return false;
+                            self.body = None;
+                            return Poll::Ready(false);
                         }
                     }
                 }
                 ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => {
-                    if !bytes.is_empty() && self.body.send(Bytes::from(bytes)).is_err() {
-                        return false;
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let sent = self
+                        .body
+                        .as_mut()
+                        .is_some_and(|body| body.send_item(Bytes::from(bytes)).is_ok());
+                    if !sent {
+                        self.body = None;
+                        return Poll::Ready(false);
                     }
                 }
                 ToClient::Trailers(_) | ToClient::End => {}
             }
         }
-        true
+        Poll::Ready(true)
     }
 }
 
 /// The response body of a streamed reply: what the plane writes, as it writes it, until the session ends (its
-/// sink drops) or the client goes away (this body drops, and the next item stops the session's reading).
-struct PipeBody(mpsc::UnboundedReceiver<Bytes>);
+/// sink drops) or the client goes away (this body drops, and the session's next write is told to stop).
+struct PipeBody(mpsc::Receiver<Bytes>);
 
 impl http_body::Body for PipeBody {
     type Data = Bytes;
@@ -374,12 +540,19 @@ pub(crate) enum Seen {
     Rejected,
 }
 
-/// The chain's verdict, as the principal the route is handed.
-pub(crate) fn seen_of(resolved: Result<(AuthPrincipal, GovCtx), IdentityRefusal>) -> Seen {
+/// The principal the route is handed (BA-F-9: one Authenticate implementation). It is only what the native chain
+/// resolved before the plane saw a byte (`resolved`); the mount runs no chain of its own. No credential presented,
+/// or an open chain, is anonymous; a presented credential the native chain did not resolve is refused, never
+/// downgraded to anonymous.
+pub(crate) fn seen_of(
+    resolved: Option<busbar_contract::auth::Principal>,
+    presented: bool,
+    open: bool,
+) -> Seen {
     match resolved {
-        Ok((AuthPrincipal(Some(principal)), _)) => Seen::Verified(principal),
-        Ok((AuthPrincipal(None), _)) => Seen::Anonymous,
-        Err(_) => Seen::Rejected,
+        Some(principal) => Seen::Verified(principal),
+        None if !presented || open => Seen::Anonymous,
+        None => Seen::Rejected,
     }
 }
 
@@ -396,105 +569,10 @@ fn app_of(engine: &Arc<dyn std::any::Any + Send + Sync>) -> Option<Arc<App>> {
     }
 }
 
-/// The principal `bearer` names under the data auth chain, for a route the chain did not gate. No credential, or a
-/// chain with nothing configured, is anonymous.
-async fn chain_principal(
-    ctx: &PlaneReqCtx,
-    bearer: Option<&str>,
-) -> (
-    Seen,
-    Option<GovCtx>,
-    Option<busbar_kernel::auth::SignedRequestAuthority>,
-) {
-    let Some(token) = bearer else {
-        return (Seen::Anonymous, None, None);
-    };
-    let Some(app) = app_of(&ctx.engine) else {
-        return (Seen::Rejected, None, None);
-    };
-    if app.auth.is_open() {
-        return (Seen::Anonymous, None, None);
-    }
-    let target = ctx
-        .uri
-        .path_and_query()
-        .map_or_else(|| ctx.uri.path(), |pq| pq.as_str());
-    let head = ChainHead::of_parts(ctx.method.as_str(), target, &ctx.headers);
-    let verdict = busbar_kernel::auth::AuthMiddleware::run_chain_on_request_path(
-        &app.auth,
-        Some(token.to_owned()),
-        head,
-        app.governance.clone(),
-        None,
-    )
-    .await;
-    let signed = match &verdict {
-        busbar_kernel::auth::ChainVerdict::Identified {
-            signed_authority, ..
-        } => signed_authority.clone(),
-        _ => None,
-    };
-    match busbar_kernel::auth::resolve_data_plane_identity(&app, verdict) {
-        Ok((principal, gov)) => (
-            seen_of(Ok((principal, GovCtx::default()))),
-            Some(gov),
-            signed,
-        ),
-        Err(why) => (seen_of(Err(why)), None, None),
-    }
-}
-
-/// The webhook secret configured for (plane instance, route), if any.
-pub(crate) type IngressSecrets = Arc<dyn Fn(&str, u32) -> Option<SecretRef> + Send + Sync>;
-
-/// What a signed route needs, built at boot from the process's custody: the Standard Webhooks verifier, the replay
-/// guard, and the webhook secret of (plane instance, route) the operator configured.
-pub(crate) struct Ingress {
-    pub(crate) verifier: Arc<dyn IngressVerifier>,
-    pub(crate) replay: Arc<dyn ReplayGuard>,
-    pub(crate) secrets: IngressSecrets,
-}
-
-/// The route's signature check for `PlaneIn`'s admission: `None` when the route is not AUTH_SIGNED_INGRESS (no
-/// check ran), `Some(true)` only for a verified first sighting, else `Some(false)`. A route with no configured
-/// secret is `Some(false)`: nothing is admitted unsigned.
-pub(crate) async fn signed_of(
-    ingress: &Ingress,
-    who: &Namespace,
-    route: &Mounted,
-    http: &HttpIn,
-    now_s: u64,
-) -> Option<bool> {
-    if route.effective != AUTH_SIGNED_INGRESS {
-        return None;
-    }
-    let Some(secret) = (ingress.secrets)(&who.name, route.route) else {
-        return Some(false);
-    };
-    let mut pairs: Vec<Pair<'_>> = Vec::new();
-    http.each_header(|name, value| {
-        pairs.push(Pair {
-            name: Str::new(name),
-            value: WireBytes::new(value),
-        });
-    });
-    let admitted = signed_ingress::admit(
-        &*ingress.verifier,
-        &*ingress.replay,
-        &who.caller(),
-        &secret,
-        &pairs,
-        &http.body,
-        now_s,
-    )
-    .await;
-    Some(admitted.is_ok())
-}
-
-/// The model names a ROUTE_CATALOG route lists: the governed principal's view. A request that carries no governance
-/// context lists nothing.
-fn models_of(ctx: &PlaneReqCtx) -> Vec<String> {
-    let (Some(app), Some(gov)) = (app_of(&ctx.engine), ctx.gov.as_ref()) else {
+/// The model names a ROUTE_CATALOG route lists: the governed principal's view of the request's engine
+/// snapshot. A request that carries no governance context lists nothing.
+fn models_of(engine: &Arc<dyn std::any::Any + Send + Sync>, gov: Option<&GovCtx>) -> Vec<String> {
+    let (Some(app), Some(gov)) = (app_of(engine), gov) else {
         return Vec::new();
     };
     busbar_kernel::endpoints::catalog_names(&app, gov, &LaneQualifier::default())
@@ -530,7 +608,120 @@ pub(crate) fn blocked_client(
     )
 }
 
-fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64>) {
+/// THE UNIT ID IS THE REQUEST ID (ADMIN-API-1.6 §3.4 C5): a data-plane answer, whole, streamed or
+/// refused, carries `x-request-id` = the node-qualified id its unit's sealed record carries
+/// (`Node::unit_id`), one value: an `x-request-id` a plane forwarded from its upstream is replaced,
+/// never kept beside it. A request that opened no unit (`None`) is stamped with nothing.
+pub(crate) fn stamp_request_id(headers: &mut HeaderMap, unit: Option<busbar_kernel_audit::UnitId>) {
+    let Some(unit) = unit else {
+        return;
+    };
+    if let Ok(value) = HeaderValue::from_str(&unit.to_string()) {
+        headers.insert(HeaderName::from_static("x-request-id"), value);
+    }
+}
+
+/// `telemetry.response_headers.route_policy` (UD-34), set once at boot (restart-to-apply, as
+/// `server_timing`): unset or `false` = no request keeps a route step and none is stamped.
+static ROUTE_HEADERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Set once at boot from `telemetry.response_headers.route_policy` (the 1.5.5
+/// `advanced.response_headers.route_policy`, moved there at load). Default off: the two headers
+/// fingerprint the deployment, as in 1.5.5.
+pub fn configure_route_headers(enabled: bool) {
+    let _ = ROUTE_HEADERS.set(enabled);
+}
+
+/// What one request keeps of its walk's route step for the route headers, made only when they are
+/// configured on: `None` while the request has not reached Route, so a refusal before it (or an
+/// answer its plane gave alone) names nothing.
+pub(crate) fn route_seen() -> Option<Arc<RouteSeen>> {
+    ROUTE_HEADERS
+        .get()
+        .copied()
+        .unwrap_or(false)
+        .then(|| Arc::new(RouteSeen::default()))
+}
+
+/// The route step one request's walk took (`ClientSink::routed`): `None` = Route was not reached;
+/// `Some(None)` = the walk ran and no member is answering (none yet, the last one failed, or none
+/// was left); `Some(Some(member))` = the member whose answer the plane is being fed, by its
+/// operator name.
+#[derive(Default)]
+pub(crate) struct RouteSeen(Mutex<Option<Option<Box<str>>>>);
+
+impl RouteSeen {
+    pub(crate) fn routed(&self, member: Option<&str>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(member.map(Box::from));
+    }
+}
+
+/// A request's client side that also keeps its walk's route step in `seen`; every item and the
+/// caller's messages are the inner side's.
+struct Seeing {
+    inner: Arc<dyn ClientSink>,
+    seen: Arc<RouteSeen>,
+}
+
+impl ClientSink for Seeing {
+    fn poll_items(
+        &self,
+        cx: &mut std::task::Context<'_>,
+        items: &mut Vec<ToClient>,
+    ) -> std::task::Poll<bool> {
+        self.inner.poll_items(cx, items)
+    }
+
+    fn messages(&self) -> Option<&dyn busbar_kernel::plane_driver::port_duplex::ClientMessages> {
+        self.inner.messages()
+    }
+
+    fn routed(&self, member: Option<&str>) {
+        self.seen.routed(member);
+    }
+}
+
+/// `client`, keeping the walk's route step in `seen` when the route headers are on (`Some`);
+/// unchanged when they are off.
+pub(crate) fn seeing(
+    client: Arc<dyn ClientSink>,
+    seen: Option<&Arc<RouteSeen>>,
+) -> Arc<dyn ClientSink> {
+    match seen {
+        Some(seen) => Arc::new(Seeing {
+            inner: client,
+            seen: Arc::clone(seen),
+        }),
+        None => client,
+    }
+}
+
+/// THE ROUTE HEADERS (UD-34, opt-in): an answer whose request reached core's Route step carries
+/// `x-busbar-route-policy` = the id of the mounted route that served it (decimal), and, when a member
+/// answered, `x-busbar-route-target` = that member's name as the operator wrote it. Never a URL,
+/// host, address, credential or key id. Core's values replace any the plane or its upstream wrote
+/// under those names. No `seen` (the headers are off) or a request that never reached Route: the
+/// answer is left as it is.
+pub(crate) fn stamp_route(headers: &mut HeaderMap, route: u32, seen: Option<&RouteSeen>) {
+    let Some(seen) = seen else {
+        return;
+    };
+    let step = seen.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some(member) = step else {
+        return;
+    };
+    let policy = HeaderName::from_static("x-busbar-route-policy");
+    let target = HeaderName::from_static("x-busbar-route-target");
+    headers.remove(&target);
+    headers.insert(policy, HeaderValue::from(route));
+    if let Some(value) = member.and_then(|member| HeaderValue::from_str(&member).ok()) {
+        headers.insert(target, value);
+    }
+}
+
+/// Stamp `Retry-After: <seconds>` on `response` when a wait is stated: the one place a plane answer's
+/// retry wait becomes a header, for the mounted and the native listener alike.
+pub(crate) fn retry_header(response: &mut PlaneResponse, retry_after: Option<u64>) {
     if let Some(seconds) = retry_after {
         if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
             response.headers_mut().insert(header::RETRY_AFTER, value);
@@ -591,16 +782,10 @@ struct Counted {
 impl ClientSink for Counted {
     fn poll_items(
         &self,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
         items: &mut Vec<ToClient>,
     ) -> std::task::Poll<bool> {
-        std::task::Poll::Ready(self.items(std::mem::take(items)))
-    }
-}
-
-impl Counted {
-    fn items(&self, items: Vec<ToClient>) -> bool {
-        for item in &items {
+        for item in &*items {
             if let ToClient::Head { status, .. } = item {
                 let _ =
                     self.status
@@ -609,38 +794,50 @@ impl Counted {
         }
         let ended = items.iter().any(|item| matches!(item, ToClient::End));
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(pipe) = inner.as_ref() else {
-            return true;
+        let Some(pipe) = inner.as_mut() else {
+            items.clear();
+            return std::task::Poll::Ready(true);
         };
-        let open = pipe.items(items);
+        let taken = std::task::ready!(pipe.poll_items(cx, items));
         if ended {
             *inner = None;
         }
-        open
+        std::task::Poll::Ready(taken)
     }
+}
+
+/// The two ends of a streamed reply: the sink the session writes to (its head status kept in `status`), the head
+/// the response begins with, and the body that follows it, joined by the body's one slot.
+fn streamed(status: Arc<AtomicU16>) -> (Counted, oneshot::Receiver<(u16, HeadFields)>, PipeBody) {
+    let (head_tx, head_rx) = oneshot::channel();
+    let (body_tx, body_rx) = mpsc::channel(1);
+    let sink = Counted {
+        inner: Mutex::new(Some(Pipe {
+            head: Some(head_tx),
+            body: Some(tokio_util::sync::PollSender::new(body_tx)),
+        })),
+        status,
+    };
+    (sink, head_rx, PipeBody(body_rx))
 }
 
 async fn answer(
     seat: &PortSeat,
     route: &Mounted,
-    ingress: Option<&Ingress>,
     billing: Option<&PortBilling>,
     generation: Option<&Arc<super::serve::DataRoutes>>,
     mut ctx: PlaneReqCtx,
 ) -> PlaneResponse {
     let now_s = busbar_kernel::store::now();
     let bearer = bearer_of(&ctx.headers, route.cred_header.as_deref());
-    // Resolve the optional credential before billing. Retain the exact admitted key; the
-    // principal's subject text alone cannot reconstruct external identity grants or budgets.
-    let seen = match ctx.principal.take().and_then(|p| p.0) {
-        Some(p) => Seen::Verified(p),
-        None if resolves_credential(route.effective) => {
-            let (seen, gov, signed_authority) = chain_principal(&ctx, bearer.as_deref()).await;
-            ctx.gov = gov;
-            ctx.signed_authority = signed_authority;
-            seen
-        }
-        None => Seen::Anonymous,
+    // The principal, its admitted key and any signed authority are the native chain's, resolved
+    // before billing (BA-F-9: the mount runs no chain of its own).
+    let resolved = ctx.principal.take().and_then(|p| p.0);
+    let seen = if resolved.is_some() || resolves_credential(route.effective) {
+        let open = app_of(&ctx.engine).is_some_and(|app| app.auth.is_open());
+        seen_of(resolved, bearer.is_some(), open)
+    } else {
+        Seen::Anonymous
     };
     // The occurrence proof owns its original key. An unrelated resolved key may not
     // select the payer before the atomic one-shot registration below.
@@ -667,6 +864,12 @@ async fn answer(
         }
     }
 
+    // The id the unit's sealed record carries: the answer is stamped with it.
+    let unit_id = unit.as_ref().and_then(|unit| {
+        generation
+            .and_then(|routes| routes.post.node())
+            .and_then(|node| node.unit_id(unit.ctx.key))
+    });
     let settle = match (&unit, billing) {
         (Some(unit), Some(billing)) => Some(Settle {
             billing: billing.clone(),
@@ -697,7 +900,7 @@ async fn answer(
                 Arc::clone(&app.cost),
                 now_s,
             ) {
-                Ok(allocation) => allocation,
+                Ok(allocation) => allocation.with_downgrades(billing.governance()),
                 Err(_) => return failed(StatusCode::SERVICE_UNAVAILABLE),
             };
             let Some(original_route) = seat.retain_route(&invocation.context, route.route) else {
@@ -752,25 +955,20 @@ async fn answer(
     };
     let http = http_in(&mut ctx);
     let request = ctx.request.clone();
-    let signed = match ingress {
-        Some(ingress) => signed_of(ingress, &seat.who, route, &http, now_s).await,
-        None => None,
-    };
+    // NEEDS 326 (D6, security): the port mount verifies no signature of its own. A signed route is verified only by
+    // its bound auth instance on the native path, before the plane sees a byte; here an AUTH_SIGNED_INGRESS route
+    // states no verified sighting, so it admits nothing.
+    let signed = None;
     let models = if route.catalog {
-        models_of(&ctx)
+        models_of(&ctx.engine, ctx.gov.as_ref())
     } else {
         Vec::new()
     };
-    let (head_tx, mut head_rx) = oneshot::channel();
-    let (body_tx, body_rx) = mpsc::unbounded_channel();
     let status = Arc::new(AtomicU16::new(0));
-    let pipe = Counted {
-        inner: Mutex::new(Some(Pipe {
-            head: Mutex::new(Some(head_tx)),
-            body: body_tx,
-        })),
-        status: Arc::clone(&status),
-    };
+    let (pipe, mut head_rx, body_rx) = streamed(Arc::clone(&status));
+    let route_step = route_seen();
+    let client = seeing(Arc::new(pipe), route_step.as_ref());
+    let served_route = route.route;
     let (seat, route) = (seat.clone(), route.clone());
     // The session outlives this call when its reply streams, so it owns everything it borrows.
     let mut session = tokio::spawn(async move {
@@ -795,10 +993,12 @@ async fn answer(
             now_s,
             unit: None,
             upstream: seat.upstream.clone(),
-            client: Some(Arc::new(pipe)),
+            client: Some(client),
             carrier: seat.carrier.clone(),
             intents: Arc::clone(&seat.intents),
             models,
+            // A mounted route's request states no deadline of its own here.
+            deadline: None,
         };
         let served = seat.driver.serve(input).await;
         drop(invocation);
@@ -824,18 +1024,20 @@ async fn answer(
     });
     let mut response = tokio::select! {
         head = &mut head_rx => match head {
-            Ok((status, fields)) => with_head(status, fields, Body::new(PipeBody(body_rx))),
+            Ok((status, fields)) => with_head(status, fields, Body::new(body_rx)),
             // The session ended without writing a head.
             Err(_) => finished(session.await),
         },
         done = &mut session => match head_rx.try_recv() {
-            // It wrote its head and ended before this call looked: the whole body is queued.
-            Ok((status, fields)) => with_head(status, fields, Body::new(PipeBody(body_rx))),
+            // It wrote its head and ended before this call looked: what is left of its body is in the slot.
+            Ok((status, fields)) => with_head(status, fields, Body::new(body_rx)),
             Err(_) => finished(done),
         },
     };
     let wait = *retry_after.lock().unwrap_or_else(PoisonError::into_inner);
     retry_header(&mut response, wait);
+    stamp_request_id(response.headers_mut(), unit_id);
+    stamp_route(response.headers_mut(), served_route, route_step.as_deref());
     response
 }
 
@@ -881,9 +1083,11 @@ pub(crate) enum UpgradeStep<'a> {
     HandOver(&'a super::min3_boot::transports::ServedTransport),
 }
 
-/// The words of core's two refusals before any 101.
-pub(crate) const NOT_AN_UPGRADE: &str = "this route accepts only a websocket upgrade request";
-pub(crate) const NO_WEBSOCKET: &str = "no transport on this listener can carry a websocket upgrade";
+/// The words of core's two refusals before any 101: the native admission table's own texts (KA-F47: core
+/// names no transport), so the port mount and the native listener answer the same.
+pub(crate) use busbar_kernel::auth::admission_table::{
+    TEXT_NOT_AN_UPGRADE as NOT_AN_UPGRADE, TEXT_NO_UPGRADE_TRANSPORT as NO_UPGRADE_TRANSPORT,
+};
 
 pub(crate) fn upgrade_step(
     asks: bool,
@@ -900,7 +1104,7 @@ pub(crate) fn upgrade_step(
         (true, None) => UpgradeStep::Refuse(ClientRefusal {
             status: 501,
             code: R_UNSUPPORTED,
-            text: NO_WEBSOCKET.into(),
+            text: NO_UPGRADE_TRANSPORT.into(),
         }),
         (true, Some(websocket)) => UpgradeStep::HandOver(websocket),
     }
@@ -930,21 +1134,26 @@ pub(crate) fn upgrade_refusal_items(
     }
 }
 
-/// One spec per (data route, verb) of every seat, catalog routes included. `ingress` is what an
-/// AUTH_SIGNED_INGRESS route verifies with (`None` = no route can be admitted as signed).
+/// One spec per (data route, verb) of every seat, catalog routes included. A signed route is verified by its bound
+/// auth instance on the native path; this mount admits none (NEEDS 326).
 pub(crate) fn routes(
     seats: &[PortSeat],
-    ingress: Option<Arc<Ingress>>,
     billing: Option<&PortBilling>,
     generation: Option<Arc<super::serve::DataRoutes>>,
 ) -> Vec<PlaneRouteSpec> {
     let mut out = Vec::new();
     for seat in seats {
         for route in seat.driver.routes().data.iter() {
+            // A listing served on another plane's line of the same path is mounted there alone.
+            if generation
+                .as_ref()
+                .is_some_and(|routes| routes.listings.rides(&seat.instance, route.route))
+            {
+                continue;
+            }
             for method in methods_of(route.methods) {
                 let seat = seat.clone();
                 let mounted = route.clone();
-                let ingress = ingress.clone();
                 let billing = billing.cloned();
                 let generation = generation.clone();
                 out.push(PlaneRouteSpec {
@@ -954,19 +1163,11 @@ pub(crate) fn routes(
                     handler: Arc::new(move |ctx: PlaneReqCtx| -> PlaneRouteFuture {
                         let seat = seat.clone();
                         let mounted = mounted.clone();
-                        let ingress = ingress.clone();
                         let billing = billing.clone();
                         let generation = generation.clone();
                         Box::pin(async move {
-                            answer(
-                                &seat,
-                                &mounted,
-                                ingress.as_deref(),
-                                billing.as_ref(),
-                                generation.as_ref(),
-                                ctx,
-                            )
-                            .await
+                            answer(&seat, &mounted, billing.as_ref(), generation.as_ref(), ctx)
+                                .await
                         })
                     }),
                 });
@@ -975,6 +1176,10 @@ pub(crate) fn routes(
     }
     out
 }
+
+#[cfg(test)]
+#[path = "tests/one_authn_path.rs"]
+mod one_authn_path;
 
 #[cfg(test)]
 #[path = "tests/port_mount.rs"]

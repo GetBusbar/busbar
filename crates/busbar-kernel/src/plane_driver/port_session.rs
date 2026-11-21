@@ -80,7 +80,7 @@ impl<T> Owned<T> {
 
 use busbar_plugin_abi::plane::{
     UsageRec, ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED,
-    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE,
+    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, W_NEEDS,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlanePort, PlaneSession, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -114,6 +114,11 @@ pub trait Calls {
     /// Declared resource kinds require the separate completed resource admission producer.
     fn resource_scoped(&self, _route: u32) -> bool {
         false
+    }
+
+    /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name), in describe order.
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &[]
     }
 
     fn request(
@@ -198,6 +203,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn resource_scoped(&self, route: u32) -> bool {
         !self.resource_kinds(route).is_empty()
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        PlanePort::fact_keys(self)
     }
 
     fn request(
@@ -453,6 +462,11 @@ pub struct Answer {
     pub facts: Vec<(u32, FactVal)>,
     /// The plane's generic hook projection, kept in wiping custody until its hook stage ends.
     pub conversation: Option<busbar_contract::secure::SecureVec>,
+    /// The plane's hook projection fields by the names it declared (PROJECT_FIELD), in answer order.
+    pub fields: Vec<(Box<str>, Box<str>)>,
+    /// The plane's content document (CONTENT) with its declared type, kept in wiping custody like the
+    /// conversation.
+    pub content: Option<(Box<str>, busbar_contract::secure::SecureVec)>,
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
@@ -625,6 +639,14 @@ pub trait ClientSink: Send + Sync {
     fn messages(&self) -> Option<&dyn super::port_duplex::ClientMessages> {
         None
     }
+
+    /// THE ROUTE STEP, as the walk takes it (ONE-PATH Route; UD-34): told `None` when the
+    /// session's walk begins and again when an attempt fails, and `Some(member)` (the member's
+    /// operator name, never its address or credential) just before an attempt's answer is fed to
+    /// the plane, so a head written after it is that member's answer. A request that never reaches
+    /// the walk (refused at admission, or answered by its plane alone) tells nothing. Default: not
+    /// kept.
+    fn routed(&self, _member: Option<&str>) {}
 }
 
 /// A running session goes on only while its unit is within budget: once the money cut the unit at its spend
@@ -883,7 +905,10 @@ impl Answer {
                 });
             }
             PlaneOut::Want(key, value) => {
-                if !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
+                // The one want an upstream reply's answer may state is W_NEEDS: the need an
+                // FC_RETRY_ELSEWHERE failure raises for the later members (kept with its facts).
+                let raised = key == W_NEEDS && origin == Origin::Piece(FROM_UPSTREAM);
+                if !raised && !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
                     return Err(Violation::ForwardOutOfPlace(origin));
                 }
                 let value = fact_val(value);
@@ -895,6 +920,16 @@ impl Answer {
             PlaneOut::Fact(key, value) => self.facts.push((key, fact_val(value))),
             PlaneOut::Conversation(bytes) => {
                 self.conversation = Some(busbar_contract::secure::SecureVec::from(bytes));
+            }
+            PlaneOut::ProjectField(name, value) => self.fields.push((name.into(), value.into())),
+            PlaneOut::Content {
+                content_type,
+                bytes,
+            } => {
+                self.content = Some((
+                    content_type.into(),
+                    busbar_contract::secure::SecureVec::from(bytes),
+                ));
             }
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
@@ -919,6 +954,20 @@ impl Answer {
                 let at = self.begin_exchange(exchange);
                 self.exchanges[at].carrier = carrier;
                 self.exchanges[at].outbound = outbound;
+            }
+            // T_PROTOCOL (E01): the exchange just opened on CARRIER_DEFAULT rides the carrier whose transport
+            // declares this word, read from core's declared table (no word is core's own); a word no assigned
+            // transport declares leaves it UNCARRIED, so it is never dialled as the default stream. Stated
+            // anywhere but right after its opener on CARRIER_DEFAULT (the adapter's order rule), or twice, it
+            // did not read back.
+            PlaneOut::UpProtocol(word) => {
+                upstream_placed(origin)?;
+                let at = self.up_open.ok_or(Violation::BadRecords)?;
+                if self.exchanges[at].carrier != busbar_plugin_abi::plane::CARRIER_DEFAULT {
+                    return Err(Violation::BadRecords);
+                }
+                self.exchanges[at].carrier =
+                    crate::config_validate::schemes::carrier_of_protocol(word);
             }
             PlaneOut::UpMethod(method) => {
                 upstream_placed(origin)?;
@@ -1058,6 +1107,24 @@ impl Answer {
                     scope,
                     audience,
                     prefix,
+                    record,
+                });
+            }
+            PlaneOut::IssueForResource {
+                check,
+                flags,
+                ttl_s,
+                resource,
+                record,
+            } => {
+                let lent = &mut self.lent;
+                let resource = lent.put(resource.as_bytes());
+                let record = record.map(|r| lent.put(r));
+                self.intents.push(Intent::Issue {
+                    check,
+                    flags,
+                    ttl_s,
+                    resource,
                     record,
                 });
             }
@@ -1383,6 +1450,8 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// What the resolver reads from the host for this session's intents (a LOOKUP's hits, a TRUST_STATE's
     /// items, a TRUST_VERIFY's named member), reused intent to intent; empty until the first such intent.
     pub(super) reads: super::port_intents::Reads,
+    /// The request answer's label facts, until the session's [`super::port_serve::Ran`] takes them.
+    labels: super::port_serve::Labels,
 }
 
 impl<'k, K: Calls + ?Sized> Task<'k, K> {
@@ -1395,32 +1464,71 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     ) -> Result<(Self, Answer), SessionError> {
         let data = effects.data().cloned();
         if let Some(data) = &data {
-            let withheld = data.withheld();
-            let lent = |name: &str| !withheld.iter().any(|w| w.eq_ignore_ascii_case(name));
-            if !data.is_live()
-                || data.route() != req.route
+            // Each refusal names the check that failed: a static why, never a value of the request.
+            let not_driven = |why: &'static str| {
+                tracing::warn!(why, "a DATA plane input is not its admitted request");
+                SessionError::NotDriven
+            };
+            if !data.is_live() {
+                return Err(not_driven("the admitted request is no longer live"));
+            }
+            if data.route() != req.route
                 || data
                     .selected()
                     .is_some_and(|selected| selected.request().route() != req.route)
-                || req.request_id != data.binding().invocation().request_id().get()
-                || req.auth != busbar_plugin_abi::plane::AUTH_PRINCIPAL
-                || req.identity != data.identity().identity_records()
-                || req.method != data.snapshot().method()
-                || req.path != data.snapshot().path()
-                || req.query != data.snapshot().query()
-                || body != data.snapshot().body()
-                || !req
-                    .headers
-                    .iter()
-                    .map(|field| (field.name.get(), field.value.get()))
-                    // The plane is lent the snapshot's fields minus the withheld carriers.
-                    .eq(data.snapshot().headers().filter(|(name, _)| lent(name)))
-                || !effects
-                    .invocation()
-                    .is_some_and(|context| context.same_unit(data.context()))
-                || calls.resource_scoped(req.route) != data.selected().is_some()
             {
-                return Err(SessionError::NotDriven);
+                return Err(not_driven("the plane input names another route"));
+            }
+            if req.request_id != data.binding().invocation().request_id().get() {
+                return Err(not_driven("the plane input names another request"));
+            }
+            if req.auth != busbar_plugin_abi::plane::AUTH_PRINCIPAL {
+                return Err(not_driven("the plane input is not a principal's"));
+            }
+            if req.identity != data.identity().identity_records() {
+                return Err(not_driven("the plane input carries another identity"));
+            }
+            // The plane is lent the snapshot's query and fields by the one rule that lends them (`HttpIn::query`,
+            // `HttpIn::each_header`): never a client credential field nor a declared carrier, whatever the
+            // route's chain read, and never the route's withheld carriers. No credential is ever lent to make
+            // the two heads equal.
+            let mut admitted = super::port::HttpIn::new(
+                super::port::HttpHead::Snapshot(Arc::clone(data.snapshot())),
+                bytes::Bytes::new(),
+                req.request_id,
+            );
+            admitted.withhold(Arc::clone(data.withheld()));
+            if req.method != data.snapshot().method()
+                || req.path != data.snapshot().path()
+                || req.query != &*admitted.query()
+            {
+                return Err(not_driven("the plane input names another method or target"));
+            }
+            if body != data.snapshot().body() {
+                return Err(not_driven("the plane input carries another body"));
+            }
+            let mut lent = req.headers.iter();
+            let mut same = true;
+            admitted.each_header(|name, value| {
+                same &= lent
+                    .next()
+                    .is_some_and(|field| field.name.get() == name && field.value.get() == value);
+            });
+            if !same || lent.next().is_some() {
+                return Err(not_driven(
+                    "the plane input's header fields are not the admitted request's lent fields",
+                ));
+            }
+            if !effects
+                .invocation()
+                .is_some_and(|context| context.same_unit(data.context()))
+            {
+                return Err(not_driven("the plane input runs under another unit"));
+            }
+            if calls.resource_scoped(req.route) != data.selected().is_some() {
+                return Err(not_driven(
+                    "the route's resource selection is not the admission's",
+                ));
             }
         } else if calls.resource_scoped(req.route) {
             // Factual resource selection alone never grants preparatory plugin dispatch.
@@ -1439,6 +1547,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             return Err(SessionError::NotDriven);
         }
         let declaration = FrozenUsage::of(calls, Some(req.route), origin)?;
+        // NEEDS 142 (SECURITY): the session keeps only the plane's declared classes; any other is refused.
+        let usage = SessionUsage::declared(Arc::clone(&declaration.classes));
         let invocation = effects.invocation().cloned();
         let mut once = Once::default();
         let mut answer = Answer::default();
@@ -1447,6 +1557,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.take(&out, Origin::Request, &mut once, &buffered);
             })
             .map_err(SessionError::Port)?;
+        // The request answer's label facts, onto the session's `forward` span.
+        super::timing::record_labels(calls.fact_keys(), &answer.facts);
+        // The same facts, kept for the unit's records (`port_serve::Ran::labels`).
+        let labels = super::port_serve::labels_of(calls.fact_keys(), &answer.facts);
         let mut task = Self {
             command_called: false,
             active_attempt: None,
@@ -1459,11 +1573,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             calls,
             session: Some(session),
             once,
-            usage: SessionUsage::new(),
+            usage,
             messages: false,
-            held: Channels::new(),
+            held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
+            labels,
         };
         let answer = task.checked(answer)?;
         buffered.release();
@@ -1479,6 +1594,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     ) -> Result<(Self, Answer), SessionError> {
         let buffered = Buffered::new(effects);
         let declaration = FrozenUsage::of(calls, None, None)?;
+        let usage = SessionUsage::declared(Arc::clone(&declaration.classes));
         let invocation = effects.invocation().cloned();
         let mut once = Once::default();
         let mut answer = Answer::default();
@@ -1499,15 +1615,21 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             calls,
             session: Some(session),
             once,
-            usage: SessionUsage::new(),
+            usage,
             messages: false,
-            held: Channels::new(),
+            held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
+            labels: super::port_serve::Labels::new(),
         };
         let answer = task.checked(answer)?;
         buffered.release();
         Ok((task, answer))
+    }
+
+    /// The request answer's label facts, taken once by the session's [`super::port_serve::Ran`].
+    pub(crate) fn take_labels(&mut self) -> super::port_serve::Labels {
+        std::mem::take(&mut self.labels)
     }
 
     /// The admitted generation remains owned through asynchronous and detached work.
@@ -1539,7 +1661,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .invocation
                 .as_ref()
                 .is_some_and(|context| context.same_unit(request.context()))
-            || !request.accepts_forward(routes, wants.model.as_deref(), wants.upstream.as_deref())
+            || !request.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
             || self.data.is_some()
         {
             return Err(SessionError::NotDriven);
@@ -1802,50 +1924,72 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// A violation drops the session, which cancels it; the plane is told nothing.
     fn checked(&mut self, answer: Answer) -> Result<Answer, SessionError> {
         let mut answer = answer.seal();
+        // Each refusal names the check that failed: a static why, never a value of the answer.
+        let not_driven = |why: &'static str| {
+            tracing::warn!(why, "a DATA unit's plane answer is not one it drives");
+            SessionError::NotDriven
+        };
         if self.data.as_ref().is_some_and(|data| !data.is_live()) {
             self.session = None;
-            return Err(SessionError::NotDriven);
+            return Err(not_driven("the admitted request is no longer live"));
         }
         // A message session (an upgrade request's, `Self::message_session`) carries MSG, UP_MSG on exchange 0
         // and WAKE_AT: the relay drives exactly those. Everything else a DATA unit does not drive stays
         // refused for it too.
         let messages = self.messages;
-        if self.data.is_some()
-            && (answer.emitted
-                || !answer.ex_msgs.is_empty()
-                || answer.detach.is_some()
-                || (!messages && answer.wake_at.is_some())
-                || (!messages
-                    && answer
-                        .client
-                        .iter()
-                        .any(|item| matches!(item, ToClient::Msg { .. })))
-                || answer
-                    .exchanges
+        if self.data.is_some() {
+            let refused = if answer.emitted {
+                Some("the answer EMITs to a carrier")
+            } else if !answer.ex_msgs.is_empty() {
+                Some("the answer writes messages to another exchange")
+            // DETACH and WAKE_AT are driven for a DATA unit: a held stream (the MCP 2024-11-05
+            // HTTP+SSE GET) outlives its response under the unit's own admitted generation, is
+            // registered under the verified subject (`PortCarrier::register`), and is woken by the
+            // carrier's pump; the admission lease stays owned through it (`Self::invocation`).
+            } else if !messages
+                && answer
+                    .client
                     .iter()
-                    .any(|exchange| exchange.id != 0 || (!messages && !exchange.msgs.is_empty()))
-                // The reads (LOOKUP, ENTITLE, JUDGE), the handle that scopes an anonymous caller
-                // (HANDLE), and record writes (STORE, DELETE, COMMIT) whose own flags bind every record
-                // to the caller (`caller_scoped_write`): any other write is refused here, whatever the
-                // plane asked. A write is resolved only after the unit is admitted: the pending
-                // admission's screen holds it (`port_serve`), and the resolver scopes it to the DATA
-                // identity's subject, or the anonymous caller's handle (`port::serve_inner`'s principal).
-                || answer.intents.iter().any(|intent| {
-                    !matches!(
-                        intent,
-                        Intent::Lookup { .. }
-                            | Intent::Entitle { .. }
-                            | Intent::Judge { .. }
-                            | Intent::Handle { .. }
-                    ) && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
-                }))
-        {
-            self.session = None;
-            return Err(SessionError::NotDriven);
+                    .any(|item| matches!(item, ToClient::Msg { .. }))
+            {
+                Some("the answer writes a message to the caller")
+            } else if answer
+                .exchanges
+                .iter()
+                .any(|exchange| exchange.id != 0 || (!messages && !exchange.msgs.is_empty()))
+            {
+                Some("the answer opens an exchange other than exchange 0")
+            // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
+            // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
+            // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
+            // (`caller_scoped_write`): any other write is refused here, whatever the plane asked.
+            // A write is resolved only after the unit is admitted: the pending admission's screen
+            // holds it (`port_serve`), and the resolver scopes it to the DATA identity's subject,
+            // or the anonymous caller's handle (`port::serve_inner`'s principal).
+            } else if let Some(intent) = answer.intents.iter().find(|intent| {
+                !matches!(
+                    intent,
+                    Intent::Lookup { .. }
+                        | Intent::Entitle { .. }
+                        | Intent::Judge { .. }
+                        | Intent::Handle { .. }
+                ) && !super::port_intents::verifies_destination(intent)
+                    && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
+            }) {
+                // The intent's own shape (its op and flags; its key and value stay in the lent bytes).
+                tracing::warn!(?intent, "a DATA unit's plane answer states this intent");
+                Some("the answer states an intent a DATA unit does not drive")
+            } else {
+                None
+            };
+            if let Some(why) = refused {
+                self.session = None;
+                return Err(not_driven(why));
+            }
         }
         if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {
             let wants = super::port_upstream::Wants::from_facts(&forward.wants);
-            if !admitted.accepts_forward(routes, wants.model.as_deref(), wants.upstream.as_deref())
+            if !admitted.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
             {
                 self.session = None;
                 return Err(SessionError::NotDriven);
@@ -1936,14 +2080,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     answer.audits.push(AuditRow {
                         verdict: AUDIT_DEGRADED,
                         action: super::port_money::ACTION_ROUNDED.into(),
-                        resource: format!(
-                            "unit:{} class:{class}",
+                        resource: crate::cold::plane_driver::rounded_class_resource(
                             self.invocation
                                 .as_ref()
                                 .expect("committed task has invocation")
-                                .unit()
-                        )
-                        .into(),
+                                .unit(),
+                            class,
+                        ),
                     });
                 }
             }
@@ -1966,14 +2109,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.audits.push(AuditRow {
                     verdict: AUDIT_DEGRADED,
                     action: super::port_money::ACTION_ROUNDED.into(),
-                    resource: format!(
-                        "unit:{} class:{class}",
+                    resource: crate::cold::plane_driver::rounded_class_resource(
                         self.invocation
                             .as_ref()
                             .expect("selected task has invocation")
-                            .unit()
-                    )
-                    .into(),
+                            .unit(),
+                        class,
+                    ),
                 });
             }
         }
@@ -1982,7 +2124,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(answer.seal())
     }
 
-    fn validated_usage(&self, answer: &Answer) -> Result<SessionUsage, SessionError> {
+    /// The session's usage with this answer's USAGE kept, or the first refusal. A class the plane did
+    /// not declare is noted on the session's own usage (NEEDS 142), so its `Failed` end audits it once
+    /// (`usage_class_undeclared`); nothing of the refused answer is kept.
+    fn validated_usage(&mut self, answer: &Answer) -> Result<SessionUsage, SessionError> {
         let mut usage = self.usage.clone();
         for u in &answer.usage {
             let rec = UsageRec {
@@ -1990,9 +2135,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 scale: u.scale,
                 source: u.source,
             };
-            usage
-                .answer(&u.class, rec)
-                .map_err(|why| SessionError::Violation(Violation::Usage(why)))?;
+            if let Err(why) = usage.answer(&u.class, rec) {
+                if why == UsageInvalid::Class {
+                    self.usage.refuse_undeclared(&u.class);
+                }
+                return Err(SessionError::Violation(Violation::Usage(why)));
+            }
         }
         Ok(usage)
     }

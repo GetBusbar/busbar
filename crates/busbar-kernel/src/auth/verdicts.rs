@@ -108,7 +108,13 @@ pub fn fill(outcome: &Outcome, now_s: u64, policy: &VerdictPolicy) -> Option<(Id
     if identity.replay().is_some() || identity.identity_records().len() > size {
         return None;
     }
-    let ttl = ttl(identity.cache_s(), identity.expires_at_s(), now_s, policy)?;
+    // The verdict's stated standing (VF_LIVE_UNTIL) bounds the entry like the credential's expiry: a cached
+    // identity is never served at or past either instant.
+    let until = match (identity.expires_at_s(), identity.live_until_s()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let ttl = ttl(identity.cache_s(), until, now_s, policy)?;
     Some((identity.clone(), ttl))
 }
 
@@ -621,6 +627,54 @@ mod tests {
         assert_eq!(ttl(Some(0), None, 100, &p), None);
         assert_eq!(ttl(Some(60), Some(100), 100, &p), None);
         assert_eq!(ttl(Some(60), Some(90), 100, &p), None);
+    }
+
+    /// A verified identity as an auth instance's answer states it: subject, F_CACHE_S, and VF_LIVE_UNTIL when given.
+    fn stated(cache_s: u64, live_until_s: Option<u64>) -> Identity {
+        use busbar_plugin_abi::auth as abi;
+        use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+        let mut w = Reply::new();
+        w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        w.put_fact(abi::F_CACHE_S, cache_s).unwrap();
+        if let Some(until) = live_until_s {
+            w.put_fact(abi::VF_LIVE_UNTIL, until).unwrap();
+        }
+        match busbar_ports::auth::decode_verify_ok(Records::new(w.as_bytes())).unwrap() {
+            busbar_ports::auth::VerifyOk::Identity(id) => id,
+            busbar_ports::auth::VerifyOk::IssuedWanted(_) => panic!("an identity"),
+        }
+    }
+
+    #[test]
+    fn a_cached_verdict_is_never_served_at_or_past_its_stated_standing() {
+        let p = VerdictPolicy::DEFAULT;
+        // NEEDS ARCH-E02 309: VF_LIVE_UNTIL bounds the entry like F_EXPIRES_AT_S.
+        let outcome: Outcome = Ok(Verdict::Identity(stated(600, Some(130))));
+        assert_eq!(fill(&outcome, 100, &p).map(|(_, ttl)| ttl), Some(30));
+        let outcome: Outcome = Ok(Verdict::Identity(stated(600, Some(100))));
+        assert!(
+            fill(&outcome, 100, &p).is_none(),
+            "a verdict whose standing ends now is not cached"
+        );
+        let outcome: Outcome = Ok(Verdict::Identity(stated(600, None)));
+        assert_eq!(fill(&outcome, 100, &p).map(|(_, ttl)| ttl), Some(600));
+
+        // Through the cache: hit before the instant, never at it.
+        let cache = Verdicts::new(p);
+        let outcome: Outcome = Ok(Verdict::Identity(stated(600, Some(130))));
+        lead_of(cache.start(key(1, 3), 100)).settle(&outcome, 100);
+        assert!(matches!(cache.start(key(1, 3), 129), VerdictGet::Hit(_)));
+        assert!(
+            !matches!(cache.start(key(1, 3), 130), VerdictGet::Hit(_)),
+            "stale at VF_LIVE_UNTIL"
+        );
+    }
+
+    fn lead_of(get: VerdictGet<'_>) -> VerdictLead<'_> {
+        match get {
+            VerdictGet::Lead(lead) => lead,
+            _ => panic!("a lead"),
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //!
 //! Native hooks open only in the serving walk (`min3_boot`, `min3_hooks`) and bind to native planes there; the
 //! kernel opens no hook. What validation asks of hooks (which names and aliases a hook image answers to, which are
-//! linked, and the D_WORD words that spell the pool ranking strategies) is read from the admitted images, published
+//! linked, and the D_WORD words the images declare of themselves) is read from the admitted images, published
 //! by the stage that prepared them (`FileImages::publish_hooks`), the same source the serving walk binds from.
 //!
 //! Off the request path (`off_path`): [`publish_images`] runs once per image preparation
@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use busbar_contract::hook_wire::words::WordCatalog;
 use busbar_kernel::preflight::HookImageFacts;
 use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::Images;
@@ -53,10 +54,11 @@ pub(crate) fn publish_images<'a>(
         .filter(|identity| hooks.contains(identity))
         .map(str::to_owned)
         .collect();
-    let words = images
-        .hook_words()
-        .into_iter()
-        .flat_map(|(_, words)| words.into_iter().map(str::to_owned))
+    // Core reserves no word: the declared words come only from the admitted images, through the
+    // one generic catalog (a word two images declare is refused where it is resolved).
+    let words = WordCatalog::from_images(images.hook_words())
+        .words()
+        .map(str::to_owned)
         .collect();
     NATIVE.publish(names, linked, words);
 }

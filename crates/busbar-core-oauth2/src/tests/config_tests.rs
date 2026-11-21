@@ -5,109 +5,107 @@ use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _};
 
 use crate::config::{AsCfgError, AsIdentity, OauthAsCfg, StaticClientCfg};
 
-fn cfg(issuer: &str) -> OauthAsCfg {
-    OauthAsCfg {
-        issuer: issuer.to_string(),
-        signing_key: None,
-        key_id: None,
-        default_grant: Vec::new(),
-        access_token_ttl_secs: None,
-        refresh_token_ttl_secs: None,
-        fapi2: false,
-        clients: Vec::new(),
+const PUBLIC_URL: &str = "https://gw.example.com";
+
+/// The identity a block validates to under `public_url`.
+fn under(cfg: &OauthAsCfg, public_url: &str) -> Result<AsIdentity, AsCfgError> {
+    AsIdentity::from_cfg(cfg, public_url)
+}
+
+fn defaults() -> OauthAsCfg {
+    OauthAsCfg::default()
+}
+
+#[test]
+fn every_path_is_fixed_under_public_url() {
+    let id = under(&defaults(), PUBLIC_URL).expect("valid");
+    assert_eq!(id.issuer(), PUBLIC_URL, "the identity is public_url");
+    assert_eq!(id.origin(), PUBLIC_URL);
+    assert_eq!(
+        id.metadata_path(),
+        "/.well-known/oauth-authorization-server",
+        "RFC 8414 section 3: an issuer with no path serves the bare well-known document"
+    );
+    assert_eq!(id.authorize_path(), "/authorize");
+    assert_eq!(id.token_path(), "/token");
+    assert_eq!(id.register_path(), "/register");
+    assert_eq!(id.par_path(), "/par");
+    assert_eq!(id.par_endpoint(), "https://gw.example.com/par");
+    assert_eq!(id.jwks_uri(), "https://gw.example.com/jwks");
+    assert_eq!(
+        under(&defaults(), "https://gw.example.com/")
+            .expect("a trailing slash names the same origin")
+            .issuer(),
+        PUBLIC_URL,
+        "one spelling of the identity"
+    );
+}
+
+#[test]
+fn a_public_url_that_is_not_an_origin_names_no_issuer() {
+    for bad in [
+        "gw.example.com",
+        "",
+        "https://gw.example.com/tenant1",
+        "https://gw.example.com?x=1",
+        "https://gw.example.com#f",
+        "https://as.example\\@evil.example",
+        "https://\\@evil.example/as",
+    ] {
+        assert!(
+            matches!(
+                under(&defaults(), bad),
+                Err(AsCfgError::PublicUrlNotAnOrigin(_))
+            ),
+            "`{bad}` was accepted as the issuer's identity"
+        );
     }
 }
 
 #[test]
-fn the_authorization_server_metadata_path_inserts_the_issuer_path_after_the_well_known_segment() {
-    let id = AsIdentity::from_cfg(&cfg("https://gw.example.com/tenant1")).expect("valid");
+fn a_written_issuer_must_be_public_url() {
+    let legacy = |issuer: &str| OauthAsCfg {
+        issuer: Some(issuer.to_string()),
+        ..defaults()
+    };
     assert_eq!(
-        id.metadata_path(),
-        "/.well-known/oauth-authorization-server/tenant1",
-        "RFC 8414 section 3.1: the well-known segment comes BEFORE the issuer's path"
+        under(&legacy(PUBLIC_URL), PUBLIC_URL)
+            .expect("the 1.6-dev block loads unchanged")
+            .issuer(),
+        PUBLIC_URL
     );
-    assert_eq!(id.authorize_path(), "/tenant1/authorize");
-    assert_eq!(id.token_path(), "/tenant1/token");
-    assert_eq!(id.jwks_uri(), "https://gw.example.com/tenant1/jwks");
-}
-
-#[test]
-fn an_issuer_with_no_path_serves_the_bare_well_known_document() {
-    let id = AsIdentity::from_cfg(&cfg("https://gw.example.com")).expect("valid");
-    assert_eq!(
-        id.metadata_path(),
-        "/.well-known/oauth-authorization-server"
-    );
-    assert_eq!(id.authorize_path(), "/authorize");
-}
-
-#[test]
-fn an_issuer_with_a_trailing_slash_is_refused_at_boot() {
-    assert!(matches!(
-        AsIdentity::from_cfg(&cfg("https://gw.example.com/")),
-        Err(AsCfgError::IssuerHasTrailingSlash(_))
-    ));
-}
-
-#[test]
-fn an_issuer_that_is_not_an_absolute_url_is_refused_at_boot() {
-    assert!(matches!(
-        AsIdentity::from_cfg(&cfg("gw.example.com")),
-        Err(AsCfgError::IssuerNotAbsolute(_))
-    ));
-    assert!(matches!(
-        AsIdentity::from_cfg(&cfg("")),
-        Err(AsCfgError::MissingIssuer)
-    ));
-}
-
-#[test]
-fn an_issuer_with_a_query_or_fragment_is_refused_at_boot() {
-    for bad in ["https://gw.example.com?x=1", "https://gw.example.com#f"] {
-        assert!(
-            matches!(
-                AsIdentity::from_cfg(&cfg(bad)),
-                Err(AsCfgError::IssuerHasQueryOrFragment(_))
-            ),
-            "`{bad}` was accepted as an issuer"
+    for moved in [
+        "https://other.example.com",
+        "https://gw.example.com/tenant1",
+    ] {
+        assert_eq!(
+            under(&legacy(moved), PUBLIC_URL),
+            Err(AsCfgError::IssuerDiffers(
+                moved.to_string(),
+                PUBLIC_URL.to_string()
+            )),
+            "an identity is never changed silently"
         );
     }
 }
 
 #[test]
 fn a_default_grant_entry_that_is_not_a_scope_token_is_refused_at_boot() {
-    let mut c = cfg("https://gw.example.com");
-    c.default_grant = vec!["tools:read".into(), "not a token".into()];
+    let c = OauthAsCfg {
+        default_grant: vec!["tools:read".into(), "not a token".into()],
+        ..defaults()
+    };
     assert!(matches!(
-        AsIdentity::from_cfg(&c),
+        under(&c, PUBLIC_URL),
         Err(AsCfgError::ScopeNotAToken(_))
     ));
 }
 
 #[test]
-fn the_registration_path_is_always_derived() {
-    assert_eq!(
-        AsIdentity::from_cfg(&cfg("https://gw.example.com"))
-            .expect("valid")
-            .register_path(),
-        "/register"
-    );
-    assert_eq!(
-        AsIdentity::from_cfg(&cfg("https://gw.example.com/tenant1"))
-            .expect("valid")
-            .register_path(),
-        "/tenant1/register",
-        "a tenant-prefixed issuer keeps its registration endpoint under the prefix"
-    );
-}
-
-#[test]
 fn the_fapi2_posture_is_off_unless_the_block_names_it() {
-    let written: OauthAsCfg =
-        json::from_value(&json::json!({ "issuer": "https://gw.example.com" }))
-            .expect("a block naming only the issuer parses");
+    let written: OauthAsCfg = json::from_value(&json::json!({})).expect("an empty block parses");
     assert!(!written.fapi2, "an unnamed `fapi2` must parse as off");
-    let id = AsIdentity::from_cfg(&written).expect("valid");
+    let id = under(&written, PUBLIC_URL).expect("valid");
     assert!(
         !id.fapi2(),
         "the plain block must validate to the plain posture"
@@ -116,21 +114,9 @@ fn the_fapi2_posture_is_off_unless_the_block_names_it() {
 
 #[test]
 fn fapi2_true_turns_the_posture_on() {
-    let written: OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://gw.example.com",
-        "fapi2": true,
-    }))
-    .expect("a block naming fapi2 parses");
-    assert!(AsIdentity::from_cfg(&written).expect("valid").fapi2());
-}
-
-#[test]
-fn the_par_endpoint_is_derived_under_the_issuer() {
-    let id = AsIdentity::from_cfg(&cfg("https://gw.example.com/tenant1")).expect("valid");
-    assert_eq!(id.par_path(), "/tenant1/par");
-    assert_eq!(id.par_endpoint(), "https://gw.example.com/tenant1/par");
-    let root = AsIdentity::from_cfg(&cfg("https://gw.example.com")).expect("valid");
-    assert_eq!(root.par_path(), "/par");
+    let written: OauthAsCfg =
+        json::from_value(&json::json!({ "fapi2": true })).expect("a block naming fapi2 parses");
+    assert!(under(&written, PUBLIC_URL).expect("valid").fapi2());
 }
 
 fn public_jwk() -> json::Value {
@@ -143,11 +129,10 @@ fn public_jwk() -> json::Value {
 
 fn with_client(client: json::Value) -> Result<AsIdentity, AsCfgError> {
     let written: OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://gw.example.com",
         "clients": [client],
     }))
     .expect("the block parses");
-    AsIdentity::from_cfg(&written)
+    under(&written, PUBLIC_URL)
 }
 
 fn client(jwk: json::Value) -> json::Value {
@@ -160,10 +145,9 @@ fn client(jwk: json::Value) -> json::Value {
 
 #[test]
 fn no_static_client_is_declared_unless_the_block_lists_one() {
-    let written: OauthAsCfg =
-        json::from_value(&json::json!({ "issuer": "https://gw.example.com" })).expect("parses");
+    let written: OauthAsCfg = json::from_value(&json::json!({})).expect("parses");
     assert!(written.clients.is_empty());
-    assert!(AsIdentity::from_cfg(&written)
+    assert!(under(&written, PUBLIC_URL)
         .expect("valid")
         .clients
         .is_empty());
@@ -216,13 +200,12 @@ fn a_malformed_static_client_is_refused_at_boot() {
     refused(empty_id, "a client id is required");
 
     let twice: OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://gw.example.com",
         "clients": [client(public_jwk()), client(public_jwk())],
     }))
     .expect("parses");
     assert!(
         matches!(
-            AsIdentity::from_cfg(&twice),
+            under(&twice, PUBLIC_URL),
             Err(AsCfgError::StaticClient { .. })
         ),
         "two clients with one id is refused"
@@ -272,51 +255,33 @@ fn a_malformed_rsa_static_client_is_refused_at_boot() {
     refused(mixed, "one client, one algorithm");
 }
 
-/// The kernel codes every section refusal with BUSBAR-3129 (config-section-invalid) around this crate's
-/// own text, so the expected refusal is this crate's text in that code's rendering.
-fn section_refusal(text: impl std::fmt::Display) -> String {
-    busbar_kernel::diagnostics::coded::config_section_invalid(text).into()
-}
-
-fn resolve_block(block: json::Value) -> Result<busbar_kernel::config::RootCfg, Vec<String>> {
-    crate::testkit::install_test_seam();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &json::json!({
-            "providers": {},
-            "models": {},
-            "oauth_as": block,
-        }),
-        &busbar_kernel::config::Grammar::empty(),
-    )
-    .expect("the document parses: the block is opaque to the kernel's own parse");
-    busbar_kernel::config::resolve(&deploy, &std::collections::HashMap::new())
+/// The owner's `check`, as core hands it the block: a refusal is this crate's own text.
+fn check(block: json::Value) -> Result<Vec<(String, busbar_contract::SecretRef)>, String> {
+    let bytes = json::to_vec(&block).expect("plain JSON");
+    let block: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_slice(&bytes).expect("JSON is YAML");
+    crate::config::seam_check(&block)
 }
 
 #[test]
-fn an_invalid_block_is_refused_at_resolve_with_this_crates_text() {
-    let refused = resolve_block(json::json!({ "issuer": "https://gw.example.com/" }))
-        .expect_err("a trailing slash must refuse the whole config");
+fn an_invalid_block_is_refused_by_check_with_this_crates_text() {
+    let refused = check(json::json!({ "default_grant": ["not a token"] }))
+        .expect_err("a scope that is not a token must refuse the block");
     assert_eq!(
         refused,
-        vec![section_refusal(AsCfgError::IssuerHasTrailingSlash(
-            "https://gw.example.com/".into()
-        ))]
+        AsCfgError::ScopeNotAToken("not a token".into()).to_string()
     );
-    let refused = resolve_block(json::json!({ "issuer": "" })).expect_err("empty issuer");
-    assert_eq!(refused, vec![section_refusal(AsCfgError::MissingIssuer)]);
+    let refused = check(json::json!({ "access_token_ttl_secs": 0 })).expect_err("a zero lifetime");
+    assert!(refused.contains("access_token_ttl_secs"), "{refused}");
 }
 
 #[test]
-fn an_unknown_key_in_the_block_is_refused_at_resolve() {
-    let refused = resolve_block(json::json!({
-        "issuer": "https://gw.example.com",
-        "not_a_key": true,
-    }))
-    .expect_err("deny_unknown_fields must hold in the owner's parse");
-    assert_eq!(refused.len(), 1);
+fn an_unknown_key_in_the_block_is_refused_by_check() {
+    let refused = check(json::json!({ "not_a_key": true }))
+        .expect_err("deny_unknown_fields must hold in the owner's parse");
     assert!(
-        refused[0].starts_with("BUSBAR-3129: oauth_as: ") && refused[0].contains("not_a_key"),
-        "{refused:?}"
+        refused.starts_with("oauth_as: ") && refused.contains("not_a_key"),
+        "{refused}"
     );
 }
 
@@ -324,69 +289,56 @@ fn an_unknown_key_in_the_block_is_refused_at_resolve() {
 fn the_signing_key_reference_is_listed_for_the_kernel_to_resolve() {
     // db6f4149aa retired the built-in `{env: …}` / `{file: …}` sugar: a shorthand exists only when
     // an admitted source declares it, so with none admitted it refuses without echoing the value.
-    let refused = resolve_block(json::json!({
-        "issuer": "https://gw.example.com",
+    let refused = check(json::json!({
         "signing_key": { "env": "AS_SIGNING_KEY" },
     }))
     .expect_err("an undeclared shorthand is refused");
     assert_eq!(
         refused,
-        [section_refusal(
-            "oauth_as: unknown reference member: shorthand requires an admitted source declaration (value not echoed)"
-        )]
+        "oauth_as: unknown reference member: shorthand requires an admitted source declaration (value not echoed)"
     );
 
-    let resolved = resolve_block(json::json!({
-        "issuer": "https://gw.example.com",
+    let listed = check(json::json!({
         "signing_key": { "module": "fixture-source", "settings": { "slot": "AS_SIGNING_KEY" } },
     }))
     .expect("valid");
-    let checked = resolved.oauth_as.expect("accepted");
-    let paths: Vec<&str> = checked
-        .secret_refs
-        .iter()
-        .map(|(p, _)| p.as_str())
-        .collect();
+    let paths: Vec<&str> = listed.iter().map(|(p, _)| p.as_str()).collect();
     assert_eq!(paths, ["oauth_as.signing_key"]);
 
-    let resolved =
-        resolve_block(json::json!({ "issuer": "https://gw.example.com" })).expect("valid");
-    assert!(resolved.oauth_as.expect("accepted").secret_refs.is_empty());
+    assert!(check(json::json!({})).expect("valid").is_empty());
 }
 
 #[tokio::test]
 async fn a_refresh_chain_has_a_bounded_lifetime() {
-    let plain: crate::config::OauthAsCfg =
-        json::from_value(&json::json!({"issuer": "https://as.example.com"})).expect("parses");
-    let plane = crate::plane::AsPlane::build(
-        crate::config::AsIdentity::from_cfg(&plain).expect("valid"),
+    let plain: crate::config::OauthAsCfg = json::from_value(&json::json!({})).expect("parses");
+    let issuer = crate::issuer::Issuer::build(
+        crate::testkit::identity(&plain),
         None,
-        Vec::new(),
+        vec![crate::testkit::RESOURCE.to_string()],
         crate::cimd::unconnected(),
     )
     .await
     .expect("builds");
     assert_eq!(
-        plane.server().config().refresh_token_ttl,
+        issuer.server().config().refresh_token_ttl,
         Some(std::time::Duration::from_secs(30 * 24 * 60 * 60)),
         "absent, a refresh chain lives thirty days"
     );
 
     let written: crate::config::OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://as.example.com",
         "refresh_token_ttl_secs": 3600,
     }))
     .expect("the refresh lifetime is a key of the block");
-    let plane = crate::plane::AsPlane::build(
-        crate::config::AsIdentity::from_cfg(&written).expect("valid"),
+    let issuer = crate::issuer::Issuer::build(
+        crate::testkit::identity(&written),
         None,
-        Vec::new(),
+        vec![crate::testkit::RESOURCE.to_string()],
         crate::cimd::unconnected(),
     )
     .await
     .expect("builds");
     assert_eq!(
-        plane.server().config().refresh_token_ttl,
+        issuer.server().config().refresh_token_ttl,
         Some(std::time::Duration::from_secs(3600))
     );
 }
@@ -401,10 +353,9 @@ fn a_token_lifetime_out_of_range_is_refused() {
         ("refresh_token_ttl_secs", 365 * 24 * 60 * 60 + 1),
     ] {
         let mut block = json::Map::new();
-        block.insert("issuer", "https://as.example.com");
         block.insert(key, secs);
         let cfg: Result<crate::config::OauthAsCfg, _> = json::from_value(&json::Value::from(block));
-        let refused = cfg.map(|cfg| crate::config::AsIdentity::from_cfg(&cfg).is_err());
+        let refused = cfg.map(|cfg| under(&cfg, PUBLIC_URL).is_err());
         assert!(
             matches!(refused, Ok(true)),
             "{key}: {secs} is refused at boot"
@@ -414,18 +365,6 @@ fn a_token_lifetime_out_of_range_is_refused() {
 
 #[test]
 fn an_absolute_url_split_differently_by_the_dialling_stack_is_refused_at_boot() {
-    for bad in [
-        "https://as.example\\@evil.example",
-        "https://\\@evil.example/as",
-    ] {
-        assert!(
-            matches!(
-                AsIdentity::from_cfg(&cfg(bad)),
-                Err(AsCfgError::IssuerNotAbsolute(_))
-            ),
-            "{bad}"
-        );
-    }
     for bad in [
         "https://client.example\\@evil.example/cb",
         "https://\\@evil.example/cb",
@@ -439,52 +378,49 @@ fn an_absolute_url_split_differently_by_the_dialling_stack_is_refused_at_boot() 
     }
 }
 
-fn resolve_with_admin_listen(
-    admin_listen: &str,
-) -> Result<busbar_kernel::config::RootCfg, Vec<String>> {
-    crate::testkit::install_test_seam();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "models": {},
-            "admin_listen": admin_listen,
-            "admin_require_mtls": false,
-            "oauth_as": { "issuer": "https://gw.example.com" },
-        }),
-        &busbar_kernel::config::Grammar::empty(),
-    )
-    .expect("the document parses");
-    busbar_kernel::config::resolve(&deploy, &std::collections::HashMap::new())
-}
-
-/// #140: the operator approval pages live on the admin listener and the authorization server
-/// publishes that listener's address. Busbar can only know the address a browser reaches when
-/// `admin_listen` is loopback (reached on-host, over `ssh -L` or `kubectl port-forward`, all of
-/// which keep host and port), so any other `admin_listen` refuses `oauth_as:` at boot, naming the fix.
-#[test]
-fn oauth_as_with_a_non_loopback_admin_listener_is_refused_naming_the_tunnel() {
+/// #140: the operator approval pages live on the admin listener and the issuer publishes that
+/// listener's address. Busbar can only know the address a browser reaches when `admin_listen` is
+/// loopback (reached on-host, over `ssh -L` or `kubectl port-forward`, all of which keep host and
+/// port). Any other `admin_listen` no longer refuses boot (the issuer is always present): the
+/// approval flows refuse instead, and no address is ever guessed or published.
+#[tokio::test]
+async fn a_non_loopback_admin_listener_publishes_no_approval_address() {
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     for admin_listen in [
         "0.0.0.0:8081",
         "[::]:8081",
         "10.0.0.5:8081",
         "gw.example.com:8081",
         "127.0.0.1:0",
+        // ADMIN-LOOPBACK-LITERAL: a name (localhost too) is resolved at bind time, so only a
+        // literal loopback address is loopback.
+        "localhost:8081",
     ] {
-        let refused = resolve_with_admin_listen(admin_listen)
-            .expect_err("oauth_as with a non-loopback admin_listen must refuse the config");
+        let unknown = busbar_kernel::issuer::seam::admin_origin(admin_listen, false)
+            .expect_err("no address busbar can know");
         assert!(
-            refused.iter().any(|e| e.starts_with("BUSBAR-3129: ")
-                && e.contains("admin_listen")
-                && e.contains(admin_listen)
-                && e.contains("ssh -L")
-                && e.contains("kubectl port-forward")),
-            "{admin_listen}: the refusal is config-section-invalid and names the remedy: {refused:?}"
+            unknown.contains(admin_listen)
+                && unknown.contains("ssh -L")
+                && unknown.contains("kubectl port-forward"),
+            "{admin_listen}: the boot line names the remedy: {unknown}"
         );
+        let handle = crate::testkit::generation(busbar_kernel::issuer::seam::IssuerBuild {
+            admin_origin: Err(unknown),
+            ..crate::testkit::awake(
+                None,
+                vec![crate::testkit::RESOURCE.to_string()],
+                None,
+                crate::testkit::memory_store().await,
+            )
+        })
+        .await;
+        let issuer = crate::testkit::serving_of(&handle);
+        assert_eq!(issuer.consent_url(), None, "{admin_listen}");
     }
-    for admin_listen in ["127.0.0.1:8081", "localhost:8081", "[::1]:8081"] {
+    for admin_listen in ["127.0.0.1:8081", "[::1]:8081"] {
         assert!(
-            resolve_with_admin_listen(admin_listen).is_ok(),
-            "{admin_listen} is loopback, so oauth_as resolves"
+            busbar_kernel::issuer::seam::admin_origin(admin_listen, false).is_ok(),
+            "{admin_listen} is loopback, so its address is published"
         );
     }
 }

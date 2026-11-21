@@ -72,16 +72,19 @@ pub(crate) trait SelfGroupProvisioner: Send + Sync {
     async fn ensure_leaf(&self, leaf: String, parent: &str) -> Result<(), String>;
 }
 
+/// The self-serve key scheme. Its mint (`mint`, a token exchange's key issue or refresh) is
+/// off-path work and lives in `off_path::auth::keys::self_keys`, with the group provisioner
+/// ([`HandleProvisioner`]) it runs.
 pub(crate) struct DeterministicEd25519Keys<'a> {
-    gov: Arc<GovState>,
+    pub(crate) gov: Arc<GovState>,
 
-    provider: std::borrow::Cow<'a, str>,
+    pub(crate) provider: std::borrow::Cow<'a, str>,
 
-    team: String,
+    pub(crate) team: String,
 
-    allowed_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
+    pub(crate) allowed_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
 
-    provisioner: Arc<dyn SelfGroupProvisioner>,
+    pub(crate) provisioner: Arc<dyn SelfGroupProvisioner>,
 }
 
 impl<'a> DeterministicEd25519Keys<'a> {
@@ -100,71 +103,6 @@ impl<'a> DeterministicEd25519Keys<'a> {
             provisioner,
         }
     }
-
-    fn self_group(principal: &Principal) -> String {
-        crate::cold::auth::keys::self_group(&principal.id)
-    }
-
-    async fn mint(
-        &self,
-        principal: &Principal,
-        ttl: Duration,
-        op: crate::governance::SelfMintOp,
-    ) -> Result<IssuedKey, ExchangeError> {
-        let now = busbar_kernel::store::now();
-        let exp = now.saturating_add(ttl.as_secs());
-        self.provisioner
-            .ensure_leaf(Self::self_group(principal), &self.team)
-            .await
-            .map_err(|detail| ExchangeError::MintFailed(detail.into()))?;
-
-        mint_provisioned_self_key(
-            Arc::clone(&self.gov),
-            op,
-            principal,
-            &self.provider,
-            self.allowed_scopes.as_deref(),
-            exp,
-            now,
-        )
-        .await
-    }
-}
-
-async fn mint_provisioned_self_key(
-    gov: Arc<GovState>,
-    op: crate::governance::SelfMintOp,
-    principal: &Principal,
-    provider: &str,
-    allowed_scopes: Option<&[busbar_contract::records::ScopeRef]>,
-    exp: u64,
-    now: u64,
-) -> Result<IssuedKey, ExchangeError> {
-    // The subject and the provider are lent to the mint; only the minted key's own scope list
-    // is made here, because the key record keeps it.
-    let allowed_scopes = crate::cold::auth::keys::self_mint_scopes(allowed_scopes);
-    let (binding, token) = crate::governance::mint_self_offloaded(
-        gov,
-        op,
-        &principal.id,
-        provider,
-        allowed_scopes,
-        exp,
-        now,
-    )
-    .await
-    .map_err(|e| match e {
-        crate::governance::SelfMintError::Refused(reason) => ExchangeError::Held(reason),
-        crate::governance::SelfMintError::Store(e) => {
-            ExchangeError::MintFailed(crate::cold::auth::keys::mint_store_failed(&e).into())
-        }
-    })?;
-    Ok(IssuedKey {
-        secret: busbar_contract::redacted::Secret::new(token),
-        key_id: binding.id,
-        group: binding.group.unwrap_or_default(),
-        exp,
-    })
 }
 
 #[async_trait]
@@ -188,48 +126,9 @@ impl SelfServeKeys for DeterministicEd25519Keys<'_> {
     }
 }
 
-pub(crate) struct HandleProvisioner {
-    handle: Arc<crate::state::AppHandle>,
-    actor: String,
-}
-
-impl HandleProvisioner {
-    pub(crate) fn new(handle: Arc<crate::state::AppHandle>, actor: String) -> Self {
-        Self { handle, actor }
-    }
-}
-
-#[async_trait]
-impl SelfGroupProvisioner for HandleProvisioner {
-    async fn ensure_leaf(&self, leaf: String, parent: &str) -> Result<(), String> {
-        // The transaction's body runs here, in this call: it reads the parent and the actor in
-        // place. Only a provision that installs the group keeps names (the leaf, handed in, and
-        // the actor, copied once for the persist that outlives this call).
-        let actor = self.actor.as_str();
-        crate::config::transaction::config_transaction(&self.handle, move |txn| {
-            let current = txn.app();
-
-            let Some(installed) = crate::governance::group_provision::plan_mint_group(
-                current,
-                &leaf,
-                Some(parent),
-                actor,
-            )?
-            else {
-                return Ok(txn.done(()));
-            };
-
-            let persist = crate::governance::group_provision::persist_provisioned_group_async(
-                installed.clone(),
-                leaf,
-                actor.to_owned(),
-            );
-            Ok(txn.commit_async(installed, persist, ()))
-        })
-        .await
-        .map_err(|e: crate::config::transaction::TxnError| e.message())
-    }
-}
+#[cfg(test)]
+use crate::off_path::auth::keys::self_keys::mint_provisioned_self_key;
+pub(crate) use crate::off_path::auth::keys::self_keys::HandleProvisioner;
 
 /// Why an exchange was refused. Mapped to a status by the HTTP handler: `StaticKeyPresented`
 /// → 400, `Unauthorized` → 401, `SelfMintDisabled`/`Unbound`/`Held`/`BadSubject`/`OverCeiling` → 403,
@@ -324,16 +223,14 @@ fn admit_resolved<'a>(
     policy: &crate::governance::mint_policy::MintPolicy,
     default_ttl_secs: u64,
 ) -> Result<SelfMint<'a>, ExchangeError> {
-    let (pools, other_kinds) = crate::governance::mint_policy::requested_grant(scopes.as_deref());
     let ttl_secs = policy
-        .check_mint(&crate::governance::mint_policy::MintRequest {
-            roles: &principal.roles,
-            requested_pools: pools.as_deref(),
-            grants_other_kinds: other_kinds,
-            requested_ttl_secs: default_ttl_secs,
-            explicit_ttl: false,
-            requested_mode: Some(crate::governance::SELF_KEY_BINDING_MODE),
-        })
+        .check_mint(&crate::governance::mint_policy::MintRequest::new(
+            &principal.roles,
+            scopes.as_deref(),
+            default_ttl_secs,
+            false,
+            Some(crate::governance::SELF_KEY_BINDING_MODE),
+        ))
         .map_err(ExchangeError::OverCeiling)?;
     Ok(SelfMint {
         principal,

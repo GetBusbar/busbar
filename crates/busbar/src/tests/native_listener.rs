@@ -87,7 +87,10 @@ where
     use crate::test_common::plugins;
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
+    crate::dist_root_install::install();
     busbar_core_admin::install();
+    // The linked operator credential, published and bound as the production start stage does.
+    crate::root::test_plugins::bind_operator();
     root::connector::install_io_reactor();
 
     let directory = std::path::PathBuf::from(
@@ -237,7 +240,14 @@ where
     root::serve::install_native_slots(&mut app, slots).unwrap();
     let resolver = Arc::clone(&app.secret_resolver);
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
-    let budget = ProcessAdmission::with_limits(4, 32 * 1024 * 1024, 32 * 1024 * 1024);
+    // The production byte policy (`ProcessAdmission::new`): a Data listener may use the total less
+    // the operator reserve. A reserve equal to the total left Data zero bytes, so the first
+    // connection-storage charge was refused and the connection reset before its request was read.
+    let budget = ProcessAdmission::with_limits(
+        4,
+        busbar_kernel::limits::process_admission::BODY_BYTES,
+        busbar_kernel::limits::process_admission::OPERATOR_BODY_BYTES,
+    );
     let native = Arc::new(
         root::listener_native::NativeListener::new(
             handle,

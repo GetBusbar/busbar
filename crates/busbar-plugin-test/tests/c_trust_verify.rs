@@ -13,11 +13,11 @@
 use std::sync::Arc;
 
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_kernel::plugin_records::StoreRecords;
 use busbar_kernel::trust::book::TrustBook as Judge;
 use busbar_kernel::trust::plane_book::{CoreTrustBook, TrustAudit};
 use busbar_kernel::trust::reverify::Policy;
 use busbar_kernel::trust::section::{DeclaredPin, TrustEntry};
+use busbar_kernel::trust::DemotionRecord;
 use busbar_plugin_abi::plane::{
     SIGNED_ALGORITHM, SIGNED_CRITICAL, SIGNED_MALFORMED_HEADER, SIGNED_MALFORMED_ROOT,
     SIGNED_MALFORMED_SIGNATURE, SIGNED_NONE, SIGNED_NOT_BY_ROOT, SIGNED_TOO_MANY, SIGNED_VERIFIED,
@@ -69,7 +69,7 @@ fn trust_verify_matches_the_golden_corpus() {
     let rt = runtime();
     let book = CoreTrustBook::new(
         Arc::new(Judge::default()),
-        StoreRecords::new(rt.block_on(store())),
+        record(rt.block_on(store())),
         Arc::new(TrustAudit::tracing()),
         busbar_kernel::store::now_ms,
     );
@@ -171,4 +171,13 @@ fn trust_verify_matches_the_golden_corpus() {
         verdict("bad-root", PAYLOAD, &format!("[{good}]")),
         (SIGNED_MALFORMED_ROOT, String::new())
     );
+}
+
+/// Core's durable trust record over `store`.
+fn record(store: Arc<busbar_kernel::persistence::facade::CoreStore>) -> Arc<DemotionRecord> {
+    let record = DemotionRecord::default();
+    record
+        .set_store(store)
+        .expect("the record attaches to the store");
+    Arc::new(record)
 }

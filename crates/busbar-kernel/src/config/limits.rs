@@ -38,10 +38,6 @@ pub const DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 
 pub const DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS: u64 = 30;
 
-pub const DEFAULT_MAX_TOKENS: u32 = 4096;
-
-pub const DEFAULT_DEFAULT_MAX_TOKENS: u32 = DEFAULT_MAX_TOKENS;
-
 pub const DEFAULT_KEY_GAUGE_LIMIT: usize = 2000;
 
 pub const DEFAULT_USAGE_FLUSH_INTERVAL_MS: u64 = 100;
@@ -125,9 +121,6 @@ pub fn default_tls_handshake_timeout_secs() -> u64 {
 pub fn default_request_body_read_timeout_secs() -> u64 {
     DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS
 }
-pub fn default_default_max_tokens() -> u32 {
-    DEFAULT_DEFAULT_MAX_TOKENS
-}
 pub fn default_key_gauge_limit() -> usize {
     DEFAULT_KEY_GAUGE_LIMIT
 }
@@ -192,52 +185,6 @@ pub struct LimitsCfg {
     pub request_body_read_timeout_secs: u64,
     #[serde(default = "default_max_honored_retry_after_secs")]
     pub max_honored_retry_after_secs: u64,
-    #[serde(default = "default_default_max_tokens")]
-    pub default_max_tokens: u32,
-    /// Effort-word → thinking-token-budget table for the cross-protocol reasoning carry: what
-    /// OpenAI's `reasoning_effort` words mean in tokens when projected onto Anthropic
-    /// `thinking.budget_tokens` / Gemini `thinkingBudget` (and, inverted, the bucket thresholds
-    /// when a numeric budget is projected onto an effort word). "Medium" is a cost decision, so
-    /// operators can override it; defaults 1024/4096/8192/16384.
-    #[serde(default)]
-    pub reasoning_effort_budgets: ReasoningEffortBudgets,
-}
-
-/// The `minimal/low/medium/high` → token-budget table (see `LimitsCfg::reasoning_effort_budgets`).
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-pub struct ReasoningEffortBudgets {
-    #[serde(default = "default_reasoning_minimal")]
-    pub minimal: u32,
-    #[serde(default = "default_reasoning_low")]
-    pub low: u32,
-    #[serde(default = "default_reasoning_medium")]
-    pub medium: u32,
-    #[serde(default = "default_reasoning_high")]
-    pub high: u32,
-}
-
-impl Default for ReasoningEffortBudgets {
-    fn default() -> Self {
-        Self {
-            minimal: default_reasoning_minimal(),
-            low: default_reasoning_low(),
-            medium: default_reasoning_medium(),
-            high: default_reasoning_high(),
-        }
-    }
-}
-
-pub fn default_reasoning_minimal() -> u32 {
-    1024
-}
-pub fn default_reasoning_low() -> u32 {
-    4096
-}
-pub fn default_reasoning_medium() -> u32 {
-    8192
-}
-pub fn default_reasoning_high() -> u32 {
-    16384
 }
 
 impl Default for LimitsCfg {
@@ -255,8 +202,6 @@ impl Default for LimitsCfg {
             tls_handshake_timeout_secs: default_tls_handshake_timeout_secs(),
             request_body_read_timeout_secs: default_request_body_read_timeout_secs(),
             max_honored_retry_after_secs: default_max_honored_retry_after_secs(),
-            default_max_tokens: default_default_max_tokens(),
-            reasoning_effort_budgets: ReasoningEffortBudgets::default(),
         }
     }
 }
@@ -354,7 +299,7 @@ impl Default for RoutingCfg {
 /// straight through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportLimits {
-    /// Max per-key gauge series emitted per `/metrics` scrape: the `prometheus` instance's setting,
+    /// Max per-key gauge series emitted per `/metrics` scrape: the metrics export instance's `key_gauge_limit` setting,
     /// or the historical default with no instance configured.
     pub key_gauge_limit: usize,
 }
@@ -387,8 +332,6 @@ pub struct LimitsResolved {
     pub tls_handshake_timeout_secs: u64,
     pub request_body_read_timeout_secs: u64,
     pub max_honored_retry_after_secs: u64,
-    pub default_max_tokens: u32,
-    pub reasoning_effort_budgets: ReasoningEffortBudgets,
     pub key_gauge_limit: usize,
     pub usage_flush_interval_ms: u64,
     /// `advanced.wait_for_commit`: answer only after the request's records are committed.
@@ -439,8 +382,6 @@ impl LimitsResolved {
             tls_handshake_timeout_secs: limits.tls_handshake_timeout_secs,
             request_body_read_timeout_secs: limits.request_body_read_timeout_secs,
             max_honored_retry_after_secs: limits.max_honored_retry_after_secs,
-            default_max_tokens: limits.default_max_tokens,
-            reasoning_effort_budgets: limits.reasoning_effort_budgets,
             key_gauge_limit,
             usage_flush_interval_ms: effective_usage_flush_interval_ms(
                 advanced.usage_flush_interval_ms,

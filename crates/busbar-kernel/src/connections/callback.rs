@@ -10,8 +10,6 @@
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use crate::upstreams::Upstreams;
-
 /// What the callback came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallbackAnswer {

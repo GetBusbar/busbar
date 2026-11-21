@@ -55,7 +55,11 @@ fn axis(runtime: &tokio::runtime::Runtime) -> (NativeSecrets, Arc<Port>) {
             ref_schema: SCHEMA.to_owned(),
         },
     )]));
-    axis.publish_images(&grammar, ["secret-vault"].into_iter());
+    axis.publish_images(
+        &grammar,
+        ["secret-vault"].into_iter(),
+        ["secret-vault"].into_iter(),
+    );
     let port = Arc::new(Port {
         seen: Mutex::new(Vec::new()),
     });
@@ -129,4 +133,28 @@ fn a_module_no_native_image_answers_is_refused() {
     let (axis, _) = axis(&runtime);
     assert!(!axis.answers("door-vault"));
     assert!(axis.shared("door-vault").is_err());
+}
+
+/// R18: an admitted image that declares module-level settings (its D_SCHEMA) answers so by every name
+/// it is admitted under, whatever its arrival; a module no such image answers declares none (fail closed).
+#[test]
+fn module_settings_are_declared_by_the_admitted_images_own_schema() {
+    let runtime = runtime();
+    let (axis, _) = axis(&runtime);
+    assert!(axis.declares_module_settings("vault"));
+    assert!(!axis.declares_module_settings("door-vault"));
+
+    let undeclared = NativeSecrets {
+        admitted: arc_swap::ArcSwapOption::const_empty(),
+        opened: arc_swap::ArcSwapOption::const_empty(),
+    };
+    let grammar = busbar_kernel::config::Grammar::empty().with_secret_sources(BTreeMap::from([(
+        "vault".to_owned(),
+        ImageSource {
+            identity: "secret-vault".to_owned(),
+            ref_schema: SCHEMA.to_owned(),
+        },
+    )]));
+    undeclared.publish_images(&grammar, std::iter::empty(), std::iter::empty());
+    assert!(!undeclared.declares_module_settings("vault"));
 }

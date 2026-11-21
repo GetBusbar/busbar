@@ -20,8 +20,8 @@ use busbar_plugin_abi::plane::{
 use busbar_plugin_abi::types::KindCode;
 
 use super::*;
-use crate::plugin_records::StoreRecords;
 use crate::trust::book::TrustBook as Judge;
+use crate::trust::demotion::DemotionRecord;
 
 const PAYLOAD: &[u8] = br#"{"name":"peer","version":"1"}"#;
 const KEY_INFO_HEAD: [u8; 12] = [
@@ -44,6 +44,7 @@ fn plane() -> Caller<'static> {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -93,11 +94,28 @@ impl Rig {
         }
     }
 
+    /// A rig whose store is `backend` (a test that steps in between the record and its backend).
+    async fn over(backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>) -> Self {
+        Self {
+            store: crate::real_store::core_over(backend).await,
+            audit: Arc::new(TrustAudit::recording()),
+        }
+    }
+
+    /// One process's durable trust record over the shared store (a restart or another replica is another one).
+    fn record(&self) -> Arc<DemotionRecord> {
+        let record = DemotionRecord::new();
+        record
+            .set_store(Arc::clone(&self.store))
+            .expect("the record attaches to the store");
+        Arc::new(record)
+    }
+
     /// One process's book over the shared store, admitted with the approvals.
-    async fn book(&self) -> CoreTrustBook<StoreRecords> {
+    async fn book(&self) -> CoreTrustBook {
         let book = CoreTrustBook::new(
             Arc::new(Judge::default()),
-            StoreRecords::new(Arc::clone(&self.store)),
+            self.record(),
             Arc::clone(&self.audit),
             clock,
         );
@@ -210,7 +228,7 @@ async fn a_catalogue_that_moves_from_its_pin_quarantines_until_released() {
     let who = plane();
     let book = CoreTrustBook::new(
         Arc::new(Judge::default()),
-        StoreRecords::new(Arc::clone(&rig.store)),
+        rig.record(),
         Arc::clone(&rig.audit),
         clock,
     );
@@ -240,7 +258,7 @@ async fn a_catalogue_that_moves_from_its_pin_quarantines_until_released() {
 
     let restarted = CoreTrustBook::new(
         Arc::new(Judge::default()),
-        StoreRecords::new(Arc::clone(&rig.store)),
+        rig.record(),
         Arc::clone(&rig.audit),
         clock,
     );
@@ -429,7 +447,7 @@ async fn approval_root_valid_key_admits_and_verifies() {
     let entry = root_approval(&key_info(&key(1))).expect("a valid root key");
     let book = CoreTrustBook::new(
         Arc::new(Judge::default()),
-        StoreRecords::new(Arc::clone(&rig.store)),
+        rig.record(),
         Arc::clone(&rig.audit),
         clock,
     );
@@ -553,19 +571,22 @@ async fn verify_is_todays_trust_verify_body() {
 /// approval; one that commits keeps an approval only for the same pin and asks a new one for a new pin; and a
 /// decision made while a reload reads its rows is never undone by the older rows it read.
 mod instance_admission {
-    use std::future::Future;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use busbar_contract::persistence::{
+        BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision, Failure, Page,
+        PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
+    };
     use tokio::sync::Notify;
 
     use super::*;
-    use crate::plugin_records::{ChainRead, CommitOp, CommitOutcome, PluginRecords, Scope};
+    use crate::real_store::memory_backend::MemoryBackend;
 
     const INSTANCE: &str = "agents";
     const PARTY: &str = "remote";
 
-    /// Where an admission's read of its quarantine rows (the `D` prefix, its second durable read) stops: held
-    /// until the test lets it go, or refused.
+    /// Where an admission's read of the durable record stops: once a page of rows has been read, held until the
+    /// test lets it go (so what it read is older than anything decided meanwhile), or refused.
     #[derive(Default)]
     struct Gate {
         hold: AtomicBool,
@@ -574,109 +595,49 @@ mod instance_admission {
         go: Notify,
     }
 
-    /// The store's records, with an admission's quarantine read behind a [`Gate`].
+    /// The store's backend, with a read of the record's rows behind a [`Gate`].
     struct Gated {
-        inner: StoreRecords,
+        inner: MemoryBackend,
         gate: Arc<Gate>,
     }
 
-    impl PluginRecords for Gated {
-        fn get(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            key: &[u8],
-            sink: &mut (dyn FnMut(&[u8]) + Send),
-        ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
-            self.inner.get(who, scope, key, sink)
+    impl PersistenceBackend for Gated {
+        fn info(&self) -> BackendInfo {
+            self.inner.info()
         }
-        fn put(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            key: &[u8],
-            value: &[u8],
-            ttl_s: u64,
-        ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
-            self.inner.put(who, scope, key, value, ttl_s)
+        fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+            self.inner.read(request)
         }
-        fn claim_until(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            key: &[u8],
-            value: &[u8],
-            expires_at_s: u64,
-        ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
-            self.inner.claim_until(who, scope, key, value, expires_at_s)
-        }
-        fn claim(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            key: &[u8],
-            value: &[u8],
-            ttl_s: u64,
-        ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
-            self.inner.claim(who, scope, key, value, ttl_s)
-        }
-        fn del(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            key: &[u8],
-        ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
-            self.inner.del(who, scope, key)
-        }
-        fn list(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            prefix: &[u8],
-            limit: u32,
-            sink: &mut (dyn FnMut(&[u8], &[u8]) + Send),
-        ) -> impl Future<Output = Result<u32, RecordsDenied>> + Send {
-            async move {
-                if prefix.first() == Some(&b'D') {
-                    if self.gate.refuse.swap(false, Ordering::SeqCst) {
-                        return Err(RecordsDenied::Unavailable);
-                    }
-                    if self.gate.hold.swap(false, Ordering::SeqCst) {
-                        self.gate.reached.notify_one();
-                        self.gate.go.notified().await;
-                    }
+        fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+            Box::pin(async move {
+                if self.gate.refuse.swap(false, Ordering::SeqCst) {
+                    return Err(Failure::Unavailable);
                 }
-                self.inner.list(who, scope, prefix, limit, sink).await
-            }
+                let page = self.inner.scan(request).await;
+                if self.gate.hold.swap(false, Ordering::SeqCst) {
+                    self.gate.reached.notify_one();
+                    self.gate.go.notified().await;
+                }
+                page
+            })
         }
-        fn commit(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            ops: &[CommitOp<'_>],
-        ) -> impl Future<Output = Result<CommitOutcome, RecordsDenied>> + Send {
-            self.inner.commit(who, scope, ops)
+        fn commit(&self, candidate: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
+            self.inner.commit(candidate, key)
         }
-        fn append(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            chain: &[u8],
-            entry: &[u8],
-        ) -> impl Future<Output = Result<u64, RecordsDenied>> + Send {
-            self.inner.append(who, scope, chain, entry)
+        fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+            self.inner.clock(dataset)
         }
-        fn chain(
-            &self,
-            who: &Caller<'_>,
-            scope: Scope,
-            chain: &[u8],
-            after: u64,
-            limit: u32,
-            sink: &mut (dyn FnMut(u64, &[u8]) + Send),
-        ) -> impl Future<Output = Result<ChainRead, RecordsDenied>> + Send {
-            self.inner.chain(who, scope, chain, after, limit, sink)
-        }
+    }
+
+    /// A rig over a store whose record reads pass the returned [`Gate`].
+    async fn gated_rig() -> (Rig, Arc<Gate>) {
+        let gate = Arc::new(Gate::default());
+        let rig = Rig::over(Arc::new(Gated {
+            inner: MemoryBackend::default(),
+            gate: Arc::clone(&gate),
+        }))
+        .await;
+        (rig, gate)
     }
 
     /// The instance's one counterparty, pinned to the authenticity root `key(seed)`.
@@ -690,10 +651,10 @@ mod instance_admission {
     }
 
     /// A process's plain book over the rig's store, admitted under `key(seed)`'s pin.
-    async fn plain(rig: &Rig, seed: u8) -> CoreTrustBook<StoreRecords> {
+    async fn plain(rig: &Rig, seed: u8) -> CoreTrustBook {
         let book = CoreTrustBook::new(
             Arc::new(Judge::default()),
-            StoreRecords::new(Arc::clone(&rig.store)),
+            rig.record(),
             Arc::clone(&rig.audit),
             clock,
         );
@@ -702,18 +663,8 @@ mod instance_admission {
     }
 
     /// A book admitted under `key(1)`'s pin whose counterparty the operator approved at its sighted catalogue.
-    async fn approved(rig: &Rig) -> (CoreTrustBook<Gated>, Arc<Gate>) {
-        let gate = Arc::new(Gate::default());
-        let book = CoreTrustBook::new(
-            Arc::new(Judge::default()),
-            Gated {
-                inner: StoreRecords::new(Arc::clone(&rig.store)),
-                gate: Arc::clone(&gate),
-            },
-            Arc::clone(&rig.audit),
-            clock,
-        );
-        book.admit(INSTANCE, pinned(1)).await.expect("admitted");
+    async fn approved(rig: &Rig) -> CoreTrustBook {
+        let book = plain(rig, 1).await;
         book.sight(&plane(), PARTY, Some(d(7)), &[])
             .await
             .expect("a sighting");
@@ -721,13 +672,13 @@ mod instance_admission {
             .await
             .expect("the operator approves the sighted catalogue");
         assert_eq!(book.serves(&plane(), PARTY, None), DISTRUST_NONE);
-        (book, gate)
+        book
     }
 
     #[tokio::test]
     async fn a_dropped_reload_keeps_the_live_approval() {
-        let rig = Rig::new().await;
-        let (book, gate) = approved(&rig).await;
+        let (rig, gate) = gated_rig().await;
+        let book = approved(&rig).await;
         let before = book.judge().rows();
         gate.hold.store(true, Ordering::SeqCst);
         let mut reload = Box::pin(book.admit(INSTANCE, pinned(2)));
@@ -747,8 +698,8 @@ mod instance_admission {
 
     #[tokio::test]
     async fn a_rejected_reload_keeps_the_live_approval() {
-        let rig = Rig::new().await;
-        let (book, _gate) = approved(&rig).await;
+        let (rig, _gate) = gated_rig().await;
+        let book = approved(&rig).await;
         let before = book.judge().rows();
         let error = approval_entry(
             "trust.agents.remote",
@@ -768,8 +719,8 @@ mod instance_admission {
 
     #[tokio::test]
     async fn a_reload_refused_at_its_durable_read_keeps_the_live_approval() {
-        let rig = Rig::new().await;
-        let (book, gate) = approved(&rig).await;
+        let (rig, gate) = gated_rig().await;
+        let book = approved(&rig).await;
         let before = book.judge().rows();
         gate.refuse.store(true, Ordering::SeqCst);
         assert_eq!(
@@ -787,8 +738,8 @@ mod instance_admission {
 
     #[tokio::test]
     async fn a_committed_reload_keeps_a_same_pin_approval_and_asks_a_new_one_for_a_new_pin() {
-        let rig = Rig::new().await;
-        let (book, _gate) = approved(&rig).await;
+        let (rig, _gate) = gated_rig().await;
+        let book = approved(&rig).await;
         let before = book.judge().rows();
         book.admit(INSTANCE, pinned(1))
             .await
@@ -825,8 +776,8 @@ mod instance_admission {
 
     #[tokio::test]
     async fn a_decision_made_while_a_reload_reads_its_rows_is_not_undone_by_them() {
-        let rig = Rig::new().await;
-        let (book, gate) = approved(&rig).await;
+        let (rig, gate) = gated_rig().await;
+        let book = approved(&rig).await;
         gate.hold.store(true, Ordering::SeqCst);
         let reload = book.admit(INSTANCE, pinned(1));
         let revoke = async {

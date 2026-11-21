@@ -92,6 +92,9 @@ const OVERLAY_G: &str = r#"{"version":1,"groups":{"G":{"enabled":true}},"deleted
 const FOLDED_G: &str = "\
 config_version: 1
 listen: 0.0.0.0:8080
+listen_insecure_transport:
+  accept: [plaintext]
+  reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 store:
   module: sqlite
   settings:
@@ -410,7 +413,8 @@ fn ignore_overlay_with_a_pending_overlay_is_refused() {
     let refused = planned_with(&path, &|_| None, true).unwrap_err();
     assert_eq!(refused.word(), "CONFIG");
     assert!(
-        refused.to_string().contains("--ignore-overlay"),
+        refused.to_string().contains("without --config-only")
+            && !refused.to_string().contains("--ignore-overlay"),
         "{refused}"
     );
     assert_eq!(
@@ -752,40 +756,37 @@ fn the_overlay_rollback_restores_1_5_5s_file_from_every_state() {
     }
 }
 
-/// RED before §C (#457): `advanced` persists through the settings overlay, so the overlay's
-/// `route_policy: false` migrates away and is reported, and its `route_policy: true` refuses.
+/// UD-34 (owner): `advanced` persists through the settings overlay, so the overlay's
+/// `route_policy` (false or true) is folded into the migrated document as written, never dropped
+/// and never refused.
 #[test]
-fn route_policy_false_in_the_overlay_migrates_away_and_is_reported() {
-    let scratch = Scratch::new();
-    let path = scratch.deployment(BASE);
-    scratch.file(
-        DEFAULT_OVERLAY_FILENAME,
-        r#"{"version":1,"root":{"advanced":{"response_headers":{"server_timing":false,"route_policy":false}}}}"#,
-    );
-    let plan = planned(&path).unwrap();
-    let migrated = tree(plan.planned());
-    let headers = migrated.at("advanced").at("response_headers");
-    assert!(headers.get("route_policy").is_none(), "{}", plan.planned());
-    assert!(
-        plan.report()
-            .iter()
-            .any(|line| line.starts_with("advanced.response_headers.route_policy: false removed")),
-        "{:?}",
-        plan.report()
-    );
-
-    let scratch = Scratch::new();
-    let path = scratch.deployment(BASE);
-    scratch.file(
-        DEFAULT_OVERLAY_FILENAME,
-        r#"{"version":1,"root":{"advanced":{"response_headers":{"route_policy":true}}}}"#,
-    );
-    match planned(&path) {
-        Err(Refusal::Config(text)) => assert!(
-            text.starts_with("`advanced.response_headers.route_policy` was removed in 1.6.0"),
-            "{text}"
-        ),
-        Err(other) => panic!("a config refusal, not {other:?}"),
-        Ok(plan) => panic!("route_policy: true must refuse:\n{}", plan.planned()),
+fn route_policy_in_the_overlay_is_carried_as_written() {
+    for on in [false, true] {
+        let scratch = Scratch::new();
+        let path = scratch.deployment(BASE);
+        scratch.file(
+            DEFAULT_OVERLAY_FILENAME,
+            &format!(
+                r#"{{"version":1,"root":{{"advanced":{{"response_headers":{{"server_timing":false,"route_policy":{on}}}}}}}}}"#
+            ),
+        );
+        let plan = planned(&path)
+            .unwrap_or_else(|refusal| panic!("route_policy: {on} migrates: {refusal:?}"));
+        let migrated = tree(plan.planned());
+        let headers = migrated.at("advanced").at("response_headers");
+        assert_eq!(
+            headers.at("route_policy").as_bool(),
+            Some(on),
+            "{}",
+            plan.planned()
+        );
+        assert!(
+            !plan
+                .report()
+                .iter()
+                .any(|line| line.contains("route_policy")),
+            "{:?}",
+            plan.report()
+        );
     }
 }

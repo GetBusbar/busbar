@@ -44,8 +44,30 @@ fn errors_of(yaml: &str) -> Vec<String> {
     super::validate(&cfg).err().unwrap_or_default()
 }
 
+/// The installed operator words and the held audit rows are process-global, so each walk runs in a
+/// fresh child process of this test binary that runs only that test (`own_process`), never serialised,
+/// reset or relaxed. `name` is the test's own name inside this module.
+fn own_process(name: &str, walk: impl FnOnce()) {
+    super::own_process::own_process(module_path!(), name, walk);
+}
+
 #[test]
 fn a_referenced_third_party_claimant_is_refused_by_name() {
+    own_process(
+        "a_referenced_third_party_claimant_is_refused_by_name",
+        referenced_walk,
+    );
+}
+
+#[test]
+fn an_unreferenced_third_party_claimant_boots_with_its_audit_row() {
+    own_process(
+        "an_unreferenced_third_party_claimant_boots_with_its_audit_row",
+        unreferenced_walk,
+    );
+}
+
+fn referenced_walk() {
     install_inert();
     for yaml in [
         "identity-providers:\n  idp: { module: rogue-op }\n",
@@ -61,8 +83,7 @@ fn a_referenced_third_party_claimant_is_refused_by_name() {
     }
 }
 
-#[test]
-fn an_unreferenced_third_party_claimant_boots_with_its_audit_row() {
+fn unreferenced_walk() {
     install_inert();
     let errors = errors_of("identity-providers:\n  idp: { module: some-idp }\n");
     assert!(

@@ -347,20 +347,7 @@ fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
         Native::Usage(cell) => {
             let window = u64::try_from(cell.window_start)
                 .map_err(|_| fail("usage cell", "a negative window start"))?;
-            let ledger = UsageLedger {
-                requests: cell.head.requests,
-                billable_requests: cell.head.billable_requests,
-                models: cell
-                    .models
-                    .iter()
-                    .map(|(model, units)| ModelTokens {
-                        scale: busbar_contract::COUNT_SCALE,
-                        model: model.clone(),
-                        usage_units: tokens(units),
-                    })
-                    .collect(),
-            };
-            encode::ledger::migration_usage(&cell.bucket, window, &ledger)
+            encode::ledger::migration_usage(&cell.bucket, window, &ledger_of(cell))
                 .map_err(|e| fail("usage cell", e))?
         }
         Native::Metering(row) => {
@@ -368,24 +355,7 @@ fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
                 .bucket
                 .parse()
                 .map_err(|_| fail("metering row", "a bucket that is not a whole number"))?;
-            let metering = MeteringRow {
-                pricing: None,
-                scale: busbar_contract::COUNT_SCALE,
-                key_id: row.key_id.clone(),
-                model: row.model.clone(),
-                provider: row.provider.clone(),
-                tokens_input: i128::from(row.units.tokens_input),
-                tokens_output: i128::from(row.units.tokens_output),
-                tokens_cache_read: i128::from(row.units.tokens_cache_read),
-                tokens_cache_write: i128::from(row.units.tokens_cache_write),
-                requests: row.units.requests,
-                billable_requests: row.units.billable_requests,
-                key_group_at_use: row.key_group_at_use.clone(),
-                pricing_version: row.pricing_version.clone(),
-                priced_from_ms: 0,
-                usage_units: Default::default(),
-            };
-            encode::ledger::migration_metering(bucket, &metering)
+            encode::ledger::migration_metering(bucket, &metering_of(row))
                 .map_err(|e| fail("metering row", e))?
         }
         Native::Audit(row) => {
@@ -404,6 +374,74 @@ fn rows_of(native: &Native) -> Result<Vec<(Address, SecureVec)>, StoreFail> {
         }
     };
     Ok(secure_rows(rows))
+}
+
+/// One converted usage cell as the native ledger holds it.
+fn ledger_of(cell: &records::UsageCell) -> UsageLedger {
+    UsageLedger {
+        requests: cell.head.requests,
+        billable_requests: cell.head.billable_requests,
+        models: cell
+            .models
+            .iter()
+            .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
+            .map(|((model, units), classes)| ModelTokens {
+                scale: busbar_contract::COUNT_SCALE,
+                model: model.clone(),
+                usage_units: with_classes(tokens(units), classes.map(Vec::as_slice)),
+            })
+            .collect(),
+    }
+}
+
+/// One converted metering row as the native ledger holds it. A legacy row read by name carries its
+/// counts by the plane's declared classes: each lands whole, a class the row's fixed token fields hold
+/// in its field (the kernel reads those classes there), every other one in `usage_units`.
+fn metering_of(row: &records::Metering) -> MeteringRow {
+    let mut counts = with_classes(tokens(&row.units), Some(&row.classes));
+    let mut field = |unit: &str| counts.remove(unit).unwrap_or(0);
+    let (tokens_input, tokens_output, tokens_cache_read, tokens_cache_write) = {
+        use busbar_contract::records::{
+            UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
+        };
+        (
+            field(UNIT_INPUT),
+            field(UNIT_OUTPUT),
+            field(UNIT_CACHE_READ),
+            field(UNIT_CACHE_WRITE),
+        )
+    };
+    MeteringRow {
+        pricing: None,
+        scale: busbar_contract::COUNT_SCALE,
+        key_id: row.key_id.clone(),
+        model: row.model.clone(),
+        provider: row.provider.clone(),
+        tokens_input,
+        tokens_output,
+        tokens_cache_read,
+        tokens_cache_write,
+        requests: row.units.requests,
+        billable_requests: row.units.billable_requests,
+        key_group_at_use: row.key_group_at_use.clone(),
+        pricing_version: row.pricing_version.clone(),
+        priced_from_ms: 0,
+        usage_units: counts,
+    }
+}
+
+/// `counts` with every declared-class count of a legacy row read by name added, exactly; a zero
+/// count is not kept.
+fn with_classes(
+    mut counts: std::collections::BTreeMap<String, i128>,
+    classes: Option<&[(String, u64)]>,
+) -> std::collections::BTreeMap<String, i128> {
+    for (class, count) in classes.unwrap_or_default() {
+        if *count != 0 {
+            *counts.entry(class.clone()).or_default() += i128::from(*count);
+        }
+    }
+    counts
 }
 
 /// The four token classes of one converted entry, already in scale 6; a zero class is not kept.
@@ -579,7 +617,20 @@ pub(crate) fn run_blocking(
             .then_some(&self_id as records::SelfId<'_>),
         stamped,
     };
-    let report = records::run(store, &inputs).map_err(|r| r.to_string())?;
+    // The admitted plane that owned the 1.5.5 count columns converts the legacy usage rows by its
+    // declared classes (`D_LEGACY_CLASS`); with none, a legacy usage row refuses CONFIG.
+    let legacy_map = crate::root::migrate::linked_legacy_map()?;
+    let columns = legacy_map
+        .as_ref()
+        .map(crate::root::migrate::LegacyMap::columns);
+    let legacy = legacy_map
+        .as_ref()
+        .zip(columns.as_deref())
+        .map(|(map, columns)| records::units::LegacyColumns {
+            term: &map.term,
+            columns,
+        });
+    let report = records::run_with(store, &inputs, legacy.as_ref()).map_err(|r| r.to_string())?;
     Ok(report)
 }
 
@@ -665,3 +716,7 @@ mod key_handoff_tests {
 #[cfg(test)]
 #[path = "tests/format_admission.rs"]
 mod format_admission;
+
+#[cfg(test)]
+#[path = "tests/migrate_records_classes.rs"]
+mod migrate_records_classes;

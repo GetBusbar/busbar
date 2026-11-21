@@ -422,12 +422,26 @@ fn read_unit_facts(r: &mut Reader<'_>, billing: bool) -> Option<UnitFacts> {
                 .labels
                 .push((std::sync::Arc::from(name), value));
         }
-        if unit.records.is_empty() && !billing {
+        // An empty records tail stands only before a delivery tail (the writer frames it there and
+        // nowhere else); anywhere else it is a second spelling of one record.
+        if unit.records.is_empty() && !billing && r.done() {
             return None;
         }
     }
     if billing {
         unit.billing = Some(crate::record::billing::PartitionedBillingV1::read(r)?);
+    }
+    // The optional delivery tail, last: present only when the record seals the answer's delivery.
+    // Words that are not the frozen tags, or a reason that disagrees with the state, refuse it.
+    if !r.done() {
+        let state = r.bounded_text(16)?;
+        let reason = r.bounded_text(16)?;
+        let body_bytes = r.num()?;
+        unit.delivery = Some(crate::record::DeliveryFacts::new(
+            &state,
+            (!reason.is_empty()).then_some(reason.as_str()),
+            body_bytes,
+        )?);
     }
     Some(unit)
 }

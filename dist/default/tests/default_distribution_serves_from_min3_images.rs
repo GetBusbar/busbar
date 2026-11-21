@@ -22,13 +22,15 @@
 
 #[path = "common/boot.rs"]
 mod boot;
+#[path = "common/upstream.rs"]
+mod upstream;
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ADMIN_TOKEN: &str = "min3-images-operator-token";
@@ -53,24 +55,30 @@ struct Node {
 
 impl Node {
     /// Boot on fresh loopback ports. `operator`: bind the admin listener behind the linked admin-tokens image; `upstream`:
-    /// route one model to that loopback port.
-    fn boot(upstream: Option<u16>, operator: bool) -> Self {
+    /// route one model to that loopback TLS responder, its CA trusted for that destination alone.
+    fn boot(upstream: Option<&upstream::Responder>, operator: bool) -> Self {
         Self::boot_with_planes(upstream, operator, false)
     }
 
     /// `planes`: add the data listener's `public_url`, so the routes whose challenge names the plane's public URL
     /// (mcp) are mounted too, and the documented `mcp: { canonical_uri, authorization_servers }` (docs/mcp.md):
     /// the audience the MCP plane is bound to (RFC 8707), `{MCP_AUDIENCE}` on the data listener, and the one
-    /// issuer its protected resource metadata names (required), the admin listener.
-    fn boot_with_planes(upstream: Option<u16>, operator: bool, planes: bool) -> Self {
+    /// issuer its protected resource metadata names (required), the admin listener. Every other linked plane's
+    /// section is written empty (`agents: {}`, `decisions: {}`, `streams: {}`): a plane whose section the document
+    /// does not write is not opened (LAW 7), and an empty section serves it at its defaults.
+    fn boot_with_planes(
+        upstream: Option<&upstream::Responder>,
+        operator: bool,
+        planes: bool,
+    ) -> Self {
         let dir = workdir();
         let (data, admin) = (boot::free_port(), boot::free_port());
         let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
         let settings = format!("{{ sha256: \"{digest}\" }}");
         let sections = if planes {
             format!(
-                "public_url: \"http://127.0.0.1:{data}\"\nmcp:\n  canonical_uri: \"{}\"\n  \
-                 authorization_servers: [\"http://127.0.0.1:{admin}\"]\n",
+                "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  canonical_uri: \"{}\"\n  \
+                 authorization_servers: [\"http://127.0.0.1:{admin}\"]\nagents: {{}}\ndecisions: {{}}\nstreams: {{}}\n",
                 mcp_audience(data)
             )
         } else {
@@ -205,7 +213,7 @@ fn write_configs(
     data: u16,
     admin: u16,
     operator: Option<&str>,
-    upstream: Option<u16>,
+    upstream: Option<&upstream::Responder>,
     chain: Chain,
     extra: &str,
 ) {
@@ -228,13 +236,22 @@ fn write_configs(
     let (catalog, routing) = upstream.map_or_else(
         || ("{}\n".to_owned(), String::new()),
         |upstream| {
+            // The provider's credential goes only over TLS: the upstream is a TLS responder, and the
+            // one trust store (`outbound.tls`, docs/configuration.md) trusts its private CA for that
+            // destination alone (an IP entry matches the IP-literal dial; its anchors replace roots).
+            let ca = upstream
+                .ca_pem
+                .as_ref()
+                .expect("the provider upstream is a TLS responder");
+            let ca = busbar_contract::json::to_string(ca).expect("a YAML-compatible PEM string");
             (
-                format!("mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{upstream}\"\n  error_map: {{}}\n"),
-                // The upstream is plaintext loopback: only the llm plane's own audited acceptance
-                // admits that dial (TRANSPORT-SECURITY-POLICY §4; no loopback exemption).
                 format!(
-                    "providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  {MODEL}:\n    provider: mock\n\
-                     llm:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n"
+                    "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n",
+                    upstream.url()
+                ),
+                format!(
+                    "providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\npools:\n  models:\n    {MODEL}:\n      provider: mock\n\
+                     outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{ca}]\n"
                 ),
             )
         },
@@ -265,71 +282,34 @@ store: {{ module: memory }}
     .expect("config.yaml");
 }
 
-/// An OpenAI-shaped upstream on loopback that answers every chat call, counting them.
-fn spawn_upstream() -> (u16, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the upstream");
-    let port = listener
-        .local_addr()
-        .expect("the upstream's address")
-        .port();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&calls);
-    std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            let Ok(mut stream) = conn else { continue };
-            let counted = Arc::clone(&counted);
-            std::thread::spawn(move || {
-                if read_request(&mut stream).is_none() {
-                    return;
-                }
-                counted.fetch_add(1, Ordering::SeqCst);
-                let body = format!(
-                    r#"{{"id":"chatcmpl-min3","object":"chat.completion","created":0,"model":"{MODEL}","choices":[{{"index":0,"message":{{"role":"assistant","content":"served"}},"finish_reason":"stop"}}],"usage":{{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}}}"#
-                );
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
-                     connection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.flush();
-            });
-        }
+/// An OpenAI-shaped upstream on a loopback TLS socket (its own private CA, a leaf for `127.0.0.1`) that answers
+/// every chat call. A chat body carries no JSON-RPC `method`, so every call is counted under `""`.
+fn spawn_upstream() -> upstream::Responder {
+    let body = busbar_contract::json::json!({
+        "id": "chatcmpl-min3",
+        "object": "chat.completion",
+        "created": 0,
+        "model": MODEL,
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": "served" },
+            "finish_reason": "stop",
+        }],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
     });
-    (port, calls)
+    let body = busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(&body).expect("the answer is JSON"),
+    )
+    .expect("the answer reads as the responder's body");
+    upstream::Responder::start_tls(BTreeMap::from([(
+        String::new(),
+        upstream::Answer::Http { status: 200, body },
+    )]))
 }
 
-/// One request's head and body (by content-length), or None when the peer closes first.
-fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .ok()?;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let head_end = loop {
-        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break at + 4;
-        }
-        let n = stream.read(&mut chunk).ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
-    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
-    let len = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length:"))
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    while buf.len() < head_end + len {
-        let n = stream.read(&mut chunk).ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    Some(buf)
+/// The chat calls the upstream received.
+fn chat_calls(upstream: &upstream::Responder) -> usize {
+    upstream.received().get("").copied().unwrap_or(0)
 }
 
 /// One HTTP/1.1 exchange: the status and the body text.
@@ -354,10 +334,36 @@ fn exchange(port: u16, method: &str, path: &str, headers: &str, body: &[u8]) -> 
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    let body = text
-        .split_once("\r\n\r\n")
-        .map_or_else(String::new, |(_, body)| body.to_owned());
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let chunked = head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && value.trim().eq_ignore_ascii_case("chunked")
+        })
+    });
+    let body = if chunked {
+        dechunk(body)
+    } else {
+        body.to_owned()
+    };
     (status, body)
+}
+
+/// A chunked body's payload (RFC 9112 §7.1): each `<hex size>[;ext]\r\n<data>\r\n` up to the zero-size chunk.
+fn dechunk(mut rest: &str) -> String {
+    let mut out = String::new();
+    while let Some((size, after)) = rest.split_once("\r\n") {
+        let size = size.split(';').next().unwrap_or("").trim();
+        let Ok(n) = usize::from_str_radix(size, 16) else {
+            break;
+        };
+        if n == 0 || after.len() < n {
+            break;
+        }
+        out.push_str(&after[..n]);
+        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+    }
+    out
 }
 
 /// `/healthz` over HTTP/2 with prior knowledge (no TLS, no upgrade): the status.
@@ -513,8 +519,8 @@ fn the_linked_webrtc_image_is_an_opened_transport_instance() {
 
 #[test]
 fn a_provider_call_dials_out_through_the_linked_http_image_and_the_memory_store_records_it() {
-    let (upstream, calls) = spawn_upstream();
-    let node = Node::boot(Some(upstream), true);
+    let upstream = spawn_upstream();
+    let node = Node::boot(Some(&upstream), true);
     assert_instance(&node, "store", "busbar-store-memory");
     let key = node.mint("min3-provider-call", None);
     let (status, body) = exchange(
@@ -533,12 +539,28 @@ fn a_provider_call_dials_out_through_the_linked_http_image_and_the_memory_store_
     );
     assert!(body.contains("served"), "the upstream's answer: {body}");
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        chat_calls(&upstream),
         1,
         "exactly one dial reached the upstream"
     );
-    let (status, usage) = node.admin_get("/usage");
-    assert_eq!(status, 200, "the operator reads usage: {usage}");
+    // Usage is filed write-behind, one group commit per `advanced.usage_flush_interval_ms`
+    // (docs/configuration.md): wait until the read files the one served request, then hold it to
+    // the model. The wait is e2e_support's `WAIT` (20 s).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let usage = loop {
+        let (status, usage) = node.admin_get("/usage");
+        assert_eq!(status, 200, "the operator reads usage: {usage}");
+        let read = busbar_contract::json::parse_value(usage.as_bytes())
+            .unwrap_or_else(|e| panic!("usage JSON ({e}): {usage}"));
+        if read["total"]["requests"] == 1 {
+            break usage;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the memory store never filed the served call: {usage}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
     assert!(
         usage.contains(MODEL),
         "the memory store recorded the call under its model: {usage}"
@@ -586,16 +608,17 @@ fn an_empty_data_chain_is_refused_at_boot_before_any_listener_accepts() {
     );
 }
 
-/// `mcp: { canonical_uri }` naming no issuer is refused at boot with the plane's own refusal (core hands the plane
-/// the whole block, canonical_uri included); no listener ever accepts. The documented full block boots (below).
+/// `mcp: { canonical_uri }` naming no issuer boots: a plane carries no auth policy (owner directive ANON-PLANES; auth
+/// is core's), and RFC 9728 makes `authorization_servers` OPTIONAL. The node serves, and the plane's old refusal is
+/// nowhere in its log. The documented full block boots too (below).
 #[test]
-fn an_mcp_block_with_a_canonical_uri_and_no_issuer_is_refused_at_boot_by_the_plane() {
+fn an_mcp_block_with_a_canonical_uri_and_no_issuer_boots() {
     let dir = workdir();
     let (data, admin) = (boot::free_port(), boot::free_port());
     let digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     let settings = format!("{{ sha256: \"{digest}\" }}");
     let sections = format!(
-        "public_url: \"http://127.0.0.1:{data}\"\nmcp:\n  canonical_uri: \"{}\"\n",
+        "public_url: \"http://127.0.0.1:{data}\"\ntools:\n  canonical_uri: \"{}\"\n",
         mcp_audience(data)
     );
     write_configs(
@@ -607,10 +630,28 @@ fn an_mcp_block_with_a_canonical_uri_and_no_issuer_is_refused_at_boot_by_the_pla
         Chain::Keys,
         &sections,
     );
-    let log = boot_is_refused(&dir, data, admin);
+    let log = std::fs::File::create(dir.join("out.log")).expect("the boot log");
+    let process = boot::Reap(
+        Command::new(boot::exe())
+            .current_dir(&dir)
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env("MOCK_KEY", "mock-upstream-key")
+            .stdout(log.try_clone().expect("the boot log"))
+            .stderr(log)
+            .spawn()
+            .expect("boot the default binary"),
+    );
+    let mut node = Node {
+        process,
+        dir,
+        data,
+        admin,
+    };
+    node.wait_ready();
     assert!(
-        log.contains("mcp.authorization_servers must list at least one issuer"),
-        "the refusal is the plane's: a block naming no issuer; log:\n{log}"
+        !node.log().contains("must list at least one issuer"),
+        "no plane refuses a block naming no issuer; log:\n{}",
+        node.log()
     );
 }
 
@@ -661,8 +702,8 @@ fn the_documented_mcp_canonical_uri_is_the_planes_audience_and_binds_it() {
 /// reason (an "is not served" line naming the route in the boot log). A refused plane answer carries its reason.
 #[test]
 fn each_linked_plane_answers_one_keyed_request_or_states_its_refusal() {
-    let (upstream, _calls) = spawn_upstream();
-    let node = Node::boot_with_planes(Some(upstream), true, true);
+    let upstream = spawn_upstream();
+    let node = Node::boot_with_planes(Some(&upstream), true, true);
     let key = node.mint("min3-planes", None);
     let mcp_key = node.mint("min3-planes-mcp", Some(&mcp_audience(node.data)));
     let chat = format!(r#"{{"model":"{MODEL}","messages":[{{"role":"user","content":"ping"}}]}}"#);

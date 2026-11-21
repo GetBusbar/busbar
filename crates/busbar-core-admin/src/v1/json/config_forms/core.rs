@@ -10,6 +10,21 @@ fn unsigned() -> Value {
         "x-busbar-integer-token":"unsigned","x-busbar-exact-number":{"representation":"json-integer-token","bits":64,"signed":false}})
 }
 
+/// A hook's `signals` as the document states it, from the catalog itself: every name parses (an
+/// old config still loads), and each retired one ([`busbar_contract::signal::Signal::retired`])
+/// is named as dropped at load with a warning.
+fn signals_description() -> String {
+    let retired: Vec<String> = busbar_contract::signal::Signal::ALL
+        .iter()
+        .filter(|signal| signal.retired())
+        .map(|signal| format!("`{}`", signal.name()))
+        .collect();
+    format!(
+        "Signals the hook asks for. Retired (hook 3.0 sends them to no hook): {}; a config that still names one loads with a warning and the name is dropped.",
+        retired.join(", ")
+    )
+}
+
 pub(super) fn definitions(defs: &mut Map<String, Value>) {
     let mut branches = Vec::new();
     for metric in ["requests", "tokens", "budget", "concurrent"] {
@@ -86,7 +101,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "priority":{"type":"integer","minimum":0,"maximum":65535,"x-busbar-integer-token":"unsigned","default":0},
         "on_empty":nullable(json!({"enum":["reject","weighted","first"]})),
         "settings":{"type":"object","default":{},"x-busbar-module-settings":true},
-        "signals":{"type":"array","items":{"enum":busbar_contract::signal::Signal::ALL.iter().map(|signal|signal.name()).collect::<Vec<_>>()},"default":[]},
+        "signals":{"type":"array","items":{"enum":busbar_contract::signal::Signal::ALL.iter().map(|signal|signal.name()).collect::<Vec<_>>()},"default":[],"description":signals_description()},
         "global":{"type":"boolean","default":false},"default":{"type":"boolean","default":false},
         "groups":strings(),"phase":phase
     }));

@@ -76,12 +76,18 @@ async fn mode_refused_exchange_leaves_its_verified_identitys_replay_claim_unclai
     };
     let now = busbar_kernel::store::now();
     for _ in 0..2 {
-        let claim = crate::auth::PendingClaim::for_identity(
+        let pending = crate::auth::PendingClaim::for_identity(
             &"mode-replay-idp".into(),
             &identity,
             Some(gov.clone()),
             now,
         );
+        let claim = async {
+            match &pending {
+                Some(pending) => pending.win().await,
+                None => true,
+            }
+        };
         let error = match admit_exchange_mint(&verdict, &bindings, &policy, 3600, Some(&gov), claim)
             .await
         {
@@ -175,22 +181,10 @@ async fn exchange_answers_a_held_subject_403_with_a_coded_body() {
 
 #[tokio::test]
 async fn exchange_verifier_outcome_projection_preserves_failed_and_faulted_503() {
-    use busbar_contract::auth_calls::{Verified, VerifiedIdentity};
-    for faulted in [false, true] {
-        let verified = if faulted {
-            Verified::Identity(VerifiedIdentity {
-                subject: "faulted".into(),
-                ..Default::default()
-            })
-        } else {
-            Verified::Failed
-        };
-        let judged = crate::auth::data_verdict_of("door", verified.into(), faulted).map(|judged| {
-            crate::auth::chain_position_verdict(&"door".into(), judged.verdict)
-                .unwrap_or(crate::auth::ChainVerdict::Denied)
-        });
-        let response =
-            exchange_verdict_result(judged).expect_err("no verdict refuses the exchange");
+    // A data chain whose verifier failed, faulted or was full answers `Unavailable`
+    // (`native_data::judge_head`): never a denial.
+    for unavailable in [DataRefused::Unavailable, DataRefused::Capacity] {
+        let response = judged_refusal(unavailable);
         assert_eq!(
             (
                 response.status().as_u16(),
@@ -203,6 +197,11 @@ async fn exchange_verifier_outcome_projection_preserves_failed_and_faulted_503()
             "failed/faulted exchange:503 +Retry-After (SIGN-auth-kind 2026-10-30)"
         );
     }
+    assert_eq!(
+        judged_refusal(DataRefused::Credential).status().as_u16(),
+        401,
+        "an unverified exchange is the one 401"
+    );
 }
 
 struct ReplayBackend {

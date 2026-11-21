@@ -49,14 +49,17 @@ async fn hosted_with_secret(
     for (name, button) in methods {
         let mut provider = serde_json::json!({"module":module,"settings":settings});
         if *button {
-            provider["browser_login"] =
-                serde_json::json!({"client_id":"oauth-hosted","client_secret":{"file":secret}});
+            // KR-I9: the login client's credentials are the instance's settings; the empty
+            // `browser_login` block is the button.
+            provider["settings"]["client_id"] = serde_json::json!("oauth-hosted");
+            provider["settings"]["client_secret"] = serde_json::json!({"file": secret});
+            provider["browser_login"] = serde_json::json!({});
         }
         definitions.insert((*name).into(), provider);
     }
     let app = application_with_auth_plugin(
         serde_json::json!({
-            "providers":{},"models":{},"public_url":"https://busbar.example.com",
+            "providers":{},"public_url":"https://busbar.example.com",
             "identity-providers":definitions,"auth":{"chain":[],"admin_auth":[]},
             "advanced":{},
         }),

@@ -5,9 +5,6 @@
 //! the secret rule on every admin read. The admin token, the signing key and a minted key's token
 //! are canaries: none may reach any admin body, in raw, hex, base64 or base64url form.
 
-use std::collections::HashSet;
-use std::sync::Arc;
-
 use base64::Engine as _;
 use busbar_contract::json::{json, JsonContainerTrait, JsonValueTrait, Value};
 
@@ -22,6 +19,8 @@ const SIGNING_KEY: &[u8; 32] = b"tree-canary-signing-key-7d41e9ab";
 struct Served {
     addr: std::net::SocketAddr,
     handle: tokio::task::JoinHandle<()>,
+    /// The served deployment's owners, kept for as long as it serves.
+    _kept: crate::distribution::rig::native_admin::Kept,
     dir: std::path::PathBuf,
     client: reqwest::Client,
     /// The document written to the operator's file.
@@ -103,9 +102,12 @@ async fn serve(name: &str) -> Served {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode(SIGNING_KEY)).unwrap();
     std::fs::write(&operator_token, ADMIN_TOKEN).unwrap();
-    let operator = busbar_kernel::config::operator_provider().to_string();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    )
+    .to_string();
     let mut document = json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "auth": { "chain": [], "admin_auth": [operator.as_str()],
                   "signing_key": { "file": shown(&signing_key) } },
         "store": { "module": module.as_str(), "settings": settings },
@@ -123,39 +125,18 @@ async fn serve(name: &str) -> Served {
     let text = busbar_contract::json::to_string(&document).unwrap();
     std::fs::write(&config_path, &text).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
-    let deploy =
-        busbar_kernel::config::deploy_from_yaml_str(&text, &crate::root::boot::axis_test_grammar())
-            .expect("the operator file parses as boot reads it");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .unwrap()
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone()).unwrap();
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor.clone()),
-        true,
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            busbar_contract::yaml::from_str::<busbar_contract::json::Value>(&text)
+                .expect("the operator file reads"),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .await
-    .unwrap();
+    .await;
+    let anchor = prepared.core();
+    let deploy = prepared.deploy();
     crate::root::records_capture::configure(&deploy.records);
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module).await.unwrap();
     let identity = busbar_kernel::persistence::boot_identity::BootIdentity::new(anchor).unwrap();
     let deployment = identity.keep_deployment_id().await.unwrap();
     let seed = identity.stored_keyset().await.unwrap().unwrap();
@@ -170,19 +151,13 @@ async fn serve(name: &str) -> Served {
         format!("u_{}", hex::encode(&mac[..16])),
         "the derived canary is the process's bound K_user"
     );
-    limits.keep().await.unwrap();
 
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, kept) = served.into_parts();
     Served {
         addr,
         handle,
+        _kept: kept,
         dir: directory,
         client: reqwest::Client::new(),
         document,
@@ -312,7 +287,7 @@ async fn config_tree_declared_round_trips() {
     // Every section the operator wrote is served, and a section that holds no secret position
     // is served exactly as written.
     assert_eq!(keys(&base["sections"]), keys(&s.document), "{}", tree.text);
-    for section in ["providers", "models", "groups", "advanced"] {
+    for section in ["providers", "groups", "advanced"] {
         assert_eq!(
             text_of(&base["sections"][section]),
             text_of(&s.document[section]),

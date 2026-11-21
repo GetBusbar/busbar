@@ -76,7 +76,7 @@ fn admit<'a>(r: &Rig, group: Option<&str>) -> Admit<'a> {
 }
 
 fn five_tokens() -> SessionUsage {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["requests", "tokens"]);
     usage
         .answer(
             "tokens",
@@ -108,7 +108,7 @@ fn a_cancelled_unit_is_closed_by_its_settlement_too() {
     let r = rig(BTreeMap::new());
     let unit = r.billing.open(admit(&r, None)).unwrap();
     unit.money
-        .ended(&unit.ctx, Ending::Failed, &SessionUsage::new(), None);
+        .ended(&unit.ctx, Ending::Failed, &SessionUsage::default(), None);
     r.billing.settle(unit.ctx.key, super::end_of(502, true));
     assert_eq!(r.money.open_units(), 0);
 }
@@ -395,4 +395,701 @@ fn parent_with_its_budget_spent() -> (Rig, Arc<GovState>, super::Unit) {
     );
     assert_eq!(r.money.open_units(), 1, "only the parent is open");
     (r, gov, parent)
+}
+
+/// PROOF-093-F rows 275-277, 281, 284-288, 345 (OWED-095 batch P095-20): `on_exhaust: downgrade`
+/// and the routed unit that reaches no member, on the native route admission a port request takes
+/// (`RequestAllocation::forward`, then `PlaneMoney::admit_existing`, then `PortBilling::settle`).
+/// The seat `seat` walks section pools over its registrations `m1`..`m3`: `frontier` and `first`
+/// over m1, `value` and `second` over m2, `third` over m3, and the member-granted `crew` over m2
+/// and m3. Every request charges the seat's own fee of ten cents on its fee lane.
+mod routed {
+    use super::*;
+    use crate::config::groups::{LimitCfg, LimitMetric, LimitWindow, OnExhaust};
+    use crate::governance::WINDOW_TOTAL;
+    use crate::host_services::{
+        InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone, NestRoute,
+        ServingGeneration,
+    };
+    use crate::host_units::UnitRecord;
+    use crate::plane_driver::port_egress::SeatPool;
+    use crate::plane_driver::request_admission::{
+        AdmissionError, AdmittedRequest, RequestAllocation, RequestDomain, RequestRoutes,
+        RequestWalk, SectionPool,
+    };
+    use crate::plane_driver::{FeeRefund, NativeAdmissionError};
+    use crate::upstreams::{ConfiguredUpstreams, UpstreamDef, UpstreamTls};
+    use busbar_contract::kinds::codes::KindCode;
+    use busbar_contract::records::ScopeRef;
+    use busbar_contract::services::Caller;
+    use busbar_contract::UnitKey;
+    use busbar_kernel_ledger::cost::PlaneFees;
+
+    /// The seat's per-request fee, cents.
+    const FEE: i64 = 10;
+    const SEP: char = '\u{1f}';
+
+    struct NoChildren;
+    impl NestRoute for NoChildren {
+        fn nest(&self, _: InvocationContext, _: Nest, _: NestDone) {
+            panic!("a routed unit's admission nests nothing");
+        }
+    }
+
+    fn registration(name: &str) -> Arc<UpstreamDef> {
+        Arc::new(UpstreamDef {
+            name: name.into(),
+            resource: None,
+            allow_private: false,
+            url: Some("https://upstream.example".into()),
+            command: None,
+            tls: UpstreamTls {
+                pin_spki: vec![],
+                client_identity: None,
+                trust: None,
+            },
+            auth: None,
+        })
+    }
+
+    fn routes() -> RequestRoutes {
+        let upstreams = Arc::new(ConfiguredUpstreams::from_definitions(
+            ["m1", "m2", "m3"]
+                .into_iter()
+                .map(registration)
+                .map(|d| (d.name.clone(), d))
+                .collect(),
+        ));
+        let seat = Arc::new(SeatPool::of("seat", &upstreams).unwrap());
+        let pool = |members: &[&str], member_granted: bool| SectionPool {
+            members: members.iter().map(|m| (*m).to_owned()).collect(),
+            fallback: None,
+            member_granted,
+        };
+        RequestRoutes::new("seat", Some(Arc::from("pool")), None, Some(seat))
+            .unwrap()
+            .with_registrations(upstreams)
+            .unwrap()
+            .with_section_pools(BTreeMap::from([
+                ("frontier".to_owned(), pool(&["m1"], false)),
+                ("value".to_owned(), pool(&["m2"], false)),
+                ("first".to_owned(), pool(&["m1"], false)),
+                ("second".to_owned(), pool(&["m2"], false)),
+                ("third".to_owned(), pool(&["m3"], false)),
+                ("crew".to_owned(), pool(&["m2", "m3"], true)),
+            ]))
+            .unwrap()
+    }
+
+    fn limit(metric: LimitMetric, amount: u64, pool: Option<&str>) -> LimitCfg {
+        LimitCfg {
+            selected: None,
+            metric,
+            amount,
+            per: (metric != LimitMetric::Concurrent).then_some(LimitWindow::Total),
+            scope: pool.map(ScopeRef::pool),
+            on_exhaust: None,
+            downgrade_to: None,
+        }
+    }
+
+    /// A pool-scoped budget of `cents` on `pool` that downgrades to `to` when spent.
+    fn downgrading(pool: &str, cents: u64, to: &str) -> LimitCfg {
+        LimitCfg {
+            on_exhaust: Some(OnExhaust::Downgrade),
+            downgrade_to: Some(ScopeRef::pool(to)),
+            ..limit(LimitMetric::Budget, cents, Some(pool))
+        }
+    }
+
+    struct Book {
+        gov: Arc<GovState>,
+        cost: Arc<CostModel>,
+        money: Arc<PlaneMoney>,
+        billing: PortBilling,
+        routes: RequestRoutes,
+    }
+
+    fn book(limits: Vec<LimitCfg>) -> Book {
+        let groups = BTreeMap::from([(
+            "team".to_owned(),
+            GroupCfg {
+                limits,
+                ..GroupCfg::default()
+            },
+        )]);
+        let store = ready(crate::real_store::core());
+        let gov = Arc::new(ready(GovState::new_with_core(store, None, None)).unwrap());
+        let cost = Arc::new(CostModel::resolve_parts(None, 0, &groups).with_plane_fees(
+            &BTreeMap::from([(
+                "seat".into(),
+                PlaneFees {
+                    per_request: FEE,
+                    per_session: 0,
+                },
+            )]),
+        ));
+        let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
+        let billing = PortBilling::new(
+            Arc::clone(&money),
+            Arc::clone(&gov),
+            Arc::new(UnitKeyMint::default()),
+            Arc::new(crate::plane_driver::CoreAudit),
+        );
+        Book {
+            gov,
+            cost,
+            money,
+            billing,
+            routes: routes(),
+        }
+    }
+
+    /// The pool grant of a key that may use every pool: `allowed_scopes` `pool: ["*"]`. Key access
+    /// is deny by default (ARCH-DECISIONS 7), so a key that states no list reaches no pool.
+    const EVERY_POOL: Option<&[&str]> = Some(&[crate::plane_grants::grant::ALL_ITEMS]);
+
+    /// A key of group `team`; `scopes` = its `allowed_scopes` (pool kind), `None` = no list at
+    /// all, which reaches nothing.
+    fn team_key(scopes: Option<&[&str]>) -> Arc<VirtualKey> {
+        Arc::new(VirtualKey {
+            id: "k".into(),
+            enabled: true,
+            group: Some("team".into()),
+            allowed_scopes: scopes.map(|names| names.iter().map(|n| ScopeRef::pool(*n)).collect()),
+            ..Default::default()
+        })
+    }
+
+    fn context(unit: u64, key: &Arc<VirtualKey>) -> (InvocationContext, NativeInvocationAdmission) {
+        let core = Arc::new(KernelServices::new());
+        let caller = Caller::for_test(Arc::from("seat"), KindCode::Plane);
+        let lease = core.admit_native_invocation(&caller).unwrap();
+        assert!(core.units().pre_admitted_for(
+            unit,
+            &caller,
+            UnitRecord {
+                principal: Some(Arc::clone(key)),
+                depth: 0,
+            }
+        ));
+        let generation = Arc::new(ServingGeneration::try_new(core, Arc::new(NoChildren)).unwrap());
+        (
+            InvocationContext::new(generation, caller, unit).unwrap(),
+            lease,
+        )
+    }
+
+    /// One unit's walk as the port resolves it, then its one admission.
+    struct Charged {
+        /// The walk resolution: `Err` = refused before any money.
+        walked: Result<(), AdmissionError>,
+        /// The domain, pool and walk members the unit was routed over.
+        domain: Option<RequestDomain>,
+        pool: Option<String>,
+        members: Vec<String>,
+        /// The pool a downgrade moved the walk to.
+        downgraded: Option<String>,
+        admitted: Option<Result<AdmittedRequest, NativeAdmissionError>>,
+        _lease: NativeInvocationAdmission,
+    }
+
+    fn charge(b: &Book, key: &Arc<VirtualKey>, unit: u64, selector: &str) -> Charged {
+        let (ctx, lease) = context(unit, key);
+        let walk = RequestWalk::new(&ctx).unwrap();
+        let allocation = RequestAllocation::new(ctx, Arc::clone(&b.cost), NOW)
+            .unwrap()
+            .with_downgrades(b.billing.governance());
+        let receipt = match allocation.forward(&b.routes, &walk, Some(selector)) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                return Charged {
+                    walked: Err(error),
+                    domain: None,
+                    pool: None,
+                    members: Vec::new(),
+                    downgraded: None,
+                    admitted: None,
+                    _lease: lease,
+                }
+            }
+        };
+        let members = receipt
+            .walk_key()
+            .and_then(|walk| receipt.member_grants().get(walk))
+            .map(|lanes| lanes.iter().map(|lane| lane.as_str().to_owned()).collect())
+            .unwrap_or_default();
+        let (domain, pool) = (receipt.domain().clone(), receipt.pool().to_owned());
+        let downgraded = receipt.downgraded().map(str::to_owned);
+        let admitted = b.money.admit_existing(
+            receipt.begin().unwrap(),
+            Arc::from(Vec::<String>::new()),
+            FeeRefund::PlaneFeeUnits(Arc::from(Vec::new())),
+            ExhaustionMode::FinishUnit,
+        );
+        Charged {
+            walked: Ok(()),
+            domain: Some(domain),
+            pool: Some(pool),
+            members,
+            downgraded,
+            admitted: Some(admitted),
+            _lease: lease,
+        }
+    }
+
+    fn lanes(members: &[&str]) -> Vec<String> {
+        members.iter().map(|m| format!("seat{SEP}{m}")).collect()
+    }
+
+    /// `(requests, spend cents)` of `bucket` in the total window.
+    fn usage(b: &Book, bucket: &str) -> (u64, i64) {
+        let u = ready(
+            b.gov
+                .derived_bucket_usage_async(&b.cost, bucket, WINDOW_TOTAL, true, NOW),
+        )
+        .unwrap();
+        (u.requests, u.spend_cents)
+    }
+
+    fn pool_bucket(pool: &str) -> String {
+        format!("group:team@total#pool:{pool}")
+    }
+
+    /// The model rows a bucket holds: `(lane, class, count)` for every nonzero count.
+    fn rows(b: &Book, bucket: &str) -> Vec<(String, String)> {
+        ready(b.gov.bucket_model_tokens_async(bucket, WINDOW_TOTAL, NOW))
+            .unwrap()
+            .into_iter()
+            .flat_map(|(lane, units)| {
+                units
+                    .into_iter()
+                    .filter(|(_, count)| *count != busbar_contract::count::Count::ZERO)
+                    .map(move |(class, _)| (lane.clone(), class))
+            })
+            .collect()
+    }
+
+    fn admitted(c: &Charged) -> &AdmittedRequest {
+        match c.admitted.as_ref() {
+            Some(Ok(request)) => request,
+            Some(Err(error)) => panic!("the unit was refused: {error:?}"),
+            None => panic!("the walk was refused: {:?}", c.walked),
+        }
+    }
+
+    fn budget_refusal(c: &Charged) -> &LimitBlocked {
+        match c.admitted.as_ref() {
+            Some(Err(NativeAdmissionError::Blocked(blocked))) => blocked,
+            Some(Ok(_)) => panic!("the unit was admitted"),
+            Some(Err(error)) => panic!("refused, but not by a limit: {error:?}"),
+            None => panic!("the walk was refused: {:?}", c.walked),
+        }
+    }
+
+    /// Row 275: a unit over its pool's budget cap is re-admitted on the downgrade pool, walks only
+    /// that pool's members, and its charge lands on that pool's buckets.
+    #[test]
+    fn an_exhausted_budget_re_pools_the_unit_through_its_downgrade_pool() {
+        let b = book(vec![
+            downgrading("frontier", 25, "value"),
+            limit(LimitMetric::Budget, 1_000, Some("value")),
+        ]);
+        let key = team_key(EVERY_POOL);
+        let mut held = Vec::new();
+        for unit in 1..=2 {
+            let c = charge(&b, &key, unit, "frontier");
+            assert_eq!(
+                admitted(&c).pool(),
+                format!("seat{SEP}frontier"),
+                "unit {unit}"
+            );
+            assert_eq!(c.downgraded, None, "no downgrade while under the cap");
+            assert_eq!(c.members, lanes(&["m1"]));
+            held.push(c);
+        }
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (2, 20));
+
+        let c = charge(&b, &key, 3, "frontier");
+        assert_eq!(
+            c.downgraded.as_deref(),
+            Some("value"),
+            "downgraded, not refused"
+        );
+        assert_eq!(c.domain, Some(RequestDomain::Named("value".into())));
+        assert_eq!(c.pool.as_deref(), Some(&*format!("seat{SEP}value")));
+        assert_eq!(
+            admitted(&c).pool(),
+            format!("seat{SEP}value"),
+            "the charge landed on the downgrade pool"
+        );
+        assert_eq!(
+            c.members,
+            lanes(&["m2"]),
+            "the walk follows the charge: only the downgrade pool's member"
+        );
+        assert_eq!(
+            usage(&b, &pool_bucket("frontier")),
+            (2, 20),
+            "the exhausted pool is charged nothing more"
+        );
+        assert_eq!(
+            usage(&b, &pool_bucket("value")),
+            (1, FEE),
+            "the downgrade pool's bucket carries the request and its fee"
+        );
+        assert_eq!(
+            usage(&b, "k"),
+            (3, 30),
+            "the key's own bucket counts all three"
+        );
+        assert_eq!(b.money.open_units(), 3);
+    }
+
+    /// Row 276: a cyclic downgrade chain (first -> second -> third -> second) is walked until it
+    /// comes back round and ends in the plain budget refusal naming the last pool walked; the
+    /// refused unit opens no money and is charged nothing.
+    #[test]
+    fn a_downgrade_cycle_ends_in_the_plain_refusal_naming_the_last_pool_walked() {
+        // A positive cap smaller than one ten-cent request is already exhausted; unlike zero it
+        // is a valid configured budget.
+        let b = book(vec![
+            downgrading("first", 10, "second"),
+            downgrading("second", 1, "third"),
+            downgrading("third", 1, "second"),
+        ]);
+        let key = team_key(EVERY_POOL);
+        let first = charge(&b, &key, 1, "first");
+        assert_eq!(admitted(&first).pool(), format!("seat{SEP}first"));
+        assert_eq!(first.downgraded, None);
+
+        let second = charge(&b, &key, 2, "first");
+        let blocked = budget_refusal(&second);
+        assert!(
+            matches!(
+                blocked,
+                LimitBlocked::Limit { metric: "budget", scope: Some(pool), .. } if pool == "third"
+            ),
+            "the chain walked first -> second -> third before the revisit guard: {blocked:?}"
+        );
+        let (_, _, words, _) = crate::ingress::limit_refusal("", blocked);
+        assert!(
+            words.contains("scope 'pool:third'"),
+            "the refusal names the last pool: {words}"
+        );
+        assert_eq!(b.money.open_units(), 1, "a refused unit opens no money");
+        for pool in ["first", "second", "third"] {
+            let expected = if pool == "first" { (1, FEE) } else { (0, 0) };
+            assert_eq!(usage(&b, &pool_bucket(pool)), expected, "{pool}");
+        }
+        assert_eq!(usage(&b, "k"), (1, FEE), "the refused unit counted nothing");
+    }
+
+    /// Row 277: the key's grants judge the downgrade pool. A key that may use `frontier` only is
+    /// never routed into `value`: its exhausted unit gets the plain budget refusal on frontier,
+    /// its walk unchanged, and nothing is charged.
+    #[test]
+    fn a_downgrade_never_routes_a_key_into_a_pool_it_may_not_use() {
+        let b = book(vec![downgrading("frontier", 25, "value")]);
+        let key = team_key(Some(&["frontier"]));
+        let mut held = Vec::new();
+        for unit in 1..=2 {
+            let c = charge(&b, &key, unit, "frontier");
+            admitted(&c);
+            held.push(c);
+        }
+        assert_eq!(
+            charge(&b, &key, 9, "value").walked,
+            Err(AdmissionError::Scope),
+            "precondition: the key may not use value"
+        );
+        let c = charge(&b, &key, 3, "frontier");
+        assert_eq!(c.downgraded, None, "a denied hop routes nowhere");
+        assert_eq!(c.domain, Some(RequestDomain::Named("frontier".into())));
+        assert_eq!(c.members, lanes(&["m1"]), "the route is unchanged");
+        assert!(
+            matches!(
+                budget_refusal(&c),
+                LimitBlocked::Limit { metric: "budget", scope: Some(pool), .. } if pool == "frontier"
+            ),
+            "the plain budget refusal, not a leaked pool"
+        );
+        assert_eq!(b.money.open_units(), 2);
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (2, 20));
+        assert_eq!(
+            usage(&b, "k"),
+            (2, 20),
+            "the refused unit is charged nothing"
+        );
+    }
+
+    /// Row 285: a downgrade target with no member the key may reach (`crew` is member-granted and
+    /// the key grants none of m2, m3; config refuses a pool with no members at all, so this is
+    /// the native form of a memberless target) is never walked: the unit gets the plain budget
+    /// refusal on its own pool, opens no money and is charged nothing.
+    #[test]
+    fn a_downgrade_into_a_pool_with_no_member_is_refused_uncharged() {
+        let b = book(vec![downgrading("frontier", 25, "crew")]);
+        let key = team_key(Some(&["frontier", "crew", "m1"]));
+        assert_eq!(
+            charge(&b, &key, 9, "crew").walked,
+            Err(AdmissionError::Scope),
+            "precondition: crew holds no member the key may reach"
+        );
+        let mut held = Vec::new();
+        for unit in 1..=2 {
+            let c = charge(&b, &key, unit, "frontier");
+            admitted(&c);
+            held.push(c);
+        }
+        let before = (usage(&b, &pool_bucket("frontier")), usage(&b, "k"));
+        let c = charge(&b, &key, 3, "frontier");
+        assert_eq!(
+            c.downgraded, None,
+            "never re-pooled into a pool with no member"
+        );
+        assert!(matches!(
+            budget_refusal(&c),
+            LimitBlocked::Limit { metric: "budget", scope: Some(pool), .. } if pool == "frontier"
+        ));
+        assert_eq!(b.money.open_units(), 2, "the refused unit opens no money");
+        assert_eq!(
+            (usage(&b, &pool_bucket("frontier")), usage(&b, "k")),
+            before,
+            "neither the exhausted pool nor the memberless target charged"
+        );
+        assert!(rows(&b, "k").iter().all(|(lane, _)| !lane.is_empty()));
+    }
+
+    /// Row 345: the downgraded unit's admission resolves its budget chain for its new route: the
+    /// downgrade pool's own cap governs it (the exhausted pool's buckets are not charged), so when
+    /// that cap is spent too the next unit is refused naming the downgrade pool.
+    #[test]
+    fn a_downgrade_rebuilds_the_budget_plan_for_its_new_route() {
+        let b = book(vec![
+            downgrading("frontier", 10, "value"),
+            limit(LimitMetric::Budget, 10, Some("value")),
+        ]);
+        let key = team_key(EVERY_POOL);
+        let on_frontier = charge(&b, &key, 1, "frontier");
+        assert_eq!(admitted(&on_frontier).pool(), format!("seat{SEP}frontier"));
+        let on_value = charge(&b, &key, 2, "frontier");
+        assert_eq!(on_value.downgraded.as_deref(), Some("value"));
+        assert_eq!(admitted(&on_value).pool(), format!("seat{SEP}value"));
+        assert_eq!(
+            (
+                usage(&b, &pool_bucket("frontier")),
+                usage(&b, &pool_bucket("value"))
+            ),
+            ((1, FEE), (1, FEE)),
+            "the new route's plan charges the downgrade pool's bucket, not the exhausted one"
+        );
+        let spent = charge(&b, &key, 3, "frontier");
+        assert_eq!(spent.downgraded.as_deref(), Some("value"));
+        assert!(
+            matches!(
+                budget_refusal(&spent),
+                LimitBlocked::Limit { metric: "budget", scope: Some(pool), .. } if pool == "value"
+            ),
+            "the downgrade pool's own cap refuses once spent"
+        );
+        assert_eq!(b.money.open_units(), 2);
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (1, FEE));
+        assert_eq!(usage(&b, &pool_bucket("value")), (1, FEE));
+    }
+
+    /// Row 281: a routed unit whose every member answered 503 (its far end dialled, the plane's
+    /// refusal answered) is refused, counts its request, spends nothing (its fee is refunded) and
+    /// leaves no lane row: nothing was served, so no member lane and no unpriced lane holds usage.
+    #[test]
+    fn exhausted_pool_walk_bills_under_a_member_lane() {
+        use crate::plane_driver::MoneySeam as _;
+        let b = book(vec![limit(LimitMetric::Budget, 1_000, Some("frontier"))]);
+        let key = team_key(EVERY_POOL);
+        let c = charge(&b, &key, 1, "frontier");
+        let request = admitted(&c).clone();
+        assert_eq!(
+            usage(&b, "k"),
+            (1, FEE),
+            "admission counted the request and its fee"
+        );
+        let ctx = crate::teller::UnitCtx {
+            call: busbar_contract::caps::CallId::UNBOUND,
+            key: request.unit(),
+            origin: busbar_contract::caps::OriginKind::Client,
+            session: None,
+            generation: crate::registry::Generation::FIRST,
+            admin_listener: false,
+            kernel_verb_only: false,
+        };
+        // Every member answered 503: the far end was dialled, nothing was served or reported.
+        b.money.dialled(&ctx);
+        b.billing
+            .settle(request.unit(), super::super::end_of(503, false));
+        assert_eq!(b.money.open_units(), 0, "the unit is settled");
+        for bucket in ["k".to_owned(), pool_bucket("frontier")] {
+            assert_eq!(
+                usage(&b, &bucket),
+                (1, 0),
+                "{bucket}: the dialled unit counts its request and spends nothing"
+            );
+            assert_eq!(
+                rows(&b, &bucket),
+                Vec::<(String, String)>::new(),
+                "{bucket}: no lane row"
+            );
+        }
+    }
+
+    /// Row 284: on the port, a unit routed to a pool with no member the key may reach is refused
+    /// at its walk, before any money: its settlement finds nothing to settle (no request count, no
+    /// fee, no lane row), and the next unit, routed over a pool with a member, still gets the one
+    /// request and the one concurrency slot.
+    #[test]
+    fn a_routed_unit_with_no_member_is_refused_before_admission_charges() {
+        let b = book(vec![
+            limit(LimitMetric::Requests, 1, None),
+            limit(LimitMetric::Concurrent, 1, None),
+        ]);
+        let key = team_key(Some(&["frontier", "crew", "m1"]));
+        let empty = charge(&b, &key, 1, "crew");
+        assert_eq!(
+            empty.walked,
+            Err(AdmissionError::Scope),
+            "no member: refused at the walk"
+        );
+        assert!(matches!(
+            crate::plane_driver::port_admission::forward_refused(AdmissionError::Scope),
+            crate::plane_driver::port_session::SessionError::AdmissionRefused(refusal)
+                if refusal.status == 403
+        ));
+        b.billing
+            .settle(UnitKey::new(1), super::super::end_of(403, false));
+        assert_eq!(b.money.open_units(), 0, "the refused unit opened no money");
+        assert_eq!(usage(&b, "k"), (0, 0), "no request count, no fee");
+        assert!(rows(&b, "k").is_empty(), "no lane row");
+
+        let member = charge(&b, &key, 2, "frontier");
+        assert_eq!(
+            admitted(&member).pool(),
+            format!("seat{SEP}frontier"),
+            "the sole request and concurrency slot are still free for a unit with a member"
+        );
+        assert_eq!(usage(&b, "k"), (1, FEE));
+    }
+
+    /// Row 286: a child nested to a destination with no member its key may reach is refused at its
+    /// walk: it opens no money and nothing accrues to its live parent.
+    #[test]
+    fn a_child_of_a_routed_unit_with_no_member_opens_no_money() {
+        let b = book(vec![limit(LimitMetric::Budget, 1_000, None)]);
+        let key = team_key(Some(&["frontier", "crew", "m1"]));
+        let parent = charge(&b, &key, 1, "frontier");
+        let parent_request = admitted(&parent);
+        let before = (usage(&b, "k"), rows(&b, "k"));
+        let child = charge(&b, &key, 2, "crew");
+        assert_eq!(child.walked, Err(AdmissionError::Scope));
+        assert!(
+            child.admitted.is_none(),
+            "no admission was asked for the child"
+        );
+        assert_eq!(b.money.open_units(), 1, "only the parent is open");
+        assert!(parent_request.is_live(), "the parent is untouched");
+        assert_eq!(
+            (usage(&b, "k"), rows(&b, "k")),
+            before,
+            "nothing accrued to the parent"
+        );
+        b.billing
+            .settle(parent_request.unit(), super::super::end_of(200, true));
+        // The seat names no fee units, so its fee is refunded at settlement
+        // (`FeeRefund::PlaneFeeUnits`): the parent ends with its one request and nothing spent,
+        // and the refused child added neither.
+        assert_eq!(usage(&b, "k"), (1, 0), "the parent's own request only");
+    }
+
+    /// Row 287 (opened_lane was deleted with the door): a routed unit is never billed under the
+    /// empty lane. A unit routed to a pool with no member never opens money at all; a routed unit
+    /// with a member opens under its seat's lane, never `""`.
+    #[test]
+    fn opened_lane_refuses_a_routed_unit_with_no_member() {
+        let b = book(Vec::new());
+        let key = team_key(Some(&["frontier", "crew", "m1"]));
+        assert_eq!(
+            charge(&b, &key, 1, "crew").walked,
+            Err(AdmissionError::Scope)
+        );
+        assert!(
+            b.money.usage(UnitKey::new(1)).is_none(),
+            "no money under any lane"
+        );
+        let routed = charge(&b, &key, 2, "frontier");
+        let (lane, _) = b
+            .money
+            .usage(admitted(&routed).unit())
+            .expect("the routed unit is open");
+        assert_eq!(
+            lane,
+            format!("seat{SEP}"),
+            "the seat's own lane, never the empty one"
+        );
+    }
+
+    /// Row 288 (a source rule over the deleted door_steps.rs): no defaulted lane reaches a money
+    /// opener. Each native opener (a routed admission, an instance admission, a child) opens its
+    /// unit under a lane qualified by its plane instance, never `""`.
+    #[test]
+    fn money_openers_take_no_default_lane() {
+        let b = book(Vec::new());
+        let key = team_key(EVERY_POOL);
+        // The routed unit's number is outside the billing mint's first keys, as in production,
+        // where every unit number comes from that one mint.
+        let routed = charge(&b, &key, 9_001, "frontier");
+        let opened = b
+            .billing
+            .open(Admit {
+                instance: "mcp",
+                classes: Arc::from(Vec::<String>::new()),
+                key: Arc::clone(&key),
+                cost: Arc::clone(&b.cost),
+                mode: ExhaustionMode::FinishUnit,
+                arrived: NOW,
+            })
+            .unwrap();
+        let child = b
+            .billing
+            .child(opened.ctx.key, &key, "other", Arc::from([]))
+            .unwrap();
+        for (unit, expected) in [
+            (admitted(&routed).unit(), format!("seat{SEP}")),
+            (opened.ctx.key, format!("mcp{SEP}")),
+            (child.ctx.key, format!("other{SEP}")),
+        ] {
+            let (lane, _) = b.money.usage(unit).expect("the unit is open");
+            assert!(!lane.is_empty(), "no opener takes the empty lane");
+            assert_eq!(lane, expected);
+        }
+    }
+
+    /// Deny by default (ARCH-DECISIONS 7) on the money path: a key that states no grant list is
+    /// refused at its walk, opens no money and is charged nothing; the same key granted every pool
+    /// is admitted and charged its one request and fee.
+    #[test]
+    fn a_key_with_no_grant_list_is_refused_at_the_walk_and_charged_nothing() {
+        let b = book(vec![limit(LimitMetric::Budget, 1_000, Some("frontier"))]);
+        let unlisted = team_key(None);
+        assert_eq!(
+            charge(&b, &unlisted, 1, "frontier").walked,
+            Err(AdmissionError::Scope),
+            "no list reaches no pool"
+        );
+        assert_eq!(b.money.open_units(), 0, "the refused unit opened no money");
+        assert_eq!(usage(&b, "k"), (0, 0), "no request count, no fee");
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (0, 0));
+
+        let granted = charge(&b, &team_key(EVERY_POOL), 2, "frontier");
+        assert_eq!(admitted(&granted).pool(), format!("seat{SEP}frontier"));
+        assert_eq!(usage(&b, "k"), (1, FEE));
+        assert_eq!(usage(&b, &pool_bucket("frontier")), (1, FEE));
+    }
 }

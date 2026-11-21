@@ -10,6 +10,9 @@ use std::sync::OnceLock;
 #[path = "fixture_transport.rs"]
 mod transport;
 
+#[path = "fixture_auth.rs"]
+pub(crate) mod auth;
+
 struct Process {
     /// The process's one loader resources (`boot::images::process`): a process installs its plugin
     /// sinks once (a02080fd43), so the fixture shares the start stage's set rather than making a second.
@@ -352,7 +355,8 @@ async fn admitted_initial_store_build_retains_its_resolver_and_runtime_requires_
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
-        "providers": {}, "models": {}, "auth": {"chain": []},
+        "providers": {}, "auth": {"chain": []},
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "store": {"module": module, "settings": crate::root::test_plugins::application_store_settings(&directory)},
     }), &crate::root::boot::axis_test_grammar()).expect("actual Store deployment parses");
     let cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
@@ -461,7 +465,7 @@ async fn secret_ref_fixture_opens_with_a_documented_file_signing_key() {
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": { "chain": ["keys"], "signing_key": { "file": key } },
             "store": {
                 "module": module,

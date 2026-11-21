@@ -169,144 +169,85 @@ impl Proxy {
     }
 }
 
-/// The calls on a live transport session. A trait so the session type can live wherever the ports name it.
-pub trait OnSession: Sized {
-    fn ingest<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
-    #[allow(clippy::too_many_arguments)]
-    fn emit<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        credit: u64,
-        parts: Pieces<'_>,
-    ) -> Result<Answer<'o>, CallError>;
-    #[allow(clippy::too_many_arguments)]
-    fn emit_fixed<'o>(
-        &mut self,
-        buf: &'o mut [u8],
-        at: Mono,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        credit: u64,
-        parts: Pieces<'_>,
-    ) -> Result<(Answer<'o>, usize), CallError>;
-    fn timer<'o>(&mut self, buf: &'o mut PooledOut, at: Mono) -> Result<Answer<'o>, CallError>;
-    fn datagram<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        path: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
-    fn event<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        ev: u32,
-        arg: &[u8],
-    ) -> Result<Answer<'o>, CallError>;
+// The calls on a live transport session. Free functions: the session type is the ports crate's, so
+// this crate cannot add methods to it.
+
+pub fn ingest<'o>(
+    session: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+    bytes: &[u8],
+) -> Result<Answer<'o>, CallError> {
+    call::on(
+        &mut session.s,
+        INGEST,
+        at,
+        &Frame::new((), [], [bytes]),
+        &[],
+        buf,
+    )
 }
 
-impl OnSession for SessionHandle {
-    fn ingest<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError> {
-        call::on(
-            &mut self.s,
-            INGEST,
-            at,
-            &Frame::new((), [], [bytes]),
-            &[],
-            buf,
-        )
-    }
+/// One output call. `pieces` is the contract's piece set (its bits name which of `parts` are
+/// present, and CONSUMED or CLOSE); `credit` is the bytes of credit given with CONSUMED, else 0.
+#[allow(clippy::too_many_arguments)]
+pub fn emit<'o>(
+    session: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+    stream: u64,
+    pieces: u32,
+    arg: u32,
+    credit: u64,
+    parts: Pieces<'_>,
+) -> Result<Answer<'o>, CallError> {
+    let frame = emit_frame(stream, pieces, arg, credit, parts);
+    call::on(&mut session.s, EMIT, at, &frame, &[], buf)
+}
 
-    /// One output call. `pieces` is the contract's piece set (its bits name which of `parts` are
-    /// present, and CONSUMED or CLOSE); `credit` is the bytes of credit given with CONSUMED, else 0.
-    #[allow(clippy::too_many_arguments)]
-    fn emit<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        credit: u64,
-        parts: Pieces<'_>,
-    ) -> Result<Answer<'o>, CallError> {
-        let frame = emit_frame(stream, pieces, arg, credit, parts);
-        call::on(&mut self.s, EMIT, at, &frame, &[], buf)
-    }
+pub fn timer<'o>(
+    session: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+) -> Result<Answer<'o>, CallError> {
+    call::on(&mut session.s, TIMER, at, &Frame::new((), [], []), &[], buf)
+}
 
-    /// `emit` on caller-owned fixed storage: one call, no pool, no growth.
-    #[allow(clippy::too_many_arguments)]
-    fn emit_fixed<'o>(
-        &mut self,
-        buf: &'o mut [u8],
-        at: Mono,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        credit: u64,
-        parts: Pieces<'_>,
-    ) -> Result<(Answer<'o>, usize), CallError> {
-        let frame = emit_frame(stream, pieces, arg, credit, parts);
-        call::on_fixed(&mut self.s, EMIT, at, &frame, &[], buf)
-    }
+/// `blobs[0]` = `bytes`.
+pub fn datagram<'o>(
+    session: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+    path: u32,
+    flags: u32,
+    bytes: &[u8],
+) -> Result<Answer<'o>, CallError> {
+    call::on(
+        &mut session.s,
+        DATAGRAM,
+        at,
+        &Frame::new(DatagramHead { path, flags }, [], [bytes]),
+        &[],
+        buf,
+    )
+}
 
-    fn timer<'o>(&mut self, buf: &'o mut PooledOut, at: Mono) -> Result<Answer<'o>, CallError> {
-        call::on(&mut self.s, TIMER, at, &Frame::new((), [], []), &[], buf)
-    }
-
-    /// `blobs[0]` = `bytes`.
-    fn datagram<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        path: u32,
-        flags: u32,
-        bytes: &[u8],
-    ) -> Result<Answer<'o>, CallError> {
-        call::on(
-            &mut self.s,
-            DATAGRAM,
-            at,
-            &Frame::new(DatagramHead { path, flags }, [], [bytes]),
-            &[],
-            buf,
-        )
-    }
-
-    /// `blobs[0]` = `arg`.
-    fn event<'o>(
-        &mut self,
-        buf: &'o mut PooledOut,
-        at: Mono,
-        ev: u32,
-        arg: &[u8],
-    ) -> Result<Answer<'o>, CallError> {
-        call::on(
-            &mut self.s,
-            EVENT,
-            at,
-            &Frame::new(EventHead { ev }, [], [arg]),
-            &[],
-            buf,
-        )
-    }
+/// `blobs[0]` = `arg`.
+pub fn event<'o>(
+    session: &mut SessionHandle,
+    buf: &'o mut PooledOut,
+    at: Mono,
+    ev: u32,
+    arg: &[u8],
+) -> Result<Answer<'o>, CallError> {
+    call::on(
+        &mut session.s,
+        EVENT,
+        at,
+        &Frame::new(EventHead { ev }, [], [arg]),
+        &[],
+        buf,
+    )
 }
 
 #[cfg(test)]

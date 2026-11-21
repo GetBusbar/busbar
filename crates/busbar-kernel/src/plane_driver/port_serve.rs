@@ -25,10 +25,11 @@
 //! Not done here (PLANE-DRIVER.md): intents a plane states in a `FROM_UPSTREAM` piece answer are not resolved (the
 //! feed in `port_upstream` takes no resolver).
 
+use busbar_plugin_abi::fail::fact::FACT_UNSENT;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED};
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_abi::records::{Reply, Writer as _};
 use busbar_ports::codec::plane::encode_refusal;
 use busbar_ports::plane::PlaneIn;
 use busbar_ports::FactVal;
@@ -75,8 +76,9 @@ pub trait Books: Sync {
     }
 
     /// The session refused a USAGE the plane stated (`why`); the refused report is never billed and is
-    /// audited. Called before the session's `Failed` end. Default: kept nowhere.
-    fn refused(&self, _why: UsageInvalid) {}
+    /// audited (a class the plane did not declare once, as `usage`'s [`SessionUsage::undeclared`] names
+    /// it). Called before the session's `Failed` end. Default: kept nowhere.
+    fn refused(&self, _why: UsageInvalid, _usage: &SessionUsage) {}
 
     /// The session's far end is being dialled: the unit has run. Default: kept nowhere.
     fn dialled(&self) {}
@@ -123,8 +125,8 @@ impl Books for UnitBooks<'_> {
             .ended_taken(self.ctx, ending, usage, taken, self.principal);
     }
 
-    fn refused(&self, why: UsageInvalid) {
-        self.money.refused(self.ctx, why, self.principal);
+    fn refused(&self, why: UsageInvalid, usage: &SessionUsage) {
+        self.money.refused(self.ctx, why, usage, self.principal);
     }
 
     fn dialled(&self) {
@@ -350,6 +352,39 @@ pub struct Ran {
     pub detach: Option<Detach>,
     /// The plane answered FINISH.
     pub finished: bool,
+    /// The label facts of the session's request answer ([`labels_of`]): what core copies, opaque,
+    /// into the unit's request-log record as `attr.<name>`.
+    pub labels: Labels,
+}
+
+/// A unit's label facts: each FK_LABEL fact (D_FACT_KEY) its plane stated, under the name the
+/// plane declared for its key, in the order stated. Core reads no word of a name or a value
+/// (docs/plugin-interface-1.6-growth.md, `D_FACT_KEY`: "core may copy it, opaque, into
+/// audit/usage/export attributes `attr.<name>`").
+pub type Labels = Vec<(Box<str>, FactVal)>;
+
+/// The label facts among `facts`, by the plane's declared `keys` (key, FK_* flags, name): a fact
+/// whose key is not declared FK_LABEL is not one, and a key stated twice keeps its first value. A
+/// plane that declares no label fact costs one pass over its keys and nothing else.
+pub(super) fn labels_of(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVal)]) -> Labels {
+    use busbar_plugin_abi::plane::FK_LABEL;
+    let mut labels = Labels::new();
+    if facts.is_empty() || keys.iter().all(|(_, flags, _)| flags & FK_LABEL == 0) {
+        return labels;
+    }
+    for (key, value) in facts {
+        let Some((_, _, name)) = keys
+            .iter()
+            .find(|(declared, flags, _)| declared == key && flags & FK_LABEL != 0)
+        else {
+            continue;
+        };
+        if labels.iter().any(|(held, _)| held == name) {
+            continue;
+        }
+        labels.push((name.clone(), value.clone()));
+    }
+    labels
 }
 
 pub(super) fn absorb(
@@ -413,7 +448,7 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
 /// which bills the usage it accepted before it broke, once (P087B).
 fn failed(books: &dyn Books, usage: &SessionUsage, error: &SessionError) {
     if let SessionError::Violation(Violation::Usage(why)) = error {
-        books.refused(*why);
+        books.refused(*why, usage);
     }
     books.ended(Ending::Failed, usage);
 }
@@ -441,10 +476,21 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     };
     let (mut task, first) = Task::begin(calls, req, body, &buffered).map_err(at("begin"))?;
     let outcome = async {
-        let mut answers = task
-            .resolve_before_hooks(first, drive.resolver, &buffered)
-            .await
-            .map_err(at("screen"))?;
+        // A route that binds no hook has nothing between its walk and its money to show the
+        // request to: its screen holds every write, and asks nothing of the plane's answers that
+        // only a hook needs.
+        let hooked = drive
+            .effects
+            .hooks()
+            .is_some_and(|hooks| hooks.binder.active(req.route));
+        let mut answers = if hooked {
+            task.resolve_before_hooks(first, drive.resolver, &buffered)
+                .await
+        } else {
+            task.resolve_before_admission(first, drive.resolver, &buffered)
+                .await
+        }
+        .map_err(at("screen"))?;
         let wants = answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())
@@ -646,6 +692,27 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     drive_answers(task, answers, req, drive).await
 }
 
+/// What the walk states of its end once no member is left ([`Members::retry_after`], [`Members::unsent`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WalkEnd {
+    /// The Retry-After the exhausted answer carries.
+    wait: Option<u32>,
+    /// Why the last attempt sent no request (a `FACT_UNSENT` value), named on the exhausted piece.
+    unsent: Option<u32>,
+    /// The refusal the walk's own judgement gives the unit ([`Members::refusal`]).
+    refusal: Option<u32>,
+}
+
+impl WalkEnd {
+    fn of<M: Members + ?Sized>(members: &M) -> Self {
+        Self {
+            wait: members.retry_after(),
+            unsent: members.unsent(),
+            refusal: members.refusal(),
+        }
+    }
+}
+
 /// The walk of a FORWARD over `members` (recording each pick in the carrier's map when the session has one).
 async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
@@ -654,17 +721,17 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     members: &mut M,
     send: &mut S,
     (carrier, dialect, effects): (Option<&CarrierSession>, &str, &dyn Effects),
-) -> Result<(Attempted, Option<u32>), SessionError> {
+) -> Result<(Attempted, WalkEnd), SessionError> {
     match carrier {
         Some(carrier) => {
             let mut mapped = Mapped::new(members, &carrier.map);
             let walked =
                 run_attempts(task, wants, dialect, model, &mut mapped, send, effects).await?;
-            Ok((walked, mapped.retry_after()))
+            Ok((walked, WalkEnd::of(&mapped)))
         }
         None => {
             let walked = run_attempts(task, wants, dialect, model, members, send, effects).await?;
-            Ok((walked, members.retry_after()))
+            Ok((walked, WalkEnd::of(&*members)))
         }
     }
 }
@@ -675,7 +742,10 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     req: &PlaneIn<'_>,
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
-    let mut ran = Ran::default();
+    let mut ran = Ran {
+        labels: task.take_labels(),
+        ..Ran::default()
+    };
     let mut forward = None;
     let written = write_channels(task, &answers, drive.resolver, drive.effects).await?;
     absorb(&mut ran, &mut forward, answers, drive.books);
@@ -696,12 +766,12 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
                 return Err(SessionError::NotDriven);
             };
-            let model = wants.model.clone().unwrap_or_default();
+            let model = wants.member.clone().unwrap_or_default();
             let seams = (drive.carrier, drive.dialect, drive.effects);
             let walked = walk(task, &wants, &model, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);
             drive.send = Some(send);
-            let (walked, wait) = walked?;
+            let (walked, end) = walked?;
             match walked {
                 Attempted::Served {
                     client,
@@ -721,7 +791,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 } => {
                     ran.attempts = attempts;
                     ran.exhausted = true;
-                    exhausted(task, req, drive.seams(), &mut ran, wait, local_quota).await?;
+                    exhausted(task, req, drive.seams(), &mut ran, end, local_quota).await?;
                 }
             }
         }
@@ -859,26 +929,34 @@ async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
     Ok(ran)
 }
 
-/// No member is left: the plane is told (one REFUSAL, `P_EXHAUSTED`) and answers the client now. `wait` is the
-/// walk's Retry-After (IF §12.3): the refusal's head carries it unless the plane already stated one (the REFUSAL
-/// record has no field for it, so core stamps the head the client gets).
+/// No member is left: the plane is told (one REFUSAL, `P_EXHAUSTED`) and answers the client now. `end.wait` is
+/// the walk's Retry-After (IF §12.3): the refusal's head carries it unless the plane already stated one (the
+/// REFUSAL record has no field for it, so core stamps the head the client gets). `end.unsent`, when the walk's
+/// last attempt sent no request, follows the REFUSAL as `FACT(FACT_UNSENT)`, naming why.
 async fn exhausted<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     req: &PlaneIn<'_>,
     drive: Seams<'_>,
     ran: &mut Ran,
-    wait: Option<u32>,
+    end: WalkEnd,
     local_quota: bool,
 ) -> Result<(), SessionError> {
+    let WalkEnd {
+        wait,
+        unsent,
+        refusal,
+    } = end;
     let code = if local_quota {
         busbar_plugin_abi::fail::refused::R_RATE_LIMITED
     } else {
-        R_NO_ROUTE
+        refusal.unwrap_or(R_NO_ROUTE)
     };
     let refusal = drive.refusals.for_core(req.route, code);
     let before = ran.client.len();
     let mut arg = Reply::new();
-    if encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).is_err() {
+    let encoded = encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text)
+        .and_then(|()| unsent.map_or(Ok(()), |class| arg.put_fact(FACT_UNSENT, u64::from(class))));
+    if encoded.is_err() {
         ran.client.extend(plain_refusal(&refusal));
         stamp_retry_after(&mut ran.client[before..], wait);
         return Ok(());

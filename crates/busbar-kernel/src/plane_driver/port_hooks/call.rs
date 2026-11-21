@@ -13,7 +13,7 @@ use super::super::port_auth::Subject;
 use super::super::RoutedScope;
 use super::{Call, Candidates, Projection, Selected};
 
-/// One stage event's facts (a tap's): at most five today, held without a list of their own.
+/// One stage event's facts (a tap's): at most six today, held without a list of their own.
 pub(super) type StageFacts = smallvec::SmallVec<[(u32, FactVal); 6]>;
 
 /// What one hook call is shown. Everything that can outlive the caller (a timed-out hook keeps
@@ -78,6 +78,11 @@ pub(super) enum Failed {
     Port,
 }
 
+/// `CandidateRec.flags` presence bit 32: `error_rate_ppm` holds a breaker sample. The wire number
+/// hook 3.0 had retired, restored with `candidate_error_rate` (owner decision UD-07); the hook ABI
+/// (`busbar-plugin-abi` kinds/hook.rs) is to name it again (NEEDS row UD-07-ERRRATE).
+const C_HAS_ERROR_RATE: u32 = 32;
+
 fn ppm(value: f64) -> u32 {
     if !value.is_finite() {
         return 0;
@@ -121,7 +126,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             (input.selected.reads)(
                 &[&call.name],
                 input.principal.map(Subject::as_str),
-                &**input.dialect,
+                input.dialect,
                 identity,
             ),
         )
@@ -141,8 +146,20 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             .filter(|(key, _)| identity || *key != busbar_plugin_abi::fail::fact::PJ_END_USER)
             .cloned()
             .collect(),
+        fields: input
+            .projection
+            .fields
+            .iter()
+            .filter(|(name, _)| super::view::lends_field(name, identity, content))
+            .cloned()
+            .collect(),
         conversation: if content {
             input.projection.conversation.clone()
+        } else {
+            None
+        },
+        content_type: if content {
+            input.projection.content_type.clone()
         } else {
             None
         },
@@ -219,8 +236,19 @@ async fn invoke(
         input.stage.is_none() && call.prompt.sends_prompt() && facts & abi::FB_WANTS_PROMPT != 0;
     let identity = lends_caller(call);
     let mut signals = super::view::signals(&input.projection.facts, call, content);
+    // The request's fields by name (P_FIELD), from exactly the facts this call was lent and the
+    // plane-named fields its grant lends.
+    let fields = super::view::fields(
+        &signals,
+        &input.projection.fields,
+        identity,
+        content,
+        input.dialect,
+    );
     signals.push((abi::S_POOL, FactRef::Text(&input.scope.pool)));
-    signals.push((abi::S_INGRESS_PROTOCOL, FactRef::Text(&**input.dialect)));
+    // The member group the request walks, as the generic view names it.
+    signals.push((abi::S_GROUP, FactRef::Text(&input.scope.pool)));
+    signals.push((abi::S_INGRESS_PROTOCOL, FactRef::Text(input.dialect)));
     if let Some(strategy) = &call.strategy {
         signals.push((abi::S_ROUTING_POLICY, FactRef::Text(strategy)));
     }
@@ -247,96 +275,107 @@ async fn invoke(
     let priced = call
         .signals
         .wants(busbar_contract::signal::Signal::CandidateRouteCost);
+    let error_rate_wanted = call
+        .signals
+        .wants(busbar_contract::signal::Signal::CandidateErrorRate);
     let mut tags = smallvec::SmallVec::<[Tags<'_>; CANDIDATES_INLINE]>::new();
     let mut costs = smallvec::SmallVec::<[Terms<'_>; CANDIDATES_INLINE]>::new();
     for candidate in input.candidates.iter() {
-        let own: Tags<'_> = candidate.facts.tags.iter().map(String::as_str).collect();
+        let mut own = Tags::new();
+        own.extend(candidate.facts.tags.iter().map(String::as_str));
         tags.push(own);
         // No term at all for a call that did not ask for the route cost.
-        let terms: Terms<'_> = input
-            .quantities
-            .iter()
-            .filter(|_| priced)
-            .map(|(class, expected_units)| CostTermIn {
-                class,
-                expected_units: *expected_units,
-                price_per_unit: input.selected.cost.routing_price(&candidate.lane, class),
-            })
-            .collect();
+        let mut terms = Terms::new();
+        terms.extend(
+            input
+                .quantities
+                .iter()
+                .filter(|_| priced)
+                .map(|(class, expected_units)| CostTermIn {
+                    class,
+                    expected_units: *expected_units,
+                    price_per_unit: input.selected.cost.routing_price(&candidate.lane, class),
+                }),
+        );
         costs.push(terms);
     }
-    let candidates: smallvec::SmallVec<[CandidateIn<'_>; CANDIDATES_INLINE]> = input
-        .candidates
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| {
-            let facts = &candidate.facts;
-            let mut rec = abi::CandidateRec {
-                index: u32::try_from(facts.idx).unwrap_or(u32::MAX),
-                flags: 0,
-                context_max: 0,
-                cost_per_mtok_micros: 0,
-                latency_ms: 0,
-                budget_remaining_micros: 0,
-                error_rate_ppm: 0,
-                breaker: 0,
-                rate_headroom_ppm: 0,
-                _r: 0,
-                weight: facts.weight,
-                available_concurrency: u32::try_from(facts.available_concurrency)
-                    .unwrap_or(u32::MAX),
-            };
-            if let Some(value) = facts.context_max {
-                rec.flags |= abi::C_HAS_CONTEXT_MAX;
-                rec.context_max = value as u64;
-            }
-            if let Some(value) = facts.cost_per_mtok {
-                rec.flags |= abi::C_HAS_COST;
-                rec.cost_per_mtok_micros = (value.max(0.0) * 1_000_000.0).round() as u64;
-            }
-            if let Some(value) = facts.latency_ms {
-                rec.flags |= abi::C_HAS_LATENCY;
-                rec.latency_ms = value.max(0.0).round() as u64;
-            }
-            if let Some(value) = facts.budget_remaining {
-                rec.flags |= abi::C_HAS_BUDGET;
-                rec.budget_remaining_micros = value;
-            }
-            // Hook 3.0 retired the error-rate presence bit (no shipped hook read it and v1.5.5
-            // never sent it): `error_rate_ppm` stays in the record's layout and is always 0.
-            if let Some(value) = input.selected.rate_headroom {
-                rec.flags |= abi::C_HAS_RATE_HEADROOM;
-                rec.rate_headroom_ppm = ppm(value);
-            }
-            CandidateIn {
-                rec,
-                model: &facts.model,
-                provider: &facts.provider,
-                tier: facts.tier.as_deref(),
-                tags: &tags[index],
-                cost_terms: &costs[index],
-            }
-        })
-        .collect();
+    let mut candidates = smallvec::SmallVec::<[CandidateIn<'_>; CANDIDATES_INLINE]>::new();
+    candidates.extend(
+        input
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| {
+                let facts = &candidate.facts;
+                let mut rec = abi::CandidateRec {
+                    index: u32::try_from(facts.idx).unwrap_or(u32::MAX),
+                    flags: 0,
+                    context_max: 0,
+                    cost_per_mtok_micros: 0,
+                    latency_ms: 0,
+                    budget_remaining_micros: 0,
+                    error_rate_ppm: 0,
+                    breaker: 0,
+                    rate_headroom_ppm: 0,
+                    _r: 0,
+                    weight: facts.weight,
+                    available_concurrency: u32::try_from(facts.available_concurrency)
+                        .unwrap_or(u32::MAX),
+                };
+                if let Some(value) = facts.context_max {
+                    rec.flags |= abi::C_HAS_CONTEXT_MAX;
+                    rec.context_max = value as u64;
+                }
+                if let Some(value) = facts.cost_per_mtok {
+                    rec.flags |= abi::C_HAS_COST;
+                    rec.cost_per_mtok_micros = (value.max(0.0) * 1_000_000.0).round() as u64;
+                }
+                if let Some(value) = facts.latency_ms {
+                    rec.flags |= abi::C_HAS_LATENCY;
+                    rec.latency_ms = value.max(0.0).round() as u64;
+                }
+                if let Some(value) = facts.budget_remaining {
+                    rec.flags |= abi::C_HAS_BUDGET;
+                    rec.budget_remaining_micros = value;
+                }
+                // The error rate core's breaker holds for this member (the one reading the candidate
+                // list took), only for a hook that asked for it; no outcome yet = no sample.
+                if error_rate_wanted {
+                    if let Some(value) = facts.error_rate {
+                        rec.flags |= C_HAS_ERROR_RATE;
+                        rec.error_rate_ppm = ppm(value);
+                    }
+                }
+                if let Some(value) = input.selected.rate_headroom {
+                    rec.flags |= abi::C_HAS_RATE_HEADROOM;
+                    rec.rate_headroom_ppm = ppm(value);
+                }
+                CandidateIn {
+                    rec,
+                    model: &facts.model,
+                    provider: &facts.provider,
+                    tier: facts.tier.as_deref(),
+                    tags: &tags[index],
+                    cost_terms: &costs[index],
+                }
+            }),
+    );
     // An uncapped bucket has no finite remaining balance; never turn absence into zero.
-    let budgets: smallvec::SmallVec<[BudgetIn<'_>; BUDGETS_INLINE]> = input
-        .selected
-        .budget
-        .iter()
-        .filter_map(|bucket| {
-            Some(BudgetIn {
-                id: &bucket.bucket_id,
-                period: &bucket.budget_period,
-                group: bucket.budget_group.as_deref(),
-                pool: bucket.pool.as_deref(),
-                remaining_micros: bucket.remaining_micros?,
-                spend_micros_at_current_rate: Some(bucket.spend_micros_at_current_rate),
-                window_start_s: bucket.window_start,
-            })
+    let mut budgets = smallvec::SmallVec::<[BudgetIn<'_>; BUDGETS_INLINE]>::new();
+    budgets.extend(input.selected.budget.iter().filter_map(|bucket| {
+        Some(BudgetIn {
+            id: &bucket.bucket_id,
+            period: &bucket.budget_period,
+            group: bucket.budget_group.as_deref(),
+            pool: bucket.pool.as_deref(),
+            remaining_micros: bucket.remaining_micros?,
+            spend_micros_at_current_rate: Some(bucket.spend_micros_at_current_rate),
+            window_start_s: bucket.window_start,
         })
-        .collect();
+    }));
     let view = HookView {
         signals: &signals,
+        fields: &fields,
         candidates: &candidates,
         budgets: &budgets,
         conversation: if content {
@@ -348,6 +387,7 @@ async fn invoke(
         } else {
             None
         },
+        content_type: input.projection.content_type.as_deref(),
         // Hook 3.0: neither the client's raw body nor the verified identity records are part of
         // the view. A hook granted `user` is shown the caller as S_USER_SUBJECT, S_KEY_ID and
         // S_KEY_NAME above, as v1.5.5 showed it.
@@ -362,19 +402,29 @@ async fn invoke(
     };
     let answer = match call.port.on(cx, point, &view) {
         HookCall::Done(result) => result,
-        HookCall::Io(future) => future.await,
+        // A hook holding a `child_dispatch` grant asks for its child while its call is out: the
+        // call is bound to the unit it was made for (DESIGN-REFINE section 23), and to nothing
+        // when it holds no grant or the request opens no unit.
+        HookCall::Io(future) => {
+            let parent = call
+                .child_dispatch
+                .as_ref()
+                .and_then(|grant| input.context.hook_child_parent(&call.name, grant));
+            crate::hook_child::serving(parent, future).await
+        }
     }
     .map(Reply)
     .map_err(|_| Failed::Port);
     answer
 }
 
+/// The record of one call's answer. A REWRITE is only a request until the plane applies it, so it
+/// is recorded `pass` here; `stage::enforce` marks it `modify` once the plane has applied it, and
+/// failed when the plane could not (DES-a2a-rq C2).
 pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
     let head = match answer.map(|answer| answer.verb) {
         Some(abi::VERB_REJECT) => HookHead::Veto,
-        Some(abi::VERB_REWRITE | abi::VERB_PREFER | abi::VERB_PRIORITIZE | abi::VERB_RESTRICT) => {
-            HookHead::Modify
-        }
+        Some(abi::VERB_PREFER | abi::VERB_PRIORITIZE | abi::VERB_RESTRICT) => HookHead::Modify,
         _ => HookHead::Pass,
     };
     // The row shares the call's own configured key: a refcount, never a copy.
@@ -385,6 +435,95 @@ pub(super) fn record(call: &Call, answer: Option<&HookAnswer>) -> HookApplied {
     }
 }
 
+/// The keys inside a fault window: the first fault of a window warns, the rest log at debug, and
+/// the key's next good answer closes it. A key is two configured names (a hook and `""`, or a
+/// policy and its pool), so the list stays as small as the config and no key is built per
+/// request; `any` keeps the good path to one relaxed load while no window is open.
+pub(super) struct Windows {
+    any: std::sync::atomic::AtomicBool,
+    open: std::sync::Mutex<Vec<(Box<str>, Box<str>)>>,
+}
+
+impl Windows {
+    pub(super) const fn new() -> Self {
+        Self {
+            any: std::sync::atomic::AtomicBool::new(false),
+            open: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Opens the window of (`name`, `scope`): `true` when it was closed, so this fault is the one
+    /// that warns.
+    pub(super) fn open(&self, name: &str, scope: &str) -> bool {
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if open
+            .iter()
+            .any(|(held, within)| **held == *name && **within == *scope)
+        {
+            return false;
+        }
+        open.push((name.into(), scope.into()));
+        self.any.store(true, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
+    /// Closes the window of (`name`, `scope`), if one is open.
+    pub(super) fn close(&self, name: &str, scope: &str) {
+        if !self.any.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        open.retain(|(held, within)| !(**held == *name && **within == *scope));
+        if open.is_empty() {
+            self.any.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// The routing hooks (gates and pool policies, and their fallbacks) inside a fault window.
+static ROUTE_FAULTS: Windows = Windows::new();
+
+/// A routing hook that failed or timed out (BUSBAR-5005/5006 for the hook itself, 5008/5009 for
+/// one of its fallbacks): warned once per fault window, at debug after that.
+fn route_hook_failed(primary: &Call, attempted: &Call, timed_out: bool) {
+    use crate::diagnostics::{
+        ON_ERROR_FALLBACK_DEADLINE_EXCEEDED, ON_ERROR_FALLBACK_HOOK_FAILED,
+        ROUTING_POLICY_DEADLINE_EXCEEDED, ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK,
+    };
+    let fallback = !std::ptr::eq(primary, attempted);
+    let diagnostic = match (fallback, timed_out) {
+        (false, false) => &ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK,
+        (false, true) => &ROUTING_POLICY_DEADLINE_EXCEEDED,
+        (true, false) => &ON_ERROR_FALLBACK_HOOK_FAILED,
+        (true, true) => &ON_ERROR_FALLBACK_DEADLINE_EXCEEDED,
+    };
+    let hook = &*attempted.name;
+    let gate = &*primary.name;
+    if ROUTE_FAULTS.open(hook, "") {
+        crate::diag_warn!(
+            diagnostic,
+            hook,
+            gate,
+            timed_out,
+            "a routing hook failed; its fallbacks and then on_error decide the request"
+        );
+    } else {
+        crate::diag_debug!(
+            diagnostic,
+            hook,
+            gate,
+            timed_out,
+            "a routing hook failed; its fallbacks and then on_error decide the request"
+        );
+    }
+}
+
 /// `ran` takes one record per call attempted: the stage's own list, or a gate's few in its frame.
 pub(super) async fn chain(
     call: &Arc<Call>,
@@ -392,17 +531,34 @@ pub(super) async fn chain(
     input: &Input<'_>,
     ran: &mut impl Extend<HookApplied>,
 ) -> Result<(Arc<Call>, Reply), Failed> {
+    let routing = point == abi::POINT_ROUTE;
     for attempted in std::iter::once(call).chain(call.fallbacks.iter()) {
+        // Only a routing hook's failure is told apart as a timeout, so only it reads the clock.
+        let started = routing.then(Instant::now);
         let answer = one(attempted, point, input).await;
         ran.extend(std::iter::once(record(
             attempted,
             answer.as_ref().ok().map(|reply| &**reply),
         )));
         if let Ok(answer) = answer {
+            if routing {
+                ROUTE_FAULTS.close(&attempted.name, "");
+                if !Arc::ptr_eq(call, attempted) {
+                    crate::diag_debug!(
+                        crate::diagnostics::ON_ERROR_FALLBACK_ANSWERED,
+                        hook = &*attempted.name,
+                        gate = &*call.name,
+                        "an on_error fallback hook answered for the failed routing hook"
+                    );
+                }
+            }
             return Ok((Arc::clone(attempted), answer));
         }
         if let Err(error @ (Failed::Unconfirmed | Failed::Unprojected)) = answer {
             return Err(error);
+        }
+        if let Some(started) = started {
+            route_hook_failed(call, attempted, started.elapsed() >= attempted.timeout);
         }
     }
     let (verb, order) = match call.on_error {

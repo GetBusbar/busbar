@@ -12,17 +12,44 @@ use busbar_ports::{CallCx, PortError};
 
 use super::native_chain::NativeChain;
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
+use crate::off_path::auth::chain::admitted_verdict;
 use crate::state::{AdmissionLease, App, AppHandle, InvocationId};
 
 /// The configured native admin positions: one verification chain per name, and the names left unset.
 pub struct NativeAdmin {
     chains: BTreeMap<String, Arc<NativeChain>>,
     unset: BTreeSet<String>,
+    /// The chain an admin key's identity is prepared on: no instance and no instance policy, since
+    /// the built-in `keys` position is judged by core alone (`admin_keys_arm`). `None`: no admin
+    /// key is ever executed natively.
+    keys: Option<Arc<NativeChain>>,
 }
 
 impl NativeAdmin {
     pub fn new(chains: BTreeMap<String, Arc<NativeChain>>, unset: BTreeSet<String>) -> Self {
-        Self { chains, unset }
+        Self {
+            chains,
+            unset,
+            keys: None,
+        }
+    }
+
+    /// The chain the built-in `keys` position's identities are prepared on (see [`Self::keys`]).
+    #[must_use]
+    pub fn with_keys(mut self, chain: Arc<NativeChain>) -> Self {
+        self.keys = Some(chain);
+        self
+    }
+
+    /// The prepared identity of an admin key whose token core verified for `request`. `None`
+    /// when this node prepares no admin key natively.
+    pub(crate) fn keys_identity(
+        &self,
+        cx: CallCx,
+        request: Arc<ChargedRequestSnapshot>,
+        core: super::native_keys::CoreKey,
+    ) -> Option<Arc<PreparedIdentity>> {
+        (self.keys.as_ref()).map(|chain| chain.core_identity(cx, request, core))
     }
 
     pub fn prepare<'a>(
@@ -41,6 +68,51 @@ impl NativeAdmin {
             chain.prepare(cx, request).await
         })
     }
+}
+
+/// What core's issuer answers for the `Authorization` credentials an admin request presents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IssuedAtAdmin {
+    /// The issuer issued none of them: the admin chain judges the request.
+    NotIssued,
+    /// One is a credential core's issuer issued, live or dead: the one 401. No admin position is
+    /// asked, so no operator instance is ever handed it.
+    Issued,
+    /// The issuer could not answer for one: no verdict (503), never handed on instead.
+    Unavailable,
+}
+
+/// The admin listener's judgement of credentials core's own issuer issued (OAUTH-CORE S3, as
+/// `native_data::judge_by_core` judges them on data routes): such a credential is core's alone to
+/// judge, and it confers no admin authority (`role_bindings.oauth_as` may hold no `admin_scope` or
+/// `verbs`), so the admin chain refuses it before any of its positions, built-in or operator, is
+/// asked. Each `Authorization` value is presented on its own and without any proof field, so a
+/// sender-constrained grant's proof is never spent here (presented without it, it is dead, and
+/// refused all the same). No proof is presented, so nothing is proven against a URL.
+pub(crate) async fn issued_presented(
+    issuer: &crate::issuer::seam::IssuerHandle,
+    method: &str,
+    headers: &axum::http::HeaderMap,
+) -> IssuedAtAdmin {
+    use crate::issuer::seam::{judge, IssuerVerdict, Presentation};
+    for value in headers.get_all(axum::http::header::AUTHORIZATION) {
+        // A value that is not text names no credential the issuer issued.
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        let fields = [("authorization", value)];
+        let presented = Presentation {
+            method,
+            url: "",
+            fields: &fields,
+        };
+        match judge(issuer, presented).await {
+            IssuerVerdict::NotMine => {}
+            IssuerVerdict::Live(_) | IssuerVerdict::Dead => return IssuedAtAdmin::Issued,
+            IssuerVerdict::Unavailable => return IssuedAtAdmin::Unavailable,
+        }
+    }
+    IssuedAtAdmin::NotIssued
 }
 
 pub enum PreparedAnswer {
@@ -153,8 +225,18 @@ impl Pending {
         let lease = self
             .invocation
             .handle
-            .admit_current(&self.invocation.selected, self.invocation.id, |_| {
-                self.prepared.authorize(crate::store::now())
+            .admit_current(&self.invocation.selected, self.invocation.id, |app| {
+                let now = crate::store::now();
+                self.prepared.authorize(now)?;
+                // An admin key is re-judged as it stands now: revoked, held, expired, rotated,
+                // deleted or stripped of its `admin` grant since its token verified, it is refused.
+                match self.prepared.core_key() {
+                    None => Ok(()),
+                    Some(core) => match core.standing_in(app, now) {
+                        Ok(key) if key.admin.is_some() => Ok(()),
+                        _ => Err(busbar_plugin_abi::fail::refused::R_POLICY),
+                    },
+                }
             })
             .map_err(|_| AdminCompletionRefused::Unavailable)?;
         match self.prepared.claim_classified().await {
@@ -218,42 +300,24 @@ impl ExecutionAdmission {
 
     pub(super) fn door_for(&self, app: &App) -> Option<super::AdminDoor> {
         let (_, prepared) = self.native()?;
-        let identity = prepared.identity();
-        Some(super::admin_door_of(
-            app,
-            super::ChainVerdict::Identified {
-                module: prepared.provider_text(),
-                principal: super::Principal {
-                    id: identity.subject().to_owned(),
-                    name: None,
-                    roles: identity.groups().map(str::to_owned).collect(),
-                    ttl_secs: identity.cache_s().map(u64::from),
-                },
-                resolved: None,
-                signed_authority: None,
-            },
-            super::module_admin_scope_cap(app, prepared.provider()),
-        ))
+        let (verdict, cap) = admitted_verdict(app, prepared);
+        Some(super::admin_door_of(app, verdict, cap))
+    }
+
+    /// The original invocation this admission was completed for: its generation, request and
+    /// call context. `None` for a legacy admission.
+    pub(super) fn invocation(&self) -> Option<&Invocation> {
+        self.origin.as_ref()
     }
 
     pub(super) fn who(&self) -> Option<super::AdminWho> {
         let (lease, prepared) = self.native()?;
-        let identity = prepared.identity();
+        let (verdict, cap) = admitted_verdict(lease.generation(), prepared);
         super::admin_who_of(
             lease.generation(),
-            super::ChainVerdict::Identified {
-                module: prepared.provider_text(),
-                principal: super::Principal {
-                    id: identity.subject().to_owned(),
-                    name: None,
-                    roles: identity.groups().map(str::to_owned).collect(),
-                    ttl_secs: identity.cache_s().map(u64::from),
-                },
-                resolved: None,
-                signed_authority: None,
-            },
-            super::module_admin_scope_cap(lease.generation(), prepared.provider()),
-            identity.expires_at_s(),
+            verdict,
+            cap,
+            prepared.identity().expires_at_s(),
         )
     }
 

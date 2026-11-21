@@ -89,6 +89,14 @@ impl ImagesBuilder {
             issued: Vec::new(),
         }
     }
+    /// The admitted image that already answers to `word` (its identity or a `former_names` word), and who vouched
+    /// for it: the other claimant a `NameConflict` refusal's word names.
+    pub fn claimant(&self, word: &str) -> Option<(&str, &crate::admit::Signer)> {
+        self.entries
+            .iter()
+            .find(|e| &*e.identity == word || e.former_names.iter().any(|w| &**w == word))
+            .map(|e| (&*e.identity, &e.signer))
+    }
     pub fn finish(self) -> Images {
         Images {
             host: self.host,
@@ -119,6 +127,29 @@ impl ImagesBuilder {
             former_names,
         ) {
             return Err(refusal);
+        }
+        // E01-C4 (NEEDS ARCH-E01 385 b): an unqualified 1.5.5 lane belongs to the ONE plane that declares any
+        // D_LEGACY_CLASS, so a second plane image declaring one is refused here, where every admitted image is seen.
+        let legacy = |d: &Described| {
+            d.kind == KindCode::Plane
+                && d.items
+                    .iter()
+                    .any(|(t, _)| *t == busbar_plugin_abi::plane::tag::D_LEGACY_CLASS)
+        };
+        if legacy(&described) {
+            if let Some(first) = self.entries.iter().find(|e| legacy(&e.described)) {
+                return Err(Refusal {
+                    code: RefusalCode::DescribeInvalid,
+                    field: "describe.legacy_class",
+                    plugin: Some(Box::from(identity)),
+                    have: format!(
+                        "D_LEGACY_CLASS, already declared by the admitted plane `{}`",
+                        first.identity
+                    ),
+                    want: "D_LEGACY_CLASS from at most one admitted plane image".to_owned(),
+                    link: None,
+                });
+            }
         }
         let bodies: Vec<&[u8]> = described
             .items
@@ -207,6 +238,11 @@ impl ImagesBuilder {
             described,
         )?;
         if let Some(entry) = self.entries.last_mut() {
+            if let Some(sha256) = admitted.sha256() {
+                // The positions a native image declares are its describe's: the registry row of these
+                // bytes answers them (`PluginRows::secret_slots`, `reference_slots`).
+                crate::cold::rows::record_declared(sha256, &entry.described);
+            }
             entry.header = Some(header);
             entry.image = Some(Arc::clone(&admitted.image));
             entry.dialect_auth = kind_items.dialect_auth;
@@ -257,6 +293,23 @@ impl Images {
             KindCode::Auth,
             busbar_plugin_abi::auth::tag::D_OUTBOUND_STYLE,
         )
+    }
+
+    /// 1.6 growth (E01, D_STYLE_SCHEMA): the JSON Schema of one outbound style's binding settings, as the admitted
+    /// auth image `identity` declared it (checked at `add`); `None` when it declared none or the pair is unknown.
+    /// Core forwards a binding's settings keys from this schema, never from a style table of its own.
+    pub fn style_schema(&self, identity: &str, style: &str) -> Option<&str> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.described.kind == KindCode::Auth && &*e.identity == identity)?;
+        entry
+            .described
+            .items
+            .iter()
+            .filter(|(t, _)| *t == busbar_plugin_abi::auth::tag::D_STYLE_SCHEMA)
+            .filter_map(|(_, b)| crate::chains::style_schema_of(b))
+            .find_map(|(word, schema)| (word == style).then_some(schema))
     }
 
     /// Round 22: the D_STYLE_FLAGS mask (`auth::STYLE_*`) an admitted auth image declared for one of its styles
@@ -666,6 +719,11 @@ impl Registry {
         )
     }
 
+    /// 1.6 growth (E01, D_STYLE_SCHEMA): see [`Images::style_schema`].
+    pub fn style_schema(&self, identity: &str, style: &str) -> Option<&str> {
+        self.images.style_schema(identity, style)
+    }
+
     /// Round 22: the D_STYLE_FLAGS mask (`auth::STYLE_*`) an admitted auth image declared for one of its styles
     /// (decoded at `add`; 0 when it declared none or the pair is unknown). Read only by K6 when it resolves a
     /// binding's credential mode and O_SCOPE (§12.18 "credential mode").
@@ -966,13 +1024,17 @@ impl Registry {
                         .ok()
                 })
                 .map_or(0, |p| p.mask);
+            let metrics = metric_sink(KindCode::Hook, spec.name, &opened.described.metrics)?;
             self.remember(&spec, KindCode::Hook, &needs, &refs, None);
-            let port: Arc<dyn HookPort> = Arc::new(crate::adapters::hook::HookAdapter::new(
-                proxy,
-                Arc::clone(&needs),
-                points,
-                opened.errors,
-            ));
+            let port: Arc<dyn HookPort> = Arc::new(
+                crate::adapters::hook::HookAdapter::new(
+                    proxy,
+                    Arc::clone(&needs),
+                    points,
+                    opened.errors,
+                )
+                .recording(metrics),
+            );
             Ok((port, limits))
         })
     }
@@ -1124,13 +1186,24 @@ impl Registry {
             .map_err(|_| {
                 OpenError::Unknown(format!("{}: invalid initial listener slots", spec.name))
             })?;
+            let declares = busbar_ports::codec::transport::decode_declares(
+                opened
+                    .described
+                    .items
+                    .iter()
+                    .map(|(tag, body)| (*tag, body.as_slice())),
+            )
+            .map_err(|_| {
+                OpenError::Unknown(format!("{}: invalid transport declarations", spec.name))
+            })?;
             let adapter = crate::adapters::transport::TransportAdapter::open(
                 proxy,
                 opened.errors,
                 protocols,
                 listener_slots,
             )
-            .map_err(crate::answer::open_error)?;
+            .map_err(crate::answer::open_error)?
+            .with_declares(declares);
             self.remember(&spec, KindCode::Transport, &needs, &refs, None);
             let port: Arc<dyn TransportPort> = Arc::new(adapter);
             Ok(port)
@@ -1175,6 +1248,44 @@ impl Registry {
                     spec.name, spec.identity
                 ))),
             }
+        })
+    }
+
+    /// 1.6 growth (`auth::tag::D_JUDGE_CREDENTIAL`): whether the admitted auth image `identity` states that its
+    /// `check` judges `style`'s credential at config time.
+    pub fn judges_credential(&self, identity: &str, style: &str) -> bool {
+        self.images.entries.iter().any(|e| {
+            e.described.kind == KindCode::Auth
+                && &*e.identity == identity
+                && e.described.items.iter().any(|(t, b)| {
+                    *t == busbar_plugin_abi::auth::tag::D_JUDGE_CREDENTIAL && b == style.as_bytes()
+                })
+        })
+    }
+
+    /// 1.6 growth, the pure config-time credential judgement (`--validate`): when the auth image `s.identity`
+    /// names states D_JUDGE_CREDENTIAL for `style`, one DRY_RUN `check` over `s`'s bag with every D_SECRET_PATH
+    /// node resolved through `refs` (bound as a D_REF_PATH node: the value as a JSON string, scrubbed from any
+    /// text the image answers). `Ok(true)`: the image judged and accepted it; `Ok(false)`: it states no such
+    /// item and was not called; `Err`: its refusal (`OpenError::Config` carries its text). Core reads nothing of
+    /// the credential; no instance is built and the check makes no Need.
+    pub fn judge_credential(
+        &self,
+        s: &InstanceSpec<'_>,
+        style: &str,
+        refs: &Arc<dyn RefSource>,
+    ) -> BoxFut<'_, Result<bool, OpenError>> {
+        let judged = self.judges_credential(s.identity, style);
+        let refs = Arc::clone(refs);
+        let owned = OwnedSpec::new(s);
+        Box::pin(async move {
+            if !judged {
+                return Ok(false);
+            }
+            let spec = owned.spec();
+            self.dry_run_with::<k::Auth>(&spec, &*refs, chains::Secrets::Resolved)
+                .await
+                .map(|_| true)
         })
     }
 
@@ -1539,6 +1650,71 @@ impl Described {
         })
     }
 
+    /// Where this image's registration-walk members sit in its block: its D_UPSTREAM_PATH pointers,
+    /// unless they are provider-backed catalog members ([`Self::member_paths`]: a plane stating
+    /// dialects AND the provider schema the catalog judges them by, ROOT-TERM-CUT G4). A plane that
+    /// states dialects without a provider schema (the MCP and A2A planes) keeps its inline entries
+    /// as registrations, so core strips its own keys (url, tls, allow_private, auth) from each
+    /// before the plane reads it, as from an unnamed library entry (LINE-INLINE-CORE-KEYS).
+    pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
+        let walks_registrations = !self.walks_provider_members();
+        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+            .filter(move |_| walks_registrations)
+    }
+
+    /// Where a plane that states dialects and a provider schema keeps its provider-backed members
+    /// (its D_UPSTREAM_PATH pointers), for the provider catalog; none for any other image
+    /// (ROOT-TERM-CUT G4).
+    pub fn member_paths(&self) -> impl Iterator<Item = &str> {
+        let walks_members = self.walks_provider_members();
+        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+            .filter(move |_| walks_members)
+    }
+
+    /// The catalog reads this plane's members: it states dialect words (D_DIALECT) and the provider
+    /// schema (D_PROVIDER_SCHEMA) the catalog judges a member's plane-owned keys by.
+    fn walks_provider_members(&self) -> bool {
+        use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA};
+        self.paths(D_DIALECT).next().is_some() && self.paths(D_PROVIDER_SCHEMA).next().is_some()
+    }
+
+    /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
+    /// D_PUBLIC_URL_PATH and the caller-mode upstream names at each D_CALLER_UPSTREAMS_PATH the
+    /// image declared (only a plane declares them). The same writes for the open and for a
+    /// comparison against what the instance settled. A position the operator's config already
+    /// holds is accepted only when it holds the identical value.
+    pub fn write_core_values(
+        &self,
+        v: &mut json::Value,
+        public_url: Option<&str>,
+        caller_upstreams: &[Box<str>],
+        name: &str,
+    ) -> Result<(), OpenError> {
+        if self.kind == KindCode::Export {
+            // The pull scopes core's metric producers declare, at each D_SCOPES_PATH (export only).
+            for p in self.paths(busbar_plugin_abi::export::tag::D_SCOPES_PATH) {
+                chains::set_at(v, p, producer_scopes(), name)?;
+            }
+            return Ok(());
+        }
+        if self.kind != KindCode::Plane {
+            return Ok(());
+        }
+        if let Some(url) = public_url {
+            for p in self.paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH) {
+                chains::set_at(v, p, json::Value::from(url), name)?;
+            }
+        }
+        for p in self.paths(busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH) {
+            let names = caller_upstreams
+                .iter()
+                .map(|n| json::Value::from(&**n))
+                .collect::<Vec<json::Value>>();
+            chains::set_at(v, p, json::Value::from(names), name)?;
+        }
+        Ok(())
+    }
+
     /// A plane image's describe, decoded under the plane rules its admission already held it to
     /// (its routes, each with its stated admission and resource kinds), read before any instance
     /// opens. `None` for an image of another kind, or a describe those rules refuse.
@@ -1549,6 +1725,20 @@ impl Described {
         let frame = chains::frame(&self.items);
         crate::adapters::plane::decode_describe(Records::new(&frame), self.methods, self.facts).ok()
     }
+}
+
+/// The D_SCOPES_PATH value: `[{"scope": n, "path": "/.."}, ..]`, one per producer-declared pull scope.
+fn producer_scopes() -> json::Value {
+    let scopes = busbar_ports::export::PRODUCER_SCOPES
+        .iter()
+        .map(|s| {
+            let mut scope = json::Map::new();
+            scope.insert("scope", json::Value::from(s.scope));
+            scope.insert("path", json::Value::from(s.path));
+            json::Value::from(scope)
+        })
+        .collect::<Vec<json::Value>>();
+    json::Value::from(scopes)
 }
 
 /// Indices into the `instances` slice given to `boot_plan`, in execution order, with the r6 phase of each.
@@ -1646,7 +1836,11 @@ impl ErrorBook {
             _ => {
                 if !latch.load(Ordering::Relaxed) {
                     latch.store(true, Ordering::Relaxed);
-                    tracing::warn!(number = n, "plugin error number not declared");
+                    busbar_contract::diag_warn!(
+                        busbar_contract::diagnostic::PLUGIN_ERROR_NUMBER_UNDECLARED,
+                        number = n,
+                        "plugin error number not declared"
+                    );
                 }
                 None
             }
@@ -1847,6 +2041,20 @@ fn judge_endpoints(
     };
     let (mut plain, mut waived) = (false, false);
     for ep in declared {
+        // KA-F34 (security): a declared endpoint on a cloud metadata host is refused at open, for every plugin
+        // alike, as the connector's endpoint check refuses it at dial; no setting admits one.
+        if let Some(host) = busbar_contract::net::target_host(&ep.dest) {
+            if busbar_contract::net::host_is_cloud_metadata(&host)
+                || busbar_contract::net::host_is_link_local_v6(&host)
+            {
+                return Err(config(format!(
+                    "BUSBAR-3132: {name} (module {module}) declares the endpoint `{}`, which targets a blocked \
+                     cloud-metadata host '{host}' (cloud-metadata/IMDS endpoints are denied and no configuration \
+                     admits them)",
+                    ep.dest
+                )));
+            }
+        }
         match transport_verdict(accept, ep.flags & need_flag::TLS_MASK, &ep.dest) {
             Verdict::Refuse => return Err(config(plaintext_refusal(name, module, &ep.dest))),
             Verdict::Plain => plain = true,
@@ -2430,6 +2638,40 @@ fn not_this_kind() -> OpenError {
     ))
 }
 
+/// The sink an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
+/// process recorder core installed, asked with the instance's admitted D_METRIC declarations under its configured
+/// name. `None` when core installed no recorder or the image declared no metric, so such an instance pays nothing
+/// per call. A recorder that refuses declarations admission accepted fails the open.
+fn metric_sink(
+    kind: KindCode,
+    name: &str,
+    metrics: &[MetricInfo],
+) -> Result<Option<Arc<dyn busbar_ports::metric::MetricSink>>, OpenError> {
+    let Some(sinks) = busbar_ports::metric::sinks() else {
+        return Ok(None);
+    };
+    if metrics.is_empty() {
+        return Ok(None);
+    }
+    let keys: Vec<Vec<&str>> = metrics
+        .iter()
+        .map(|m| m.label_keys.iter().map(|k| &**k).collect())
+        .collect();
+    let decls: Vec<busbar_ports::metric::MetricDecl<'_>> = metrics
+        .iter()
+        .zip(&keys)
+        .map(|(m, keys)| busbar_ports::metric::MetricDecl {
+            id: m.id,
+            kind: m.kind,
+            name: &m.name,
+            label_keys: keys,
+        })
+        .collect();
+    sinks
+        .sink(kind, name, &decls)
+        .map_err(|refused| OpenError::Unknown(refused.0))
+}
+
 /// Every `{"$secret": n}` handle in a bound config.
 fn secret_handles(v: &json::Value, out: &mut Vec<u32>) {
     match v.get_type() {
@@ -2589,6 +2831,9 @@ mod needs_tests;
 
 #[cfg(test)]
 mod signer_tests;
+
+#[cfg(test)]
+mod legacy_class_tests;
 
 /// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
 /// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the

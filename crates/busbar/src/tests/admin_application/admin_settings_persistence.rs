@@ -3,28 +3,11 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::test_common as common;
 
 const AUDIENCE: &str = "api://admin-settings-audit";
-
-fn free_open_units() -> json::Value {
-    crate::dist_root_install::install();
-    let plane = busbar_kernel::plane_driver::registry::plane_decls()
-        .iter()
-        .find(|decl| decl.fallback)
-        .expect("the actual linked planes carry the fallback plane");
-    plane
-        .billable_classes
-        .iter()
-        .filter(|c| !plane.fee_units.contains(&c.class))
-        .map(|c| c.class)
-        .filter(|c| !busbar_contract::records::RESERVED_UNITS.contains(c))
-        .map(|c| (c, &0_u64))
-        .collect()
-}
 
 #[tokio::test]
 async fn test_admin_v1_config_settings_round_trip_survives_reload() {
@@ -42,7 +25,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the actual built OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let audit_token = common::credentials::token_for(
         "audit-settings-roundtrip",
         &["audit-settings-roundtrip"],
@@ -52,10 +35,12 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -77,7 +62,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -90,9 +75,7 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -107,56 +90,22 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
         json::to_vec_pretty(&definitions).expect("serialize actual provider definitions"),
     )
     .expect("write the actual provider definitions");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions)
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store opens the configuration authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual audit Store hydrates before mutations");
-    let router = busbar_kernel::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let served = prepared.serve(app).await;
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the served App writes through its Store overlay");
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
@@ -179,10 +128,8 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
         .header("content-type", "application/json")
         .body(
             json::json!({
-                "per_request_fee": 7,
-                "rate_card": { "m0": {
-                    "input_utok": 1.5, "output_utok": 2.0, "units": free_open_units()
-                } },
+                "routing": { "default_policy_timeout_ms": 7 },
+                "health": { "default_probe_interval_secs": 45 },
                 "limits": { "tls_handshake_timeout_secs": 30 }
             })
             .to_string(),
@@ -201,18 +148,23 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(body["settings"]["per_request_fee"], 7);
+    assert_eq!(body["settings"]["routing"]["default_policy_timeout_ms"], 7);
     assert_eq!(body["settings"]["limits"]["tls_handshake_timeout_secs"], 30);
-    assert!(
-        body["settings"]["rate_card"]["m0"].is_object(),
-        "rate_card round-trips"
+    assert_eq!(
+        body["settings"]["health"]["default_probe_interval_secs"], 45,
+        "health round-trips"
     );
 
     let doc = busbar_kernel::config::overlay::read_async(&overlay)
         .await
         .expect("overlay written");
     let root = doc.root.expect("root section present");
-    assert_eq!(root.per_request_fee, Some(7));
+    assert_eq!(
+        root.routing
+            .as_ref()
+            .and_then(|r| r.default_policy_timeout_ms),
+        Some(7)
+    );
 
     let after = json::parse_value(
         &admin(client.get(format!("http://{addr}/api/v1/admin/info")))
@@ -232,6 +184,8 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
     {
         let config_path = dir.join("config.json");
         let providers_path = dir.join("providers.json");
+        // The served generation's own rules read the disk, as a reload reads it.
+        let rules = _book.current().root_rules.clone();
         let mut loaded = busbar_kernel::load_config_from_disk_with_store(
             &config_path,
             Some(&providers_path),
@@ -243,15 +197,16 @@ async fn test_admin_v1_config_settings_round_trip_survives_reload() {
         .await
         .expect("disk reload");
         assert_eq!(
-            loaded.deploy.per_request_fee, 0,
-            "base config.json has no fee (the override lives only in the overlay)"
+            loaded.deploy.routing.default_policy_timeout_ms,
+            busbar_kernel::config::DEFAULT_POLICY_TIMEOUT_MS,
+            "base config.json sets no policy timeout (the override lives only in the overlay)"
         );
         if let Some(doc) = loaded.overlay_doc.as_ref() {
             busbar_kernel::config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
                 .expect("the overlay applies");
         }
         assert_eq!(
-            loaded.deploy.per_request_fee, 7,
+            loaded.deploy.routing.default_policy_timeout_ms, 7,
             "the root overlay re-merges onto base at boot (survives a restart)"
         );
     }
@@ -301,10 +256,12 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -319,7 +276,7 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -332,9 +289,7 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -349,53 +304,22 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
         json::to_vec_pretty(&definitions).expect("serialize actual provider definitions"),
     )
     .expect("write the actual provider definitions");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions)
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let served = prepared.serve(app).await;
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the served App writes through its Store overlay");
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
@@ -414,7 +338,7 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
                     "key": { "file": "/etc/busbar/tls/admin-key.pem" },
                     "client_ca": { "file": "/etc/busbar/tls/admin-ca.pem" }
                 },
-                "per_request_fee": 3
+                "routing": { "default_policy_timeout_ms": 3 }
             })
             .to_string(),
         )
@@ -441,7 +365,9 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
         );
     }
     assert!(
-        !flagged.contains(&"per_request_fee"),
+        !flagged
+            .iter()
+            .any(|f| *f == "routing" || f.starts_with("routing.")),
         "a live-swappable field is NOT flagged: {flagged:?}"
     );
     assert!(
@@ -489,11 +415,13 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -507,7 +435,7 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -520,9 +448,7 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -537,72 +463,31 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
         json::to_vec_pretty(&definitions).expect("serialize actual provider definitions"),
     )
     .expect("write the actual provider definitions");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions)
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
 
     let first = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
-        .body(
-            json::json!({ "rate_card": { "m0": {
-                "input_utok": 9.0, "units": free_open_units()
-            } } })
-            .to_string(),
-        )
+        .body(json::json!({ "health": { "default_probe_interval_secs": 9 } }).to_string())
         .send()
         .await
         .unwrap();
     assert_eq!(first.status().as_u16(), 200, "{:?}", first.text().await);
     let second = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
-        .body(json::json!({ "per_request_fee": 5 }).to_string())
+        .body(json::json!({ "routing": { "default_policy_timeout_ms": 5 } }).to_string())
         .send()
         .await
         .unwrap();
@@ -617,10 +502,13 @@ async fn test_admin_v1_config_settings_partial_update_preserves_prior() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(body["settings"]["per_request_fee"], 5, "new field set");
-    assert!(
-        body["settings"]["rate_card"]["m0"].is_object(),
-        "the earlier rate_card override is preserved by the partial update"
+    assert_eq!(
+        body["settings"]["routing"]["default_policy_timeout_ms"], 5,
+        "new field set"
+    );
+    assert_eq!(
+        body["settings"]["health"]["default_probe_interval_secs"], 9,
+        "the earlier health override is preserved by the partial update"
     );
 
     handle.abort();
@@ -643,10 +531,12 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -661,7 +551,7 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -674,9 +564,7 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -691,53 +579,22 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
         json::to_vec_pretty(&definitions).expect("serialize actual provider definitions"),
     )
     .expect("write the actual provider definitions");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions)
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let served = prepared.serve(app).await;
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the served App writes through its Store overlay");
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
@@ -758,8 +615,8 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
         json::json!("yes"),
     ] {
         for body in [
-            json::json!({"per_request_fee": 7, "persist": value}),
-            json::json!({"document_patch": {"set": {"/per_request_fee": 7}}, "persist": value}),
+            json::json!({"routing": {"default_policy_timeout_ms": 7}, "persist": value}),
+            json::json!({"document_patch": {"set": {"/routing/default_policy_timeout_ms": 7}}, "persist": value}),
         ] {
             let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
                 .json(&body)
@@ -805,11 +662,13 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -823,7 +682,7 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     let dir = directory.clone();
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI dialect is required");
@@ -836,9 +695,7 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     )]);
     document["providers"] =
         json::json!({ "test-provider": { "api_key": { "file": upstream_key } } });
-    document["models"] =
-        json::json!({ "m0": { "provider": "test-provider", "max_concurrent": 4 } });
-    document["pools"] = json::json!({ "p": { "members": [{ "model": "m0" }] } });
+    document["pools"] = json::json!({"models": { "m0": { "provider": "test-provider", "max_concurrent": 4 } }, "p": { "members": [{ "model": "m0" }] }});
     document["groups"] =
         json::json!({ "team": { "limits": [{ "budget": 20000, "per": "month" }] } });
     let config_path = dir.join("config.json");
@@ -853,56 +710,25 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
         json::to_vec_pretty(&definitions).expect("serialize actual provider definitions"),
     )
     .expect("write the actual provider definitions");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions)
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &definitions)
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
+    // The Store is a protected boot instance: its settings are edited in the file and applied by a
+    // restart, so a PUT that changes them is refused (BUSBAR-8105). The write here restates the
+    // boot Store exactly, and the read must still project its undeclared settings as positions.
+    let boot_store_settings = settings.clone();
+    let boot_store_path = boot_store_settings["db_path"].as_str().unwrap().to_owned();
 
     let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
@@ -910,7 +736,7 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
             json::json!({
                 "store": {
                     "module": module,
-                    "settings": { "url": "rediss://:hunter2-store\x40ledger.internal:6379" }
+                    "settings": boot_store_settings
                 }
             })
             .to_string(),
@@ -928,8 +754,8 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
         .await
         .unwrap();
     assert!(
-        !body.contains("hunter2-store"),
-        "the store credential reached a READ-ONLY-scope read: {body}"
+        !body.contains(&boot_store_path),
+        "the store setting reached a READ-ONLY-scope read: {body}"
     );
     let json = json::parse_value(body.as_bytes()).unwrap();
     let store = &json["settings"]["store"];
@@ -940,11 +766,11 @@ async fn test_admin_v1_config_settings_read_redacts_every_settings_bag() {
     // ACCEPTED DIFFERENCE (coordinator ruling ADM-14 Q2, AGREED.md coordinator entry, the owner's
     // standing guidance that 1.6 security improvements are taken): /config/settings serves every
     // secret position as {set, secret_ref} (v1/secret_rule.rs). The 1.5.5 assertion was
-    // `settings_keys == ["url"]` with no `settings` member; it moved to the position shape, which
+    // `settings_keys == ["db_path"]` with no `settings` member; it moved to the position shape, which
     // still shows what is configured and, being stricter, never a value or a hash.
     assert_eq!(
         store["settings"],
-        json::json!({ "url": { "set": true, "secret_ref": null } }),
+        json::json!({ "db_path": { "set": true, "secret_ref": null } }),
         "the bag is projected as {{set, secret_ref}} positions, so `what is configured` survives: {json}"
     );
     assert!(
@@ -1028,7 +854,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
     let response = client
         .put(&endpoint)
         .header("If-Match", format!("\"{}\"", before.config_version))
-        .json(&json::json!({"per_request_fee": 3}))
+        .json(&json::json!({"routing": {"default_policy_timeout_ms": 3}}))
         .send()
         .await
         .unwrap();

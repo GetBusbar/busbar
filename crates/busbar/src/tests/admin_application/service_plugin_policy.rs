@@ -4,7 +4,6 @@
 use crate::root::test_plugins as plugins;
 use base64::Engine as _;
 use busbar_contract::json::{self, JsonValueTrait};
-use std::sync::Arc;
 
 /// The actual product's admin API over the actual native Store, with `extra` plugin names trusted
 /// for the fixture publisher's key (an inspected candidate is admitted only when trusted).
@@ -33,10 +32,11 @@ async fn admin_api(
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -44,13 +44,6 @@ async fn admin_api(
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
     let mut plugin_config = crate::root::test_plugins::trusted_config(directory);
     for publisher in &mut plugin_config.trust.publishers {
         if publisher.name == crate::root::test_plugins::FIXTURE_PUBLISHER {
@@ -59,33 +52,13 @@ async fn admin_api(
                 .extend(extra.iter().map(|name| (*name).to_owned()));
         }
     }
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .without_overlay(),
     )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the rate-card authority before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, server, _book) = served.into_parts();
     (addr, server, archive)
 }
 
@@ -144,6 +117,9 @@ async fn inspect_bounds_pathological_schema_nesting_depth() {
 /// A native plugin's inspected schema is its describe's D_SCHEMA, not the empty manifest settings_schema.
 #[tokio::test]
 async fn inspect_serves_a_native_plugins_schema_from_its_describe() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
     let directory = plugins::scratch(&format!(
         "admin-native-schema-{}",
         busbar_kernel::door::op_id().counter()
@@ -186,10 +162,11 @@ async fn install_rejects_bad_filenames() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -197,45 +174,20 @@ async fn install_rejects_bad_filenames() {
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the rate-card authority before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let before: std::collections::BTreeSet<_> = std::fs::read_dir(&directory)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     for bad in [
         "../escape.tar.gz",
@@ -291,10 +243,11 @@ async fn inspect_verdicts_refuse_malformed_archives_without_publication() {
     let signing_key = directory.join("signing-key");
     std::fs::write(&operator_token, "admintok").unwrap();
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = serde_json::json!({
         "providers": {},
-        "models": {},
         "groups": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
         "identity-providers": {},
@@ -302,45 +255,20 @@ async fn inspect_verdicts_refuse_malformed_archives_without_publication() {
         "advanced": {  },
     });
     document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds the rate-card authority before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let before: std::collections::BTreeSet<_> = std::fs::read_dir(&directory)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, server, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let response = client.post(format!("http://{addr}/api/v1/admin/plugins/inspect"))
         .header("authorization", "Bearer admintok")

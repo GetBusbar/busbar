@@ -7,6 +7,12 @@
 //! remedy (no operator row is admitted in this binary), and never with the generic no-mint-path
 //! refusal. No words are installed: this test owns its binary.
 
+#[path = "common/pools_block.rs"]
+mod pools_block;
+
+/// The llm plane's instance name: its block, card and fees are carried under it.
+const LLM: &str = "llm";
+
 use busbar_kernel::plane_driver::registry::{publish_planes, PlaneDecl, PlaneDeclaration};
 
 const FIXTURE: &str = include_str!("fixtures/operator_token_after_normalize.yaml");
@@ -26,7 +32,11 @@ fn fixture_grammar() -> busbar_kernel::config::Grammar {
             ],
         )
         .expect("the fixture source declares its shorthand");
-    busbar_kernel::config::Grammar::new(sugars, std::collections::BTreeMap::new(), Vec::new())
+    // The llm plane answers to `pools:`: the fixture's models and pools are its block.
+    pools_block::with_planes(
+        busbar_kernel::config::Grammar::new(sugars, std::collections::BTreeMap::new(), Vec::new()),
+        &[(pools_block::POOLS, LLM)],
+    )
 }
 
 /// A test-only fallback plane declaration (no plane plugin, no hooks): the 1.5.5 `pools:` and
@@ -40,8 +50,8 @@ static FALLBACK_PLANE: PlaneDecl = PlaneDecl {
         subject_noun: "model",
         admin_noun: "model",
         audit_kind: "model",
-        card_signing_domain: None,
-        card_kid_prefix: None,
+        signing_domain: None,
+        signing_kid_prefix: None,
         owned_config_sections: &[],
         billable_classes: &[],
         class_parents: &[],
@@ -75,7 +85,6 @@ static FALLBACK_PLANE: PlaneDecl = PlaneDecl {
     viewer: None,
     retain_verify_gates: None,
     default_section: None,
-    resolve_provider: None,
     door: None,
 };
 
@@ -100,10 +109,12 @@ fn defs_for(
 /// by a configured provider plane (native provider catalog), so the read reaches the operator check.
 fn provider_plane() -> busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
     busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
-        instance: "chat".into(),
+        instance: LLM.into(),
         image: "admitted-plane".into(),
         dialects: ["proto-a".into()].into(),
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+        member_paths: vec!["/models/*".into()],
+        group_paths: vec!["/*".into()],
     }
 }
 

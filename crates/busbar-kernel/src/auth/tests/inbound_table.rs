@@ -691,13 +691,14 @@ fn the_refusal_rows() {
     );
 }
 
-/// The one 401 (gap G11, decision 12): identical bytes with and without a credential, on a route
-/// and on none; a JSON body; `WWW-Authenticate` always.
+/// The one 401 (gap G11, decision 12): the same status and body with and without a credential, on
+/// a route and on none; a JSON body; `WWW-Authenticate` always. RFC 6750 §3.1: a Bearer challenge
+/// to a caller whose presented credential was rejected carries `error="invalid_token"`, and one to
+/// a caller that presented none carries no `error`. Which check failed changes no byte.
 #[test]
 fn the_one_401() {
     let absent = core_answer::unverified(false, None);
     let wrong = core_answer::unverified(true, None);
-    assert_eq!(absent, wrong);
     assert_eq!(absent.status, 401);
     assert_eq!(
         absent.fields,
@@ -710,24 +711,47 @@ fn the_one_401() {
         absent.body,
         br#"{"error":{"code":"authentication_required","message":"authentication required"}}"#
     );
+    assert_eq!((wrong.status, &wrong.body), (absent.status, &absent.body));
+    assert_eq!(
+        wrong.fields,
+        vec![
+            (b"content-type".to_vec(), b"application/json".to_vec()),
+            (
+                b"www-authenticate".to_vec(),
+                b"Bearer error=\"invalid_token\"".to_vec()
+            ),
+        ]
+    );
     // A body that does not match its signed digest is answered as any bad credential is.
     let digest = Refusal::DigestMismatch;
     assert_eq!(
         core_answer::answer(digest, &digest.row(false), "", None),
-        absent
+        wrong
     );
-    // A declared challenge changes that one header and nothing else.
-    let declared = core_answer::unverified(
-        false,
-        Some(
-            "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"",
-        ),
-    );
+    // A declared challenge changes that one header and nothing else; a rejected credential adds
+    // its `error` to the declared Bearer challenge and keeps every declared parameter.
+    let metadata =
+        "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"";
+    let declared = core_answer::unverified(false, Some(metadata));
     assert_eq!(declared.status, absent.status);
     assert_eq!(declared.body, absent.body);
     assert_eq!(declared.fields[0], absent.fields[0]);
-    assert_eq!(declared.fields[1].0, b"www-authenticate".to_vec());
-    assert_ne!(declared.fields[1].1, absent.fields[1].1);
+    assert_eq!(
+        declared.fields[1],
+        (b"www-authenticate".to_vec(), metadata.as_bytes().to_vec())
+    );
+    let declared_wrong = core_answer::unverified(true, Some(metadata));
+    assert_eq!(
+        (declared_wrong.status, &declared_wrong.body),
+        (absent.status, &absent.body)
+    );
+    assert_eq!(
+        declared_wrong.fields[1],
+        (
+            b"www-authenticate".to_vec(),
+            b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"".to_vec()
+        )
+    );
 }
 
 #[test]
@@ -853,7 +877,7 @@ fn a_challenge_is_resolved_once_at_mount() {
     assert_eq!(
         route.record.mounted_challenge(Some("https://gw.example/")),
         Ok(Some(
-            "Bearer resource_metadata=\"https://gw.example/.well-known/reference\"".into()
+            "Reference realm=\"https://gw.example/.well-known/reference\"".into()
         ))
     );
     assert_eq!(
@@ -864,22 +888,24 @@ fn a_challenge_is_resolved_once_at_mount() {
     assert_eq!(plain.record.mounted_challenge(None), Ok(None));
 }
 
-/// The uniform 401 on a route that declares its challenge (MCP's, RFC 9728 §5.1): the header is
-/// `Bearer resource_metadata="<the plane's public URL>/..."`, the same bytes for a caller that
+/// The uniform 401 on a route that declares its challenge: the header is the declared text with
+/// the plane's public URL written in, the same bytes for a caller that
 /// presented nothing and one whose credential failed, and the body is the one 401's body.
 #[test]
 fn www_authenticate_on_the_uniform_401_is_the_routes_declared_challenge() {
     let route = reference(Admission::Selected);
     let mounted = route
         .record
-        .mounted_challenge(Some("https://gw.example/mcp/"))
+        .mounted_challenge(Some("https://gw.example/m/"))
         .expect("a configured public URL resolves the challenge");
-    let expected = "Bearer resource_metadata=\"https://gw.example/mcp/.well-known/reference\"";
+    let expected = "Reference realm=\"https://gw.example/m/.well-known/reference\"";
     assert_eq!(mounted.as_deref(), Some(expected));
     let generic = core_answer::unverified(false, None);
     let absent = core_answer::unverified(false, mounted.as_deref());
     let wrong = core_answer::unverified(true, mounted.as_deref());
-    // No oracle: whether a credential was presented, and which check failed, change no byte.
+    // No oracle: which check failed changes no byte. The RFC 6750 `error` is the Bearer scheme's
+    // own, so a challenge in another scheme is sent as declared whether or not a credential was
+    // presented.
     assert_eq!(absent, wrong);
     assert_eq!(absent.status, 401);
     assert_eq!(absent.body, generic.body);
@@ -933,12 +959,12 @@ fn www_authenticate_states_no_check_and_keeps_its_quoting() {
     }
 }
 
-/// A kind other than `pool` belongs to one image.
+/// Every kind belongs to one image; no kind is exempt (see `no_privileged_kind`).
 #[test]
 fn a_scope_kind_has_one_owner() {
     let llm: [Box<str>; 1] = ["pool".into()];
     let mcp: [Box<str>; 2] = ["mcp_server".into(), "mcp_tool".into()];
-    let streaming: [Box<str>; 1] = ["pool".into()];
+    let streaming: [Box<str>; 1] = ["stream".into()];
     let thief: [Box<str>; 1] = ["mcp_tool".into()];
     let honest = [
         KindClaim {
@@ -1260,10 +1286,16 @@ fn the_reference_plane_crosses_the_wire_unchanged() {
             route.pattern
         );
     }
-    // The pinned bytes: route 7, walk, a unit, shared callers, kind `pool`.
-    let walk = reference(Admission::Walk);
+    // The pinned bytes: route 7, walk, a unit, shared callers, kind `pool` (the bytes a plane
+    // pins on its side; the reference plane itself states neutral kinds).
+    let walk = stated(
+        RouteClass::Data,
+        Who::PRINCIPAL,
+        Scope::walk("pool"),
+        Money::Unit,
+    );
     assert_eq!(
-        encode_admission(&walk.record.admission_item(7)),
+        encode_admission(&walk.admission_item(7)),
         [
             7, 0, 0, 0, // route
             2, 0, 0, 0, // scope: walk
@@ -1290,7 +1322,7 @@ fn a_seats_walk_kind_is_what_its_routes_state() {
         ];
         assert_eq!(seat_walk_kind(&routes), Ok(Some(kind)));
     }
-    assert_eq!(seat_walk_kind(&[public.clone()]), Ok(None));
+    assert_eq!(seat_walk_kind(std::slice::from_ref(&public)), Ok(None));
     assert_eq!(seat_walk_kind(std::iter::empty()), Ok(None));
     let mixed = [record(Scope::walk("agent")), record(Scope::walk("pool"))];
     assert_eq!(seat_walk_kind(&mixed), Err(("agent", "pool")));
@@ -1378,7 +1410,7 @@ fn a_governance_block_is_answered_by_its_row() {
         group: "g".into(),
         metric,
         window: retry_after.map(|_| "minute"),
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after,
     };

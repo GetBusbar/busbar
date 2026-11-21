@@ -3,6 +3,10 @@
 
 //! The shared distribution test rig (CORE-ARCHITECTURE-DIET W0.4).
 
+/// The shared native admin serving fixture (ADMIN-SERVED-HARNESS).
+#[path = "native_admin_fixture.rs"]
+pub(crate) mod native_admin;
+
 /// Re-run the calling test alone in a child process and return its verdict.
 ///
 /// The parent (no `$child` in the environment) re-executes this test binary with `--exact` on
@@ -28,6 +32,9 @@ macro_rules! isolated {
             );
             return;
         }
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .try_init();
     };
     ($child:expr, $witness:expr, witness = $noun:literal) => {
         if std::env::var_os($child).is_none() {
@@ -44,6 +51,9 @@ macro_rules! isolated {
             );
             return;
         }
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .try_init();
     };
 }
 
@@ -126,90 +136,32 @@ pub(super) fn actual_store(
     (module, directory, settings)
 }
 
-/// The served actual root: its address, its server task, and the node book it holds.
+/// The served actual root: its admin address, its admin server task, and everything the served
+/// deployment keeps (its node book among it).
 type Served = (
     std::net::SocketAddr,
     tokio::task::JoinHandle<()>,
-    crate::root::durability::NodeBook,
+    native_admin::Kept,
 );
 
-/// Compose the real root over the actual Store from `document`, hydrate it, and serve it.
+/// Boot the real root over the actual Store staged in `directory` (module `module`) from
+/// `document` in the production order, and serve it on its native listeners
+/// ([`native_admin::serve`]): every admin request is judged by the native admin authority.
 pub(super) async fn actual_root(
     document: busbar_contract::json::Value,
     directory: &std::path::Path,
     module: &str,
 ) -> Served {
-    let (app, book) = compose(document, directory, module).await;
-    let router = busbar_kernel::build_router(
-        crate::root::real_store::hydrated(std::sync::Arc::new(app)).await,
+    use busbar_contract::json::JsonValueTrait as _;
+    assert_eq!(
+        document["store"]["module"].as_str(),
+        Some(module),
+        "the document configures the Store staged for it"
     );
-    serve(router, book).await
-}
-
-/// [`actual_root`] without hydrating the application before serving it.
-pub(super) async fn actual_root_unhydrated(
-    document: busbar_contract::json::Value,
-    directory: &std::path::Path,
-    module: &str,
-) -> Served {
-    let (app, book) = compose(document, directory, module).await;
-    let router = busbar_kernel::build_router(std::sync::Arc::new(app));
-    serve(router, book).await
-}
-
-async fn compose(
-    document: busbar_contract::json::Value,
-    directory: &std::path::Path,
-    module: &str,
-) -> (busbar_kernel::state::App, crate::root::durability::NodeBook) {
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
-        as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        std::collections::HashSet::new(),
-        std::collections::HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
+    native_admin::serve(native_admin::AdminServing::new(
+        document,
+        crate::root::test_plugins::trusted_config(directory),
+    ))
     .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let book = crate::root::boot::book(&app, module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    (app, book)
-}
-
-async fn serve(router: axum::Router, book: crate::root::durability::NodeBook) -> Served {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (addr, handle, book)
+    .into_parts()
 }

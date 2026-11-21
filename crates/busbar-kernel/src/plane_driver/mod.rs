@@ -28,6 +28,7 @@ pub mod port_intents;
 pub mod port_money;
 pub mod port_observations;
 pub mod port_probes;
+pub mod port_push_outcome;
 pub mod port_routes;
 pub mod port_serve;
 pub mod port_services;
@@ -49,8 +50,9 @@ pub mod route_identity;
 pub mod route_input;
 pub mod route_tables;
 pub mod slots;
-mod timing;
+pub(crate) mod timing;
 pub mod usage;
+pub mod verify_step;
 
 use std::sync::Arc;
 
@@ -60,8 +62,6 @@ use busbar_contract::plane::codes::{class_of, RefusalClass};
 
 pub use answer::PlaneAnswer;
 pub use cancel::{CancelBill, Checkpoint, MoneySeam, OpenUnitEvidence};
-#[cfg(test)]
-pub(crate) use far_end::tests::lent_on_egress;
 pub use far_end::{
     fixed_breaker, AuthBinding, BreakerSource, ConfiguredAuthBinding, Egress, EgressFarEnd,
     MemberFacts, MemberRoute, MemberSignals, MemberStanding, ResponseKeep, Ride, UnitRoute,
@@ -81,7 +81,7 @@ pub use money::{
     UnitMoney, UsageFold, UsageView,
 };
 pub use needs::{resolve_member_needs, MemberAuth, NeedRefusal};
-pub use route::{CallerEnd, FarEnd, FarPiece, OutboundRequest, Pick, RoutedScope, SessionInput};
+pub use route::{FarEnd, FarPiece, OutboundRequest, Pick, RoutedScope, SessionInput};
 
 use crate::auth::CallerRefKey;
 

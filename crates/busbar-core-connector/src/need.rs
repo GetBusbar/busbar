@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::SecretCustody;
 use busbar_kernel::directory::PluginDirectory;
+use busbar_kernel::hook_child;
 use busbar_kernel::plugin_config::{ConfigBinder, TrustAnchor};
 use busbar_kernel::plugin_records::{CommitOutcome, PluginRecords, RecordsDenied, Scope};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
@@ -164,6 +165,9 @@ pub struct Dialled<C> {
     pub alpn: Box<str>,
     /// The TLS session was resumed.
     pub resumed: bool,
+    /// The far end's channel binding (RFC 5929 section 4.1 `tls-server-end-point`: its leaf
+    /// certificate hashed with the certificate's signature hash); empty in the clear.
+    pub channel_binding: crate::tls::client::EndPointBinding,
 }
 
 /// A FETCH, decided and judged by the handler; the transport only carries it.
@@ -318,6 +322,25 @@ fn effective_sni(sni: &str, dest: &str) -> Box<str> {
         Ok((host, _)) if host.parse::<std::net::IpAddr>().is_err() => host.into(),
         _ => "".into(),
     }
+}
+
+/// THE OFFERED-NAME RULE (BUSBAR-6014): a TLS name a plugin offers (the SNI and the name verified)
+/// must be the dialled host when `dest` names a host, compared as the guard maps names (case, a
+/// trailing dot, IDNA); a dial to an IP literal may offer any name that reads as a host (libpq
+/// `hostaddr` + `host`). An empty or unreadable name is never admitted.
+pub(crate) fn offered_name_admitted(dest: &str, offered: &str) -> bool {
+    use busbar_contract::net::{host_ip, judged_host};
+    let Ok(offered) = judged_host(offered) else {
+        return false;
+    };
+    let Ok((host, _)) = split_dest(dest) else {
+        return false;
+    };
+    let Ok(dialled) = judged_host(host) else {
+        return false;
+    };
+    rustls::pki_types::ServerName::try_from(offered.as_str()).is_ok()
+        && (host_ip(&dialled).is_some() || dialled == offered)
 }
 
 fn record_err(e: RecordsDenied) -> NeedErr {
@@ -601,6 +624,16 @@ where
         self.admitted
             .count(cx.kind.word(), cx.instance, cx.name, admit);
         let dest = normalise(&checked.endpoint.dest)?;
+        // BUSBAR-6014, before the pool, DNS and the dial: a name offered for a dialled host is that
+        // host. A unix path names no host; its binding is the operator's (rules (1) to (3)).
+        if p.bits != TLS_NONE
+            && !p.sni.is_empty()
+            && unix.is_none()
+            && !offered_name_admitted(&dest, p.sni)
+        {
+            self.audit_refused(cx, n.dest, n.egress, "offered-name");
+            return Err(NeedErr::Denied);
+        }
         let deadline = Instant::now()
             + self.budget(
                 cx,
@@ -814,7 +847,8 @@ where
                 0
             },
         );
-        res.put0(up.alpn.as_bytes())
+        res.put0(up.alpn.as_bytes())?;
+        res.put1(&up.channel_binding)
     }
 
     async fn write(
@@ -1068,6 +1102,17 @@ where
         self.directory.apply(cx, n, res).await
     }
 
+    async fn child(
+        &self,
+        cx: &Caller<'_>,
+        payload: &[u8],
+        res: &mut NeedOut<'_>,
+    ) -> Result<(), NeedErr> {
+        let answer = child_answer(cx, payload).await?;
+        res.set(u64::from(answer.status), 0);
+        res.put0(&answer.body)
+    }
+
     fn release(&self, cx: &Caller<'_>) {
         // Close (non-reusably) every conn this chain still holds, and only those.
         drop(self.table.release(cx.instance, cx.chain));
@@ -1099,3 +1144,91 @@ where
         Err(NeedErr::Invalid)
     }
 }
+
+/// THE CHILD ARM (DESIGN-REFINE section 23, `need::op::CHILD`): the one child request the asking
+/// hook instance's grant names, run as a child of the parent unit core bound to this hook call
+/// ([`hook_child::serving`]). The plugin names nothing but the payload: the plane, route, member,
+/// principal and limits are core's.
+///
+/// DENIED: outside a hook call bound to a unit, from any instance but the one the call was made to,
+/// with no grant (or one outside its bounds), for an anonymous parent, and for a hook asking from a
+/// unit it initiated. A payload over the grant's `max_input_bytes` is LIMIT before anything opens.
+/// One child per hook per parent unit: a later ask answers the first child's outcome (retries and
+/// failover included) and the nest route is called once. The child's one deadline is the grant's,
+/// from the child's one clock reading, and never later than the asking chain's.
+pub(crate) async fn child_answer(
+    cx: &Caller<'_>,
+    payload: &[u8],
+) -> Result<hook_child::ChildReply, NeedErr> {
+    use busbar_plugin_abi::types::KindCode;
+    use futures::future::{select, Either};
+    use hook_child::Turn;
+
+    let parent = hook_child::parent().ok_or(NeedErr::Denied)?;
+    if cx.kind != KindCode::Hook || *parent.hook != *cx.name {
+        return Err(NeedErr::Denied);
+    }
+    let grant = parent.grant.clone().ok_or(NeedErr::Denied)?;
+    if grant.validate().is_err() {
+        return Err(NeedErr::Denied);
+    }
+    let principal = parent.principal.clone().ok_or(NeedErr::Denied)?;
+    if parent.ancestry.iter().any(|hook| *hook == parent.hook) {
+        return Err(NeedErr::Denied);
+    }
+    if payload.len() > grant.max_input_bytes {
+        return Err(NeedErr::Limit);
+    }
+    let slot = parent.children.slot(&parent.hook);
+    let timeout = Duration::from_millis(grant.timeout_ms);
+    let deadline = match slot.turn(|| (Instant::now() + timeout).min(cx.deadline)) {
+        Turn::Done(outcome) => return outcome,
+        Turn::Wait(deadline) => deadline,
+        Turn::Run(deadline) => {
+            let mut ancestry = parent.ancestry.clone();
+            ancestry.push(Arc::clone(&parent.hook));
+            let nest = busbar_kernel::host_services::Nest {
+                parent: parent.unit,
+                depth: parent.depth.saturating_add(1),
+                principal: Some(principal),
+                ask: busbar_contract::services::NestAsk {
+                    verb: grant.operation.clone(),
+                    target: grant.target.clone(),
+                    body: payload.to_vec(),
+                },
+                ancestry,
+                constraints: Some(hook_child::Constraints {
+                    grant: Arc::clone(&grant),
+                    deadline,
+                    cancellation: Arc::clone(&parent.cancellation),
+                }),
+            };
+            let settled = Arc::clone(&slot);
+            let max_output = grant.max_output_bytes;
+            parent.route.nest_child(
+                nest,
+                Box::new(move |reply| {
+                    // The first outcome stands; the owner reads it through `slot.outcome()`.
+                    let _ = settled.settle(hook_child::outcome(reply, max_output));
+                }),
+            );
+            deadline
+        }
+    };
+    let outcome = std::pin::pin!(slot.outcome());
+    let cancelled = std::pin::pin!(parent.cancellation.cancelled());
+    match tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        select(outcome, cancelled),
+    )
+    .await
+    {
+        Ok(Either::Left((outcome, _))) => outcome,
+        Ok(Either::Right(((), _))) => slot.settle(Err(NeedErr::Unavailable)),
+        Err(_) => slot.settle(Err(NeedErr::Timeout)),
+    }
+}
+
+#[cfg(test)]
+#[path = "need/tests/child.rs"]
+mod need_child;

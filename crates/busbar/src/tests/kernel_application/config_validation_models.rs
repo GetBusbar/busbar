@@ -2,15 +2,14 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Original provider/model/pool validation assertions, owned by the actual distribution.
+use crate::distribution::config_validation_application::{make_member, make_model, make_pool, Doc};
 use busbar_kernel::config::{self, RootCfg};
 use busbar_kernel::config_validate::validate;
 use std::collections::HashMap;
 
-fn make_root_cfg(
-    providers: HashMap<String, config::ProviderCfg>,
-    models: HashMap<String, config::ModelCfg>,
-    pools: HashMap<String, config::PoolCfg>,
-) -> RootCfg {
+/// A core-only configuration: core's own sections, no plane block. Models and pools are the llm
+/// plane's (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
+fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
     config::RootCfg {
         login_limits: Default::default(),
@@ -25,6 +24,7 @@ fn make_root_cfg(
         endpoint_resources: Default::default(),
         oauth_as: None,
         public_url: None,
+        log: None,
         tls: None,
         admin_listen: busbar_kernel::config::DEFAULT_ADMIN_LISTEN_ADDR.to_string(),
         admin_tls: None,
@@ -41,14 +41,10 @@ fn make_root_cfg(
             .into_iter()
             .map(|(name, p)| (name, p.into()))
             .collect(),
-        models,
-        pools,
-        upstream_credentials: busbar_kernel::auth::UpstreamCreds::Own,
+        rate_card: None,
         hooks: HashMap::new(),
         admin_auth: config::default_admin_auth_names(),
         groups: std::collections::BTreeMap::new(),
-        rate_card: None,
-        per_request_fee: 0,
         plane_fees: Default::default(),
         store: Some(config::StoreCfg {
             module: {
@@ -99,7 +95,7 @@ fn make_provider(protocol: &str, base_url: &str, api_key_env: &str) -> config::P
 
 fn shipped_protocol(nth: usize) -> &'static str {
     crate::dist_root_install::install();
-    busbar_kernel::plane_driver::dispatch::provider_dialects()
+    crate::dist_root_install::provider_dialects()
         .into_iter()
         .nth(nth)
         .unwrap_or_else(|| {
@@ -117,54 +113,6 @@ fn proto_b() -> &'static str {
     shipped_protocol(1)
 }
 
-fn make_model(provider: &str, max_concurrent: usize) -> config::ModelCfg {
-    let mut m = make_model_unbounded(provider);
-    m.max_concurrent = Some(max_concurrent);
-    m
-}
-
-fn make_model_unbounded(provider: &str) -> config::ModelCfg {
-    config::ModelCfg {
-        resource: None,
-        protocol: None,
-        reasoning: None,
-        prompt_caching: None,
-        max_requests: -1,
-        provider: provider.into(),
-        max_concurrent: None,
-        default_max_tokens: None,
-        upstream_model: None,
-        attempt_timeout_ms: None,
-    }
-}
-
-fn make_pool(members: Vec<config::PoolMember>) -> config::PoolCfg {
-    config::PoolCfg {
-        upstream_credentials: None,
-        members,
-        breaker: None,
-        failover: None,
-        on_exhausted: None,
-        affinity: None,
-        policy: config::PoolPolicy::default(),
-        gates: Vec::new(),
-        base_named: false,
-        ..Default::default()
-    }
-}
-
-fn make_member(model: &str) -> config::PoolMember {
-    config::PoolMember {
-        reasoning: None,
-        model: model.into(),
-        weight: 1,
-        attempt_timeout_ms: None,
-        context_max: None,
-        tier: None,
-        tags: Vec::new(),
-    }
-}
-
 #[test]
 fn test_validate_rejects_bad_protocol() {
     let mut providers = HashMap::new();
@@ -178,7 +126,7 @@ fn test_validate_rejects_bad_protocol() {
     );
     providers.insert("good".to_string(), ok);
 
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("unknown protocol must fail validation");
     assert!(
         errs.iter()
@@ -190,7 +138,7 @@ fn test_validate_rejects_bad_protocol() {
         .iter()
         .find(|e| e.contains("unknown protocol 'nope'"))
         .unwrap_or_else(|| panic!("expected unknown-protocol error; got: {errs:?}"));
-    for proto in busbar_kernel::plane_driver::dispatch::provider_dialects() {
+    for proto in crate::dist_root_install::provider_dialects() {
         assert!(
             msg.contains(proto),
             "allowed-set list must include '{proto}'; got: {msg}"
@@ -216,7 +164,7 @@ fn test_error_map_invalid_class_message_lists_full_valid_set() {
         .insert("429".to_string(), "not_a_class".to_string());
     providers.insert("bad".to_string(), p);
 
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let errs = validate(&cfg).expect_err("invalid StatusClass must fail validation");
 
     let msg = errs
@@ -259,7 +207,7 @@ fn test_error_map_context_length_is_a_valid_class() {
         .insert("400".to_string(), "context_length".to_string());
     providers.insert("ctx".to_string(), p);
 
-    let cfg = make_root_cfg(providers, HashMap::new(), HashMap::new());
+    let cfg = make_root_cfg(providers);
     let result = validate(&cfg);
     if let Err(errs) = result {
         assert!(
@@ -269,34 +217,10 @@ fn test_error_map_context_length_is_a_valid_class() {
     }
 }
 
-#[test]
-fn test_validate_rejects_zero_default_max_tokens() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-    let mut m = make_model("myprovider", 10);
-    m.default_max_tokens = Some(0);
-    models.insert("mymodel".to_string(), m);
-
-    let mut ok = make_model("myprovider", 10);
-    ok.default_max_tokens = Some(4096);
-    models.insert("okmodel".to_string(), ok);
-
-    let cfg = make_root_cfg(providers, models, HashMap::new());
-    let errs = validate(&cfg).expect_err("default_max_tokens: 0 must fail validation");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("mymodel") && e.contains("default_max_tokens: 0")),
-        "expected a default_max_tokens:0 error for 'mymodel'; got: {errs:?}"
-    );
-    assert!(
-        !errs.iter().any(|e| e.contains("okmodel")),
-        "a positive default_max_tokens must not error; got: {errs:?}"
-    );
-}
+// `default_max_tokens: 0` and an empty `upstream_model` (BUSBAR-3102) are the llm plane's refusals of
+// its block: plane-llm `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has
+// default_max_tokens: 0", "model 'claude' has an empty upstream_model"); its accepted block holds a
+// positive `default_max_tokens` and a written `upstream_model`.
 
 #[test]
 fn test_validate_rejects_zero_request_body_read_timeout() {
@@ -305,10 +229,7 @@ fn test_validate_rejects_zero_request_body_read_timeout() {
         "myprovider".to_string(),
         make_provider(proto_a(), "https://api.example.com", "API_KEY"),
     );
-    let mut models = HashMap::new();
-    models.insert("mymodel".to_string(), make_model("myprovider", 10));
-
-    let mut cfg = make_root_cfg(providers, models, HashMap::new());
+    let mut cfg = make_root_cfg(providers);
     cfg.limits.request_body_read_timeout_secs = 0;
     let errs = validate(&cfg).expect_err("request_body_read_timeout_secs: 0 must fail validation");
     assert!(
@@ -327,55 +248,14 @@ fn test_validate_rejects_zero_request_body_read_timeout() {
     );
 }
 
-#[test]
-fn test_validate_rejects_empty_upstream_model() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-    let mut models = HashMap::new();
-
-    let mut bad = make_model("myprovider", 10);
-    bad.upstream_model = Some("   ".to_string());
-    models.insert("badmodel".to_string(), bad);
-
-    let mut ok = make_model("myprovider", 10);
-    ok.upstream_model = Some("acme.model-3-5-20241022-v2:0".to_string());
-    models.insert("okmodel".to_string(), ok);
-
-    let cfg = make_root_cfg(providers, models, HashMap::new());
-    let errs = validate(&cfg).expect_err("empty upstream_model must fail validation");
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("badmodel") && e.contains("upstream_model")),
-        "expected an empty-upstream_model error for 'badmodel'; got: {errs:?}"
-    );
-    assert!(
-        !errs.iter().any(|e| e.contains("okmodel")),
-        "a non-empty upstream_model must not error; got: {errs:?}"
-    );
-}
-
+/// A pool named like a provider: the provider is core's connection library, so the clash stays core's.
 #[test]
 fn test_validate_rejects_pool_name_equals_provider_name() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-
-    let mut models = HashMap::new();
-    models.insert("mymodel".to_string(), make_model("myprovider", 10));
-
-    let mut pools = HashMap::new();
-    pools.insert(
-        "myprovider".to_string(),
-        make_pool(vec![make_member("mymodel")]),
-    );
-
-    let cfg = make_root_cfg(providers, models, pools);
-    let result = validate(&cfg);
+    let result = Doc::new()
+        .provider("myprovider", proto_a(), "https://api.example.com")
+        .model("mymodel", make_model("myprovider", 10))
+        .pool("myprovider", make_pool(vec![make_member("mymodel")]))
+        .refusals();
 
     assert!(result.is_err());
     let errs = result.unwrap_err();
@@ -384,24 +264,15 @@ fn test_validate_rejects_pool_name_equals_provider_name() {
     assert!(errs[0].contains("pool name") && errs[0].contains("conflicts with provider name"));
 }
 
+/// The refusal is the llm plane's (plane-llm `pools_block::the_plane_refuses_what_core_refused`,
+/// "pool 'smart' references unknown model 'nope'"). GAP (NEEDS 925): no plane-llm case holds that it
+/// is the ONE refusal; this case holds it on the path boot and `--validate` take.
 #[test]
 fn test_validate_rejects_unknown_member_ref() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-
-    let models = HashMap::new();
-
-    let mut pools = HashMap::new();
-    pools.insert(
-        "mypoool".to_string(),
-        make_pool(vec![make_member("unknownmodel")]),
-    );
-
-    let cfg = make_root_cfg(providers, models, pools);
-    let result = validate(&cfg);
+    let result = Doc::new()
+        .provider("myprovider", proto_a(), "https://api.example.com")
+        .pool("mypoool", make_pool(vec![make_member("unknownmodel")]))
+        .refusals();
 
     assert!(result.is_err());
     let errs = result.unwrap_err();
@@ -423,11 +294,7 @@ fn test_validate_token_url_ssrf_and_scheme() {
         entra.scope = Some("api://x/.default".into());
         entra.auth = Some(config::ProviderAuth::named("oauth-client-credentials"));
         providers.insert("entra".to_string(), entra);
-        let mut models = HashMap::new();
-        models.insert("m".to_string(), make_model("entra", 10));
-        let mut pools = HashMap::new();
-        pools.insert("p".to_string(), make_pool(vec![make_member("m")]));
-        let cfg = make_root_cfg(providers, models, pools);
+        let cfg = make_root_cfg(providers);
         validate(&cfg).err().unwrap_or_default()
     };
 
@@ -488,72 +355,19 @@ fn test_validate_token_url_ssrf_and_scheme() {
     );
 }
 
-#[test]
-fn test_validate_conflicting_context_max_across_pools() {
-    let build = |ca: Option<usize>, cb: Option<usize>| -> Vec<String> {
-        let mut providers = HashMap::new();
-        providers.insert(
-            "p".to_string(),
-            make_provider(proto_b(), "https://api.example.com", "API_KEY"),
-        );
-        let mut models = HashMap::new();
-        models.insert("m".to_string(), make_model("p", 10));
-        let mut a = make_member("m");
-        a.context_max = ca;
-        let mut b = make_member("m");
-        b.context_max = cb;
-        let mut pools = HashMap::new();
-        pools.insert("poolA".to_string(), make_pool(vec![a]));
-        pools.insert("poolB".to_string(), make_pool(vec![b]));
-        validate(&make_root_cfg(providers, models, pools))
-            .err()
-            .unwrap_or_default()
-    };
-    assert!(
-        build(Some(128000), Some(200000))
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "differing context_max across pools must be a validate() error"
-    );
-    assert!(
-        !build(Some(128000), Some(128000))
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "identical context_max must not conflict"
-    );
-    assert!(
-        !build(Some(128000), None)
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "None must not conflict with an explicit value"
-    );
-}
-
+/// One refusal is core's (a pool named like a provider), one is the llm plane's (a member naming
+/// no model of its block); both are reported, each once.
 #[test]
 fn test_validate_collects_all_errors() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "conflict_provider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
-
-    let mut models = HashMap::new();
-    models.insert("model1".to_string(), make_model("conflict_provider", 10));
-
-    let mut pools = HashMap::new();
-
-    pools.insert(
-        "conflict_provider".to_string(),
-        make_pool(vec![make_member("model1")]),
-    );
-
-    pools.insert(
-        "otherpool".to_string(),
-        make_pool(vec![make_member("nonexistent_model")]),
-    );
-
-    let cfg = make_root_cfg(providers, models, pools);
-    let result = validate(&cfg);
+    let result = Doc::new()
+        .provider("conflict_provider", proto_a(), "https://api.example.com")
+        .model("model1", make_model("conflict_provider", 10))
+        .pool("conflict_provider", make_pool(vec![make_member("model1")]))
+        .pool(
+            "otherpool",
+            make_pool(vec![make_member("nonexistent_model")]),
+        )
+        .refusals();
 
     assert!(result.is_err());
     let errs = result.unwrap_err();
@@ -567,81 +381,44 @@ fn test_validate_collects_all_errors() {
 
 #[test]
 fn test_validate_heterogeneous_pool_is_ok() {
-    let mut providers = HashMap::new();
-
-    providers.insert(
-        "acme_provider".to_string(),
-        make_provider(proto_a(), "https://api.acme.example.com", "ACME_KEY"),
-    );
-    providers.insert(
-        "vendor_a_provider".to_string(),
-        make_provider(
+    let result = Doc::new()
+        .provider("acme_provider", proto_a(), "https://api.acme.example.com")
+        .provider(
+            "vendor_a_provider",
             proto_b(),
             "https://api.vendor-a.example.com",
-            "VENDOR_A_KEY",
-        ),
-    );
+        )
+        .model("acme_model", make_model("acme_provider", 10))
+        .model("vendor_a_model", make_model("vendor_a_provider", 10))
+        .pool(
+            "mixedpool",
+            make_pool(vec![
+                make_member("acme_model"),
+                make_member("vendor_a_model"),
+            ]),
+        )
+        .refusals();
 
-    let mut models = HashMap::new();
-    models.insert("acme_model".to_string(), make_model("acme_provider", 10));
-    models.insert(
-        "vendor_a_model".to_string(),
-        make_model("vendor_a_provider", 10),
-    );
-
-    let mut pools = HashMap::new();
-
-    pools.insert(
-        "mixedpool".to_string(),
-        make_pool(vec![
-            make_member("acme_model"),
-            make_member("vendor_a_model"),
-        ]),
-    );
-
-    let cfg = make_root_cfg(providers, models, pools);
-    let result = validate(&cfg);
-
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[test]
 fn test_validate_valid_config_succeeds() {
-    let mut providers = HashMap::new();
-    providers.insert(
-        "myprovider".to_string(),
-        make_provider(proto_a(), "https://api.example.com", "API_KEY"),
-    );
+    let result = Doc::new()
+        .provider("myprovider", proto_a(), "https://api.example.com")
+        .model("mymodel", make_model("myprovider", 10))
+        .pool("mypool", make_pool(vec![make_member("mymodel")]))
+        .refusals();
 
-    let mut models = HashMap::new();
-    models.insert("mymodel".to_string(), make_model("myprovider", 10));
-
-    let mut pools = HashMap::new();
-    pools.insert(
-        "mypool".to_string(),
-        make_pool(vec![make_member("mymodel")]),
-    );
-
-    let cfg = make_root_cfg(providers, models, pools);
-    let result = validate(&cfg);
-
-    assert!(result.is_ok());
+    assert!(result.is_ok(), "{result:?}");
 }
 
+/// The provider a model names is core's connection library, so this cross-reference stays core's.
 #[test]
 fn test_validate_model_without_provider_error() {
-    let providers = HashMap::new();
-
-    let mut models = HashMap::new();
-    models.insert(
-        "orphan_model".to_string(),
-        make_model("nonexistent_provider", 10),
-    );
-
-    let pools = HashMap::new();
-
-    let cfg = make_root_cfg(providers, models, pools);
-    let result = validate(&cfg);
+    let result = Doc::new()
+        .model("orphan_model", make_model("nonexistent_provider", 10))
+        .refusals();
 
     assert!(result.is_err());
     let errs = result.unwrap_err();

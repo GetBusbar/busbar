@@ -16,7 +16,6 @@ auth:
         allowed_pools: [main]
         group: eng
 providers: {}
-models: {}
 pools:
   main:
     members: []

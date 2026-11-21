@@ -24,7 +24,7 @@ use busbar_contract::{
     },
     Secret,
 };
-use busbar_kernel_ledger::cost::{Author, CardEntryDraft, EntryKey, History, RateCard};
+use busbar_kernel_ledger::cost::{Author, EntryKey, History, PriceEntryDraft, RateCard};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -357,7 +357,7 @@ impl Snapshot {
             };
             history.insert(
                 entry.key,
-                CardEntryDraft {
+                PriceEntryDraft {
                     effective_from: self
                         .activations
                         .get(&entry.key)

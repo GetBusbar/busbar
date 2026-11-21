@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+
+use crate::root::test_plugins as plugins;
+
+#[tokio::test]
+async fn test_admin_v1_config_versions_rollback_and_diff() {
+    const CHILD: &str = "BUSBAR_ADMIN_HOOK_B9423EB3E455";
+    const WITNESS: &str =
+        "actual hook case test_admin_v1_config_versions_rollback_and_diff completed";
+    if std::env::var_os(CHILD).is_none() {
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let name = std::thread::current()
+            .name()
+            .expect("the test runner names its exact test thread")
+            .to_string();
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("start the isolated actual-root case"),
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                use std::io::Read;
+                let mut output = String::new();
+                child
+                    .0
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut output)
+                    .unwrap();
+                assert!(
+                    status.success(),
+                    "the actual-root child failed: {status}: {output}"
+                );
+                assert!(
+                    output.contains(WITNESS),
+                    "the exact child did not complete its assertions: {output}"
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the actual-root child timed out"
+            );
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+    }
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    crate::dist_root_install::install();
+    let store_library = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&store_library).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &store_library,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let directory =
+        plugins::scratch("test_admin_v1_config_versions_rollback_and_diff-actual-store");
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        manifest,
+        &std::fs::read(store_library).expect("the actual Store artifact reads"),
+    );
+    std::fs::write(directory.join("store.tar.gz"), archive).expect("stage the actual Store");
+    let settings: json::Value = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let hook_path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB")
+            .expect("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB names the actual webrequest hook image"),
+    );
+    let hook_manifest = crate::root::test_plugins::native_manifest(
+        "hook",
+        &hook_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        hook_manifest,
+        &std::fs::read(hook_path).unwrap(),
+    );
+    std::fs::write(directory.join("hook.tar.gz"), archive)
+        .expect("stage actual signed hook product");
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
+    });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
+    )
+    .await;
+    assert!(
+        app.plugin_registry.resolve("webrequest").is_some(),
+        "the actual signed hook is admitted and resolves through its alias"
+    );
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+
+    let admin = |req: reqwest::RequestBuilder| req.header("authorization", "Bearer admintok");
+
+    let body = json::json!({
+        "name": "rbk",
+        "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}}
+    });
+    let created = admin(client.post(format!("http://{addr}/api/v1/admin/hooks")))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status().as_u16(), 201);
+    let deleted = admin(client.delete(format!("http://{addr}/api/v1/admin/hooks/rbk")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status().as_u16(), 204);
+
+    let versions: json::Value =
+        admin(client.get(format!("http://{addr}/api/v1/admin/config/versions")))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+    let list = versions["items"].as_array().unwrap();
+    assert_eq!(list.len(), 3, "boot + register + delete: {versions}");
+    assert_eq!(list[0]["version"], 2);
+    assert!(list[0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("hook.delete hook:rbk"));
+    assert_eq!(list[0]["principal"], "admin");
+
+    let diff: json::Value = admin(client.get(format!(
+        "http://{addr}/api/v1/admin/config/diff?from=1&to=2"
+    )))
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(diff["hooks"]["removed"][0], "rbk", "{diff}");
+
+    let rb = admin(client.post(format!("http://{addr}/api/v1/admin/config/rollback")))
+        .header("content-type", "application/json")
+        .body(json::json!({"version": 1}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rb.status().as_u16(), 200);
+    let rb_body: json::Value = rb.json().await.unwrap();
+    assert_eq!(rb_body["restored_version"], 1);
+    assert_eq!(rb_body["config_version"], 3);
+    let restored = admin(client.get(format!("http://{addr}/api/v1/admin/hooks/rbk")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.status().as_u16(),
+        200,
+        "the rolled-back hook is live again"
+    );
+
+    let missing = admin(client.post(format!("http://{addr}/api/v1/admin/config/rollback")))
+        .header("content-type", "application/json")
+        .body(json::json!({"version": 999}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status().as_u16(), 404);
+    let stale = admin(client.post(format!("http://{addr}/api/v1/admin/config/rollback")))
+        .header("content-type", "application/json")
+        .header("if-match", "\"0\"")
+        .body(json::json!({"version": 1}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status().as_u16(), 409);
+
+    handle.abort();
+    handle.abort();
+    let _ = handle.await;
+    println!("{WITNESS}");
+}
+
+#[tokio::test]
+async fn test_admin_v1_config_plane_golden_path() {
+    const CHILD: &str = "BUSBAR_ADMIN_HOOK_70BC17A1025F";
+    const WITNESS: &str = "actual hook case test_admin_v1_config_plane_golden_path completed";
+    if std::env::var_os(CHILD).is_none() {
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let name = std::thread::current()
+            .name()
+            .expect("the test runner names its exact test thread")
+            .to_string();
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("start the isolated actual-root case"),
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                use std::io::Read;
+                let mut output = String::new();
+                child
+                    .0
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut output)
+                    .unwrap();
+                assert!(
+                    status.success(),
+                    "the actual-root child failed: {status}: {output}"
+                );
+                assert!(
+                    output.contains(WITNESS),
+                    "the exact child did not complete its assertions: {output}"
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the actual-root child timed out"
+            );
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+    }
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    crate::dist_root_install::install();
+    let store_library = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&store_library).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &store_library,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let directory = plugins::scratch("test_admin_v1_config_plane_golden_path-actual-store");
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        manifest,
+        &std::fs::read(store_library).expect("the actual Store artifact reads"),
+    );
+    std::fs::write(directory.join("store.tar.gz"), archive).expect("stage the actual Store");
+    let settings: json::Value = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let hook_path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB")
+            .expect("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB names the actual webrequest hook image"),
+    );
+    let hook_manifest = crate::root::test_plugins::native_manifest(
+        "hook",
+        &hook_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        hook_manifest,
+        &std::fs::read(hook_path).unwrap(),
+    );
+    std::fs::write(directory.join("hook.tar.gz"), archive)
+        .expect("stage actual signed hook product");
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "t").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
+    });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
+    )
+    .await;
+    assert!(
+        app.plugin_registry.resolve("webrequest").is_some(),
+        "the actual signed hook is admitted and resolves through its alias"
+    );
+    let served = prepared.serve(app).await;
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the served App writes through its Store overlay");
+    let (addr, handle, _book) = served.into_parts();
+    let c = reqwest::Client::new();
+
+    let base = format!("http://{addr}");
+    let get = |p: String| {
+        let (c, url) = (c.clone(), format!("{base}{p}"));
+        async move {
+            c.get(url)
+                .header("authorization", "Bearer t")
+                .send()
+                .await
+                .unwrap()
+                .json::<json::Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let name = "golden_gate";
+
+    assert_eq!(
+        get("/api/v1/admin/hooks".into()).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    let info0 = get("/api/v1/admin/info".into()).await;
+    assert_eq!(info0["config_version"], 0);
+    assert_eq!(info0["config_persistence"], true);
+
+    let created = c
+        .post(format!("{base}/api/v1/admin/hooks"))
+        .header("authorization", "Bearer t")
+        .header("content-type", "application/json")
+        .body(
+            json::json!({"name": name, "config":
+                    {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "global": true}})
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status().as_u16(), 201);
+
+    assert!(get("/api/v1/admin/hooks".into()).await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["name"] == name));
+    assert_eq!(get("/api/v1/admin/info".into()).await["config_version"], 1);
+    assert_eq!(get("/api/v1/admin/config".into()).await["version"], 1);
+    assert!(busbar_kernel::config::overlay::read_async(&overlay)
+        .await
+        .unwrap()
+        .hooks
+        .contains_key(name));
+
+    assert!(
+        get(format!("/api/v1/admin/audit?resource=hook:{name}")).await["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "hook.register" && e["outcome"] == "applied")
+    );
+
+    let deleted = c
+        .delete(format!("{base}/api/v1/admin/hooks/{name}"))
+        .header("authorization", "Bearer t")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status().as_u16(), 204);
+
+    assert_eq!(
+        get("/api/v1/admin/hooks".into()).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(get("/api/v1/admin/info".into()).await["config_version"], 2);
+    assert!(!busbar_kernel::config::overlay::read_async(&overlay)
+        .await
+        .unwrap()
+        .hooks
+        .contains_key(name));
+
+    handle.abort();
+    handle.abort();
+    let _ = handle.await;
+    println!("{WITNESS}");
+}
+
+#[tokio::test]
+async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
+    const CHILD: &str = "BUSBAR_ADMIN_HOOK_80FBB97DE21B";
+    const WITNESS: &str =
+        "actual hook case test_admin_v1_config_apply_preserves_the_persisted_overlay completed";
+    if std::env::var_os(CHILD).is_none() {
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let name = std::thread::current()
+            .name()
+            .expect("the test runner names its exact test thread")
+            .to_string();
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("start the isolated actual-root case"),
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                use std::io::Read;
+                let mut output = String::new();
+                child
+                    .0
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut output)
+                    .unwrap();
+                assert!(
+                    status.success(),
+                    "the actual-root child failed: {status}: {output}"
+                );
+                assert!(
+                    output.contains(WITNESS),
+                    "the exact child did not complete its assertions: {output}"
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the actual-root child timed out"
+            );
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+    }
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    crate::dist_root_install::install();
+    let store_library = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&store_library).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &store_library,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let directory =
+        plugins::scratch("test_admin_v1_config_apply_preserves_the_persisted_overlay-actual-store");
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        manifest,
+        &std::fs::read(store_library).expect("the actual Store artifact reads"),
+    );
+    std::fs::write(directory.join("store.tar.gz"), archive).expect("stage the actual Store");
+    let settings: json::Value = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let hook_path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB")
+            .expect("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB names the actual webrequest hook image"),
+    );
+    let hook_manifest = crate::root::test_plugins::native_manifest(
+        "hook",
+        &hook_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        hook_manifest,
+        &std::fs::read(hook_path).unwrap(),
+    );
+    std::fs::write(directory.join("hook.tar.gz"), archive)
+        .expect("stage actual signed hook product");
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
+    });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
+    )
+    .await;
+    assert!(
+        app.plugin_registry.resolve("webrequest").is_some(),
+        "the actual signed hook is admitted and resolves through its alias"
+    );
+    let served = prepared.serve(app).await;
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the served App writes through its Store overlay");
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+
+    let create_group = |name: &'static str| {
+        let c = client.clone();
+        async move {
+            c.post(format!("http://{addr}/api/v1/admin/groups"))
+                .header("authorization", "Bearer admintok")
+                .header("content-type", "application/json")
+                .body(
+                    json::json!({
+                        "name": name,
+                        "config": {"limits": [{"requests": 10, "per": "minute"}]}
+                    })
+                    .to_string(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(create_group("api_team").await, 201);
+
+    let applied = client
+        .post(format!("http://{addr}/api/v1/admin/config/apply"))
+        .header("authorization", "Bearer admintok")
+        .header("content-type", "application/json")
+        .body(json::json!({"config": {"providers": {}, "store": {"module": module, "settings": settings}, "plugins": crate::root::test_plugins::config_document(&crate::root::test_plugins::trusted_config(&directory))}}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let st = applied.status().as_u16();
+    let body = applied.text().await.unwrap_or_default();
+    assert_eq!(st, 200, "the apply itself succeeds: {body}");
+
+    let got = client
+        .get(format!("http://{addr}/api/v1/admin/groups/api_team"))
+        .header("authorization", "Bearer admintok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        got.status().as_u16(),
+        200,
+        "an API-created group survives an apply that does not name it"
+    );
+
+    assert_eq!(create_group("second_team").await, 201);
+    let doc = busbar_kernel::config::overlay::read_async(&overlay)
+        .await
+        .expect("overlay still readable");
+    assert!(
+        doc.groups.contains_key("api_team"),
+        "the next group write must not erase the earlier one from the overlay"
+    );
+    assert!(
+        doc.groups.contains_key("second_team"),
+        "and records the new one"
+    );
+
+    handle.abort();
+    handle.abort();
+    let _ = handle.await;
+    println!("{WITNESS}");
+}

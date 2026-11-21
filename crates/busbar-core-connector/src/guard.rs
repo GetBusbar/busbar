@@ -4,6 +4,7 @@
 //! THE DESTINATION GUARD: the one check every outbound connection asks, whatever dials it. It is
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
@@ -27,7 +28,7 @@ pub const PRIVATE_REFUSED_IN: &[u32] = &[
 /// The loopback-allowed class: private addresses refused but loopback, and an alternate IPv4
 const LOOPBACK_CLASS: u32 = connector::EGRESS_LOOPBACK_ALLOWED;
 
-/// LOOPBACK AS 1.5.5'S COLLECTOR GUARD READ IT (v1.5.5 `crates/busbar/src/observability.rs:620-633`
+/// LOOPBACK AS 1.5.5'S EGRESS GUARD READ IT (v1.5.5 `crates/busbar/src/observability.rs:620-633`
 #[must_use]
 pub fn is_loopback(addr: IpAddr) -> bool {
     match addr {
@@ -36,7 +37,7 @@ pub fn is_loopback(addr: IpAddr) -> bool {
     }
 }
 
-/// A HOST WRITTEN AS LOOPBACK, as 1.5.5's collector and webrequest guards read the URL's host for
+/// A HOST WRITTEN AS LOOPBACK, as 1.5.5's egress guards read the URL's host for
 #[must_use]
 pub fn names_loopback(host: &str) -> bool {
     let Some(name) = norm(host) else {
@@ -189,6 +190,25 @@ pub(crate) fn norm(host: &str) -> Option<String> {
 pub(crate) struct Metadata {
     /// `security.blocked_metadata_hosts`.
     pub(crate) blocked: Vec<Entry>,
+}
+
+/// THE GUARD'S PUBLICATION GENERATION: bumped by every [`Guard::publish`] that changes the lists in force, after
+/// they are in force. A native connection kept idle or shared records the generation its dial was judged under and
+/// is never lent under a later one (`native_conns::Idle`): an operator's addition holds at the very next exchange,
+/// not only at the next dial. The process holds one deployment guard, so one counter serves it; a publication of
+/// any guard retires every kept connection, which costs a fresh dial and never admits one.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The publication generation in force now ([`GENERATION`]): one atomic read.
+#[must_use]
+pub(crate) fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+/// A publication changed the lists in force: every connection judged before it is never lent again. Called with
+/// the new lists already in force, so an open that reads the new generation judges by them.
+pub(crate) fn published() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
 /// THE GUARD, built at boot from a deployment's [`Destinations`](busbar_kernel::config::Destinations); its metadata lists are
@@ -468,7 +488,7 @@ pub trait Resolve: Send + Sync {
 }
 
 /// The most name lookups the host keeps in flight at once.
-pub const MAX_PENDING_LOOKUPS: usize = 64;
+const MAX_PENDING_LOOKUPS: usize = 64;
 
 /// The system resolver, one short-lived thread per resolution, so a slow name never holds a
 /// worker. Its threads are CAPPED: at most [`MAX_PENDING_LOOKUPS`] resolutions are

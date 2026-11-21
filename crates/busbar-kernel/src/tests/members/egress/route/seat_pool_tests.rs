@@ -160,6 +160,7 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
         pool.pool.clone(),
         Accept::default(),
         upstream_targets("mcp", three()),
+        crate::plane_driver::verify_step::SeatVerify::new(None, "mcp"),
     );
     let exchange = UpExchange {
         method: Some("POST".into()),
@@ -171,11 +172,14 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
     let facts = SessionFacts {
         pending: None,
         unit: busbar_contract::UnitKey::new(9),
+        deadline: None,
+        log: None,
     };
     let token = walk.token();
     let make =
         |wants: &Wants, receipt: Option<&RequestPoolReceipt>| walk.far_end(&facts, wants, receipt);
-    let walked = EgressWalk::new(&make, &token, walk.targets());
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "mcp");
+    let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
     let (picked, status) = rt.block_on(async {
         let (mut members, mut send) = (walked.members(), walked.sender());
         let wants = Wants {
@@ -206,6 +210,85 @@ fn a_forward_on_a_seat_composed_from_its_upstreams_reaches_the_upstream() {
     );
 }
 
+/// SECURITY, LEDGER S-R11: a host-bound child's walk ([`PortUpstream::bound_walk`]'s far end) reaches
+/// only its bound member of the seat's pool: the pool's other member is never picked, and the plane's
+/// own W_UPSTREAM naming another member narrows it to nothing rather than widening it. The walk
+/// reaches exactly its pool's members ([`PortUpstream::reaches_member`]).
+#[test]
+fn a_bound_walk_reaches_only_its_member_and_no_plane_want_widens_it() {
+    use crate::plane_driver::port_egress::PortUpstream;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let pool = SeatPool::of("mcp", &three()).expect("the seat composes");
+    let egress = Egress {
+        caller: InstanceId(1 << 40),
+        conns: Arc::new(TestConns::new()),
+        breaker: crate::plane_driver::fixed_breaker(Arc::new(TestBreaker::new())),
+        capacity: Arc::new(TestCapacity::new()),
+        clock: TestClock::at(rt.handle().clone(), 1_000).host,
+        journal: Arc::new(TestJournal::new()),
+        telemetry: Arc::new(TestTelemetry::new()),
+        pools: pool.pools.clone(),
+        routes: pool.routes.clone(),
+        stream_ceiling_secs: STREAM_CEILING_SECS,
+        stated_ceiling_secs: 0,
+        error_body_max: DEFAULT_ERROR_BODY_MAX,
+    };
+    let walk = PortEgress::new(
+        Arc::new(egress),
+        Arc::new(crate::teller::Kernel::new()),
+        pool.pool.clone(),
+        Accept::default(),
+        upstream_targets("mcp", three()),
+        crate::plane_driver::verify_step::SeatVerify::new(None, "mcp"),
+    );
+    assert!(walk.reaches_member("alpha") && walk.reaches_member("beta"));
+    assert!(
+        !walk.reaches_member("files") && !walk.reaches_member("ghost") && !walk.reaches_member(""),
+        "a command upstream, an unknown name and no name are no member of the walk"
+    );
+    let facts = SessionFacts {
+        pending: None,
+        unit: busbar_contract::UnitKey::new(9),
+        deadline: None,
+        log: None,
+    };
+    // Every member the bound walk picks under `wants`, until it has none left.
+    let picks = |wants: Wants| -> Vec<String> {
+        let token = walk.token();
+        let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
+            walk.far_end_bound(&facts, Some("alpha"), wants, receipt)
+        };
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "mcp");
+        let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
+        rt.block_on(async {
+            let mut members = walked.members();
+            let mut picked = Vec::new();
+            while let Some(member) = members.next(&wants).await {
+                picked.push(member.upstream.to_string());
+                members.declined(&member);
+            }
+            picked
+        })
+    };
+    assert_eq!(
+        picks(Wants::default()),
+        ["alpha"],
+        "the bound walk picks its member alone"
+    );
+    assert!(
+        picks(Wants {
+            upstream: Some("beta".into()),
+            ..Wants::default()
+        })
+        .is_empty(),
+        "a plane naming another member reaches nothing"
+    );
+}
+
 /// The base URL a member's WebSocket request dials: the need `websocket_ride` names, as `ride` reads it.
 fn websocket_base(route: &MemberRoute) -> Option<(NeedId, String)> {
     let named = route.websocket_ride()?;
@@ -219,7 +302,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
         "voice",
         &upstreams(json!({
             "secure": {"url": "https://secure.test/v1"},
-            "plain": {"url": "http://127.0.0.1:9/v1"},
+            "plain": {"url": "http://plain.test:9/v1"},
             "socket": {"url": "wss://socket.test/live"},
         })),
     )
@@ -247,7 +330,7 @@ fn a_need_over_an_upgrade_framer_spells_the_base_url_in_its_scheme() {
     let plain = route("plain");
     assert_eq!(
         websocket_base(plain).map(|(_, base)| base).as_deref(),
-        Some("ws://127.0.0.1:9/v1"),
+        Some("ws://plain.test:9/v1"),
         "http is spelled ws"
     );
     let socket = route("socket");

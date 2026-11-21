@@ -39,6 +39,18 @@ use std::{
 #[path = "recovery_import.rs"]
 pub(crate) mod imported;
 
+#[cfg(test)]
+thread_local! {
+    static OWN_DECODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Own originals read back by carried evidence and decoded on this thread (SPEED-USAGECUST count
+/// tests).
+#[cfg(test)]
+fn own_decodes_on_this_thread() -> u64 {
+    OWN_DECODES.with(std::cell::Cell::get)
+}
+
 const RECOVERY: NamespaceId = NamespaceId(*b"busbar.recover1\0");
 const TAG: &str = "usage.recovery.v1";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +576,15 @@ impl<'a> History<'a> {
             hash: *hash,
         })
     }
+    /// The candidate this process staged as the original `carried` names, if it is still held.
+    fn staged_candidate(&self, carried: Carried) -> Option<Arc<StagedCandidate>> {
+        let state = self.carried?.lock().unwrap_or_else(|p| p.into_inner());
+        state
+            .staged
+            .get(&carried.seq)
+            .filter(|(hash, _)| *hash == carried.hash)
+            .map(|(_, staged)| staged.clone())
+    }
     fn observing(store: &'a CoreStore, journal: &'a RuntimeJournal) -> Self {
         Self {
             live: Some(journal),
@@ -680,13 +701,29 @@ impl<'a> History<'a> {
         }
         cursor.finish()
     }
+    /// The candidate at `at` (test probe of [`Self::digested`]).
+    #[cfg(test)]
     async fn candidate(&mut self, at: &Head) -> Result<Candidate, RecoveryError> {
+        self.digested(at).await.map(|(candidate, _)| candidate)
+    }
+    /// The candidate at `at` and its event's fingerprint.
+    async fn digested(&mut self, at: &Head) -> Result<(Candidate, [u8; 32]), RecoveryError> {
         // (SHUTDOWN-HANG F1) An own original this process appended (or the boot replay verified)
         // is read lane-free at its computed ordinal and must be the bytes it carried: no replay.
         if let (Some(live), Some(carried)) = (self.live, self.carried_hash(at.node, at.sequence)) {
             let record = live.record(carried).await.map_err(carried_error)?;
             self.own_read = true;
-            return Self::decode_candidate(&record).map(|(candidate, _)| candidate);
+            // The read above proved the original is the bytes this process staged (their chain
+            // hash is the carried one), so the candidate staged with them is its decoding: it is
+            // not decoded and fingerprinted again (SPEED-USAGECUST).
+            if let Some(staged) = self.staged_candidate(carried) {
+                return Ok((staged.candidate.clone(), staged.digest));
+            }
+            #[cfg(test)]
+            OWN_DECODES.with(|count| count.set(count.get().wrapping_add(1)));
+            let (candidate, _) = Self::decode_candidate(&record)?;
+            let digest = candidate.event.fingerprint()?;
+            return Ok((candidate, digest));
         }
         let proof = self.proof(at.node).await?;
         let journal = self.journal_of(at.node)?;
@@ -705,7 +742,8 @@ impl<'a> History<'a> {
                 hash,
             });
         }
-        Ok(candidate)
+        let digest = candidate.event.fingerprint()?;
+        Ok((candidate, digest))
     }
     /// The candidate a recovery original carries, and the original's chain hash.
     fn decode_candidate(record: &Record) -> Result<(Candidate, [u8; 32]), RecoveryError> {
@@ -763,10 +801,10 @@ impl<'a> History<'a> {
             if at.version != 1 || at.node == 0 || at.sequence == 0 {
                 return Err(invalid("invalid recovery predecessor pointer"));
             }
-            let candidate = self.candidate(&at).await?;
+            let (candidate, digest) = self.digested(&at).await?;
             if candidate.event.operation_id != *operation
                 || candidate.event.revision != at.revision
-                || candidate.event.fingerprint()? != at.event_digest
+                || digest != at.event_digest
             {
                 return Err(invalid("selected recovery identity differs"));
             }
@@ -774,7 +812,7 @@ impl<'a> History<'a> {
                 selected = Some(candidate.event.clone());
             }
             if let Some(child) = &child {
-                child.link.follows(Some(&candidate.event))?;
+                child.link.follows_digested(&candidate.event, digest)?;
                 if child.head.node == at.node {
                     if child.adoption.is_some() || at.sequence >= child.head.sequence {
                         return Err(invalid(
@@ -827,8 +865,16 @@ enum HeadPin {
     Live,
 }
 
+/// A candidate as this process encoded it into a staged original, and its event's fingerprint.
+struct StagedCandidate {
+    candidate: Candidate,
+    digest: [u8; 32],
+}
+
 #[derive(Clone)]
 struct Pending {
+    /// The candidate the staged original encodes (its `event` is this pending event).
+    staged: Arc<StagedCandidate>,
     event: RecoveryEvent,
     record: Record,
     head: Head,
@@ -889,6 +935,11 @@ struct DriverState {
     carried: BTreeMap<u64, ([u8; 32], usize)>,
     /// The carried sequences of each operation, dropped by `release(op)`.
     carried_by_op: BTreeMap<[u8; 16], Vec<u64>>,
+    /// What this process staged as a carried original, by sequence, beside the original's chain
+    /// hash (SPEED-USAGECUST): a walk that reads the original back by its carried evidence takes
+    /// the candidate from here instead of decoding and fingerprinting the same bytes again.
+    /// Dropped with the carried evidence of its sequence.
+    staged: BTreeMap<u64, ([u8; 32], Arc<StagedCandidate>)>,
     /// A row stays pinned until its last unsettled operation releases its carried evidence.
     pins: BTreeMap<u64, Pin>,
 }
@@ -1017,6 +1068,20 @@ impl StoreRecovery {
             state.carry(operation, carried);
         }
     }
+    /// [`Self::carry`] the original `pending` staged, keeping the candidate it encodes beside the
+    /// evidence.
+    fn carry_staged(&self, pending: &Pending) {
+        let carried = carried_of(&pending.run, pending.record.node_seq);
+        if let Some(carried) = carried {
+            self.state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .staged
+                .entry(carried.seq)
+                .or_insert_with(|| (carried.hash, pending.staged.clone()));
+        }
+        self.carry(pending.event.operation_id, carried);
+    }
     /// Drop every sequence carried for `operation` (F1 `RecoverySink::release`).
     fn release_carried(&self, operation: [u8; 16]) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1027,6 +1092,7 @@ impl StoreRecovery {
                     if *owners == 0 {
                         state.carried.remove(&seq);
                         state.pins.remove(&seq);
+                        state.staged.remove(&seq);
                     }
                 }
             }
@@ -1494,11 +1560,15 @@ impl StoreRecovery {
             let Some(current) = self.prepare(event).await? else {
                 return Ok(());
             };
-            let body = body(&Candidate {
-                event: event.clone(),
-                previous_head: current.as_ref().map(|(tip, _)| tip.clone()),
-                adoption: None,
-            })?;
+            let staged = Arc::new(StagedCandidate {
+                candidate: Candidate {
+                    event: event.clone(),
+                    previous_head: current.as_ref().map(|(tip, _)| tip.clone()),
+                    adoption: None,
+                },
+                digest: event.fingerprint()?,
+            });
+            let body = body(&staged.candidate)?;
             let run = self
                 .journal
                 .stage_run(&[Entry::new(RecordClass::Reconciliation, body)
@@ -1512,8 +1582,9 @@ impl StoreRecovery {
                     node: self.node,
                     sequence: record.node_seq,
                     revision: event.revision,
-                    event_digest: event.fingerprint()?,
+                    event_digest: staged.digest,
                 },
+                staged,
                 record,
                 predecessor: current.map(|(_, raw)| raw),
                 run,
@@ -1545,10 +1616,7 @@ impl StoreRecovery {
                 .map_err(unavailable)?;
             // (F1) The original is in the prefix at its sequence: evidence from here on, before
             // the select and every post-write verification.
-            self.carry(
-                event.operation_id,
-                carried_of(&pending.run, pending.record.node_seq),
-            );
+            self.carry_staged(&pending);
         }
         let value = json::to_vec(&pending.head).map_err(|e| invalid_from(&e))?;
         // At most two crossings: a re-drive of the retained attempt, then (after a definite
@@ -2100,17 +2168,25 @@ impl StoreRecovery {
         for (at, prepared) in prepared {
             match prepared {
                 Ok(None) => out[at] = Some(Ok(())),
-                Ok(Some(current)) => match body(&Candidate {
-                    event: events[at].clone(),
-                    previous_head: current.as_ref().map(|(tip, _)| tip.clone()),
-                    adoption: None,
-                }) {
-                    Ok(body) => {
-                        entries.push(Entry::new(RecordClass::Reconciliation, body).at(now, 0));
-                        staged.push((at, current));
+                Ok(Some(current)) => {
+                    let candidate = events[at].fingerprint().map(|digest| StagedCandidate {
+                        candidate: Candidate {
+                            event: events[at].clone(),
+                            previous_head: current.as_ref().map(|(tip, _)| tip.clone()),
+                            adoption: None,
+                        },
+                        digest,
+                    });
+                    match candidate
+                        .and_then(|candidate| Ok((body(&candidate.candidate)?, candidate)))
+                    {
+                        Ok((body, candidate)) => {
+                            entries.push(Entry::new(RecordClass::Reconciliation, body).at(now, 0));
+                            staged.push((at, current, Arc::new(candidate)));
+                        }
+                        Err(why) => out[at] = Some(Err(why)),
                     }
-                    Err(why) => out[at] = Some(Err(why)),
-                },
+                }
                 Err(why) => out[at] = Some(Err(why)),
             }
         }
@@ -2146,20 +2222,18 @@ impl StoreRecovery {
     fn stage_batch(
         &self,
         events: &[RecoveryEvent],
-        staged: Vec<(usize, Current)>,
+        staged: Vec<(usize, Current, Arc<StagedCandidate>)>,
         entries: &[Entry],
     ) -> Result<BatchAttempt, (Vec<usize>, RecoveryError)> {
-        let at: Vec<usize> = staged.iter().map(|(at, _)| *at).collect();
+        let at: Vec<usize> = staged.iter().map(|(at, _, _)| *at).collect();
         let run = match self.journal.stage_run(entries) {
             Ok(run) => run,
             Err(why) => return Err((at, unavailable(why))),
         };
         let mut pendings = Vec::with_capacity(staged.len());
-        for (index, (position, current)) in staged.into_iter().enumerate() {
+        for (index, (position, current, candidate)) in staged.into_iter().enumerate() {
             let event = &events[position];
-            let (Some(record), Ok(event_digest)) =
-                (run.records().get(index).cloned(), event.fingerprint())
-            else {
+            let Some(record) = run.records().get(index).cloned() else {
                 return Err((at, invalid("recovery batch staging is incomplete")));
             };
             pendings.push(Pending {
@@ -2169,8 +2243,9 @@ impl StoreRecovery {
                     node: self.node,
                     sequence: record.node_seq,
                     revision: event.revision,
-                    event_digest,
+                    event_digest: candidate.digest,
                 },
+                staged: candidate,
                 record,
                 predecessor: current.map(|(_, raw)| raw),
                 run: run.clone(),
@@ -2374,10 +2449,7 @@ impl StoreRecovery {
             }
             // (F1) Every member's original is evidence from here on, before the select.
             for row in &rows {
-                self.carry(
-                    row.event.operation_id,
-                    carried_of(&row.run, row.record.node_seq),
-                );
+                self.carry_staged(row);
             }
         }
         let mut changes = Vec::with_capacity(rows.len());

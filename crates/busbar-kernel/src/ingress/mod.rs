@@ -60,13 +60,14 @@ pub fn fallback_pools_authorized(
     }
 }
 
-/// `, pool '<p>'` when a limit is pool-scoped, nothing otherwise.
-struct PoolScope<'a>(&'a Option<String>);
+/// `, scope 'pool:<p>'` when a limit is scoped to one member group, nothing otherwise: the grant grammar's
+/// `<kind>:<value>` form, so the text names a scope and no plane.
+struct LimitScope<'a>(&'a Option<String>);
 
-impl std::fmt::Display for PoolScope<'_> {
+impl std::fmt::Display for LimitScope<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
-            Some(p) => write!(f, ", pool '{p}'"),
+            Some(p) => write!(f, ", scope 'pool:{p}'"),
             None => Ok(()),
         }
     }
@@ -92,27 +93,27 @@ impl std::fmt::Display for RefusalText<'_> {
                 group,
                 metric: "budget",
                 window,
-                pool: limit_pool,
+                scope: limit_pool,
                 ..
             } => write!(
                 f,
                 "You have exceeded your current quota (group '{group}' budget per {}{} \
                      exhausted). Please check your plan and billing details.",
                 window.unwrap_or("total"),
-                PoolScope(limit_pool),
+                LimitScope(limit_pool),
             ),
             LimitBlocked::Limit {
                 group,
                 metric,
                 window,
-                pool: limit_pool,
+                scope: limit_pool,
                 ..
             } => write!(
                 f,
                 "Rate limit exceeded (group '{group}': {metric} per {}{}). Please retry \
                      after the indicated time.",
                 window.unwrap_or("total"),
-                PoolScope(limit_pool),
+                LimitScope(limit_pool),
             ),
             LimitBlocked::Disabled(group) => write!(
                 f,
@@ -340,13 +341,15 @@ fn export_request_log(
 ) {
     crate::export::deliver_request_log(
         exports,
+        ingress_protocol,
         &crate::export::RequestLogFacts {
             correlation_id: None,
             ts: busbar_kernel::store::now(),
-            ingress_protocol,
-            pool,
+            ingress_protocol: Some(ingress_protocol),
+            pool: Some(pool),
             outcome,
             latency_ms,
+            labels: &[],
         },
     );
 }
@@ -374,10 +377,12 @@ pub fn ingress_error(proto: &str, status: StatusCode, kind: &str, message: &str)
     resp
 }
 
-pub mod jsonrpc;
 pub mod protocols;
 pub mod replay;
-pub mod signed_ingress;
+
+#[cfg(test)]
+#[path = "tests/standard_webhooks.rs"]
+pub(crate) mod standard_webhooks;
 
 #[cfg(test)]
 #[path = "tests/terminal_tests.rs"]

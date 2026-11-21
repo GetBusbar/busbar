@@ -333,9 +333,6 @@ mod kernel_application_central2_rate_apply;
 #[path = "kernel_application/central2_root_rules.rs"]
 mod kernel_application_central2_root_rules;
 
-#[path = "kernel_application/central2_router_boundaries.rs"]
-mod kernel_application_central2_router_boundaries;
-
 #[path = "kernel_application/central2_validator_order.rs"]
 mod kernel_application_central2_validator_order;
 
@@ -402,9 +399,6 @@ mod admin_installed_schema;
 #[path = "admin_application/admin_effect_authority.rs"]
 mod admin_effect_authority;
 
-// The `admin_application` source-owner context (busbar-hook-webrequest@4a91545) is not mounted: two
-// of its files call the deleted door loader and connector; they are fixed in the plugin's repository.
-
 #[path = "admin_application/admin_generation_etags.rs"]
 mod admin_application_admin_generation_etags;
 
@@ -416,3 +410,32 @@ mod admin_application_admin_kinds;
 
 #[path = "admin_application/admin_hook_attachments.rs"]
 mod admin_application_admin_hook_attachments;
+
+#[path = "admin_application/admin_served_surface.rs"]
+mod admin_application_admin_served_surface;
+
+// The hook administration scenarios (OP-H4: taken from busbar-hook-webrequest line head 089dce9;
+// they test core's admin surface with the hook as its MIN-3 image, so core holds them).
+#[path = "admin_application/admin_config_history_and_overlay.rs"]
+mod admin_application_admin_config_history_and_overlay;
+
+#[path = "admin_application/admin_hook_crud_contracts.rs"]
+mod admin_application_admin_hook_crud_contracts;
+
+#[path = "admin_application/admin_hook_overlay_reset.rs"]
+mod admin_application_admin_hook_overlay_reset;
+
+#[path = "admin_application/admin_hook_read_metadata.rs"]
+mod admin_application_admin_hook_read_metadata;
+
+#[path = "admin_application/admin_hook_replacement.rs"]
+mod admin_application_admin_hook_replacement;
+
+#[path = "admin_application/admin_hook_settings_ack.rs"]
+mod admin_application_admin_hook_settings_ack;
+
+#[path = "admin_application/admin_hook_timeout.rs"]
+mod admin_application_admin_hook_timeout;
+
+#[path = "admin_application/admin_scope_ladder.rs"]
+mod admin_application_admin_scope_ladder;

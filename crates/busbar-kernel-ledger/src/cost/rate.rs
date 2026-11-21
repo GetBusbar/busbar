@@ -41,68 +41,6 @@ pub fn representable_nano_rate(micro_per_unit: f64) -> Option<u64> {
     }
 }
 
-/// The uncached-input meter class, as a card entry is keyed.
-pub const CLASS_INPUT: &str = "input";
-/// The response meter class.
-pub const CLASS_OUTPUT: &str = "output";
-/// The cache-read meter class — input read back from a cache, priced apart from uncached input.
-pub const CLASS_CACHE_READ: &str = "cache_read";
-/// The cache-write (cache creation) meter class.
-pub const CLASS_CACHE_WRITE: &str = "cache_write";
-
-/// ONE LANE'S CONFIGURED RATES, as exact integer nano-units per unit of quantity — the neutral view a
-/// card is built from.
-///
-/// A small record of the section's raw scalars in a canonical order, and deliberately nothing more:
-/// the deployment's config GRAMMAR — the field spellings, the validation, which section they live in
-/// — belongs to whoever parses it, and only these four numbers cross into the crate that prices
-/// them. That is what lets this crate own card construction without owning a config parser, and it
-/// is why its dependency closure is still the capability crate and nothing else.
-///
-/// It is ONE CONSTRUCTOR FOR A CARD RATHER THAN THE CARD'S SHAPE. It can only express the four
-/// token classes a 1.5.5 deployment configures, and a card's class map is string-keyed, so seconds,
-/// bytes and any other declared class price through the same card with no type change.
-///
-/// NO FLOAT LIVES HERE (#81, #77(8)). Each configured decimal was converted to its integer nano-unit
-/// rate ONCE, at the config intake, by [`representable_nano_rate`]; this record and every hop that
-/// carries it hold that integer. `None` is a configured rate the card cannot hold, placed
-/// as an UNPRICED cell so a hit refuses (#42) — never a zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TierRates {
-    /// Nano-units per uncached input unit.
-    pub input: Option<u64>,
-    /// Nano-units per response unit.
-    pub output: Option<u64>,
-    /// Nano-units per cache-read unit.
-    pub cache_read: Option<u64>,
-    /// Nano-units per cache-write unit.
-    pub cache_write: Option<u64>,
-}
-
-impl Default for TierRates {
-    /// Every class configured at zero: an omitted tier prices at 0, as 1.5.5's did.
-    fn default() -> Self {
-        TierRates {
-            input: Some(0),
-            output: Some(0),
-            cache_read: Some(0),
-            cache_write: Some(0),
-        }
-    }
-}
-
-impl TierRates {
-    /// The four rates paired with the class each one prices, in the canonical order.
-    pub(crate) fn by_class(self) -> [(&'static str, Option<u64>); 4] {
-        [
-            (CLASS_INPUT, self.input),
-            (CLASS_OUTPUT, self.output),
-            (CLASS_CACHE_READ, self.cache_read),
-            (CLASS_CACHE_WRITE, self.cache_write),
-        ]
-    }
-}
-
 /// A price is looked up by the pair (lane, meter class): the same class costs different amounts on
 /// different lanes, and a lane prices several classes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -241,10 +179,7 @@ pub const PER_REQUEST: &str = "per_request";
 /// The reserved class a plane's SESSION fee units are counted under — one per opened session (#44
 pub const PER_SESSION: &str = "per_session";
 
-/// **A PLANE'S FEE LANE**, `"<plane>\u{1f}"`: the lane its fee units ([`PER_REQUEST`],
-pub fn plane_fee_lane(plane: &str) -> String {
-    format!("{plane}{}", crate::cost::PLANE_LANE_SEP)
-}
+pub use crate::off_path::rate::plane_fee_lane;
 
 /// The fee lane of the plane a QUALIFIED lane belongs to, read off the lane itself: a lane
 /// `"<plane>\u{1f}<lane>"` begins with its plane's fee lane `"<plane>\u{1f}"`, so this is that
@@ -276,6 +211,27 @@ fn fee_lane_measurement_kind(plane: &str) -> Option<&str> {
         return None;
     }
     rest.get(..length)
+}
+
+/// Which per-request fee a signed correction names ([`RateCard::fee_corrected`]): the flat card's
+/// (1.5.5's `per_request_fee:`), or one plane's own `fees.per_request`, by plane key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeeTarget<'p> {
+    /// The flat card's fee.
+    Flat,
+    /// The fee of the plane with this key.
+    Plane(&'p str),
+}
+
+/// Why a signed fee correction names no fee the card holds: correcting it would change nothing
+/// any request is charged, so it is refused rather than recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeeRefused {
+    /// The card has no flat card, no flat fee, and prices its planes alone (a current card): its
+    /// per-request fees are its planes', so the correction must name the plane.
+    NoFlatFee,
+    /// The card holds neither a card nor fees for the plane named.
+    NoPlane,
 }
 
 /// One plane's configured fees, in minor units (#44: `fees = { per_request | per_session }`).

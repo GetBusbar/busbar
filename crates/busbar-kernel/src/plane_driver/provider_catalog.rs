@@ -19,6 +19,14 @@ pub struct ProviderPlane {
     pub image: String,
     pub dialects: BTreeSet<String>,
     pub schema: String,
+    /// Where the plane keeps its own provider-backed members in its block (its D_UPSTREAM_PATH
+    /// pointers, RFC 6901, each ending in its only `*`): each entry there is one member, read with
+    /// core's member grammar and served by this plane alone (ROOT-TERM-CUT G4). Empty: the plane
+    /// keeps none of its own.
+    pub member_paths: Vec<String>,
+    /// Where the plane keeps its member groups in its block (D_GROUP_PATH; the block's reserved
+    /// `pools:` when it states none), read with core's group grammar for its own members.
+    pub group_paths: Vec<String>,
 }
 
 /// Internal walk identity is separate from the configured scope used by admission/hooks.
@@ -71,6 +79,10 @@ pub struct ResolvedMember {
     pub attempt_timeout_ms: Option<u64>,
     pub context_max: Option<usize>,
     pub resource: Option<Box<str>>,
+    /// The provider entry's `health:` block (docs/configuration.md "Health probing"), what the member's
+    /// probe runs by. None: the entry states none (the documented `mode: none`), or the provider is keyless
+    /// (`api_key: none`), which is never probed whatever its block says.
+    pub health: Option<crate::config::providers::HealthCfg>,
 }
 
 /// Only root can join these facts to actual routes, NativeBindings and admission owners.
@@ -118,7 +130,7 @@ impl CatalogPlan {
 pub type ProviderCatalogs = BTreeMap<String, CatalogPlan>;
 
 /// Resolved once per configuration (off the request path).
-pub use crate::off_path::plane_provider_catalog::resolve;
+pub use crate::off_path::plane_provider_catalog::{reached_providers, resolve};
 
 /// A target's (walk key, qualified member) as borrowed text, so a lookup needs no owned key.
 trait TargetKey {

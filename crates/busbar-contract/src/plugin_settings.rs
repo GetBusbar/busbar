@@ -57,11 +57,6 @@ pub type ReferenceResolver<'a> =
 /// Settings and ordered sealed credential slots prepared for a kind's lending ABI.
 pub type LentSettings = (ResolvedSettings, Vec<crate::Secret<Vec<u8>>>);
 
-pub(crate) enum ReferenceDelivery<'a> {
-    Retain,
-    Strip(&'a str),
-}
-
 /// A borrowed document view issued only with concrete kernel authority.
 /// The view preserves authored JSON; creating it grants access equivalent to a guarded-byte borrow.
 ///
@@ -408,23 +403,14 @@ impl ResolvedSettings {
         sources: &crate::secret_ref::Sugars,
         owner: &str,
         resolve: &ReferenceResolver<'_>,
-        delivery: ReferenceDelivery<'_>,
+        field_base: &str,
     ) -> Result<LentSettings, String> {
-        let prefix = match delivery {
-            ReferenceDelivery::Retain => format!("secrets.{owner}.settings"),
-            ReferenceDelivery::Strip(_) => "settings".to_owned(),
-        };
+        let prefix = "settings";
         let mut settings = self.0.clone();
         canonicalize(&mut settings.0, sources)?;
         if let Some(at) = crate::secret_fields::undeclared_reference(&settings.0, declared) {
             return Err(crate::secret_fields::undeclared_refusal(
-                &format!(
-                    "{}.{at}",
-                    match delivery {
-                        ReferenceDelivery::Retain => prefix.as_str(),
-                        ReferenceDelivery::Strip(base) => base,
-                    }
-                ),
+                &format!("{field_base}.{at}"),
                 owner,
             ));
         }
@@ -443,7 +429,7 @@ impl ResolvedSettings {
         let secrets = crate::secret_fields::lend(
             &mut settings.0,
             declared,
-            matches!(delivery, ReferenceDelivery::Retain),
+            false,
             |at, value| value.map_or(Ok(crate::Secret::default()), |value| reference(at, value)),
             reference,
         )?;
@@ -853,19 +839,6 @@ pub(crate) mod guarded_reader {
 
     impl Custody for Unwatched {
         fn held(self, what: Held, bytes: &[u8]) {
-            #[cfg(any(test, feature = "test-seal"))]
-            OBSERVER.with(|slot| {
-                if let Some(observe) = slot.get() {
-                    observe(
-                        match what {
-                            Held::View => "parse view",
-                            Held::Key => "parsed key",
-                            Held::Value => "parsed value",
-                        },
-                        bytes,
-                    );
-                }
-            });
             let _ = (what, bytes);
         }
     }
@@ -919,12 +892,6 @@ pub(crate) mod guarded_reader {
             self.custody.held(what, decoded.as_bytes());
             result.map_err(E::custom)?;
             Ok(decoded)
-        }
-
-        /// Refuse the string serde read as `masked` unless it decodes, copying it nowhere.
-        pub(crate) fn validated<E: Error>(self, masked: &str) -> Result<(), E> {
-            let raw = self.raw::<E>(masked)?;
-            decode(raw, &mut Discard).map_err(E::custom)
         }
     }
 
@@ -1009,13 +976,6 @@ pub(crate) mod guarded_reader {
         }
     }
 
-    /// A [`Sink`] that keeps nothing: validation alone.
-    struct Discard;
-
-    impl Sink for Discard {
-        fn put(&mut self, _: &str) {}
-    }
-
     /// Decode the JSON string contents `raw` (between its quotes) into `out`, refusing what
     /// `serde_json` refuses, in its words. `out` never needs more than `raw.len()` bytes.
     fn decode(mut raw: &[u8], out: &mut impl Sink) -> Result<(), &'static str> {
@@ -1088,24 +1048,6 @@ pub(crate) mod guarded_reader {
         Ok(value)
     }
 
-    #[cfg(any(test, feature = "test-seal"))]
-    type Observer = fn(&'static str, &[u8]);
-    #[cfg(any(test, feature = "test-seal"))]
-    thread_local! {
-        static OBSERVER: std::cell::Cell<Option<Observer>> = const { std::cell::Cell::new(None) };
-    }
-    #[cfg(any(test, feature = "test-seal"))]
-    pub(crate) fn observing<T>(observe: Observer, action: impl FnOnce() -> T) -> T {
-        struct Restore(Option<Observer>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                OBSERVER.with(|slot| slot.set(self.0));
-            }
-        }
-        let _restore = Restore(OBSERVER.with(|slot| slot.replace(Some(observe))));
-        action()
-    }
-
     /// A settings JSON value whose strings and object keys wipe on drop, including partially parsed
     /// trees and replaced duplicate values. This is for readable configuration, not extracted secret
     /// responses. Numeric scratch in serde_json is not zeroized.
@@ -1132,12 +1074,6 @@ pub(crate) mod guarded_reader {
     }
 
     impl SettingsValue {
-        /// Mutably visit a configuration value by JSON pointer. Any value moved out must be put
-        /// into another wiping owner by the caller; dropping this document only wipes what remains.
-        pub fn pointer_mut(&mut self, pointer: &str) -> Option<&mut Value> {
-            self.0.pointer_mut(pointer)
-        }
-
         fn object() -> Self {
             Self(Value::Object(serde_json::Map::new()))
         }
@@ -1153,17 +1089,6 @@ pub(crate) mod guarded_reader {
         fn push(&mut self, value: &mut Value) {
             if let Value::Array(items) = &mut self.0 {
                 items.push(std::mem::take(value));
-            }
-        }
-        /// Move a configuration member out, leaving null under its wiping key.
-        pub fn take(&mut self, key: &str) -> Option<Self> {
-            self.0.get_mut(key).map(|value| Self(std::mem::take(value)))
-        }
-        /// Move a configuration string out. The caller owns its cleanup from here.
-        pub fn into_string(mut self) -> Option<String> {
-            match &mut self.0 {
-                Value::String(s) => Some(std::mem::take(s)),
-                _ => None,
             }
         }
     }

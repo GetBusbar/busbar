@@ -32,11 +32,10 @@ use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::pool::PooledOut;
-use busbar_plugin_abi::types::{Pair, Status};
-use zerocopy::IntoBytes;
+use busbar_plugin_abi::types::Pair;
 
 pub use ffi::{Call, Kind, Live, LiveSession};
-pub use frame::{Frame, Head, Mono};
+pub use frame::{Frame, Mono};
 
 /// One live instance of kind `K` as the adapters hold it: the host's instance record (slot, limits,
 /// declared methods and facts, scrub set) and the boundary crate's live instance behind it.
@@ -80,7 +79,13 @@ fn host_fault() -> CallError {
 }
 
 /// Shim 1: a plain call. The answer borrows `buf`.
-pub fn plain<'o, K: Kind, H: Head, const T: usize, const B: usize>(
+pub fn plain<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
     to: &Bound<K>,
     method: u8,
     at: Mono,
@@ -104,7 +109,13 @@ pub fn plain<'o, K: Kind, H: Head, const T: usize, const B: usize>(
 
 /// Shim 2: a call that opens a session. The session exists if and only if the answer is OK with a
 /// leading session TOKEN; REFUSED and FAILED are `(None, answer)`.
-pub fn opens<'o, K: Kind, H: Head, const T: usize, const B: usize>(
+pub fn opens<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
     to: &Bound<K>,
     method: u8,
     at: Mono,
@@ -137,7 +148,13 @@ pub fn opens<'o, K: Kind, H: Head, const T: usize, const B: usize>(
 }
 
 /// Shim 3: a call on a live session.
-pub fn on<'o, K: Kind, H: Head, const T: usize, const B: usize>(
+pub fn on<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
     s: &mut Sess<K>,
     method: u8,
     at: Mono,
@@ -164,7 +181,13 @@ pub fn on<'o, K: Kind, H: Head, const T: usize, const B: usize>(
 /// Shim 3 on caller-owned fixed storage: exactly one call, no pool, no growth, no replay. The caller has
 /// already admitted and charged the input and the whole output backing. Answers the validated answer
 /// and the bytes written.
-pub fn on_fixed<'o, K: Kind, H: Head, const T: usize, const B: usize>(
+pub fn on_fixed<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
     s: &mut Sess<K>,
     method: u8,
     at: Mono,
@@ -198,7 +221,13 @@ pub fn on_fixed<'o, K: Kind, H: Head, const T: usize, const B: usize>(
 
 /// Shim 4: the call that ends a session. It consumes the handle: the plugin removes the session
 /// whatever it answers, so nothing is cancelled afterwards.
-pub fn ends<'o, K: Kind, H: Head, const T: usize, const B: usize>(
+pub fn ends<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    const T: usize,
+    const B: usize,
+>(
     s: Sess<K>,
     method: u8,
     at: Mono,
@@ -226,7 +255,12 @@ pub fn ends<'o, K: Kind, H: Head, const T: usize, const B: usize>(
 /// (`blobs[0]`), already encoded; it is lent as it stands and kept by the chain until the token retires.
 /// `lends` false: the method takes no bytes and `req` is only the chain's working block. `head` is the
 /// method's numbers, read during the starting call only. The answer is owned.
-pub async fn chain<'a, K: Kind, N: Needs, H: Head + Send + 'a>(
+pub async fn chain<
+    'a,
+    K: Kind,
+    N: Needs,
+    H: zerocopy::IntoBytes + zerocopy::Immutable + Send + 'a,
+>(
     to: &'a Bound<K>,
     drv: &'a mut Driver<'a, N>,
     method: u8,

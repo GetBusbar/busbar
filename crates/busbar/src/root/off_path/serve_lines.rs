@@ -35,8 +35,26 @@ pub(crate) fn env_credential(plane: &str, carrier: &str) -> String {
     format!("BUSBAR_{}_{}_CREDENTIAL", word(plane), word(carrier))
 }
 
+/// The audience a line session is admitted under. A presented credential is bound to the stated
+/// resource, and with none stated it is refused (`None`): it cannot be shown to have been issued
+/// for this deployment. A session presenting no credential binds nothing and needs no audience
+/// (`""`): the configured chain alone judges it, so a chain naming `anonymous` admits it as the open
+/// relay's principal, under `role_bindings.anonymous`.
+pub(crate) fn session_audience(audience: Option<&str>, presented: bool) -> Option<&str> {
+    match (audience, presented) {
+        (Some(resource), _) => Some(resource),
+        (None, false) => Some(""),
+        (None, true) => None,
+    }
+}
+
+/// The session's one admission: judged by the deployment's data chain exactly as a plane's
+/// principal route judges a request (`busbar_kernel::auth::admit::admit_session`, BA-F-9). The
+/// audience and DPoP checks below only refuse, each with its own explanation; they admit nobody.
+/// `request`: the session's admission lease, which the credential's head is charged to.
 pub(crate) async fn session(
     app: Arc<busbar_kernel::state::App>,
+    request: busbar_kernel::limits::process_admission::RequestLease,
     plane: &str,
     carrier: &str,
     audience: Option<&str>,
@@ -45,10 +63,10 @@ pub(crate) async fn session(
     let env = env_credential(plane, carrier);
     let presented = credential.is_some();
 
-    let Some(resource) = audience else {
+    let Some(resource) = session_audience(audience, presented) else {
         let refusal = format!(
-            "this deployment's `{plane}:` block states no canonical resource, so a {carrier} session \
-             has no audience to be bound to."
+            "the credential in {env} cannot be bound to this deployment: its `{plane}:` block states \
+             no canonical resource for a {carrier} session to be bound to."
         );
         return Err(refusal);
     };
@@ -74,7 +92,7 @@ pub(crate) async fn session(
                 return Err(refusal);
             }
         }
-        if busbar_kernel::auth::dpop::refuse_bound_session(token, app.oauth_as.is_none()) {
+        if busbar_kernel::auth::dpop::refuse_bound_session(token, app.issuer.is_none()) {
             return Err(format!(
                 "the credential in {env} is DPoP-bound (cnf.jkt), and a {carrier} session cannot \
                  carry a DPoP proof (RFC 9449), so it is refused. Set {env} to an unbound token."
@@ -82,19 +100,19 @@ pub(crate) async fn session(
         }
     }
 
-    let admitted = busbar_kernel::auth::admit::admit_session(app, credential, resource.to_string());
-    let admitted = admitted.await;
+    if app.native_data.is_none() {
+        return Err(format!(
+            "this deployment configures no `auth.chain`, so no {carrier} session can be admitted, \
+             exactly as no request is. To serve one, configure `auth.chain`; to serve one with no \
+             credential, name the open relay (`auth: {{ chain: [anonymous] }}`) and grant it under \
+             `role_bindings.anonymous`."
+        ));
+    }
+    let audience = (!resource.is_empty()).then(|| resource.to_string());
+    let admitted =
+        busbar_kernel::auth::admit::admit_session(app, request, credential, audience).await;
     match admitted {
-        Ok((_principal, gov)) => {
-            if !gov.is_governed() {
-                eprintln!(
-                    "[warn] {plane} {carrier} session is UNGOVERNED: no enforcement key is bound, so no \
-                     budget applies and audit rows attribute to `anonymous`. Configure \
-                     `auth.chain` and set {env} to bind the session to a key."
-                );
-            }
-            Ok(gov)
-        }
+        Ok((_principal, gov)) => Ok(gov),
         Err(busbar_kernel::auth::IdentityRefusal::Denied) => {
             let refusal = if !presented {
                 format!(
@@ -109,13 +127,71 @@ pub(crate) async fn session(
         }
         Err(busbar_kernel::auth::IdentityRefusal::NoGrant) => {
             let refusal = format!(
-            "the credential in {env} authenticated, but its roles earned no enforcement key under \
-             `role_bindings`, and an ungoverned admission would widen its access. The same request \
-             over HTTP answers `insufficient_scope`."
+            "the credential in {env} authenticated (or the session presented none and the chain \
+             admits `anonymous`), but no valid enforcement key is earned under `role_bindings`, \
+             and an ungoverned admission would widen its access. The same request over HTTP is \
+             refused."
             );
             Err(refusal)
         }
     }
+}
+
+/// Open the line session `serve::lines::serve_port_lines` serves, once per session (one per
+/// process, on its stdin/stdout): read its credential from [`env_credential`], enter its admission
+/// lease, admit it ([`session`]) and spell the line caller every line of it runs as. `Err` is the
+/// process exit code, its refusal already printed.
+pub(crate) async fn open_port_line_session(
+    app: &busbar_kernel::state::AppHandle,
+    instance: &str,
+    audience: Option<&str>,
+    admission: &Arc<ProcessAdmission>,
+) -> Result<busbar_kernel::plane_driver::port::LineCaller, i32> {
+    // The session's credential, moved at once into its wiping holder and on into the admission,
+    // which wipes it when the session is admitted or refused.
+    let credential = std::env::var(env_credential(instance, PORT_LINE_CARRIER))
+        .ok()
+        .filter(|c| !c.is_empty())
+        .map(busbar_contract::secure::SecureString::from);
+    // The session's admission is a data request of its own: its head is charged to this lease.
+    let request = match admission
+        .enter(busbar_kernel::limits::process_admission::AdmissionClass::Data)
+        .await
+    {
+        Ok(request) => request,
+        Err(_) => {
+            eprintln!(
+                "busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: the gateway is at \
+                 input capacity"
+            );
+            return Err(1);
+        }
+    };
+    let gov = match session(
+        app.load(),
+        request,
+        instance,
+        PORT_LINE_CARRIER,
+        audience,
+        credential,
+    )
+    .await
+    {
+        Ok(gov) => gov,
+        Err(sentence) => {
+            eprintln!("busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: {sentence}");
+            return Err(1);
+        }
+    };
+    tracing::info!(
+        governed = gov.is_governed(),
+        "{PORT_LINE_CARRIER} serve: session bound; serving on stdin/stdout"
+    );
+    let principal = session_principal(&gov);
+    Ok(busbar_kernel::plane_driver::port::LineCaller {
+        principal: Arc::from(principal.as_str()),
+        authenticated: gov.key().is_some(),
+    })
 }
 
 /// The principal the session's carrier units run as, spelled once when the session opens.
@@ -203,3 +279,7 @@ pub(crate) fn one_line_plane(serving: &[(&str, bool)]) -> Result<Option<usize>, 
         (one, _) => Ok(one.map(|(at, _)| at)),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/line_session_anonymous.rs"]
+mod line_session_anonymous;

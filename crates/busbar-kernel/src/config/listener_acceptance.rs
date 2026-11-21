@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A root listener serves plaintext only on an explicit, audited acceptance (#359 SEC-L1; owner ruling L1
-//! "Refuse, give remedy"; DES-359 r3 §L1).
+//! A root listener serves plaintext to the network only on an explicit, audited acceptance (#359 SEC-L1;
+//! owner ruling L1 "Refuse, give remedy"; DES-359 r3 §L1; owner UD-22, 19 Nov 17:09).
 //!
 //! The data listener (`listen`) and the admin listener (`admin_listen`) each refuse to boot without TLS
 //! (`tls:` / `admin_tls:`) unless their acceptance is written beside them:
 //! `listen_insecure_transport: { accept: [plaintext], reason: "..." }` and
-//! `admin_listen_insecure_transport: { ... }`. There is no address exemption (loopback included) and nothing
-//! writes the acceptance for the operator: the upgrade does not, and the refusal gives the one-line remedy.
+//! `admin_listen_insecure_transport: { ... }`. The one exemption is a listener bound ONLY to loopback
+//! ([`binds_loopback_only`]): it serves this host alone, so it runs in the clear without an acceptance and the
+//! boot warns once for it. Loopback is judged on the address the listener binds, never on a host name. The
+//! one-time upgrade from 1.5.5 writes the acceptance for a network listener 1.5.5 served in the clear, with a
+//! reason that says so; nothing else writes it, and the refusal gives the one-line remedy.
 //!
 //! The acceptance is file-only. It is not a Store overlay setting (the overlay's root settings refuse the key
 //! as unknown), so an admin overlay can never turn a TLS listener into a plaintext one. An overlay that SETS
@@ -50,6 +53,16 @@ pub const ADMIN: RootListener = RootListener {
 pub const ROOT_LISTENERS: [RootListener; 2] = [DATA, ADMIN];
 
 impl RootListener {
+    /// The address this listener binds when its setting is absent.
+    #[must_use]
+    pub fn default_address(&self) -> &'static str {
+        if *self == ADMIN {
+            super::DEFAULT_ADMIN_LISTEN_ADDR
+        } else {
+            super::DEFAULT_LISTEN_ADDR
+        }
+    }
+
     /// The one-line remedy the refusal and the upgrade report print for this listener.
     #[must_use]
     pub fn remedy(&self) -> String {
@@ -61,16 +74,51 @@ impl RootListener {
         )
     }
 
-    /// The coded refusal of this listener bound at `address` with neither TLS nor an acceptance.
+    /// The coded refusal of this listener bound at `address` (not loopback) with neither TLS nor an acceptance.
     #[must_use]
     pub fn refusal(&self, address: &str) -> String {
         coded::config_plaintext_listener(format!(
             "`{setting}` {address} has no TLS and no acceptance: it would serve plaintext, so anything \
-             sent to it, credentials included, could be read and altered on the network path; {remedy}",
+             sent to it, credentials included, could be read and altered on the network path; {remedy}. \
+             {LOOPBACK_NOTE}",
             setting = self.setting,
             remedy = self.remedy(),
         ))
         .into()
+    }
+
+    /// The WARN line of this listener bound at the loopback `address` with neither TLS nor an acceptance.
+    #[must_use]
+    fn loopback_line(&self, address: &str) -> String {
+        format!(
+            "`{setting}` {address} has no TLS: it serves in the clear to this host only (it is bound to a \
+             loopback address). Add `{tls}:` to secure it",
+            setting = self.setting,
+            tls = self.tls,
+        )
+    }
+}
+
+/// What every BUSBAR-3172 refusal adds about the one exemption.
+const LOOPBACK_NOTE: &str =
+    "A listener bound only to a loopback address (127.0.0.0/8, [::1]) needs no \
+                             acceptance; a host name, 0.0.0.0, [::] or any other address does";
+
+/// Whether a listener at `address` binds ONLY to loopback, judged on the address it binds and by the
+/// credential rule's narrow reading (`busbar-core-connector` `native_conns::loopback_clear`): a literal
+/// `ip:port` whose ip is in 127.0.0.0/8, is `::1` or is an IPv4-mapped loopback (`::ffff:127.x.y.z`).
+/// Nothing else is: not `0.0.0.0` or `::` (every interface), not a private, link-local or IPv4-compatible
+/// address, and never a host name. The binder (`tokio::net::TcpListener::bind`) takes a literal as it is
+/// written but resolves a name through the system resolver when it binds, so a name's spelling (`localhost`
+/// included) proves nothing about where it binds.
+#[must_use]
+pub fn binds_loopback_only(address: &str) -> bool {
+    match address.parse::<std::net::SocketAddr>().map(|at| at.ip()) {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Err(_) => false,
     }
 }
 
@@ -166,20 +214,37 @@ pub(crate) fn resolve(deploy: &super::DeployCfg, errors: &mut Vec<String>) -> Li
     out
 }
 
-/// The validation pass: each root listener with neither TLS nor an acceptance refuses, with its remedy.
+/// The root listeners served in the clear without an acceptance, as `(listener, address)`: each has no TLS
+/// and no acceptance, whatever its address.
+fn unaccepted(cfg: &super::RootCfg) -> impl Iterator<Item = (&RootListener, &str)> {
+    ROOT_LISTENERS.iter().filter_map(|listener| {
+        let (address, tls) = if *listener == ADMIN {
+            (&cfg.admin_listen, cfg.admin_tls.is_some())
+        } else {
+            (&cfg.listen, cfg.tls.is_some())
+        };
+        (!tls && cfg.listener_acceptances.of(listener).is_none())
+            .then_some((listener, address.as_str()))
+    })
+}
+
+/// The validation pass: each root listener with neither TLS nor an acceptance that is not bound only to
+/// loopback ([`binds_loopback_only`]) refuses, with its remedy.
 #[must_use]
 pub fn refusals(cfg: &super::RootCfg) -> Vec<String> {
-    ROOT_LISTENERS
-        .iter()
-        .filter_map(|listener| {
-            let (address, tls) = if *listener == ADMIN {
-                (&cfg.admin_listen, cfg.admin_tls.is_some())
-            } else {
-                (&cfg.listen, cfg.tls.is_some())
-            };
-            (!tls && cfg.listener_acceptances.of(listener).is_none())
-                .then(|| listener.refusal(address))
-        })
+    unaccepted(cfg)
+        .filter(|(_, address)| !binds_loopback_only(address))
+        .map(|(listener, address)| listener.refusal(address))
+        .collect()
+}
+
+/// The WARN line of each root listener served in the clear to this host alone: no TLS, no acceptance, bound
+/// only to loopback. The build of a generation logs each once ([`announce`]).
+#[must_use]
+pub fn loopback_lines(cfg: &super::RootCfg) -> Vec<String> {
+    unaccepted(cfg)
+        .filter(|(_, address)| binds_loopback_only(address))
+        .map(|(listener, address)| listener.loopback_line(address))
         .collect()
 }
 
@@ -230,8 +295,12 @@ pub fn inert_line(key: &str) -> String {
 }
 
 /// The build of a generation: each root listener served in the clear under its acceptance gets its ERROR
-/// banner and its `config.insecure_transport_accepted` row; each inert acceptance is warned as removable.
+/// banner and its `config.insecure_transport_accepted` row; each loopback listener served in the clear
+/// without one gets its one WARN line ([`loopback_lines`]); each inert acceptance is warned as removable.
 pub fn announce(cfg: &super::RootCfg) {
+    for line in loopback_lines(cfg) {
+        tracing::warn!("{line}");
+    }
     for (listener, accepted) in accepted(cfg) {
         let address = if listener == ADMIN {
             &cfg.admin_listen

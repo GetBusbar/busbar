@@ -8,7 +8,8 @@ use crate::v1::contract::HookView;
 
 /// Virtual-key metadata: the `key_meta()` shape returned by `GET /keys/{id}`, `PATCH /keys/{id}`,
 /// and as each item of `GET /keys`. Never the secret or its hash. 1.5.0: keys are PURE AUTH, no
-/// inline limits; `allowed_pools` is `null` = all pools, `[]` = no pools; `group` names the
+/// inline limits; `allowed_pools` is a list = those pools, `["*"]` = every pool, `[]` = none. Deny
+/// by default: a key minted with no grant reaches nothing; `group` names the
 /// bound `groups:` entry (`null` = unlimited).
 #[derive(Serialize, JsonSchema)]
 pub struct KeyView {
@@ -93,9 +94,35 @@ pub struct KeyCredentialView {
     pub created_at: u64,
 }
 
-/// `POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when an AWS SigV4
-/// credential was requested) the AccessKeyId + secret access key. The AWS fields are absent on a
-/// bearer-only mint.
+/// `CreatedKeyView.issued`: each credential a mint issued beside the token, of an issued kind an
+/// admitted auth plugin declares. Written as a schema, not a type: the secret is shown once, inside
+/// the once-shown mint answer only, and no serialized admin type of its own may carry it.
+fn issued_credentials_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["kind", "public_id", "secret"],
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "description": "The issued kind (the declaring auth plugin's D_ISSUED_KIND)."
+                },
+                "public_id": {
+                    "type": "string",
+                    "description": "The credential's public id. Not secret."
+                },
+                "secret": {
+                    "type": "string",
+                    "description": "The credential's secret, shown exactly once."
+                }
+            }
+        }
+    })
+}
+
+/// `POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when the mint named
+/// `issue`) each issued credential. The issued fields are absent on a token-only mint.
 #[derive(JsonSchema)]
 pub struct CreatedKeyView {
     pub id: String,
@@ -136,13 +163,11 @@ pub struct CreatedKeyView {
     /// Whether this mint AUTO-PROVISIONED its bound group leaf (self-service); lets a portal
     /// distinguish "bound to an existing bucket" from "created your personal bucket + bound".
     pub group_provisioned: bool,
-    /// AWS AccessKeyId (present only when `issue_aws_credential` was set). Not secret.
+    /// The credentials issued beside the token when the mint named `issue`: one entry per issued
+    /// kind, its secret shown ONCE. Absent on a token-only mint.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub aws_access_key_id: Option<String>,
-    /// AWS SigV4 secret access key, shown once (present only with an AWS credential).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<String>")]
-    pub aws_secret_access_key: Option<busbar_contract::Secret<String>>,
+    #[schemars(schema_with = "issued_credentials_schema")]
+    pub issued: Option<Vec<busbar_contract::json::Value>>,
 }
 
 /// `POST /keys/{id}/rotate`: the key metadata plus the ONCE-shown fresh CREDENTIAL. Exactly one of
@@ -310,7 +335,7 @@ pub struct RevokeView {
 /// `POST /config/reload`: a reload re-reads disk and rebuilds the `App` but does not rebind sockets,
 /// rebuild the TLS acceptor, or re-open the store. It is always EMPTY when nothing was durably stored
 /// (no overlay); `note` names the affected fields instead. Everything else
-/// (`rate_card`/`per_request_fee`/`security`/`health`/`routing`) is LIVE on the swap;
+/// (`security`/`health`/`routing`) is LIVE on the swap;
 /// `limits` is live EXCEPT four boot-scoped fields (see `reload_to_apply_fields`):
 /// `upstream_request_timeout_secs`/`pool_max_idle_per_host`/`pool_idle_timeout_secs`, which the
 /// reused `UpstreamClients` only reads once at boot, and `max_inbound_concurrent`, which is baked

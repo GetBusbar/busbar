@@ -17,13 +17,30 @@ use axum::response::{IntoResponse, Response};
 
 use crate::config::{OPERATOR_CONSENT_PATH, OPERATOR_DEVICE_PATH};
 use crate::routes::{
-    as_plane, client_and_scope_of, is_local_path, no_entropy, not_found, not_representable,
+    as_issuer, client_and_scope_of, is_local_path, no_entropy, not_found, not_representable,
     pending_request, query_value, unresolved_grant, Escaped, Pending, PAGE_NO_REQUEST,
     PAGE_NO_SESSION,
 };
 
-/// The one resource owner of this plane: the operator.
+/// The one resource owner of the issuer's grants: the operator.
 const ADMIN_SUBJECT: &str = "busbar-operator";
+
+/// The serving issuer whose approval pages these are, while busbar knows the admin origin they are
+/// published at. Otherwise no approval flow exists and the pages answer as no route.
+fn approving(app: &busbar_kernel::state::App) -> Option<Approving<'_>> {
+    let issuer = as_issuer(app)?;
+    Some(Approving {
+        issuer,
+        admin_origin: issuer.admin_origin()?,
+    })
+}
+
+/// A serving issuer and the admin origin its approval pages are published at.
+#[derive(Clone, Copy)]
+struct Approving<'a> {
+    issuer: &'a crate::issuer::Issuer,
+    admin_origin: &'a str,
+}
 
 /// The device page's form cookie, on the admin origin and scoped to the device page.
 const DEVICE_FORM_COOKIE: &str = "busbar_as_device";
@@ -75,7 +92,11 @@ pub(crate) async fn device_page(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
     axum::extract::Query(query): axum::extract::Query<DeviceQuery>,
 ) -> Response {
-    let Some(plane) = as_plane(&app) else {
+    let Some(Approving {
+        issuer,
+        admin_origin,
+    }) = approving(&app)
+    else {
         return not_found();
     };
     match query
@@ -85,7 +106,7 @@ pub(crate) async fn device_page(
         .filter(|c| !c.is_empty())
     {
         None => page(axum::http::StatusCode::OK, device_entry_page()),
-        Some(code) => device_confirm(plane, code).await,
+        Some(code) => device_confirm(issuer, admin_origin, code).await,
     }
 }
 
@@ -98,10 +119,14 @@ pub(crate) async fn device_decide(
         value: form,
     }: busbar_kernel::inbound::http_projection::ProjectedForm<DeviceForm>,
 ) -> Response {
-    let Some(plane) = as_plane(&app) else {
+    let Some(Approving {
+        issuer,
+        admin_origin,
+    }) = approving(&app)
+    else {
         return not_found();
     };
-    if !same_origin(&headers, plane.admin_origin()) {
+    if !same_origin(&headers, admin_origin) {
         return forbidden();
     }
     let Some(code) = form
@@ -120,7 +145,7 @@ pub(crate) async fn device_decide(
             .filter(|t| !t.is_empty()),
     ) {
         (Some(id), Some(csrf)) => {
-            match plane
+            match issuer
                 .consume_form(&id, &device_form_key(csrf, code), ADMIN_SUBJECT)
                 .await
             {
@@ -137,13 +162,17 @@ pub(crate) async fn device_decide(
         return forbidden();
     }
     let decided = match form.action.as_deref() {
-        Some("approve") => plane
+        Some("approve") => issuer
             .server()
             .approve_device(code, ADMIN_SUBJECT)
             .await
             .map(|()| PAGE_APPROVED),
-        Some("deny") => plane.server().deny_device(code).await.map(|()| PAGE_DENIED),
-        _ => return device_confirm(plane, code).await,
+        Some("deny") => issuer
+            .server()
+            .deny_device(code)
+            .await
+            .map(|()| PAGE_DENIED),
+        _ => return device_confirm(issuer, admin_origin, code).await,
     };
     match decided {
         Ok(result) => page(axum::http::StatusCode::OK, result.into()),
@@ -151,8 +180,12 @@ pub(crate) async fn device_decide(
     }
 }
 
-async fn device_confirm(plane: &crate::plane::AsPlane, code: &str) -> Response {
-    let grant = match plane.pending_device(code).await {
+async fn device_confirm(
+    issuer: &crate::issuer::Issuer,
+    admin_origin: &str,
+    code: &str,
+) -> Response {
+    let grant = match issuer.pending_device(code).await {
         Ok(grant) => grant,
         Err(error) => return device_refusal(&error),
     };
@@ -160,7 +193,7 @@ async fn device_confirm(plane: &crate::plane::AsPlane, code: &str) -> Response {
     else {
         return no_entropy();
     };
-    if let Err(error) = plane
+    if let Err(error) = issuer
         .issue_form(&form, &device_form_key(&csrf, code), ADMIN_SUBJECT)
         .await
     {
@@ -171,7 +204,7 @@ async fn device_confirm(plane: &crate::plane::AsPlane, code: &str) -> Response {
         DEVICE_FORM_COOKIE,
         OPERATOR_DEVICE_PATH,
         &form,
-        plane.admin_origin(),
+        admin_origin,
         "Strict",
     );
     let Ok(cookie) = axum::http::HeaderValue::from_str(&cookie) else {
@@ -241,7 +274,11 @@ pub(crate) async fn consent_screen(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
     axum::extract::Query(query): axum::extract::Query<ConsentQuery>,
 ) -> Response {
-    let Some(plane) = as_plane(&app) else {
+    let Some(Approving {
+        issuer,
+        admin_origin,
+    }) = approving(&app)
+    else {
         return not_found();
     };
     let (Some(target), Some(reference)) = (
@@ -253,7 +290,7 @@ pub(crate) async fn consent_screen(
     ) else {
         return page(axum::http::StatusCode::BAD_REQUEST, PAGE_NO_REQUEST.into());
     };
-    let pending = match pending_request(plane, target).await {
+    let pending = match pending_request(issuer, target).await {
         Ok(pending) => pending,
         Err(error) => return unresolved_grant(&error),
     };
@@ -261,7 +298,7 @@ pub(crate) async fn consent_screen(
     else {
         return no_entropy();
     };
-    if let Err(error) = plane
+    if let Err(error) = issuer
         .issue_form(
             &form,
             &consent_form_key(&csrf, reference, target),
@@ -276,7 +313,7 @@ pub(crate) async fn consent_screen(
         CONSENT_FORM_COOKIE,
         OPERATOR_CONSENT_PATH,
         &form,
-        plane.admin_origin(),
+        admin_origin,
         "Lax",
     );
     let Ok(cookie) = axum::http::HeaderValue::from_str(&cookie) else {
@@ -303,10 +340,14 @@ pub(crate) async fn consent_submit(
         value: form,
     }: busbar_kernel::inbound::http_projection::ProjectedForm<ConsentForm>,
 ) -> Response {
-    let Some(plane) = as_plane(&app) else {
+    let Some(Approving {
+        issuer,
+        admin_origin,
+    }) = approving(&app)
+    else {
         return not_found();
     };
-    if !same_origin(&headers, plane.admin_origin()) {
+    if !same_origin(&headers, admin_origin) {
         return forbidden();
     }
     let (Some(target), Some(reference)) = (
@@ -334,7 +375,7 @@ pub(crate) async fn consent_submit(
             .filter(|t| !t.is_empty()),
     ) {
         (Some(id), Some(csrf)) => {
-            match plane
+            match issuer
                 .consume_form(
                     &id,
                     &consent_form_key(csrf, reference, target),
@@ -357,7 +398,7 @@ pub(crate) async fn consent_submit(
     let Some(handle) = crate::consent::new_handle() else {
         return no_entropy();
     };
-    if let Err(error) = plane
+    if let Err(error) = issuer
         .open_session(ADMIN_SUBJECT, reference.to_string())
         .await
     {
@@ -369,7 +410,7 @@ pub(crate) async fn consent_submit(
             Some(request_uri) => crate::consent::pushed_key(&client_id, &request_uri),
             None => crate::consent::request_key(&client_id, target),
         };
-        if let Err(error) = plane
+        if let Err(error) = issuer
             .stake(
                 reference,
                 crate::consent::handled_key(key, &handle),
@@ -384,7 +425,7 @@ pub(crate) async fn consent_submit(
     let separator = if target.contains('?') { '&' } else { '?' };
     let back = format!(
         "{}{target}{separator}{}={handle}",
-        plane.identity().origin(),
+        issuer.identity().origin(),
         crate::consent::HANDLE_PARAM
     );
     let Ok(mut back) = axum::http::HeaderValue::from_str(&back) else {

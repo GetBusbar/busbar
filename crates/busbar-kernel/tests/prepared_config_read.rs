@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+#[path = "common/pools_block.rs"]
+mod pools_block;
+
 use busbar_kernel::appbuild::{self, RootRules};
 use busbar_kernel::config::grammar::{Grammar, GrammarRefusal, PhaseOneIn, PreparedConfigRead};
 use busbar_kernel::config::{self, EnvSubst, RootCfg};
@@ -46,7 +49,7 @@ fn inputs() -> Inputs {
         NEXT.fetch_add(1, Ordering::SeqCst)
     ));
     std::fs::create_dir(&path).unwrap();
-    std::fs::write(path.join("config.yaml"), "providers: {}\nmodels: {}\n").unwrap();
+    std::fs::write(path.join("config.yaml"), "providers: {}\n").unwrap();
     std::fs::write(path.join("providers.yaml"), "{}\n").unwrap();
     Inputs(path)
 }
@@ -219,15 +222,21 @@ async fn a_native_read_without_its_production_preparer_refuses_before_resolver_f
 fn resolution_retains_the_catalog_from_this_reads_descriptors() {
     use busbar_kernel::plane_driver::provider_catalog::ProviderPlane;
     let read = Arc::new(
-        PreparedConfigRead::new(Grammar::empty()).with_provider_planes(vec![ProviderPlane {
+        PreparedConfigRead::new(pools_block::with_planes(
+            Grammar::empty(),
+            &[(pools_block::POOLS, "chat")],
+        ))
+        .with_provider_planes(vec![ProviderPlane {
             instance: "chat".into(),
             image: "admitted-plane".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }]),
     );
     let mut deploy = config::deploy_from_yaml_str(
-        "providers:\n  p: {api_key: none}\nmodels:\n  logical:\n    provider: p\n    upstream_model: actual-wire\n", read.grammar(),
+        "providers:\n  p: {api_key: none}\npools:\n  models:\n    logical:\n      provider: p\n      upstream_model: actual-wire\n", read.grammar(),
     ).unwrap();
     read.attach(&mut deploy).unwrap();
     let defs = config::providers::catalog_from_str(

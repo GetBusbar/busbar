@@ -16,6 +16,7 @@ use super::provider_catalog::{CatalogPlan, RouteKind};
 use crate::cost::CostModel;
 use crate::governance::{AdmitGrant, GovState, PLANE_LANE_SEP};
 use crate::host_services::InvocationContext;
+use crate::plane_grants::grant::approves;
 use crate::resource_admission::SelectedResources;
 
 #[path = "request_registration.rs"]
@@ -23,7 +24,10 @@ mod registration;
 use registration::SelectedCommand;
 #[path = "request_section_pools.rs"]
 mod sections;
-pub use sections::SectionPool;
+pub use crate::off_path::plane_request_admission::{
+    declared_groups, group_entries, member_entries,
+};
+pub use sections::{DeclaredGroup, SectionPool};
 #[path = "request_current.rs"]
 mod current;
 
@@ -89,13 +93,23 @@ pub enum AdmissionError {
     Money,
 }
 
-/// Operator domain is distinct from the internal walk key and the pricing lane.
+/// Operator domain is distinct from the internal walk key and the pricing lane. Core knows one
+/// kind of routed domain (ONE-PATH, Route): the name the plane forwarded, whichever walk holds it
+/// (a member group, the seat's whole registration walk, one member on its own) or the registered
+/// command it names. What the name means to the plane (a pool, a model, a server) core never learns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestDomain {
-    NamedPool(String),
-    DirectModel(String),
-    Registration(String),
+    Named(String),
     Local,
+}
+impl RequestDomain {
+    /// The operator name the unit's pool is qualified with (`""` for a local unit).
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Named(n) => n,
+            Self::Local => "",
+        }
+    }
 }
 
 /// The members a unit may reach, walk by walk, by their qualified names
@@ -105,19 +119,7 @@ pub enum RequestDomain {
 pub type MemberGrants = BTreeMap<Text, Arc<[Text]>>;
 
 /// One walk's key and its members' qualified names, in configured order.
-type WalkLanes = (Text, Arc<[Text]>);
-
-/// A configured name as shared text: made once, as the routes are built.
-fn shared(name: &str) -> Text {
-    Text::from(Arc::<str>::from(name))
-}
-
-/// `members` of `instance` by their qualified names, in order: made once, as the routes are built.
-fn lanes_of<'m>(instance: &str, members: impl Iterator<Item = &'m str>) -> Arc<[Text]> {
-    members
-        .map(|member| shared(&format!("{instance}{PLANE_LANE_SEP}{member}")))
-        .collect()
-}
+pub(crate) type WalkLanes = (Text, Arc<[Text]>);
 
 /// `lanes` less the ones `keep` drops, in order. When none is dropped it is the routes' own
 /// list, shared: an unnarrowed grant builds nothing.
@@ -133,6 +135,26 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
         .collect()
 }
 
+/// The operator name a provider-catalog walk is granted and priced under.
+fn catalog_name(kind: &RouteKind) -> &str {
+    match kind {
+        RouteKind::NamedPool(name) | RouteKind::DirectModel(name) => name,
+    }
+}
+
+/// The walk holding an operator name ([`RequestRoutes::held`]).
+#[derive(Clone, Copy)]
+enum Held<'r> {
+    /// A provider-catalog walk: its key and its pool.
+    Catalog(&'r str, &'r super::provider_catalog::CatalogPool),
+    /// The seat's whole registration walk.
+    Registration,
+    /// A member group of the plane's own section.
+    Section,
+    /// One registered member on its own, by its index in the registration walk.
+    Member(usize),
+}
+
 /// Immutable route metadata from root's selected generation. It grants no unit authority.
 pub struct RequestRoutes {
     identity: Arc<()>,
@@ -146,6 +168,9 @@ pub struct RequestRoutes {
     catalog_lanes: Vec<WalkLanes>,
     /// The registration pool with its members' qualified names.
     registration_lanes: Option<WalkLanes>,
+    /// Each registered member's own one-lane walk, index for index with the registration pool's
+    /// `members`: what a selector naming that member alone walks.
+    member_lanes: Vec<Arc<[Text]>>,
     /// The section pools, in `section_pools` order, each with its members' qualified names
     /// (index for index with the pool's `members`).
     section_lanes: Vec<WalkLanes>,
@@ -157,33 +182,12 @@ impl RequestRoutes {
         catalog: Option<Arc<CatalogPlan>>,
         registration: Option<Arc<SeatPool>>,
     ) -> Result<Self, AdmissionError> {
-        if instance.is_empty()
-            || instance.chars().any(char::is_control)
-            || catalog.as_ref().is_some_and(|p| p.instance != instance)
-            || registration
-                .as_ref()
-                .is_some_and(|r| r.pool != instance || !r.pools.contains_key(r.pool.as_str()))
-        {
-            return Err(AdmissionError::Route);
-        }
-        if let (Some(catalog), Some(registration)) = (&catalog, &registration) {
-            if catalog.select(&registration.pool).is_some() {
-                return Err(AdmissionError::Route);
-            }
-        }
-        let catalog_lanes = catalog.as_ref().map_or_else(Vec::new, |plan| {
-            plan.pools()
-                .iter()
-                .map(|(walk, pool)| {
-                    let members = pool.config.members.iter().map(|member| member.name());
-                    (shared(walk), lanes_of(instance, members))
-                })
-                .collect()
-        });
-        let registration_lanes = registration.as_ref().map(|seat| {
-            let members = seat.members.iter().map(|member| &*member.upstream);
-            (shared(&seat.pool), lanes_of(instance, members))
-        });
+        let (catalog_lanes, registration_lanes, member_lanes) =
+            crate::off_path::plane_request_admission::route_lanes(
+                instance,
+                catalog.as_deref(),
+                registration.as_deref(),
+            )?;
         Ok(Self {
             identity: Arc::new(()),
             instance: instance.into(),
@@ -194,24 +198,126 @@ impl RequestRoutes {
             section_pools: BTreeMap::new(),
             catalog_lanes,
             registration_lanes,
+            member_lanes,
             section_lanes: Vec::new(),
         })
     }
 
-    /// Whether a configured model (or a pool of them) routes to this seat: its provider catalog
-    /// holds at least one walk.
+    /// Which walk holds the operator name `name`: the one lookup both admission and the
+    /// current-key re-check resolve through. Names are tried in a fixed order: the provider
+    /// catalog (until its planes register their members), the registration walk's own name, a
+    /// member group, then one registered member on its own. The catalog, the registration walk
+    /// and the groups never share a name (refused as the routes are built), so only a member
+    /// can share a name with a group; the group the operator named wins.
+    fn held(&self, name: &str) -> Option<Held<'_>> {
+        if let Some(catalog) = &self.catalog {
+            if let Some(walk) = catalog.select(name) {
+                let pool = catalog.pools().get_key_value(walk)?;
+                return Some(Held::Catalog(pool.0, pool.1));
+            }
+        }
+        let registration = self.registration.as_ref();
+        if registration.is_some_and(|registration| registration.pool == name) {
+            return Some(Held::Registration);
+        }
+        if self.section_pools.contains_key(name) {
+            return Some(Held::Section);
+        }
+        registration?
+            .members
+            .iter()
+            .position(|member| &*member.upstream == name)
+            .map(Held::Member)
+    }
+
+    /// The key's grants with the walk resolved for `domain` as that walk reaches it: a member
+    /// walked on its own walks the registration walk confined to that member alone, judged on
+    /// the member's own name (and the unit's selection), whatever the key holds of the
+    /// registration walk's own name.
+    fn walk_grants(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        domain: &RequestDomain,
+    ) -> MemberGrants {
+        let mut grants = self.member_grants(key, selection);
+        if let (Some(Held::Member(at)), Some((walk, _))) =
+            (self.held(domain.name()), &self.registration_lanes)
+        {
+            let lanes = &self.member_lanes[at];
+            let reached = self.scope_admits(key, selection, domain.name())
+                && lanes.iter().all(|lane| {
+                    selection.is_none_or(|selected| selected.grants_member(walk, lane))
+                });
+            if reached {
+                grants.insert(walk.clone(), Arc::clone(lanes));
+            } else {
+                grants.remove(walk.as_str());
+            }
+        }
+        grants
+    }
+
+    /// The operator names of this seat a model listing shows `key`: exactly the names admission
+    /// approves the key's call of (the same Approve judgement as [`Self::scope_admits`]), never
+    /// more. A catalog walk, the registration walk, a member group and a registered member on its
+    /// own are each judged on their own name: a pool grant lists the pool and not the members it
+    /// routes (a member group gated on its members, R5, is listed when any member is granted).
     #[must_use]
-    pub fn routes_models(&self) -> bool {
-        self.catalog
-            .as_ref()
-            .is_some_and(|catalog| !catalog.pools().is_empty())
+    pub fn listed_for(&self, key: &VirtualKey) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        if let Some(catalog) = &self.catalog {
+            names.extend(
+                catalog
+                    .pools()
+                    .values()
+                    .map(|pool| catalog_name(&pool.kind))
+                    .filter(|name| self.key_admits(key, name))
+                    .map(str::to_owned),
+            );
+        }
+        if let Some(registration) = &self.registration {
+            if self.key_admits(key, &registration.pool) {
+                names.push(registration.pool.clone());
+            }
+            names.extend(
+                registration
+                    .members
+                    .iter()
+                    .map(|member| &*member.upstream)
+                    .filter(|name| self.key_admits(key, name))
+                    .map(str::to_owned),
+            );
+        }
+        names.extend(
+            self.section_pools
+                .keys()
+                .filter(|name| self.section_pool_admits(key, None, name))
+                .cloned(),
+        );
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Whether this seat's one walk holds any member to route to, whichever source lent it (the
+    /// registration walk, a member group or, for a plane that states dialects, the provider
+    /// catalog its declared members feed).
+    #[must_use]
+    pub fn walks_any_member(&self) -> bool {
+        let held = |lanes: &Arc<[Text]>| !lanes.is_empty();
+        self.catalog_lanes.iter().any(|(_, lanes)| held(lanes))
+            || self.registration_lanes.iter().any(|(_, lanes)| held(lanes))
+            || self.section_lanes.iter().any(|(_, lanes)| held(lanes))
     }
 
     /// Whether `key` may use the operator domain `name` (K2). A declared kind checks the
-    /// key's grant of that kind. With no declared kind, a keyed unit is admitted only by an
-    /// unrestricted key or by its own non-empty authorized selection, which then narrows
-    /// the walk to the selected tuples; `None` never means allow.
-    /// The admission walk and the current-key re-check both use this one rule.
+    /// key's grant of that kind (deny by default: a kind the key is not granted reaches
+    /// nothing). With no declared kind, a keyed unit is admitted only by its own non-empty
+    /// authorized selection, which then narrows the walk to the selected tuples; `None` never
+    /// means allow.
+    /// The admission walk and the current-key re-check both use this one rule, and it is the
+    /// one Approve judgement ENTITLE answers by ([`crate::plane_grants::grant`]).
     fn scope_admits(
         &self,
         key: &VirtualKey,
@@ -223,20 +329,17 @@ impl RequestRoutes {
                 selected.scope_allowed(key)
                     && self
                         .scope_kind
-                        .as_ref()
-                        .is_none_or(|kind| key.scope_allowed(kind, name))
+                        .as_deref()
+                        .is_none_or(|kind| approves(key, Some(kind), name))
             }
             None => self.key_admits(key, name),
         }
     }
 
-    /// The key's own grant of `name` in this seat's declared kind. With no declared kind,
-    /// only an unrestricted key holds it.
+    /// The key's own grant of `name` in this seat's declared kind. With no declared kind, no
+    /// key holds it.
     fn key_admits(&self, key: &VirtualKey, name: &str) -> bool {
-        match &self.scope_kind {
-            Some(kind) => key.scope_allowed(kind, name),
-            None => key.allowed_scopes.is_none(),
-        }
+        approves(key, self.scope_kind.as_deref(), name)
     }
 
     // Catalog and registration walks are ordinary pool/direct scope. Member-granted pools are
@@ -254,10 +357,7 @@ impl RequestRoutes {
         if let Some(catalog) = &self.catalog {
             // `catalog_lanes` was read off this same immutable catalog, walk for walk.
             for (pool, (walk, lanes)) in catalog.pools().values().zip(&self.catalog_lanes) {
-                let name = match &pool.kind {
-                    RouteKind::NamedPool(name) | RouteKind::DirectModel(name) => name,
-                };
-                if !allowed(name) {
+                if !allowed(catalog_name(&pool.kind)) {
                     continue;
                 }
                 let members = granted(lanes, |_, lane| selected(walk.as_str(), lane.as_str()));
@@ -279,37 +379,33 @@ impl RequestRoutes {
         self.section_grants(key, selection, &mut grants);
         grants
     }
+    /// The one walk a forwarded selector routes on: its domain (the name the plane forwarded) and
+    /// the walk's key. Every name resolves through [`Self::held`]; a member named on its own walks
+    /// the registration walk, confined to it by [`Self::walk_grants`].
     fn resolve(&self, selector: Option<&str>) -> Result<(RequestDomain, String), AdmissionError> {
-        if let Some(name) = selector {
-            if let Some(catalog) = &self.catalog {
-                if let Some(walk) = catalog.select(name) {
-                    let pool = catalog.pools().get(walk).ok_or(AdmissionError::Route)?;
-                    let domain = match &pool.kind {
-                        RouteKind::NamedPool(p) => RequestDomain::NamedPool(p.clone()),
-                        RouteKind::DirectModel(m) => RequestDomain::DirectModel(m.clone()),
-                    };
-                    return Ok((domain, walk.into()));
-                }
+        let Some(name) = selector else {
+            // An absent selector can choose the explicitly configured registration default only.
+            let registration = self.registration.as_ref().ok_or(AdmissionError::Route)?;
+            return Ok((
+                RequestDomain::Named(registration.pool.clone()),
+                registration.pool.clone(),
+            ));
+        };
+        let walk = match self.held(name).ok_or(AdmissionError::Route)? {
+            Held::Catalog(walk, pool) => {
+                return Ok((
+                    RequestDomain::Named(catalog_name(&pool.kind).into()),
+                    walk.into(),
+                ));
             }
-            if let Some(registration) = &self.registration {
-                if name == registration.pool {
-                    return Ok((
-                        RequestDomain::Registration(name.into()),
-                        registration.pool.clone(),
-                    ));
-                }
-            }
-            if self.section_pools.contains_key(name) {
-                return Ok((RequestDomain::NamedPool(name.into()), name.into()));
-            }
-            return Err(AdmissionError::Route);
-        }
-        // An absent selector can choose the explicitly configured registration default only.
-        let registration = self.registration.as_ref().ok_or(AdmissionError::Route)?;
-        Ok((
-            RequestDomain::Registration(registration.pool.clone()),
-            registration.pool.clone(),
-        ))
+            Held::Section => name,
+            Held::Registration | Held::Member(_) => self
+                .registration
+                .as_ref()
+                .map(|registration| registration.pool.as_str())
+                .ok_or(AdmissionError::Route)?,
+        };
+        Ok((RequestDomain::Named(name.into()), walk.into()))
     }
 }
 
@@ -343,6 +439,9 @@ pub struct RequestAllocation {
     cost: Arc<CostModel>,
     arrived: u64,
     selection: Option<Arc<SelectedResources>>,
+    /// The governance book whose `on_exhaust: downgrade` budgets re-route a forwarded walk
+    /// ([`Self::with_downgrades`]); `None` re-routes nothing.
+    downgrades: Option<Arc<GovState>>,
     armed: bool,
 }
 impl RequestAllocation {
@@ -365,11 +464,18 @@ impl RequestAllocation {
             cost,
             arrived,
             selection: None,
+            downgrades: None,
             armed: true,
         })
     }
     pub fn context(&self) -> &InvocationContext {
         &self.context
+    }
+    /// Honour `on_exhaust: downgrade` on this unit's forwarded walk, judged by `governance` (the
+    /// book that will admit it): see [`Self::downgraded`].
+    pub fn with_downgrades(mut self, governance: Arc<GovState>) -> Self {
+        self.downgrades = Some(governance);
+        self
     }
     /// Bind this native unit's authorized resource selection: its walk grants become the
     /// selected tuples' own targets, and a registration outside them is refused (K2).
@@ -401,14 +507,9 @@ impl RequestAllocation {
         if !self.context.is_live() || self.context.instance() != routes.instance {
             return Err(AdmissionError::Stale);
         }
-        let name = match &domain {
-            RequestDomain::NamedPool(n)
-            | RequestDomain::DirectModel(n)
-            | RequestDomain::Registration(n) => n.as_str(),
-            RequestDomain::Local => "",
-        };
+        let selection = self.selection.as_deref();
         let grants = if let Some((_, walk_key)) = &walk {
-            let grants = routes.member_grants(&self.key, self.selection.as_deref());
+            let grants = routes.walk_grants(&self.key, selection, &domain);
             if !grants.contains_key(walk_key.as_str()) {
                 return Err(AdmissionError::Scope);
             }
@@ -416,7 +517,20 @@ impl RequestAllocation {
         } else {
             MemberGrants::new()
         };
-        let pool = format!("{}{PLANE_LANE_SEP}{name}", routes.instance);
+        // Only a forwarded walk is re-routed; the route it asked for stays acceptable to a
+        // later FORWARD of the same session (`AdmittedRequest::accepts_route`). A moved walk
+        // reaches what the key's grants reach of the walk it moved to, never of the one asked.
+        let (domain, walk, asked, grants) = match walk {
+            Some((walk, key)) => match self.downgraded(routes, &domain) {
+                Some((to, to_key)) => {
+                    let grants = routes.walk_grants(&self.key, selection, &to);
+                    (to, Some((walk, to_key)), Some((domain, key)), grants)
+                }
+                None => (domain, Some((walk, key)), None, grants),
+            },
+            None => (domain, None, None, grants),
+        };
+        let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
         self.context.admission_phase().change(RESOLVING, READY)?;
         self.armed = false;
         Ok(RequestPoolReceipt {
@@ -429,10 +543,64 @@ impl RequestAllocation {
             pool,
             domain,
             walk,
+            asked,
             command: None,
             selection: self.selection.clone(),
             armed: true,
         })
+    }
+
+    /// `on_exhaust: downgrade` (docs/configuration.md "Budgets that teach"): while admission on
+    /// the walk's pool would refuse the unit on a budget that declared a downgrade
+    /// ([`GovState::budget_downgrade`]), the walk moves to the `downgrade_to` pool, so its
+    /// members, its hooks and its one admission are that pool's and the charge lands on that
+    /// pool's buckets. A hop is taken only to a pool this seat routes whose walk the key's
+    /// grants reach with at least one member ([`RequestRoutes::walk_grants`], the same rule the
+    /// asked walk passed): a downgrade never routes a key into a pool it may not use, nor into
+    /// one with no member it may reach. A hop to a pool the chain already walked ends it
+    /// (cycle-bounded: each hop names a pool not walked before). Where the chain ends, the unit
+    /// stays: if that pool is still exhausted, its admission refuses it with the plain budget
+    /// refusal naming it, and nothing is charged. `None`: the walk stays on the pool it asked for.
+    fn downgraded(
+        &self,
+        routes: &RequestRoutes,
+        asked: &RequestDomain,
+    ) -> Option<(RequestDomain, String)> {
+        let governance = self.downgrades.as_ref()?;
+        let selection = self.selection.as_deref();
+        // The hops taken, in order: the chain has walked the asked pool and each of theirs, and
+        // the last is where the unit moves. Each pool's qualified name is spelled in one buffer.
+        let mut hops = smallvec::SmallVec::<[(RequestDomain, String); 4]>::new();
+        let mut pool = String::new();
+        loop {
+            let at = hops.last().map_or(asked, |(domain, _)| domain);
+            pool.clear();
+            pool.push_str(&routes.instance);
+            pool.push(PLANE_LANE_SEP);
+            pool.push_str(at.name());
+            let Some(to) = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)
+            else {
+                break;
+            };
+            let walked = |name: &str| {
+                asked.name() == name || hops.iter().any(|(domain, _)| domain.name() == name)
+            };
+            if walked(&to) {
+                break;
+            }
+            let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
+                break;
+            };
+            if walked(next.name())
+                || !routes
+                    .walk_grants(&self.key, selection, &next)
+                    .contains_key(next_walk.as_str())
+            {
+                break;
+            }
+            hops.push((next, next_walk));
+        }
+        hops.pop()
     }
 }
 impl Drop for RequestAllocation {
@@ -454,6 +622,8 @@ pub struct RequestPoolReceipt {
     pool: String,
     domain: RequestDomain,
     walk: Option<(RequestWalk, String)>,
+    /// The route the FORWARD asked for, when a budget downgrade moved the walk off it.
+    asked: Option<(RequestDomain, String)>,
     command: Option<SelectedCommand>,
     selection: Option<Arc<SelectedResources>>,
     armed: bool,
@@ -475,6 +645,10 @@ impl RequestPoolReceipt {
     }
     pub fn walk_key(&self) -> Option<&str> {
         self.walk.as_ref().map(|(_, key)| key.as_str())
+    }
+    /// The pool name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
+    pub fn downgraded(&self) -> Option<&str> {
+        self.asked.as_ref().map(|_| self.domain.name())
     }
     pub fn begin(mut self) -> Result<CommittingRequest, AdmissionError> {
         if !self.context.is_live() {
@@ -595,6 +769,7 @@ impl CommittingRequest {
             grants: self.route.grants.clone(),
             domain: self.route.domain.clone(),
             walk: self.route.walk.clone(),
+            asked: self.route.asked.clone(),
             command: self.route.command.clone(),
             selection: self.route.selection.clone(),
             money,
@@ -621,6 +796,7 @@ pub struct AdmittedRequest {
     grants: Arc<MemberGrants>,
     domain: RequestDomain,
     walk: Option<(RequestWalk, String)>,
+    asked: Option<(RequestDomain, String)>,
     command: Option<SelectedCommand>,
     selection: Option<Arc<SelectedResources>>,
     money: Arc<UnitMoney>,
@@ -698,12 +874,29 @@ impl AdmittedRequest {
     pub fn walk_key(&self) -> Option<&str> {
         self.walk.as_ref().map(|(_, key)| key.as_str())
     }
+    /// The pool name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
+    pub fn downgraded(&self) -> Option<&str> {
+        self.asked.as_ref().map(|_| self.domain.name())
+    }
+    /// The walk the request named: the one it asked for when a budget downgrade moved it off it.
+    pub fn requested(&self) -> Option<&str> {
+        self.asked
+            .as_ref()
+            .map(|(_, key)| key.as_str())
+            .or_else(|| self.walk_key())
+    }
     /// A later FORWARD may only reuse the same frozen route; Local never acquires a route later.
+    /// A unit a budget downgrade moved also accepts the route its FORWARD asked for: the plane
+    /// names the same member again, and the unit stays on the walk it was admitted on.
     pub fn accepts_route(&self, routes: &RequestRoutes, selector: Option<&str>) -> bool {
         self.is_live()
             && Arc::ptr_eq(&self.routes, &routes.identity)
             && routes.resolve(selector).is_ok_and(|(domain, walk)| {
-                domain == self.domain && self.walk_key() == Some(walk.as_str())
+                (domain == self.domain && self.walk_key() == Some(walk.as_str()))
+                    || self
+                        .asked
+                        .as_ref()
+                        .is_some_and(|(asked, key)| *asked == domain && *key == walk)
             })
     }
     pub(in crate::plane_driver) fn matches_money(

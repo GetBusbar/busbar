@@ -23,7 +23,7 @@ struct State {
     event_credit: Option<StorageCredit>,
 }
 
-pub(super) struct OrdinarySignal {
+pub(crate) struct OrdinarySignal {
     state: Mutex<State>,
     changed: tokio::sync::Notify,
     source: StorageSource,

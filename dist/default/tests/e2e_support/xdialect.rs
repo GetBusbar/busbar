@@ -1,0 +1,3066 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE CROSS-DIALECT TRANSLATION MATRIX (DESIGN-REFINE §24.3, card XD-1): one generic runner every
+//! plane's table is run by, on the real binary. OUR OWN TEST, never called conformance: no outside
+//! suite judges a translated pair.
+//!
+//! A plane's table (`<plane>-plugin/tests/vendor_spec/xdialect/`, read by
+//! `busbar_plugin_test::spec`) is taken from the plane checkout the engine is pinned to
+//! (`common::pinned_planes::resolve`): the binary is judged against the table of the very revision
+//! it links. ONE node is booted from the table's `deploy.yaml` with one far end per upstream
+//! dialect; then every row of `cells.tsv` runs under its own minted key and is held to six checks:
+//!
+//! 1. the caller's request is valid against the CALLER's pinned request shape (a failure here is a
+//!    bad case, never a product fault);
+//! 2. the method, path and body (or frames) the far end received are the UPSTREAM's route and valid
+//!    against its pinned request shape, and carry no caller credential;
+//! 3. the scripted upstream answer is valid against the upstream's pinned answer shape (the far end
+//!    is spec-held too), and the status, content type and body the caller read against the CALLER's;
+//! 4. the fact table holds both ways: carried, dropped (documented and audited), nothing
+//!    unaccounted, nothing invented; a refused row is answered the documented status and error in
+//!    the caller's error shape, nothing dialled, nothing billed;
+//! 5. a stream row's upstream events, cut at one byte, mid-event and whole, read as the caller's
+//!    document's events ending by its end rule, assembling the whole row's content; a far end failing
+//!    mid-stream ends the caller's stream as the caller's document ends a failed one;
+//! 6. the sealed unit record carries exactly the case's units, the same for every pair and mode.
+//!
+//! Every cell runs; none stops the run. One line per cell
+//! (`XDIALECT <plane> <caller>-><upstream> <op> <mode> PASS|FAIL <why>`), then the counts; the test
+//! fails if a cell failed or fewer cells ran than the table has rows. The checks are pure functions
+//! over what was captured, so `e2e_xdialect_selftest` plants faults and sees each one reported.
+//!
+//! The framings are the harness's own, independent of every plane's code: SSE, a JSON-array
+//! stream, AWS event-stream frames with both CRCs, gRPC length-prefixed messages, lines; WebSocket
+//! text frames go over the WebSocket caller and far end.
+//!
+//! ## A case's caller spelling (`caller.<dialect>`)
+//!
+//! `transport`: `http` (default), `sigv4` (signed with the key's AWS credential; `sigv4: {region,
+//! service}`), `ws` or `grpc`. `error: {kind, words}`: where a refusal's error kind and words sit
+//! in this dialect's error body. Then per mode (`whole`, `stream`): `method` (default `POST`; `GET`
+//! for `ws`), `path` (with any query), `route` (its template, `{name}` a parameter: the envelope's
+//! `route`), `headers`, `body` (JSON) or `raw` (base64), `status` (default 200), `content_type` (the
+//! answer's media type), `content` (the pointer of the content's text in the answer body, or in each
+//! event of a stream); a stream adds `framing`, `end` and `failed` (rules: `{"data": "[DONE]"}`, the
+//! last event's data; `{"name": "message_stop"}`, its name; `{"pointer": "/type", "value": v}`, its
+//! member; `{"close": true}`, the stream ends whole; `failed` also `{"cut": true}`, the stream is
+//! cut); `ws` has `session` (steps `{"send": event}` and `{"await": rule}`), `grpc` has `messages`
+//! (base64). `{upstream}` and `{caller}` in any string are the cell's dialects.
+//!
+//! ## A case's upstream spelling (`upstream.<dialect>`)
+//!
+//! `transport`: `http` (default) or `ws`. Per mode: `route` (`"POST /v1/messages"`, a template),
+//! `answer` (`{status, content_type, headers, body}`; a stream's `{status, content_type, framing,
+//! events: [{"name"?, "data": <json>} or {"raw": "<text>"}]}`), `content` (as the caller's), and for
+//! `ws`, `session`.
+//!
+//! ## `deploy.yaml`
+//!
+//! `far_ends: {<dialect>: {transport: http|ws}}`; `stage: [ws-transport | webhook-signature |
+//! webrequest-hook]`; `providers: {<name>: {protocol, far_end: <dialect>}}` (loopback providers
+//! take no credential); `config: |` the plane's section, `{far_end:<dialect>}` its far end's base
+//! URL (`{data_port}` and `{admin_port}` as `Deployment::section` fills them).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
+use busbar_plugin_test::spec::{
+    self, Case, Cell, Expect, MessageKind, Mode, Refusal, Shapes, Side, Table, AT_ROUTE,
+};
+use futures::{SinkExt as _, StreamExt as _};
+use tokio_tungstenite::tungstenite::Message;
+
+use super::{Deployment, Key, Node, WAIT};
+use crate::common;
+
+// ---------------------------------------------------------------------------------------------
+// Framings
+// ---------------------------------------------------------------------------------------------
+
+/// One event of a stream: its name where the framing names events, and its data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamEvent {
+    pub name: Option<String>,
+    pub data: Vec<u8>,
+}
+
+impl StreamEvent {
+    /// The data as JSON, when it is.
+    pub fn json(&self) -> Option<Value> {
+        json::parse_value(&self.data).ok()
+    }
+}
+
+/// How a stream's events are framed on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Framing {
+    /// Server-sent events (`event:` and `data:` lines, a blank line ending each).
+    Sse,
+    /// One JSON array whose elements arrive in turn.
+    JsonArray,
+    /// AWS event-stream messages: prelude, prelude CRC, headers, payload, message CRC.
+    AwsEventStream,
+    /// gRPC length-prefixed messages (a compression flag, a four-byte length).
+    Grpc,
+    /// One JSON document per line (stdio, NDJSON).
+    Lines,
+}
+
+/// What a framing made of a stream's bytes: the events whole, and why the bytes after them are
+/// no event (the stream was cut, or is not this framing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded {
+    pub frames: Vec<StreamEvent>,
+    pub cut: Option<String>,
+}
+
+fn be32(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+/// CRC-32 (ISO-HDLC: reflected polynomial 0xEDB88320, initial and final XOR all ones), as AWS
+/// event-stream frames carry it; "123456789" checks to 0xCBF43926.
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn event_stream_message(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
+    let mut block = Vec::new();
+    for (name, value) in headers {
+        block.push(u8::try_from(name.len()).expect("a header name of at most 255 bytes"));
+        block.extend_from_slice(name.as_bytes());
+        block.push(7);
+        block.extend_from_slice(
+            &u16::try_from(value.len())
+                .expect("a header value of at most 65535 bytes")
+                .to_be_bytes(),
+        );
+        block.extend_from_slice(value.as_bytes());
+    }
+    let total = u32::try_from(12 + block.len() + payload.len() + 4).expect("a message under 4 GiB");
+    let mut out = Vec::new();
+    out.extend_from_slice(&total.to_be_bytes());
+    out.extend_from_slice(
+        &u32::try_from(block.len())
+            .expect("headers under 4 GiB")
+            .to_be_bytes(),
+    );
+    let prelude = crc32(&out);
+    out.extend_from_slice(&prelude.to_be_bytes());
+    out.extend_from_slice(&block);
+    out.extend_from_slice(payload);
+    let message = crc32(&out);
+    out.extend_from_slice(&message.to_be_bytes());
+    out
+}
+
+/// The string headers of an event-stream message (the other header types are passed over).
+fn event_stream_headers(mut block: &[u8]) -> Result<BTreeMap<String, String>, String> {
+    let short = || "a header runs past its block".to_owned();
+    let mut out = BTreeMap::new();
+    while !block.is_empty() {
+        let len = usize::from(block[0]);
+        let name = block.get(1..1 + len).ok_or_else(short)?;
+        block = &block[1 + len..];
+        let kind = *block.first().ok_or_else(short)?;
+        block = &block[1..];
+        let size = match kind {
+            0 | 1 => 0,
+            2 => 1,
+            3 => 2,
+            4 => 4,
+            5 | 8 => 8,
+            9 => 16,
+            6 | 7 => {
+                let len = block.get(..2).ok_or_else(short)?;
+                let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
+                block = &block[2..];
+                len
+            }
+            other => return Err(format!("header type {other} is not an event-stream type")),
+        };
+        let value = block.get(..size).ok_or_else(short)?;
+        if kind == 7 {
+            out.insert(
+                String::from_utf8_lossy(name).into_owned(),
+                String::from_utf8_lossy(value).into_owned(),
+            );
+        }
+        block = &block[size..];
+    }
+    Ok(out)
+}
+
+impl Framing {
+    pub fn parse(word: &str) -> Option<Framing> {
+        Some(match word {
+            "sse" => Framing::Sse,
+            "json-array" => Framing::JsonArray,
+            "aws-event-stream" => Framing::AwsEventStream,
+            "grpc" => Framing::Grpc,
+            "lines" => Framing::Lines,
+            _ => return None,
+        })
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Framing::Sse => "sse",
+            Framing::JsonArray => "json-array",
+            Framing::AwsEventStream => "aws-event-stream",
+            Framing::Grpc => "grpc",
+            Framing::Lines => "lines",
+        }
+    }
+
+    /// The stream's bytes, one piece per event (a JSON array's closing bracket is a piece too).
+    pub fn encode(self, frames: &[StreamEvent]) -> Vec<Vec<u8>> {
+        let mut pieces: Vec<Vec<u8>> = Vec::new();
+        match self {
+            Framing::Sse => {
+                for frame in frames {
+                    let mut piece = String::new();
+                    if let Some(name) = &frame.name {
+                        piece.push_str(&format!("event: {name}\n"));
+                    }
+                    for line in String::from_utf8_lossy(&frame.data).split('\n') {
+                        piece.push_str(&format!("data: {line}\n"));
+                    }
+                    piece.push('\n');
+                    pieces.push(piece.into_bytes());
+                }
+            }
+            Framing::JsonArray => {
+                for (at, frame) in frames.iter().enumerate() {
+                    let mut piece = vec![if at == 0 { b'[' } else { b',' }];
+                    piece.extend_from_slice(&frame.data);
+                    pieces.push(piece);
+                }
+                pieces.push(if frames.is_empty() {
+                    b"[]".to_vec()
+                } else {
+                    b"]".to_vec()
+                });
+            }
+            Framing::AwsEventStream => {
+                for frame in frames {
+                    let name = frame.name.as_deref().unwrap_or("chunk");
+                    let message = match name.strip_prefix("exception:") {
+                        Some(exception) => event_stream_message(
+                            &[
+                                (":exception-type", exception),
+                                (":content-type", "application/json"),
+                                (":message-type", "exception"),
+                            ],
+                            &frame.data,
+                        ),
+                        None => event_stream_message(
+                            &[
+                                (":event-type", name),
+                                (":content-type", "application/json"),
+                                (":message-type", "event"),
+                            ],
+                            &frame.data,
+                        ),
+                    };
+                    pieces.push(message);
+                }
+            }
+            Framing::Grpc => {
+                for frame in frames {
+                    let mut piece = vec![0u8];
+                    piece.extend_from_slice(
+                        &u32::try_from(frame.data.len())
+                            .expect("a message under 4 GiB")
+                            .to_be_bytes(),
+                    );
+                    piece.extend_from_slice(&frame.data);
+                    pieces.push(piece);
+                }
+            }
+            Framing::Lines => {
+                for frame in frames {
+                    let mut piece = frame.data.clone();
+                    piece.push(b'\n');
+                    pieces.push(piece);
+                }
+            }
+        }
+        pieces
+    }
+
+    /// The events in `bytes`, and why any bytes after the last whole event are none.
+    pub fn decode(self, bytes: &[u8]) -> Decoded {
+        let mut frames = Vec::new();
+        let cut = match self {
+            Framing::Sse => decode_sse(bytes, &mut frames),
+            Framing::JsonArray => match json::parse_value(bytes) {
+                Ok(tree) => match tree.as_array() {
+                    Some(items) => {
+                        for item in items.iter() {
+                            frames.push(StreamEvent {
+                                name: None,
+                                data: json::to_vec(item).unwrap_or_default(),
+                            });
+                        }
+                        None
+                    }
+                    None => Some("the stream is JSON but not an array".to_owned()),
+                },
+                Err(_) => Some("the stream is not one whole JSON array".to_owned()),
+            },
+            Framing::AwsEventStream => decode_event_stream(bytes, &mut frames),
+            Framing::Grpc => {
+                let mut rest = bytes;
+                loop {
+                    if rest.is_empty() {
+                        break None;
+                    }
+                    if rest.len() < 5 {
+                        break Some("the stream ends inside a message prefix".to_owned());
+                    }
+                    let len = be32(&rest[1..5]) as usize;
+                    let Some(data) = rest.get(5..5 + len) else {
+                        break Some("the stream ends inside a message".to_owned());
+                    };
+                    frames.push(StreamEvent {
+                        name: None,
+                        data: data.to_vec(),
+                    });
+                    rest = &rest[5 + len..];
+                }
+            }
+            Framing::Lines => {
+                let (whole, tail) = match bytes.iter().rposition(|b| *b == b'\n') {
+                    Some(end) => (&bytes[..end], &bytes[end + 1..]),
+                    None => (&bytes[..0], bytes),
+                };
+                for line in whole.split(|b| *b == b'\n') {
+                    let line = line.strip_suffix(b"\r").unwrap_or(line);
+                    if !line.is_empty() {
+                        frames.push(StreamEvent {
+                            name: None,
+                            data: line.to_vec(),
+                        });
+                    }
+                }
+                (!tail.is_empty()).then(|| "the stream ends inside a line".to_owned())
+            }
+        };
+        Decoded { frames, cut }
+    }
+}
+
+fn decode_sse(bytes: &[u8], frames: &mut Vec<StreamEvent>) -> Option<String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Some("the stream is not UTF-8".to_owned());
+    };
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    // The last piece is a line only when the text ends in a newline (then it is empty).
+    let unterminated = lines.pop().filter(|last| !last.is_empty());
+    let mut name: Option<String> = None;
+    let mut data: Option<String> = None;
+    for raw in lines {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if line.is_empty() {
+            if let Some(data) = data.take() {
+                frames.push(StreamEvent {
+                    name: name.take(),
+                    data: data.into_bytes(),
+                });
+            }
+            name = None;
+            continue;
+        }
+        if line.starts_with(':') {
+            continue;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        match field {
+            "event" => name = Some(value.to_owned()),
+            "data" => {
+                data = Some(match data.take() {
+                    Some(mut held) => {
+                        held.push('\n');
+                        held.push_str(value);
+                        held
+                    }
+                    None => value.to_owned(),
+                });
+            }
+            _ => {}
+        }
+    }
+    if unterminated.is_some() {
+        Some("the stream ends inside a line".to_owned())
+    } else if data.is_some() || name.is_some() {
+        Some("the stream ends inside an event (no blank line closes it)".to_owned())
+    } else {
+        None
+    }
+}
+
+fn decode_event_stream(mut bytes: &[u8], frames: &mut Vec<StreamEvent>) -> Option<String> {
+    while !bytes.is_empty() {
+        if bytes.len() < 12 {
+            return Some("the stream ends inside a message prelude".to_owned());
+        }
+        let total = be32(&bytes[0..4]) as usize;
+        let headers_len = be32(&bytes[4..8]) as usize;
+        if be32(&bytes[8..12]) != crc32(&bytes[..8]) {
+            return Some("a message's prelude CRC does not match".to_owned());
+        }
+        if total < 16 + headers_len {
+            return Some("a message's length is shorter than its parts".to_owned());
+        }
+        let Some(message) = bytes.get(..total) else {
+            return Some("the stream ends inside a message".to_owned());
+        };
+        if be32(&message[total - 4..]) != crc32(&message[..total - 4]) {
+            return Some("a message's CRC does not match".to_owned());
+        }
+        let headers = match event_stream_headers(&message[12..12 + headers_len]) {
+            Ok(headers) => headers,
+            Err(why) => return Some(why),
+        };
+        let name = match headers.get(":message-type").map(String::as_str) {
+            None | Some("event") => headers.get(":event-type").cloned(),
+            Some("exception") => headers
+                .get(":exception-type")
+                .map(|kind| format!("exception:{kind}")),
+            Some(other) => Some(format!(
+                "{other}:{}",
+                headers.get(":error-code").cloned().unwrap_or_default()
+            )),
+        };
+        frames.push(StreamEvent {
+            name,
+            data: message[12 + headers_len..total - 4].to_vec(),
+        });
+        bytes = &bytes[total..];
+    }
+    None
+}
+
+/// Where the far end cuts a stream's bytes into writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cut {
+    /// One byte per write.
+    Byte,
+    /// Each event in two writes, split in its middle.
+    Mid,
+    /// One event per write.
+    Whole,
+}
+
+impl Cut {
+    pub const ALL: [Cut; 3] = [Cut::Byte, Cut::Mid, Cut::Whole];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Cut::Byte => "cut at one byte",
+            Cut::Mid => "cut mid-event",
+            Cut::Whole => "cut whole",
+        }
+    }
+
+    /// The writes of these pieces.
+    pub fn writes(self, pieces: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        match self {
+            Cut::Byte => pieces.iter().flatten().map(|b| vec![*b]).collect(),
+            Cut::Mid => pieces
+                .iter()
+                .flat_map(|piece| {
+                    let (head, tail) = piece.split_at(piece.len() / 2);
+                    [head.to_vec(), tail.to_vec()]
+                })
+                .filter(|write| !write.is_empty())
+                .collect(),
+            Cut::Whole => pieces.to_vec(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// End rules
+// ---------------------------------------------------------------------------------------------
+
+/// How a document says a stream ends (`end`) or ends failed (`failed`).
+#[derive(Debug, Clone)]
+pub enum Rule {
+    /// The last event's data is this text.
+    Data(String),
+    /// The last event has this name.
+    Name(String),
+    /// The last event's JSON has this value at this pointer.
+    At { pointer: String, value: Value },
+    /// The stream ends whole, with nothing after its last event.
+    Close,
+    /// The stream is cut (only a `failed` rule).
+    Cut,
+}
+
+/// Read a rule.
+pub fn rule(value: &Value) -> Result<Rule, String> {
+    if let Some(text) = value["data"].as_str() {
+        Ok(Rule::Data(text.to_owned()))
+    } else if let Some(name) = value["name"].as_str() {
+        Ok(Rule::Name(name.to_owned()))
+    } else if let Some(pointer) = value["pointer"].as_str() {
+        Ok(Rule::At {
+            pointer: pointer.to_owned(),
+            value: value["value"].clone(),
+        })
+    } else if value["close"].as_bool() == Some(true) {
+        Ok(Rule::Close)
+    } else if value["cut"].as_bool() == Some(true) {
+        Ok(Rule::Cut)
+    } else {
+        Err(format!("`{value}` is not a stream rule"))
+    }
+}
+
+fn frame_matches(rule: &Rule, frame: &StreamEvent) -> bool {
+    match rule {
+        Rule::Data(text) => frame.data == text.as_bytes(),
+        Rule::Name(name) => frame.name.as_deref() == Some(name.as_str()),
+        Rule::At { pointer, value } => frame
+            .json()
+            .is_some_and(|tree| json::pointer(&tree, pointer).is_some_and(|v| same(v, value))),
+        Rule::Close | Rule::Cut => false,
+    }
+}
+
+/// Whether a stream read so ends as a whole stream ends.
+pub fn ends_whole(end: &Rule, complete: bool, decoded: &Decoded) -> bool {
+    complete
+        && decoded.cut.is_none()
+        && match end {
+            Rule::Close => true,
+            Rule::Cut => false,
+            other => decoded
+                .frames
+                .last()
+                .is_some_and(|last| frame_matches(other, last)),
+        }
+}
+
+/// Whether a stream read so ends as a failed stream ends.
+pub fn ends_failed(failed: &Rule, complete: bool, decoded: &Decoded) -> bool {
+    match failed {
+        Rule::Cut => !complete || decoded.cut.is_some(),
+        Rule::Close => complete && decoded.cut.is_none(),
+        other => decoded
+            .frames
+            .last()
+            .is_some_and(|last| frame_matches(other, last)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON: leaves, sameness, placeholders, routes
+// ---------------------------------------------------------------------------------------------
+
+fn escape(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+/// The pointer of every leaf of `value` under `at`: a scalar, an empty array, an empty object.
+pub fn leaves(value: &Value, at: &str, out: &mut Vec<String>) {
+    if let Some(object) = value.as_object() {
+        if object.is_empty() {
+            out.push(at.to_owned());
+        }
+        for (key, member) in object.iter() {
+            leaves(member, &format!("{at}/{}", escape(key)), out);
+        }
+    } else if let Some(items) = value.as_array() {
+        if items.is_empty() {
+            out.push(at.to_owned());
+        }
+        for (index, item) in items.iter().enumerate() {
+            leaves(item, &format!("{at}/{index}"), out);
+        }
+    } else {
+        out.push(at.to_owned());
+    }
+}
+
+/// Whether the pointer `by` names `leaf` or a member holding it.
+fn covers(by: &str, leaf: &str) -> bool {
+    leaf == by || (leaf.starts_with(by) && leaf.as_bytes().get(by.len()) == Some(&b'/'))
+}
+
+/// Whether two trees are one value: objects by their members, arrays in order, numbers by value.
+pub fn same(a: &Value, b: &Value) -> bool {
+    if a.is_null() || b.is_null() {
+        return a.is_null() && b.is_null();
+    }
+    if let (Some(x), Some(y)) = (a.as_bool(), b.as_bool()) {
+        return x == y;
+    }
+    if a.is_number() && b.is_number() {
+        return match (a.as_u64(), b.as_u64(), a.as_i64(), b.as_i64()) {
+            (Some(x), Some(y), _, _) => x == y,
+            (_, _, Some(x), Some(y)) => x == y,
+            _ => match (a.as_f64(), b.as_f64()) {
+                (Some(x), Some(y)) => x == y,
+                _ => json::number_text(a) == json::number_text(b),
+            },
+        };
+    }
+    if let (Some(x), Some(y)) = (a.as_str(), b.as_str()) {
+        return x == y;
+    }
+    if let (Some(x), Some(y)) = (a.as_array(), b.as_array()) {
+        return x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| same(p, q));
+    }
+    if let (Some(x), Some(y)) = (a.as_object(), b.as_object()) {
+        return x.len() == y.len()
+            && x.iter()
+                .all(|(key, member)| y.get(&key).is_some_and(|other| same(member, other)));
+    }
+    false
+}
+
+fn fill(text: &str, cell: &Cell) -> String {
+    text.replace("{upstream}", &cell.upstream)
+        .replace("{caller}", &cell.caller)
+}
+
+/// The spelling with the cell's dialects written in for `{upstream}` and `{caller}`.
+fn expand(value: &Value, cell: &Cell) -> Value {
+    if let Some(text) = value.as_str() {
+        return Value::from(fill(text, cell).as_str());
+    }
+    if let Some(items) = value.as_array() {
+        return Value::from(
+            items
+                .iter()
+                .map(|item| expand(item, cell))
+                .collect::<Vec<Value>>(),
+        );
+    }
+    if let Some(object) = value.as_object() {
+        let mut out = Map::new();
+        for (key, member) in object.iter() {
+            out.insert(key, expand(member, cell));
+        }
+        return Value::from(out);
+    }
+    value.clone()
+}
+
+fn template_matches(template: &str, path: &str, params: &mut Vec<(String, String)>) -> bool {
+    let Some(open) = template.find('{') else {
+        return template == path;
+    };
+    let (literal, rest) = template.split_at(open);
+    let Some(tail) = path.strip_prefix(literal) else {
+        return false;
+    };
+    let Some(close) = rest.find('}') else {
+        return false;
+    };
+    let (name, after) = (&rest[1..close], &rest[close + 1..]);
+    for end in 1..=tail.len() {
+        if !tail.is_char_boundary(end) {
+            continue;
+        }
+        let value = &tail[..end];
+        if value.contains('/') {
+            break;
+        }
+        let mark = params.len();
+        params.push((name.to_owned(), value.to_owned()));
+        if template_matches(after, &tail[end..], params) {
+            return true;
+        }
+        params.truncate(mark);
+    }
+    false
+}
+
+/// The parameters of `path` under the template (`/v1beta/models/{model}:generateContent`), or
+/// `None` when the path is not of it.
+pub fn route_params(template: &str, path: &str) -> Option<Map> {
+    let mut params = Vec::new();
+    template_matches(template, path, &mut params).then(|| {
+        let mut out = Map::new();
+        for (name, value) in params {
+            out.insert(&name, Value::from(value.as_str()));
+        }
+        out
+    })
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[at], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_object(query: &str) -> Map {
+    let mut out = Map::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        out.insert(
+            &percent_decode(name),
+            Value::from(percent_decode(value).as_str()),
+        );
+    }
+    out
+}
+
+/// A request's envelope: `{route, query, body}` (or `frames` for a session), empty members left out.
+fn envelope(route: Map, query: Map, body: Option<Value>, frames: Option<Vec<Value>>) -> Value {
+    let mut out = Map::new();
+    if !route.is_empty() {
+        out.insert("route", Value::from(route));
+    }
+    if !query.is_empty() {
+        out.insert("query", Value::from(query));
+    }
+    if let Some(body) = body {
+        out.insert("body", body);
+    }
+    if let Some(frames) = frames {
+        out.insert("frames", Value::from(frames));
+    }
+    Value::from(out)
+}
+
+/// A body as an envelope member: its JSON, or `{"raw": <base64>}`; nothing when empty.
+fn body_member(bytes: &[u8]) -> Option<Value> {
+    if bytes.is_empty() {
+        None
+    } else if let Ok(tree) = json::parse_value(bytes) {
+        Some(tree)
+    } else {
+        let raw = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Some(json!({ "raw": raw }))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Faults
+// ---------------------------------------------------------------------------------------------
+
+/// One thing a check found wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fault {
+    /// The check (1 to 6).
+    pub check: u8,
+    /// The case (or the table) is at fault, not the product.
+    pub bad_case: bool,
+    pub why: String,
+}
+
+impl Fault {
+    fn product(check: u8, why: impl Into<String>) -> Fault {
+        Fault {
+            check,
+            bad_case: false,
+            why: why.into(),
+        }
+    }
+
+    fn case(check: u8, why: impl Into<String>) -> Fault {
+        Fault {
+            check,
+            bad_case: true,
+            why: why.into(),
+        }
+    }
+
+    /// `check N: why`, or `bad case (check N): why`.
+    pub fn line(&self) -> String {
+        if self.bad_case {
+            format!("bad case (check {}): {}", self.check, self.why)
+        } else {
+            format!("check {}: {}", self.check, self.why)
+        }
+    }
+}
+
+/// `XDIALECT <plane> <label> PASS`, or `... FAIL <every fault>`.
+pub fn cell_line(plane: &str, cell: &Cell, faults: &[Fault]) -> String {
+    if faults.is_empty() {
+        format!("XDIALECT {plane} {} PASS", cell.label())
+    } else {
+        let why: Vec<String> = faults.iter().map(Fault::line).collect();
+        format!("XDIALECT {plane} {} FAIL {}", cell.label(), why.join(" | "))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a far end received, and what a caller read
+// ---------------------------------------------------------------------------------------------
+
+/// One request a far end received (a session's text frames in `frames`).
+#[derive(Debug, Clone, Default)]
+pub struct Received {
+    pub method: String,
+    pub target: String,
+    /// Names in lower case.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub frames: Vec<Vec<u8>>,
+    /// A session's far side has ended.
+    pub done: bool,
+    /// A WebSocket session (its messages are `frames`), not an HTTP request.
+    pub session: bool,
+}
+
+impl Received {
+    /// Every byte of it, to look for a credential in.
+    fn all_bytes(&self) -> Vec<u8> {
+        let mut out = format!("{} {}\n", self.method, self.target).into_bytes();
+        for (name, value) in &self.headers {
+            out.extend_from_slice(format!("{name}: {value}\n").as_bytes());
+        }
+        out.extend_from_slice(&self.body);
+        for frame in &self.frames {
+            out.extend_from_slice(frame);
+        }
+        out
+    }
+
+    /// Its envelope under the upstream route's template.
+    fn envelope(&self, template: &str) -> Value {
+        let (path, query) = self
+            .target
+            .split_once('?')
+            .unwrap_or((self.target.as_str(), ""));
+        let route = route_params(template, path).unwrap_or_default();
+        if !self.session {
+            envelope(route, query_object(query), body_member(&self.body), None)
+        } else {
+            let frames = self
+                .frames
+                .iter()
+                .map(|f| {
+                    json::parse_value(f).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(f)))
+                })
+                .collect();
+            envelope(route, query_object(query), None, Some(frames))
+        }
+    }
+}
+
+/// What a caller read.
+#[derive(Debug, Clone, Default)]
+pub struct Answered {
+    pub status: u16,
+    /// Names in lower case.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// The answer ran to its end (a chunked body's last chunk, its whole length, its trailers).
+    pub complete: bool,
+    /// A session's text frames, in order.
+    pub frames: Vec<Vec<u8>>,
+    pub grpc_status: Option<String>,
+}
+
+impl Answered {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The media type of its `content-type`, in lower case, without parameters.
+    pub fn media_type(&self) -> Option<String> {
+        self.header("content-type").map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        })
+    }
+}
+
+/// A chunked body as far as its chunks are whole, and whether its last chunk arrived.
+fn dechunk_partial(mut wire: &[u8]) -> (Vec<u8>, bool) {
+    let mut body = Vec::new();
+    loop {
+        let Some(end) = wire.windows(2).position(|w| w == b"\r\n") else {
+            return (body, false);
+        };
+        let size = wire[..end].split(|b| *b == b';').next().unwrap_or(&[]);
+        let Some(size) = std::str::from_utf8(size)
+            .ok()
+            .and_then(|text| usize::from_str_radix(text.trim(), 16).ok())
+        else {
+            return (body, false);
+        };
+        wire = &wire[end + 2..];
+        if size == 0 {
+            return (body, true);
+        }
+        let Some(chunk) = wire.get(..size) else {
+            body.extend_from_slice(wire);
+            return (body, false);
+        };
+        body.extend_from_slice(chunk);
+        let Some(rest) = wire.get(size..).and_then(|r| r.strip_prefix(b"\r\n")) else {
+            return (body, false);
+        };
+        wire = rest;
+    }
+}
+
+/// An HTTP/1.1 answer as read to the end of its connection.
+fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| format!("no complete answer head in {} bytes", raw.len()))?;
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| "the answer has no status line".to_owned())?;
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    let rest = &raw[split + 4..];
+    let find = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    let (body, complete) =
+        if find("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+            dechunk_partial(rest)
+        } else if let Some(length) = find("content-length").and_then(|v| v.parse::<usize>().ok()) {
+            (
+                rest[..length.min(rest.len())].to_vec(),
+                rest.len() >= length,
+            )
+        } else {
+            (rest.to_vec(), true)
+        };
+    Ok(Answered {
+        status,
+        headers,
+        body,
+        complete,
+        frames: Vec::new(),
+        grpc_status: None,
+    })
+}
+
+/// One HTTP/1.1 request on its own connection, read to the end of the answer.
+fn http_call(
+    port: u16,
+    method: &str,
+    target: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<Answered, String> {
+    let mut stream =
+        TcpStream::connect(("127.0.0.1", port)).map_err(|error| format!("connect: {error}"))?;
+    let _ = stream.set_read_timeout(Some(WAIT));
+    let mut head =
+        format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if method != "GET" || !body.is_empty() {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("\r\n");
+    stream
+        .write_all(head.as_bytes())
+        .map_err(|error| format!("send the head: {error}"))?;
+    // A node that answers on the head may close before the body is taken: that is its answer.
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+    let mut raw = Vec::new();
+    // A read that times out keeps what it read: an answer that stopped is judged as it stands.
+    let _ = stream.read_to_end(&mut raw);
+    parse_answer(&raw)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The far ends
+// ---------------------------------------------------------------------------------------------
+
+/// A WebSocket session step.
+#[derive(Debug, Clone)]
+pub enum Step {
+    Send(Value),
+    Await(Rule),
+}
+
+fn steps(value: &Value) -> Result<Vec<Step>, String> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| "a `session` is a list of steps".to_owned())?;
+    items
+        .iter()
+        .map(|step| {
+            if !step["send"].is_null() {
+                Ok(Step::Send(step["send"].clone()))
+            } else if !step["await"].is_null() {
+                rule(&step["await"]).map(Step::Await)
+            } else {
+                Err(format!("`{step}` is neither a send nor an await"))
+            }
+        })
+        .collect()
+}
+
+/// What a far end answers its next request with.
+#[derive(Debug, Clone)]
+enum Script {
+    Unset,
+    Whole {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    },
+    Stream {
+        status: u16,
+        headers: Vec<(String, String)>,
+        writes: Vec<Vec<u8>>,
+        /// False: the far end fails mid-stream (the connection is cut after the writes).
+        complete: bool,
+    },
+    Session(Vec<Step>),
+}
+
+/// A scripted far end of one upstream dialect on loopback, keeping every request it received.
+pub struct FarEnd {
+    pub port: u16,
+    ws: bool,
+    script: Arc<Mutex<Script>>,
+    received: Arc<Mutex<Vec<Received>>>,
+}
+
+fn read_request(conn: &mut TcpStream) -> Option<Received> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let head_end = loop {
+        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let n = conn.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut lines = head.lines();
+    let mut first = lines.next()?.split_whitespace();
+    let (method, target) = (first.next()?.to_owned(), first.next()?.to_owned());
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    let chunked = headers
+        .iter()
+        .any(|(name, value)| name == "transfer-encoding" && value.eq_ignore_ascii_case("chunked"));
+    let length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buf[head_end..].to_vec();
+    loop {
+        let whole = if chunked {
+            matches!(dechunk_partial(&body), (_, true))
+        } else {
+            body.len() >= length
+        };
+        if whole {
+            break;
+        }
+        let n = conn.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    let body = if chunked {
+        dechunk_partial(&body).0
+    } else {
+        body.truncate(length);
+        body
+    };
+    Some(Received {
+        method,
+        target,
+        headers,
+        body,
+        frames: Vec::new(),
+        done: true,
+        session: false,
+    })
+}
+
+fn write_head(
+    conn: &mut TcpStream,
+    status: u16,
+    headers: &[(String, String)],
+    length: Option<usize>,
+) {
+    let mut head = format!("HTTP/1.1 {status} Scripted\r\nconnection: close\r\n");
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    match length {
+        Some(length) => head.push_str(&format!("content-length: {length}\r\n\r\n")),
+        None => head.push_str("transfer-encoding: chunked\r\n\r\n"),
+    }
+    let _ = conn.write_all(head.as_bytes());
+}
+
+fn serve_http(mut conn: TcpStream, script: &Mutex<Script>, received: &Mutex<Vec<Received>>) {
+    let _ = conn.set_read_timeout(Some(WAIT));
+    let _ = conn.set_nodelay(true);
+    let Some(request) = read_request(&mut conn) else {
+        return;
+    };
+    received
+        .lock()
+        .expect("the far end's requests")
+        .push(request);
+    let script = script.lock().expect("the far end's script").clone();
+    match script {
+        Script::Whole {
+            status,
+            headers,
+            body,
+        } => {
+            write_head(&mut conn, status, &headers, Some(body.len()));
+            let _ = conn.write_all(&body);
+        }
+        Script::Stream {
+            status,
+            headers,
+            writes,
+            complete,
+        } => {
+            write_head(&mut conn, status, &headers, None);
+            let _ = conn.flush();
+            for write in writes {
+                let mut chunk = format!("{:x}\r\n", write.len()).into_bytes();
+                chunk.extend_from_slice(&write);
+                chunk.extend_from_slice(b"\r\n");
+                if conn.write_all(&chunk).and_then(|()| conn.flush()).is_err() {
+                    return;
+                }
+            }
+            if complete {
+                let _ = conn.write_all(b"0\r\n\r\n");
+            } else {
+                let _ = conn.shutdown(std::net::Shutdown::Both);
+                return;
+            }
+        }
+        Script::Unset | Script::Session(_) => {
+            let body =
+                br#"{"error":"the xdialect far end has no answer scripted for this request"}"#;
+            write_head(
+                &mut conn,
+                500,
+                &[("content-type".to_owned(), "application/json".to_owned())],
+                Some(body.len()),
+            );
+            let _ = conn.write_all(body);
+        }
+    }
+    let _ = conn.flush();
+}
+
+async fn serve_ws(
+    stream: tokio::net::TcpStream,
+    script: Arc<Mutex<Script>>,
+    received: Arc<Mutex<Vec<Received>>>,
+) {
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    let head: Arc<Mutex<Option<(String, Vec<(String, String)>)>>> = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&head);
+    let callback = move |request: &Request, response: Response| {
+        let headers = request
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_ascii_lowercase(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        *seen.lock().expect("the upgrade head") = Some((request.uri().to_string(), headers));
+        Ok::<Response, ErrorResponse>(response)
+    };
+    let Ok(socket) = tokio_tungstenite::accept_hdr_async(stream, callback).await else {
+        return;
+    };
+    let (target, headers) = head
+        .lock()
+        .expect("the upgrade head")
+        .take()
+        .unwrap_or_default();
+    let slot = {
+        let mut all = received.lock().expect("the far end's requests");
+        all.push(Received {
+            method: "GET".to_owned(),
+            target,
+            headers,
+            body: Vec::new(),
+            frames: Vec::new(),
+            done: false,
+            session: true,
+        });
+        all.len() - 1
+    };
+    let record = |frame: Vec<u8>| {
+        received.lock().expect("the far end's requests")[slot]
+            .frames
+            .push(frame);
+    };
+    let plan = match script.lock().expect("the far end's script").clone() {
+        Script::Session(plan) => plan,
+        _ => Vec::new(),
+    };
+    let (mut sink, mut source) = socket.split();
+    let mut open = true;
+    for step in plan {
+        if !open {
+            break;
+        }
+        match step {
+            Step::Send(event) => {
+                open = sink.send(Message::text(event.to_string())).await.is_ok();
+            }
+            Step::Await(rule) => loop {
+                match tokio::time::timeout(WAIT, source.next()).await {
+                    Ok(Some(Ok(Message::Text(text)))) => {
+                        let frame = StreamEvent {
+                            name: None,
+                            data: text.as_str().as_bytes().to_vec(),
+                        };
+                        let hit = frame_matches(&rule, &frame);
+                        record(frame.data);
+                        if hit {
+                            break;
+                        }
+                    }
+                    Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => {
+                        open = false;
+                        break;
+                    }
+                    Ok(Some(Ok(_))) => {}
+                }
+            },
+        }
+    }
+    while open {
+        match tokio::time::timeout(WAIT, source.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => record(text.as_str().as_bytes().to_vec()),
+            Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => open = false,
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+    received.lock().expect("the far end's requests")[slot].done = true;
+}
+
+impl FarEnd {
+    fn start(ws: bool, runtime: &tokio::runtime::Runtime) -> FarEnd {
+        let script = Arc::new(Mutex::new(Script::Unset));
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let port = if ws {
+            let listener = runtime
+                .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+                .expect("bind a WebSocket far end");
+            let port = listener.local_addr().expect("its address").port();
+            let (script, received) = (Arc::clone(&script), Arc::clone(&received));
+            runtime.spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    tokio::spawn(serve_ws(stream, Arc::clone(&script), Arc::clone(&received)));
+                }
+            });
+            port
+        } else {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind a far end");
+            let port = listener.local_addr().expect("its address").port();
+            let (script, received) = (Arc::clone(&script), Arc::clone(&received));
+            std::thread::spawn(move || {
+                for conn in listener.incoming().flatten() {
+                    let (script, received) = (Arc::clone(&script), Arc::clone(&received));
+                    std::thread::spawn(move || serve_http(conn, &script, &received));
+                }
+            });
+            port
+        };
+        FarEnd {
+            port,
+            ws,
+            script,
+            received,
+        }
+    }
+
+    /// The base URL a provider names this far end by.
+    pub fn base_url(&self) -> String {
+        let scheme = if self.ws { "ws" } else { "http" };
+        format!("{scheme}://127.0.0.1:{}", self.port)
+    }
+
+    fn set(&self, script: Script) {
+        *self.script.lock().expect("the far end's script") = script;
+    }
+
+    fn count(&self) -> usize {
+        self.received.lock().expect("the far end's requests").len()
+    }
+
+    /// The requests received since `mark`, once every session among them has ended (or [`WAIT`]).
+    fn since(&self, mark: usize) -> Vec<Received> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let got: Vec<Received> =
+                self.received.lock().expect("the far end's requests")[mark..].to_vec();
+            if got.iter().all(|r| r.done) || Instant::now() >= deadline {
+                return got;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The checks: pure functions over what was captured
+// ---------------------------------------------------------------------------------------------
+
+/// CHECK 1. Every message the caller sends is valid against the caller's pinned request shape. A
+/// failure is a bad case.
+pub fn caller_request_valid(shapes: &Shapes, cell: &Cell, messages: &[Value]) -> Vec<Fault> {
+    messages
+        .iter()
+        .enumerate()
+        .filter_map(|(at, message)| {
+            shapes
+                .check(&cell.caller, &cell.op, MessageKind::Request, message)
+                .err()
+                .map(|why| {
+                    Fault::case(
+                        1,
+                        format!("the caller's request (message {at}) is not {}'s documented request: {why}", cell.caller),
+                    )
+                })
+        })
+        .collect()
+}
+
+/// The upstream's route: a method and a path template.
+#[derive(Debug, Clone)]
+pub struct Route {
+    pub method: String,
+    pub template: String,
+}
+
+impl Route {
+    fn parse(text: &str) -> Result<Route, String> {
+        let (method, template) = text
+            .split_once(' ')
+            .filter(|(m, t)| !m.is_empty() && t.starts_with('/'))
+            .ok_or_else(|| format!("`{text}` is not `METHOD /template`"))?;
+        Ok(Route {
+            method: method.to_owned(),
+            template: template.to_owned(),
+        })
+    }
+
+    fn admits(&self, received: &Received) -> bool {
+        let path = received.target.split('?').next().unwrap_or_default();
+        received.method.eq_ignore_ascii_case(&self.method)
+            && route_params(&self.template, path).is_some()
+    }
+}
+
+/// CHECK 2. The far end of the upstream dialect, and only it, was dialled; each request it
+/// received is on the upstream's route and valid against its pinned request shape; none carries
+/// a caller credential.
+pub fn upstream_request_valid(
+    shapes: &Shapes,
+    cell: &Cell,
+    route: &Route,
+    received: &[Received],
+    elsewhere: &[String],
+    credentials: &[String],
+) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    if received.is_empty() {
+        faults.push(Fault::product(
+            2,
+            format!("the {} far end was never dialled", cell.upstream),
+        ));
+    }
+    for other in elsewhere {
+        faults.push(Fault::product(
+            2,
+            format!("the request was sent to the {other} far end"),
+        ));
+    }
+    for (at, request) in received.iter().enumerate() {
+        if !route.admits(request) {
+            faults.push(Fault::product(
+                2,
+                format!(
+                    "the far end received `{} {}`; {}'s route is `{} {}`",
+                    request.method, request.target, cell.upstream, route.method, route.template
+                ),
+            ));
+        }
+        let messages: Vec<Value> = if !request.session {
+            match json::parse_value(&request.body) {
+                Ok(body) => vec![body],
+                Err(_) if request.body.is_empty() && request.method == "GET" => Vec::new(),
+                Err(_) => {
+                    faults.push(Fault::product(
+                        2,
+                        format!("request {at} to the far end is not JSON"),
+                    ));
+                    Vec::new()
+                }
+            }
+        } else {
+            request
+                .frames
+                .iter()
+                .filter_map(|frame| json::parse_value(frame).ok())
+                .collect()
+        };
+        for message in &messages {
+            if let Err(why) = shapes.check(&cell.upstream, &cell.op, MessageKind::Request, message)
+            {
+                faults.push(Fault::product(
+                    2,
+                    format!(
+                        "the request the far end received is not {}'s documented request: {why}",
+                        cell.upstream
+                    ),
+                ));
+            }
+        }
+        let bytes = request.all_bytes();
+        if credentials
+            .iter()
+            .filter(|c| !c.is_empty())
+            .any(|c| bytes.windows(c.len()).any(|w| w == c.as_bytes()))
+        {
+            // The credential itself is never printed.
+            faults.push(Fault::product(2, "a caller credential reached the far end"));
+        }
+    }
+    faults
+}
+
+/// What the caller's document says a served answer is.
+#[derive(Debug, Clone)]
+pub struct AnswerExpect {
+    pub status: u16,
+    /// The media type, lower case.
+    pub content_type: Option<String>,
+}
+
+/// The messages of one side of an answer, and the kind of message its document defines them as.
+#[derive(Debug, Clone, Copy)]
+pub struct Messages<'a> {
+    pub items: &'a [Value],
+    pub kind: MessageKind,
+}
+
+/// CHECK 3. The scripted upstream answer is the upstream's documented answer (a bad case if
+/// not); the status, content type and every message the caller read are the caller's.
+pub fn answer_valid(
+    shapes: &Shapes,
+    cell: &Cell,
+    scripted: Messages<'_>,
+    read: &Answered,
+    expect: &AnswerExpect,
+    caller_read: Messages<'_>,
+) -> Vec<Fault> {
+    let (scripted_kind, read_kind) = (scripted.kind, caller_read.kind);
+    let mut faults = Vec::new();
+    for message in scripted.items {
+        if let Err(why) = shapes.check(&cell.upstream, &cell.op, scripted_kind, message) {
+            faults.push(Fault::case(
+                3,
+                format!(
+                    "the scripted {} answer is not its documented {}: {why}",
+                    cell.upstream,
+                    scripted_kind.word()
+                ),
+            ));
+        }
+    }
+    if read.status != expect.status {
+        faults.push(Fault::product(
+            3,
+            format!(
+                "the caller read status {}, {}'s served answer is {}: {}",
+                read.status,
+                cell.caller,
+                expect.status,
+                String::from_utf8_lossy(&read.body)
+            ),
+        ));
+        return faults;
+    }
+    if let Some(want) = &expect.content_type {
+        if read.media_type().as_deref() != Some(want.as_str()) {
+            faults.push(Fault::product(
+                3,
+                format!(
+                    "the caller read content type {:?}, its document's is {want}",
+                    read.header("content-type")
+                ),
+            ));
+        }
+    }
+    for message in caller_read.items {
+        if let Err(why) = shapes.check(&cell.caller, &cell.op, read_kind, message) {
+            faults.push(Fault::product(
+                3,
+                format!(
+                    "the answer the caller read is not {}'s documented {}: {why}",
+                    cell.caller,
+                    read_kind.word()
+                ),
+            ));
+        }
+    }
+    faults
+}
+
+/// Whether the audit log holds a row of `action` for the unit `unit`.
+pub fn audited(audit: &[Value], action: &str, unit: Option<&str>) -> bool {
+    unit.is_some_and(|unit| {
+        audit.iter().any(|row| {
+            row["action"].as_str() == Some(action) && row["request_id"].as_str() == Some(unit)
+        })
+    })
+}
+
+fn fact_value<'v>(env: &'v Value, pointer: &str) -> Option<&'v Value> {
+    json::pointer(env, pointer)
+}
+
+/// One exchange as check 4 sees it: the four envelopes and what the unit left behind.
+#[derive(Debug, Clone, Copy)]
+pub struct Exchange<'a> {
+    /// The request the caller sent.
+    pub caller_env: &'a Value,
+    /// The request the far end received (none when it was never dialled).
+    pub upstream_env: Option<&'a Value>,
+    /// The answer the far end was scripted to send.
+    pub scripted_env: &'a Value,
+    /// The answer the caller read (none when it was not one).
+    pub answer_env: Option<&'a Value>,
+    /// The audit rows of the actions the case's drops name.
+    pub audit: &'a [Value],
+    /// The unit's id (`X-Request-Id`), which an audit row names.
+    pub unit: Option<&'a str>,
+}
+
+/// CHECK 4, a served row. The fact table both ways: every fact of the source sits at the
+/// destination's pointer with the destination's value (carried), or is named dropped for the pair
+/// with its documentation line and audited; no caller leaf is uncovered (the case is incomplete);
+/// no upstream leaf is unexplained by a carried fact or a `set` entry (invented). Answer facts are
+/// held on whole rows (a stream's content is check 5's).
+pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
+    let Exchange {
+        caller_env,
+        upstream_env,
+        scripted_env,
+        answer_env,
+        audit,
+        unit,
+    } = *seen;
+    let (c, u) = (cell.caller.as_str(), cell.upstream.as_str());
+    let mut faults = Vec::new();
+    let mut explained: Vec<String> = case
+        .set
+        .get(u)
+        .map(|entries| entries.iter().map(|e| e.at.clone()).collect())
+        .unwrap_or_default();
+    let mut caller_cover: Vec<String> = Vec::new();
+    let dropped_check = |fact: &str, faults: &mut Vec<Fault>| {
+        match case.dropped_for(fact, c, u) {
+        None => faults.push(Fault::product(
+            4,
+            format!("fact `{fact}` has no place in {u} and the case does not name it dropped: a silent drop"),
+        )),
+        Some(dropped) => {
+            if !audited(audit, &dropped.audit, unit) {
+                faults.push(Fault::product(
+                    4,
+                    format!("fact `{fact}` is dropped but the unit carries no `{}` audit row", dropped.audit),
+                ));
+            }
+        }
+    }
+    };
+    for fact in &case.facts {
+        let (source, dest, source_env, dest_env) = match fact.on {
+            Side::Request => (c, u, caller_env, upstream_env),
+            Side::Answer => {
+                if cell.mode != Mode::Whole {
+                    continue;
+                }
+                (u, c, scripted_env, answer_env)
+            }
+        };
+        if fact.on == Side::Request {
+            if let Some(at) = fact.at.get(c).filter(|at| at.as_str() != AT_ROUTE) {
+                caller_cover.push(at.clone());
+            }
+        }
+        let Some(source_at) = fact.at.get(source) else {
+            continue;
+        };
+        let carried = if source_at == AT_ROUTE {
+            fact.value.get(source).cloned()
+        } else {
+            fact_value(source_env, source_at).cloned()
+        };
+        let Some(carried) = carried else {
+            faults.push(Fault::case(
+                4,
+                format!(
+                    "fact `{}` is not at {source_at} in {source}'s spelling",
+                    fact.id
+                ),
+            ));
+            continue;
+        };
+        let Some(dest_env) = dest_env else {
+            continue;
+        };
+        match fact.at.get(dest) {
+            None => dropped_check(&fact.id, &mut faults),
+            Some(at) if at == AT_ROUTE => {}
+            Some(at) => {
+                if fact.on == Side::Request {
+                    explained.push(at.clone());
+                }
+                let want = fact.value.get(dest).unwrap_or(&carried);
+                match fact_value(dest_env, at) {
+                    None => faults.push(Fault::product(
+                        4,
+                        format!("fact `{}` was not carried: {dest} has nothing at {at}", fact.id),
+                    )),
+                    Some(got) if !same(got, want) => faults.push(Fault::product(
+                        4,
+                        format!("fact `{}` reached {dest} as {got} at {at}; {dest}'s spelling is {want}", fact.id),
+                    )),
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    let mut caller_leaves = Vec::new();
+    leaves(caller_env, "", &mut caller_leaves);
+    for leaf in caller_leaves {
+        if !caller_cover.iter().any(|by| covers(by, &leaf)) {
+            faults.push(Fault::case(
+                4,
+                format!(
+                    "{c}'s request member {leaf} is covered by no fact (the case is incomplete)"
+                ),
+            ));
+        }
+    }
+    if let Some(upstream_env) = upstream_env {
+        if let Some(entries) = case.set.get(u) {
+            for entry in entries {
+                if let Some(want) = &entry.value {
+                    match fact_value(upstream_env, &entry.at) {
+                        Some(got) if same(got, want) => {}
+                        got => faults.push(Fault::product(
+                            4,
+                            format!("{u}'s request has {got:?} at {}; the configuration sets {want} ({})", entry.at, entry.why),
+                        )),
+                    }
+                }
+            }
+        }
+        let mut upstream_leaves = Vec::new();
+        leaves(upstream_env, "", &mut upstream_leaves);
+        for leaf in upstream_leaves {
+            if !explained.iter().any(|by| covers(by, &leaf)) {
+                faults.push(Fault::product(
+                    4,
+                    format!("{u}'s request carries {leaf}, which no carried fact and no `set` entry explains: invented"),
+                ));
+            }
+        }
+    }
+    faults
+}
+
+/// Where a dialect's error body holds its kind and its words.
+#[derive(Debug, Clone)]
+pub struct ErrorAt {
+    pub kind: String,
+    pub words: String,
+}
+
+/// The classes a sealed unit record bills, each count as its decimal text.
+pub fn classes(record: &Value) -> BTreeMap<String, String> {
+    record["usage"]["classes"]
+        .as_object()
+        .map(|object| {
+            object
+                .iter()
+                .map(|(class, count)| {
+                    let text = count
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| json::number_text(count))
+                        .unwrap_or_default();
+                    (class.to_owned(), text)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What a request left behind: how often the far ends were dialled, the key's sealed records and
+/// the audit rows read for its unit.
+#[derive(Debug, Clone, Copy)]
+pub struct Aftermath<'a> {
+    pub dialled: usize,
+    pub records: &'a [Value],
+    pub audit: &'a [Value],
+}
+
+/// CHECK 4, a refused row. The documented status and error in the caller's error shape, nothing
+/// dialled, no unit billed, the documented audit action.
+pub fn refusal_holds(
+    shapes: &Shapes,
+    cell: &Cell,
+    refusal: &Refusal,
+    read: &Answered,
+    error_at: Option<&ErrorAt>,
+    after: &Aftermath<'_>,
+) -> Vec<Fault> {
+    let Aftermath {
+        dialled,
+        records,
+        audit,
+    } = *after;
+    let mut faults = Vec::new();
+    if read.status != refusal.status {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "refused with status {}, the table's refusal is {}",
+                read.status, refusal.status
+            ),
+        ));
+    }
+    match json::parse_value(&read.body) {
+        Err(_) => faults.push(Fault::product(4, "the refusal's body is not JSON")),
+        Ok(body) => {
+            if let Err(why) = shapes.check(&cell.caller, &cell.op, MessageKind::Error, &body) {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the refusal is not {}'s documented error: {why}",
+                        cell.caller
+                    ),
+                ));
+            }
+            match error_at {
+                None => faults.push(Fault::case(
+                    4,
+                    format!("the case states no `error` pointers for {}", cell.caller),
+                )),
+                Some(at) => {
+                    let kind = json::pointer(&body, &at.kind).and_then(|v| v.as_str());
+                    if kind != Some(refusal.kind.as_str()) {
+                        faults.push(Fault::product(
+                            4,
+                            format!(
+                                "the refusal's kind is {kind:?}, the table's is {}",
+                                refusal.kind
+                            ),
+                        ));
+                    }
+                    let words = json::pointer(&body, &at.words).and_then(|v| v.as_str());
+                    if words != Some(refusal.words.as_str()) {
+                        faults.push(Fault::product(
+                            4,
+                            format!(
+                                "the refusal says {words:?}, the table's words are {:?}",
+                                refusal.words
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if dialled > 0 {
+        faults.push(Fault::product(
+            4,
+            format!("a refused row dialled the far ends {dialled} time(s)"),
+        ));
+    }
+    if records.is_empty() {
+        faults.push(Fault::product(
+            4,
+            "no unit record was sealed for the refusal",
+        ));
+    }
+    for record in records {
+        let billed = classes(record);
+        if !billed.is_empty() || record["usage"]["fee_count"].as_u64() != Some(0) {
+            faults.push(Fault::product(
+                4,
+                format!(
+                    "the refusal billed {billed:?} and {} fee(s)",
+                    record["usage"]["fee_count"]
+                ),
+            ));
+        }
+    }
+    if let Some(action) = &refusal.audit {
+        let unit = records.first().and_then(|r| r["unit"].as_str());
+        if !audited(audit, action, unit) {
+            faults.push(Fault::product(
+                4,
+                format!("the refusal wrote no `{action}` audit row for its unit"),
+            ));
+        }
+    }
+    faults
+}
+
+/// The text a stream's events assemble: each event's string at `pointer`, in order.
+pub fn assemble(frames: &[StreamEvent], pointer: &str) -> String {
+    let mut out = String::new();
+    for frame in frames {
+        if let Some(tree) = frame.json() {
+            if let Some(text) = json::pointer(&tree, pointer).and_then(|v| v.as_str()) {
+                out.push_str(text);
+            }
+        }
+    }
+    out
+}
+
+/// A stream rule's sentinel event, which is no JSON event of the document.
+fn is_sentinel(end: &Rule, frame: &StreamEvent) -> bool {
+    matches!(end, Rule::Data(text) if frame.data == text.as_bytes())
+}
+
+/// What a caller's document says of its streams.
+#[derive(Debug, Clone)]
+pub struct StreamExpect {
+    pub framing: Framing,
+    pub end: Rule,
+    pub failed: Rule,
+    /// The pointer of the content's text in each event.
+    pub content: String,
+}
+
+/// CHECK 5. A stream run: the caller's bytes decode as its framing, end by its end rule and
+/// assemble the content the upstream sent (and the whole row's); a failing run ends as the
+/// caller's document ends a failed stream and never as a whole one.
+pub fn stream_holds(
+    failing: bool,
+    expect: &StreamExpect,
+    read: &Answered,
+    upstream_content: &str,
+    whole_content: Option<&str>,
+) -> Vec<Fault> {
+    let decoded = expect.framing.decode(&read.body);
+    if failing {
+        let failed = ends_failed(&expect.failed, read.complete, &decoded);
+        let whole = ends_whole(&expect.end, read.complete, &decoded);
+        return if failed && !whole {
+            Vec::new()
+        } else if whole {
+            vec![Fault::product(
+                5,
+                "a far end failing mid-stream: the caller's stream ends as a whole stream ends",
+            )]
+        } else {
+            vec![Fault::product(
+                5,
+                "a far end failing mid-stream: the caller's stream does not end as its document ends a failed one",
+            )]
+        };
+    }
+    let mut faults = Vec::new();
+    if let Some(cut) = &decoded.cut {
+        faults.push(Fault::product(
+            5,
+            format!(
+                "the caller's stream is not {}: {cut}",
+                expect.framing.word()
+            ),
+        ));
+    }
+    if !ends_whole(&expect.end, read.complete, &decoded) {
+        faults.push(Fault::product(
+            5,
+            "the caller's stream does not end as its document ends a stream",
+        ));
+    }
+    let content = assemble(&decoded.frames, &expect.content);
+    if content != upstream_content {
+        faults.push(Fault::product(
+            5,
+            format!("the stream assembles {content:?}; the upstream sent {upstream_content:?}"),
+        ));
+    }
+    if let Some(whole) = whole_content {
+        if content != whole {
+            faults.push(Fault::product(
+                5,
+                format!("the stream assembles {content:?}; the whole row's answer holds {whole:?}"),
+            ));
+        }
+    }
+    faults
+}
+
+/// CHECK 6. One unit sealed, billing exactly the case's units for this upstream.
+pub fn bill_holds(cell: &Cell, case: &Case, records: &[Value]) -> Vec<Fault> {
+    if records.len() != 1 {
+        return vec![Fault::product(
+            6,
+            format!("{} unit records were sealed for one request", records.len()),
+        )];
+    }
+    let want: BTreeMap<String, String> = case
+        .units_for(&cell.upstream)
+        .into_iter()
+        .map(|(class, count)| (class, count.to_string()))
+        .collect();
+    let got = classes(&records[0]);
+    if got == want {
+        Vec::new()
+    } else {
+        vec![Fault::product(
+            6,
+            format!("the unit billed {got:?}; the case bills {want:?}"),
+        )]
+    }
+}
+
+/// One served run's bill: its label, its upstream, its classes.
+pub type Bill = (String, String, BTreeMap<String, String>);
+
+/// CHECK 6 across pairs. Every bill of one case is the same, whole and stream alike; a class
+/// counted in upstream wire bytes only among bills with the same upstream. `(label, why)` for each
+/// bill that differs from the first of its kind.
+pub fn billing_identity(case: &Case, bills: &[Bill]) -> Vec<(String, String)> {
+    let bytes = case.byte_classes();
+    let split = |classes: &BTreeMap<String, String>| {
+        let (byte, rest): (BTreeMap<String, String>, BTreeMap<String, String>) = classes
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .partition(|(k, _)| bytes.contains(k));
+        (byte, rest)
+    };
+    let mut out = Vec::new();
+    let Some((first_label, _, first)) = bills.first() else {
+        return out;
+    };
+    let (_, first_rest) = split(first);
+    let mut by_upstream: BTreeMap<&str, (&str, BTreeMap<String, String>)> = BTreeMap::new();
+    for (label, upstream, billed) in bills {
+        let (byte, rest) = split(billed);
+        if rest != first_rest {
+            out.push((
+                label.clone(),
+                format!(
+                    "billed {rest:?} where {first_label} billed {first_rest:?} for the same case"
+                ),
+            ));
+        }
+        match by_upstream.get(upstream.as_str()) {
+            None => {
+                by_upstream.insert(upstream, (label, byte));
+            }
+            Some((other, held)) if *held != byte => out.push((
+                label.clone(),
+                format!("billed {byte:?} upstream bytes where {other} billed {held:?} on the same upstream"),
+            )),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading a case's spellings
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Http,
+    SigV4,
+    Ws,
+    Grpc,
+}
+
+fn transport(spelling: &Value, upstream: bool) -> Result<Transport, String> {
+    match (spelling["transport"].as_str().unwrap_or("http"), upstream) {
+        ("http", _) => Ok(Transport::Http),
+        ("ws", _) => Ok(Transport::Ws),
+        ("sigv4", false) => Ok(Transport::SigV4),
+        ("grpc", false) => Ok(Transport::Grpc),
+        (other, true) => Err(format!("`{other}` is not an upstream transport (http, ws)")),
+        (other, false) => Err(format!(
+            "`{other}` is not a caller transport (http, sigv4, ws, grpc)"
+        )),
+    }
+}
+
+fn headers_of(value: &Value) -> Vec<(String, String)> {
+    value
+        .as_object()
+        .map(|object| {
+            object
+                .iter()
+                .filter_map(|(name, v)| v.as_str().map(|v| (name.to_owned(), v.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The request a caller spelling sends.
+struct Outgoing {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    session: Vec<Step>,
+    grpc: Vec<Vec<u8>>,
+    envelope: Value,
+    /// What check 1 holds to the caller's request shape.
+    messages: Vec<Value>,
+}
+
+fn outgoing(side: &Value, transport: Transport) -> Result<Outgoing, String> {
+    let target = side["path"]
+        .as_str()
+        .filter(|p| p.starts_with('/'))
+        .ok_or_else(|| "the caller spelling has no `path`".to_owned())?
+        .to_owned();
+    let method = side["method"]
+        .as_str()
+        .unwrap_or(if transport == Transport::Ws {
+            "GET"
+        } else {
+            "POST"
+        })
+        .to_owned();
+    let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    let route = match side["route"].as_str() {
+        None => Map::new(),
+        Some(template) => route_params(template, path)
+            .ok_or_else(|| format!("the caller's path {path} is not of its route {template}"))?,
+    };
+    let query = query_object(query);
+    let headers = headers_of(&side["headers"]);
+    let mut out = Outgoing {
+        method,
+        target: target.clone(),
+        headers,
+        body: Vec::new(),
+        session: Vec::new(),
+        grpc: Vec::new(),
+        envelope: Value::new_null(),
+        messages: Vec::new(),
+    };
+    match transport {
+        Transport::Ws => {
+            out.session = steps(&side["session"])?;
+            let sends: Vec<Value> = out
+                .session
+                .iter()
+                .filter_map(|step| match step {
+                    Step::Send(event) => Some(event.clone()),
+                    Step::Await(_) => None,
+                })
+                .collect();
+            out.messages.clone_from(&sends);
+            out.envelope = envelope(route, query, None, Some(sends));
+        }
+        Transport::Grpc => {
+            let messages = side["messages"]
+                .as_array()
+                .ok_or_else(|| "a gRPC caller spelling has `messages` (base64)".to_owned())?;
+            let mut frames = Vec::new();
+            for message in messages.iter() {
+                let bytes = message
+                    .as_str()
+                    .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok())
+                    .ok_or_else(|| "a gRPC message is base64".to_owned())?;
+                frames.push(StreamEvent {
+                    name: None,
+                    data: bytes,
+                });
+            }
+            out.grpc = Framing::Grpc.encode(&frames);
+            let mut env = Map::new();
+            env.insert("messages", side["messages"].clone());
+            out.envelope = Value::from(env);
+        }
+        Transport::Http | Transport::SigV4 => {
+            if !side["body"].is_null() {
+                out.body = json::to_vec(&side["body"]).map_err(|e| e.to_string())?;
+                out.messages.push(side["body"].clone());
+            } else if let Some(raw) = side["raw"].as_str() {
+                out.body = base64::engine::general_purpose::STANDARD
+                    .decode(raw)
+                    .map_err(|_| "a `raw` body is base64".to_owned())?;
+            }
+            out.envelope = envelope(route, query, body_member(&out.body), None);
+        }
+    }
+    Ok(out)
+}
+
+fn stream_expect(side: &Value) -> Result<StreamExpect, String> {
+    Ok(StreamExpect {
+        framing: side["framing"]
+            .as_str()
+            .and_then(Framing::parse)
+            .ok_or_else(|| "a stream spelling names its `framing`".to_owned())?,
+        end: rule(&side["end"])?,
+        failed: rule(&side["failed"])?,
+        content: side["content"]
+            .as_str()
+            .ok_or_else(|| "a stream spelling names its `content` pointer".to_owned())?
+            .to_owned(),
+    })
+}
+
+/// A scripted upstream stream's events as frames, and the JSON of each `data` event.
+fn scripted_events(answer: &Value) -> Result<(Vec<StreamEvent>, Vec<Value>), String> {
+    let events = answer["events"]
+        .as_array()
+        .ok_or_else(|| "a scripted stream lists its `events`".to_owned())?;
+    let mut frames = Vec::new();
+    let mut messages = Vec::new();
+    for event in events.iter() {
+        let name = event["name"].as_str().map(str::to_owned);
+        if let Some(raw) = event["raw"].as_str() {
+            frames.push(StreamEvent {
+                name,
+                data: raw.as_bytes().to_vec(),
+            });
+        } else if !event["data"].is_null() {
+            frames.push(StreamEvent {
+                name,
+                data: json::to_vec(&event["data"]).map_err(|e| e.to_string())?,
+            });
+            messages.push(event["data"].clone());
+        } else {
+            return Err(format!(
+                "the scripted event {event} has neither `data` nor `raw`"
+            ));
+        }
+    }
+    Ok((frames, messages))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The run
+// ---------------------------------------------------------------------------------------------
+
+/// The table of `plane` at the revision the engine is pinned to.
+fn table_dir(plane: &str) -> PathBuf {
+    common::pinned_planes::resolve(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &format!("crates/busbar-plane-{plane}-plugin/tests/vendor_spec/xdialect"),
+    )
+}
+
+/// `deploy.yaml`, read.
+struct Deploy {
+    far_ends: Vec<(String, bool)>,
+    stage: Vec<String>,
+    providers: Vec<(String, String, String)>,
+    config: String,
+}
+
+fn deploy(text: &str) -> Result<Deploy, String> {
+    let tree: Value =
+        busbar_contract::yaml::from_str(text).map_err(|e| format!("deploy.yaml: {e}"))?;
+    let mut far_ends = Vec::new();
+    for (dialect, spec) in tree["far_ends"]
+        .as_object()
+        .ok_or_else(|| "deploy.yaml names its `far_ends`".to_owned())?
+        .iter()
+    {
+        let ws = match spec["transport"].as_str().unwrap_or("http") {
+            "http" => false,
+            "ws" => true,
+            other => {
+                return Err(format!(
+                    "deploy.yaml: far end {dialect}'s transport `{other}` is not http or ws"
+                ))
+            }
+        };
+        far_ends.push((dialect.to_owned(), ws));
+    }
+    let stage = tree["stage"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|s| s.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut providers = Vec::new();
+    if let Some(object) = tree["providers"].as_object() {
+        for (name, spec) in object.iter() {
+            let field = |member: &str| {
+                spec[member]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("deploy.yaml: provider {name} names its `{member}`"))
+            };
+            providers.push((name.to_owned(), field("protocol")?, field("far_end")?));
+        }
+    }
+    let config = tree["config"]
+        .as_str()
+        .ok_or_else(|| "deploy.yaml holds the plane's `config` as text".to_owned())?
+        .to_owned();
+    Ok(Deploy {
+        far_ends,
+        stage,
+        providers,
+        config,
+    })
+}
+
+/// One run of a cell (a stream row runs four times: three cuts and a failing far end).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Whole,
+    Stream(Cut),
+    Failing,
+    Refused,
+}
+
+/// A key's AWS credential: its access key id and secret access key.
+type SigV4Key = (String, String);
+
+/// A plane's booted node, its far ends and what the runs so far have taught the later ones.
+struct Matrix<'t> {
+    plane: String,
+    table: &'t Table,
+    runtime: tokio::runtime::Runtime,
+    far_ends: BTreeMap<String, FarEnd>,
+    node: Node,
+    keys: AtomicU64,
+    /// (case, caller, upstream) -> the content the whole row's caller read.
+    whole_content: BTreeMap<(String, String, String), String>,
+    /// case -> every served run's bill.
+    bills: BTreeMap<String, Vec<Bill>>,
+}
+
+impl<'t> Matrix<'t> {
+    fn boot(plane: &str, table: &'t Table) -> Matrix<'t> {
+        let plan = deploy(&table.deploy).unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let far_ends: BTreeMap<String, FarEnd> = plan
+            .far_ends
+            .iter()
+            .map(|(dialect, ws)| (dialect.clone(), FarEnd::start(*ws, &runtime)))
+            .collect();
+        let base = |dialect: &str| {
+            far_ends
+                .get(dialect)
+                .map(FarEnd::base_url)
+                .unwrap_or_else(|| {
+                    panic!("XDIALECT {plane}: deploy.yaml names no far end {dialect}")
+                })
+        };
+        let mut deployment = Deployment::new(&format!("xdialect-{plane}"));
+        for image in &plan.stage {
+            deployment = match image.as_str() {
+                "ws-transport" => deployment.staged_image("transport", super::WS_TRANSPORT_IMAGE),
+                "webhook-signature" => deployment.staged_image("auth", super::WEBHOOK_SIGNATURE_IMAGE),
+                "webrequest-hook" => deployment.staged_image("hook", super::WEBREQUEST_HOOK_IMAGE),
+                other => panic!("XDIALECT {plane}: deploy.yaml stages `{other}`, which this harness does not have"),
+            };
+        }
+        for (name, protocol, far_end) in &plan.providers {
+            deployment = deployment.keyless_provider(name, protocol, &base(far_end));
+        }
+        let mut config = plan.config.clone();
+        for dialect in far_ends.keys() {
+            config = config.replace(&format!("{{far_end:{dialect}}}"), &base(dialect));
+        }
+        let node = deployment.section(&config).boot();
+        Matrix {
+            plane: plane.to_owned(),
+            table,
+            runtime,
+            far_ends,
+            node,
+            keys: AtomicU64::new(0),
+            whole_content: BTreeMap::new(),
+            bills: BTreeMap::new(),
+        }
+    }
+
+    fn mint(&self, sigv4: bool) -> Result<(Key, Option<SigV4Key>), String> {
+        let n = self.keys.fetch_add(1, Ordering::Relaxed);
+        let name = format!("xdialect-{}-{n}", self.plane);
+        if sigv4 {
+            let (key, akid, secret) = super::mint_aws(&self.node, &name)?;
+            Ok((key, Some((akid, secret))))
+        } else {
+            Ok((self.node.mint(&json!({ "name": name })), None))
+        }
+    }
+
+    /// The key's sealed records once there is one (or [`WAIT`] has passed): never a panic, so a
+    /// unit that never settles is a cell's fault and the run goes on.
+    fn records(&self, key: &Key) -> Vec<Value> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let records = self.node.records_of(key);
+            if !records.is_empty() || Instant::now() >= deadline {
+                return records;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// The audit rows of these actions (waited for until one names `unit`, or [`WAIT`]).
+    fn audit(&self, actions: &BTreeSet<String>, unit: Option<&str>) -> Vec<Value> {
+        let mut rows = Vec::new();
+        for action in actions {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let reply = self.node.operator(
+                    "GET",
+                    &format!("/api/v1/admin/audit?action={action}&limit=1000"),
+                    None,
+                );
+                let got: Vec<Value> = json::parse_value(&reply.body)
+                    .ok()
+                    .and_then(|page| {
+                        page["items"]
+                            .as_array()
+                            .map(|items| items.iter().cloned().collect())
+                    })
+                    .unwrap_or_default();
+                if audited(&got, action, unit) || Instant::now() >= deadline {
+                    rows.extend(got);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        rows
+    }
+
+    fn counts(&self) -> BTreeMap<String, usize> {
+        self.far_ends
+            .iter()
+            .map(|(dialect, far)| (dialect.clone(), far.count()))
+            .collect()
+    }
+
+    /// Send the outgoing request as `key` over the caller's transport.
+    fn call(
+        &self,
+        transport: Transport,
+        out: &Outgoing,
+        key: &Key,
+        signer: Option<&SigV4Key>,
+        sigv4: &Value,
+    ) -> Result<Answered, String> {
+        let mut headers = out.headers.clone();
+        match (transport, signer) {
+            (Transport::SigV4, Some((akid, secret))) => {
+                let (path, query) = out
+                    .target
+                    .split_once('?')
+                    .unwrap_or((out.target.as_str(), ""));
+                let signing = super::SigV4 {
+                    akid: akid.clone(),
+                    secret: secret.clone(),
+                    region: sigv4["region"].as_str().unwrap_or_default().to_owned(),
+                    service: sigv4["service"].as_str().unwrap_or_default().to_owned(),
+                };
+                // One clock reading for the one signature.
+                let epoch = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs());
+                headers.extend(super::sigv4_headers(
+                    &signing,
+                    &out.method,
+                    &format!("127.0.0.1:{}", self.node.data),
+                    path,
+                    query,
+                    &out.body,
+                    epoch,
+                ));
+            }
+            _ => headers.push(("Authorization".to_owned(), super::bearer(&key.token))),
+        }
+        match transport {
+            Transport::Http | Transport::SigV4 => {
+                if !out.body.is_empty()
+                    && !headers
+                        .iter()
+                        .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+                {
+                    headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+                }
+                http_call(
+                    self.node.data,
+                    &out.method,
+                    &out.target,
+                    &headers,
+                    &out.body,
+                )
+            }
+            Transport::Grpc => self
+                .runtime
+                .block_on(super::grpc_call(
+                    self.node.data,
+                    &out.target,
+                    &headers,
+                    &out.grpc,
+                ))
+                .map(|answer| Answered {
+                    status: answer.http_status,
+                    headers: answer
+                        .content_type
+                        .map(|ct| vec![("content-type".to_owned(), ct)])
+                        .unwrap_or_default(),
+                    body: answer.body,
+                    complete: answer.trailers,
+                    frames: Vec::new(),
+                    grpc_status: answer.grpc_status,
+                }),
+            Transport::Ws => self.runtime.block_on(ws_session(
+                self.node.data,
+                &out.target,
+                &headers,
+                &out.session,
+            )),
+        }
+    }
+
+    /// Run one cell; its faults, deduplicated.
+    fn cell(&mut self, cell: &Cell) -> Vec<Fault> {
+        let table: &'t Table = self.table;
+        let case = &table.cases[&cell.case];
+        let caller = expand(&case.caller[&cell.caller], cell);
+        let upstream = expand(&case.upstream[&cell.upstream], cell);
+        let runs: Vec<Run> = match (&cell.expect, cell.mode) {
+            (Expect::Refused(_), _) => vec![Run::Refused],
+            (Expect::Served, Mode::Whole) => vec![Run::Whole],
+            (Expect::Served, Mode::Stream) => {
+                let mut runs: Vec<Run> = Cut::ALL.iter().map(|cut| Run::Stream(*cut)).collect();
+                runs.push(Run::Failing);
+                runs
+            }
+        };
+        let mut faults: Vec<Fault> = Vec::new();
+        for run in runs {
+            for fault in self.run(cell, case, &caller, &upstream, run) {
+                if !faults.contains(&fault) {
+                    faults.push(fault);
+                }
+            }
+        }
+        faults
+    }
+
+    fn run(
+        &mut self,
+        cell: &Cell,
+        case: &Case,
+        caller: &Value,
+        upstream: &Value,
+        run: Run,
+    ) -> Vec<Fault> {
+        let table: &'t Table = self.table;
+        let shapes = &table.shapes;
+        let mode = cell.mode.word();
+        let (caller_transport, upstream_transport) =
+            match (transport(caller, false), transport(upstream, true)) {
+                (Ok(c), Ok(u)) => (c, u),
+                (Err(why), _) | (_, Err(why)) => return vec![Fault::case(1, why)],
+            };
+        if cell.mode == Mode::Stream
+            && (caller_transport == Transport::Ws || upstream_transport == Transport::Ws)
+        {
+            return vec![Fault::case(
+                5,
+                "a WebSocket session is a whole row: its events are its frames",
+            )];
+        }
+        let side = &caller[mode];
+        let out = match outgoing(side, caller_transport) {
+            Ok(out) => out,
+            Err(why) => return vec![Fault::case(1, why)],
+        };
+        let mut faults = caller_request_valid(shapes, cell, &out.messages);
+        let up = &upstream[mode];
+        let Some(far) = self.far_ends.get(&cell.upstream) else {
+            faults.push(Fault::case(
+                2,
+                format!("deploy.yaml has no far end for {}", cell.upstream),
+            ));
+            return faults;
+        };
+
+        // Script the upstream's far end.
+        let mut scripted_messages: Vec<Value> = Vec::new();
+        let mut scripted_kind = MessageKind::Answer;
+        let mut scripted_env = Value::new_null();
+        let mut upstream_content: Option<String> = None;
+        let route = if run == Run::Refused {
+            far.set(Script::Unset);
+            None
+        } else {
+            let route = match up["route"].as_str().map(Route::parse) {
+                Some(Ok(route)) => route,
+                Some(Err(why)) => return [faults, vec![Fault::case(2, why)]].concat(),
+                None => {
+                    return [
+                        faults,
+                        vec![Fault::case(
+                            2,
+                            format!("{}'s spelling has no `route`", cell.upstream),
+                        )],
+                    ]
+                    .concat()
+                }
+            };
+            let answer = &up["answer"];
+            let status = answer["status"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok())
+                .unwrap_or(200);
+            let mut headers = headers_of(&answer["headers"]);
+            if let Some(ct) = answer["content_type"].as_str() {
+                headers.push(("content-type".to_owned(), ct.to_owned()));
+            }
+            match (upstream_transport, run) {
+                (Transport::Ws, _) => match steps(&up["session"]) {
+                    Ok(plan) => {
+                        let sends: Vec<Value> = plan
+                            .iter()
+                            .filter_map(|s| match s {
+                                Step::Send(e) => Some(e.clone()),
+                                Step::Await(_) => None,
+                            })
+                            .collect();
+                        scripted_messages.clone_from(&sends);
+                        scripted_kind = MessageKind::Event;
+                        scripted_env = json!({ "frames": sends });
+                        far.set(Script::Session(plan));
+                    }
+                    Err(why) => return [faults, vec![Fault::case(3, why)]].concat(),
+                },
+                (_, Run::Whole) => {
+                    let body = json::to_vec(&answer["body"]).unwrap_or_default();
+                    scripted_messages.push(answer["body"].clone());
+                    scripted_env = json!({ "body": answer["body"].clone() });
+                    if headers.iter().all(|(n, _)| n != "content-type") {
+                        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+                    }
+                    far.set(Script::Whole {
+                        status,
+                        headers,
+                        body,
+                    });
+                }
+                (_, Run::Stream(_) | Run::Failing) => {
+                    let framing = match answer["framing"].as_str().and_then(Framing::parse) {
+                        Some(framing) => framing,
+                        None => {
+                            return [
+                                faults,
+                                vec![Fault::case(
+                                    5,
+                                    format!(
+                                        "{}'s scripted stream names no `framing`",
+                                        cell.upstream
+                                    ),
+                                )],
+                            ]
+                            .concat()
+                        }
+                    };
+                    let (frames, messages) = match scripted_events(answer) {
+                        Ok(read) => read,
+                        Err(why) => return [faults, vec![Fault::case(5, why)]].concat(),
+                    };
+                    scripted_kind = MessageKind::Event;
+                    scripted_messages = messages;
+                    match up["content"].as_str() {
+                        Some(pointer) => upstream_content = Some(assemble(&frames, pointer)),
+                        None => faults.push(Fault::case(
+                            5,
+                            format!(
+                                "{}'s scripted stream names no `content` pointer",
+                                cell.upstream
+                            ),
+                        )),
+                    }
+                    let pieces = framing.encode(&frames);
+                    let (writes, complete) = match run {
+                        Run::Stream(cut) => (cut.writes(&pieces), true),
+                        _ => {
+                            // The far end fails mid-stream: half the events, then the cut.
+                            let half = frames.len() / 2;
+                            (pieces[..half.min(pieces.len())].to_vec(), false)
+                        }
+                    };
+                    far.set(Script::Stream {
+                        status,
+                        headers,
+                        writes,
+                        complete,
+                    });
+                }
+                (_, Run::Refused) => {}
+            }
+            Some(route)
+        };
+
+        // Call, as a key of this run's own.
+        let before = self.counts();
+        let (key, signer) = match self.mint(caller_transport == Transport::SigV4) {
+            Ok(minted) => minted,
+            Err(why) => return [faults, vec![Fault::product(4, why)]].concat(),
+        };
+        let answered = self.call(
+            caller_transport,
+            &out,
+            &key,
+            signer.as_ref(),
+            &caller["sigv4"],
+        );
+        let mut credentials = vec![key.token.clone()];
+        if let Some((akid, secret)) = &signer {
+            credentials.push(akid.clone());
+            credentials.push(secret.clone());
+        }
+        let mut received_here = Vec::new();
+        let mut elsewhere = Vec::new();
+        let mut dialled = 0;
+        for (dialect, far_end) in &self.far_ends {
+            let got = far_end.since(before.get(dialect).copied().unwrap_or(0));
+            dialled += got.len();
+            if *dialect == cell.upstream {
+                received_here = got;
+            } else if !got.is_empty() {
+                elsewhere.push(format!("{dialect} ({} request(s))", got.len()));
+            }
+        }
+        let records = self.records(&key);
+        let unit = records
+            .first()
+            .and_then(|r| r["unit"].as_str())
+            .map(str::to_owned);
+        let read = match answered {
+            Ok(read) => read,
+            Err(why) => {
+                faults.push(Fault::product(
+                    3,
+                    format!("the caller read no answer: {why}"),
+                ));
+                return faults;
+            }
+        };
+
+        // A refused row.
+        if let Expect::Refused(refusal) = &cell.expect {
+            let error_at = caller["error"]["kind"]
+                .as_str()
+                .zip(caller["error"]["words"].as_str())
+                .map(|(kind, words)| ErrorAt {
+                    kind: kind.to_owned(),
+                    words: words.to_owned(),
+                });
+            let actions: BTreeSet<String> = refusal.audit.iter().cloned().collect();
+            let audit = self.audit(&actions, unit.as_deref());
+            faults.extend(refusal_holds(
+                shapes,
+                cell,
+                refusal,
+                &read,
+                error_at.as_ref(),
+                &Aftermath {
+                    dialled,
+                    records: &records,
+                    audit: &audit,
+                },
+            ));
+            return faults;
+        }
+        let route = route.expect("a served run has its upstream route");
+
+        // Checks 2 and 3.
+        faults.extend(upstream_request_valid(
+            shapes,
+            cell,
+            &route,
+            &received_here,
+            &elsewhere,
+            &credentials,
+        ));
+        let expect = AnswerExpect {
+            status: side["status"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok())
+                .unwrap_or(match caller_transport {
+                    Transport::Ws => 101,
+                    _ => 200,
+                }),
+            content_type: side["content_type"].as_str().map(str::to_ascii_lowercase),
+        };
+        let stream = if run == Run::Whole {
+            None
+        } else {
+            Some(stream_expect(side))
+        };
+        let (read_messages, read_kind, answer_env) = match (caller_transport, &stream) {
+            (Transport::Ws, _) => {
+                let frames: Vec<Value> = read
+                    .frames
+                    .iter()
+                    .filter_map(|f| json::parse_value(f).ok())
+                    .collect();
+                let env = json!({ "frames": frames.clone() });
+                (frames, MessageKind::Event, Some(env))
+            }
+            (_, None) => match json::parse_value(&read.body) {
+                Ok(body) => (
+                    vec![body.clone()],
+                    MessageKind::Answer,
+                    Some(json!({ "body": body })),
+                ),
+                Err(_) => {
+                    if read.status == expect.status {
+                        faults.push(Fault::product(3, "the caller's whole answer is not JSON"));
+                    }
+                    (Vec::new(), MessageKind::Answer, None)
+                }
+            },
+            (_, Some(Ok(expect_stream))) => {
+                let decoded = expect_stream.framing.decode(&read.body);
+                let mut events = Vec::new();
+                if run != Run::Failing {
+                    for (at, frame) in decoded.frames.iter().enumerate() {
+                        if is_sentinel(&expect_stream.end, frame) {
+                            continue;
+                        }
+                        match frame.json() {
+                            Some(event) => events.push(event),
+                            None => faults.push(Fault::product(
+                                3,
+                                format!("event {at} the caller read is not JSON"),
+                            )),
+                        }
+                    }
+                }
+                (events, MessageKind::Event, None)
+            }
+            (_, Some(Err(why))) => {
+                faults.push(Fault::case(5, why.clone()));
+                (Vec::new(), MessageKind::Event, None)
+            }
+        };
+        if run != Run::Failing && caller_transport == Transport::Grpc {
+            // A served gRPC call closes with status OK (gRPC over HTTP/2: `grpc-status: 0`).
+            if read.grpc_status.as_deref() != Some("0") {
+                faults.push(Fault::product(
+                    3,
+                    format!(
+                        "the gRPC caller read grpc-status {:?}, a served call's is 0",
+                        read.grpc_status
+                    ),
+                ));
+            }
+        }
+        if run != Run::Failing {
+            faults.extend(answer_valid(
+                shapes,
+                cell,
+                Messages {
+                    items: &scripted_messages,
+                    kind: scripted_kind,
+                },
+                &read,
+                &expect,
+                Messages {
+                    items: &read_messages,
+                    kind: read_kind,
+                },
+            ));
+        }
+
+        // Check 4: the fact table.
+        if run != Run::Failing {
+            let upstream_env = received_here.first().map(|r| r.envelope(&route.template));
+            let actions: BTreeSet<String> = case
+                .dropped
+                .iter()
+                .filter(|d| d.caller == cell.caller && d.upstream == cell.upstream)
+                .map(|d| d.audit.clone())
+                .collect();
+            let audit = self.audit(&actions, unit.as_deref());
+            faults.extend(semantics(
+                cell,
+                case,
+                &Exchange {
+                    caller_env: &out.envelope,
+                    upstream_env: upstream_env.as_ref(),
+                    scripted_env: &scripted_env,
+                    answer_env: answer_env.as_ref(),
+                    audit: &audit,
+                    unit: unit.as_deref(),
+                },
+            ));
+        }
+
+        // Check 5: the stream.
+        let pair = (
+            cell.case.clone(),
+            cell.caller.clone(),
+            cell.upstream.clone(),
+        );
+        match (&stream, run) {
+            (None, Run::Whole) => {
+                if let (Some(pointer), Some(env)) = (side["content"].as_str(), &answer_env) {
+                    if let Some(text) =
+                        json::pointer(env, &format!("/body{pointer}")).and_then(|v| v.as_str())
+                    {
+                        self.whole_content.insert(pair, text.to_owned());
+                    }
+                }
+            }
+            (Some(Ok(expect_stream)), _) => {
+                // Without the upstream's content pointer the case is already reported bad.
+                if let Some(sent) = &upstream_content {
+                    faults.extend(stream_holds(
+                        run == Run::Failing,
+                        expect_stream,
+                        &read,
+                        sent,
+                        self.whole_content.get(&pair).map(String::as_str),
+                    ));
+                }
+            }
+            _ => {}
+        }
+
+        // Check 6: the bill.
+        if run != Run::Failing {
+            faults.extend(bill_holds(cell, case, &records));
+            if let Some(record) = records.first() {
+                let label = match run {
+                    Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),
+                    _ => cell.label(),
+                };
+                self.bills.entry(cell.case.clone()).or_default().push((
+                    label,
+                    cell.upstream.clone(),
+                    classes(record),
+                ));
+            }
+        }
+        faults
+    }
+}
+
+/// A caller's WebSocket session: open, then each step; the frames it read.
+async fn ws_session(
+    port: u16,
+    target: &str,
+    headers: &[(String, String)],
+    plan: &[Step],
+) -> Result<Answered, String> {
+    let mut session = match super::ws_open(port, target, headers).await {
+        Ok(session) => session,
+        Err(0) => return Err("the upgrade was answered neither 101 nor an HTTP status".to_owned()),
+        Err(status) => {
+            return Ok(Answered {
+                status,
+                ..Answered::default()
+            })
+        }
+    };
+    let mut read = Answered {
+        status: 101,
+        complete: true,
+        ..Answered::default()
+    };
+    for step in plan {
+        match step {
+            Step::Send(event) => {
+                if session
+                    .send(Message::text(event.to_string()))
+                    .await
+                    .is_err()
+                {
+                    read.complete = false;
+                    break;
+                }
+            }
+            Step::Await(rule) => loop {
+                match tokio::time::timeout(WAIT, session.next()).await {
+                    Ok(Some(Ok(Message::Text(text)))) => {
+                        let frame = StreamEvent {
+                            name: None,
+                            data: text.as_str().as_bytes().to_vec(),
+                        };
+                        let hit = frame_matches(rule, &frame);
+                        read.frames.push(frame.data);
+                        if hit {
+                            break;
+                        }
+                    }
+                    Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => {
+                        read.complete = false;
+                        break;
+                    }
+                    Ok(Some(Ok(_))) => {}
+                }
+            },
+        }
+        if !read.complete {
+            break;
+        }
+    }
+    let _ = session.close(None).await;
+    Ok(read)
+}
+
+/// THE RUN of one plane's table (the five plane tests): every cell, one line each, then the counts.
+/// A plane whose pinned checkout has no table fails here: the red-first record its plane card
+/// (XD-2 to XD-6) turns green.
+pub fn run(plane: &str) {
+    let dir = table_dir(plane);
+    assert!(
+        dir.join("cells.tsv").is_file(),
+        "no translation table at the pinned revision: busbar-plane-{plane} holds no {}",
+        dir.join("cells.tsv").display()
+    );
+    let table = Table::load(&dir)
+        .unwrap_or_else(|why| panic!("XDIALECT {plane}: the translation table is refused:\n{why}"));
+    let mut matrix = Matrix::boot(plane, &table);
+    let mut results: Vec<(&Cell, Vec<Fault>)> = Vec::new();
+    for cell in &table.cells {
+        let faults = matrix.cell(cell);
+        println!("{}", cell_line(plane, cell, &faults));
+        results.push((cell, faults));
+    }
+    // Billing across the pairs of each case.
+    for (case_id, bills) in &matrix.bills {
+        let case = &table.cases[case_id];
+        for (label, why) in billing_identity(case, bills) {
+            if let Some((cell, faults)) = results
+                .iter_mut()
+                .find(|(cell, _)| cell.case == *case_id && label.starts_with(&cell.label()))
+            {
+                let fault = Fault::product(6, why);
+                println!("XDIALECT {plane} {} FAIL {}", cell.label(), fault.line());
+                faults.push(fault);
+            }
+        }
+    }
+    let failed = results
+        .iter()
+        .filter(|(_, faults)| !faults.is_empty())
+        .count();
+    let ran = results.len();
+    println!(
+        "XDIALECT {plane} {} passed, {failed} failed, {ran} ran of {} rows; {} documents verified",
+        ran - failed,
+        table.cells.len(),
+        table.shapes.documents()
+    );
+    assert!(
+        ran == table.cells.len(),
+        "XDIALECT {plane}: {ran} cells ran of {} rows",
+        table.cells.len()
+    );
+    assert!(
+        failed == 0,
+        "XDIALECT {plane}: {failed} cell(s) failed (the XDIALECT lines above say why)"
+    );
+}
+
+/// Read a case from its text (the self-test's planted cases).
+pub fn case_of(id: &str, text: &str) -> Case {
+    spec::case(&format!("{id}.json"), text.as_bytes()).unwrap_or_else(|why| panic!("{why}"))
+}

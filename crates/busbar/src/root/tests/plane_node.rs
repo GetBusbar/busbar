@@ -223,7 +223,7 @@ fn history_of(entries: &[(u64, f64)]) -> crate::root::kernel::PinnedHistory {
             0,
             true,
         );
-        history.append(busbar_kernel_ledger::cost::CardEntryDraft {
+        history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from: if n == 0 { 0 } else { *from },
             effective_until: None,
             card,
@@ -468,7 +468,7 @@ fn fee_history_of(
             *fee,
             present,
         );
-        history.append(busbar_kernel_ledger::cost::CardEntryDraft {
+        history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from: if n == 0 { 0 } else { *from },
             effective_until: None,
             card,
@@ -515,7 +515,7 @@ fn invoice_micros(
     let view = history.view();
     let era = view
         .entry_at(arrived_ms)
-        .map_or(0, busbar_kernel_ledger::cost::CardEntry::effective_from);
+        .map_or(0, busbar_kernel_ledger::cost::PriceEntry::effective_from);
     let bucket_start_secs = arrived_ms / 1_000 / 86_400 * 86_400;
     let at = invoice::row_priced_at_ms(bucket_start_secs, era);
     let (_, card) = view.card_at(at).expect("a card covers every instant");

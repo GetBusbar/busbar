@@ -188,7 +188,8 @@ pub struct Credentials<'a> {
     pub principal: Principal,
     /// An operator principal is present (AUTH_OPERATOR).
     pub operator: bool,
-    /// The route's webhook signature check: `Some(verified)`, `None` when it was not run.
+    /// A signed route's verdict from the auth instance core config binds it to: `Some(verified)`, `None` when no
+    /// check ran.
     pub signed: Option<bool>,
 }
 
@@ -355,32 +356,79 @@ pub fn refuse<K: Calls + ?Sized>(
     refusal: &ClientRefusal,
     effects: &dyn Effects,
 ) -> Vec<ToClient> {
+    refuse_request(calls, req, &[], refusal, effects)
+}
+
+/// [`refuse`] for a request whose session the plane opened: after the REFUSAL record core lends one
+/// BODY record, the request body exactly as the plane's `request` was handed it (never a head field,
+/// so never a credential carrier), so a dialect that answers in the request's own terms renders the
+/// refusal as the answer to that request (a JSON-RPC error echoes the request's id, JSON-RPC 2.0
+/// section 5). A plane that reads only the REFUSAL finds it by its tag, as before; an empty body
+/// lends nothing.
+pub fn refuse_request<K: Calls + ?Sized>(
+    calls: &K,
+    req: &PlaneIn<'_>,
+    body: &[u8],
+    refusal: &ClientRefusal,
+    effects: &dyn Effects,
+) -> Vec<ToClient> {
+    rendered(calls, req, body, refusal, effects).unwrap_or_else(|| plain_refusal(refusal))
+}
+
+/// The plane's own rendering of a refusal (`render(RENDER_REFUSAL)`, arg = one REFUSAL record); `None` when it
+/// cannot render it (it failed, broke the answer's shape, answered nothing, or the record would not encode), so the
+/// caller chooses core's own answer.
+pub fn rendered_refusal<K: Calls + ?Sized>(
+    calls: &K,
+    req: &PlaneIn<'_>,
+    refusal: &ClientRefusal,
+    effects: &dyn Effects,
+) -> Option<Vec<ToClient>> {
+    rendered(calls, req, &[], refusal, effects)
+}
+
+/// [`rendered_refusal`], the request's `body` lent after the REFUSAL when it is not empty
+/// ([`refuse_request`]).
+fn rendered<K: Calls + ?Sized>(
+    calls: &K,
+    req: &PlaneIn<'_>,
+    body: &[u8],
+    refusal: &ClientRefusal,
+    effects: &dyn Effects,
+) -> Option<Vec<ToClient>> {
     let mut arg = Reply::new();
-    if encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).is_err() {
-        return plain_refusal(refusal);
+    encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).ok()?;
+    if !body.is_empty() {
+        busbar_plugin_abi::records::Writer::put(
+            &mut arg,
+            busbar_plugin_abi::plane::tag::BODY,
+            body,
+        )
+        .ok()?;
     }
     match render(calls, req, RENDER_REFUSAL, arg.as_bytes(), effects) {
-        Ok(items) if !items.is_empty() => items,
-        Ok(_) => plain_refusal(refusal),
+        Ok(items) if !items.is_empty() => Some(items),
+        Ok(_) => None,
         Err(error) => {
             tracing::warn!(
                 ?error,
-                "a plane could not render a refusal; core's text is used"
+                "a plane could not render a refusal; core's answer is used"
             );
-            plain_refusal(refusal)
+            None
         }
     }
 }
 
-/// `render(RENDER_CATALOG)` for a ROUTE_CATALOG route: arg = one CAT_MODEL per model.
+/// `render(RENDER_CATALOG)` for a ROUTE_CATALOG route: arg = one catalog record per member of the route's walk kind
+/// the caller is granted; the plane renders the list in its own dialect.
 pub fn catalog<K: Calls + ?Sized>(
     calls: &K,
     req: &PlaneIn<'_>,
-    models: &[&str],
+    members: &[&str],
     effects: &dyn Effects,
 ) -> Result<Vec<ToClient>, SessionError> {
     let mut arg = Reply::new();
-    busbar_ports::codec::plane::encode_catalog(&mut arg, models)
+    busbar_ports::codec::plane::encode_catalog(&mut arg, members)
         .map_err(|_| SessionError::Encode)?;
     render(
         calls,
@@ -394,3 +442,7 @@ pub fn catalog<K: Calls + ?Sized>(
 #[cfg(test)]
 #[path = "tests/port_auth_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/refuse_request_tests.rs"]
+mod refuse_request_tests;

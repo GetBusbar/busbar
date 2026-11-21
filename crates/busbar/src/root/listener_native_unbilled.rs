@@ -24,6 +24,7 @@ use busbar_kernel::inbound::native::{
 use busbar_kernel::plane_driver::dispatch::LaneQualifier;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, PortSeat, ServeError, ServeIn, Served};
 use busbar_kernel::plane_driver::port_auth::{Credentials, Principal, Subject};
+use busbar_kernel_audit::HookApplied;
 use tokio::task::JoinHandle;
 
 use super::data::{self, ClientPipe};
@@ -43,6 +44,9 @@ impl UnbilledWork {
 
 pub(super) enum UnbilledAuthority {
     Served(Arc<PhysicalUnbilledExecution>),
+    /// Refused by one of the route's hooks, with no unit to hold the hooks' records: the records
+    /// of the hooks that ran, in the order they ran, for the refusal's own audit line.
+    HookRefused(Arc<PhysicalUnbilledExecution>, Vec<HookApplied>),
     Refused(PhysicalRefusal),
 }
 
@@ -58,12 +62,7 @@ pub(super) fn seat_of(
     let RouteTarget::Plane(target) = binding.route().target() else {
         return Err(InputError::Invalid);
     };
-    let routes = binding
-        .prepared()
-        .data()
-        .ok_or(InputError::Invalid)?
-        .downcast::<crate::root::serve::DataRoutes>()
-        .map_err(|_| InputError::Invalid)?;
+    let routes = data_routes(binding)?;
     let seat = routes
         .served
         .ports
@@ -103,17 +102,12 @@ pub(super) async fn prepare_verified(
         Err(failed) => return refused(request, failed, &route, &seat),
     };
     // Step 5 on a catalog: core builds the list of what this key may see; the plane only
-    // renders it. A restricted key sees its own pools' names and no others.
-    let models = if route.route_admission() == Admission::Catalog {
-        busbar_kernel::endpoints::catalog_names(
-            binding.app(),
-            &busbar_kernel::governance::GovCtx {
-                key: Some(Arc::clone(authorization.key())),
-            },
-            &LaneQualifier::default(),
-        )
+    // renders it. A restricted key sees only the members its grant names and no others. A
+    // listing more than one plane declares is rendered by the plane the arbitration picks.
+    let (render_seat, render_route, members) = if route.route_admission() == Admission::Catalog {
+        listing(&binding, &seat, route_id, &authorization)?
     } else {
-        Vec::new()
+        (seat.clone(), route_id, Vec::new())
     };
     let principal = Principal::Verified(Subject::Identity(authorization.identity().clone()));
     let snapshot = Arc::clone(authorization.snapshot());
@@ -128,9 +122,126 @@ pub(super) async fn prepare_verified(
         .map(Arc::new);
     let owner = Arc::new(request.complete_unbilled(authorization)?);
     serve(
-        owner, seat, route_id, snapshot, withheld, principal, models, hooked,
+        owner,
+        render_seat,
+        render_route,
+        ServeParts {
+            snapshot,
+            withheld,
+            principal,
+            members,
+            hooked,
+        },
     )
     .await
+}
+
+/// What one declarer of a listing lists for the caller: its seat, its route, and the names.
+struct Listed {
+    seat: PortSeat,
+    route: u32,
+    names: Vec<String>,
+}
+
+/// The catalog a verified caller reads on `seat`'s listing route `route`: the plane that renders
+/// it, its route, and the names it lists.
+///
+/// One declarer (the path is this plane's alone): the names core's own table shows the key
+/// (`endpoints::catalog_names`) and the seat's own members its grant approves, rendered by the
+/// seat. Several declarers (`port_mount::SharedListings`, sealed on the first one's line): each
+/// lists the members of its own walk kind the key may see (core's own table counted for the
+/// declarer walking that table's kind, else for the first), and core picks the renderer by kinds
+/// and declarations alone, naming no plane: (b) a declarer that lists every visible name renders
+/// its own list, the first such in the arbitration order; (c) otherwise the first declarer
+/// renders every visible name. A request a core ticket admitted is answered by the plane whose
+/// route the ticket was spent on, as on any route.
+fn listing(
+    binding: &busbar_kernel::inbound::native::RequestBinding,
+    seat: &PortSeat,
+    route: u32,
+    authorization: &busbar_kernel::auth::native_data::DataAuthorization,
+) -> Result<(PortSeat, u32, Vec<String>), InputError> {
+    let key = authorization.key();
+    let table = || {
+        busbar_kernel::endpoints::catalog_names(
+            binding.app(),
+            &busbar_kernel::governance::GovCtx {
+                key: Some(Arc::clone(key)),
+            },
+            &LaneQualifier::default(),
+        )
+    };
+    let own = |names: &mut Vec<String>, seat: &PortSeat| {
+        // The seat's own pools and members, each shown only where the key's grant approves it.
+        for name in seat.request_routes.listed_for(key) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    };
+    let routes = data_routes(binding)?;
+    let shared = routes
+        .listings
+        .sealed_on(&seat.instance, route)
+        .filter(|_| authorization.ticket_record().is_none());
+    let Some(shared) = shared else {
+        let mut names = table();
+        own(&mut names, seat);
+        return Ok((seat.clone(), route, names));
+    };
+    let mut declarers = Vec::with_capacity(shared.declarers.len());
+    for (instance, route) in &shared.declarers {
+        let seat = routes
+            .served
+            .ports
+            .iter()
+            .find(|seat| &seat.instance == instance)
+            .ok_or(InputError::Invalid)?;
+        declarers.push(Listed {
+            seat: seat.clone(),
+            route: *route,
+            names: Vec::new(),
+        });
+    }
+    // Core's own table is judged under one kind: it is the list of the declarer walking that
+    // kind (the arbitration order puts it first), else of the first declarer.
+    if let Some(first) = declarers.first_mut() {
+        first.names = table();
+    }
+    for listed in &mut declarers {
+        own(&mut listed.names, &listed.seat);
+    }
+    let mut visible: Vec<String> = Vec::new();
+    for listed in &declarers {
+        for name in &listed.names {
+            if !visible.contains(name) {
+                visible.push(name.clone());
+            }
+        }
+    }
+    // (b) a declarer that lists every visible name renders its own list.
+    if let Some(at) = declarers
+        .iter()
+        .position(|listed| visible.iter().all(|name| listed.names.contains(name)))
+    {
+        let listed = declarers.swap_remove(at);
+        return Ok((listed.seat, listed.route, listed.names));
+    }
+    // (c) otherwise the first declarer renders every visible name.
+    let first = declarers.into_iter().next().ok_or(InputError::Invalid)?;
+    Ok((first.seat, first.route, visible))
+}
+
+/// The serving generation's data routes the request was bound under.
+fn data_routes(
+    binding: &busbar_kernel::inbound::native::RequestBinding,
+) -> Result<Arc<crate::root::serve::DataRoutes>, InputError> {
+    binding
+        .prepared()
+        .data()
+        .ok_or(InputError::Invalid)?
+        .downcast::<crate::root::serve::DataRoutes>()
+        .map_err(|_| InputError::Invalid)
 }
 
 /// A request on a route whose record admits a caller that presents nothing: a public route, or an
@@ -149,13 +260,15 @@ pub(super) async fn prepare_unverified(
         owner,
         seat,
         route_id,
-        snapshot,
-        withheld,
-        Principal::Anonymous,
-        Vec::new(),
-        // No caller is verified: there is no request to run a hook under, and a hook-bound
-        // route that admits such a caller is not mounted (`NativeDataRoute::hooks_run`).
-        None,
+        ServeParts {
+            snapshot,
+            withheld,
+            principal: Principal::Anonymous,
+            members: Vec::new(),
+            // No caller is verified: there is no request to run a hook under, and a hook-bound
+            // route that admits such a caller is not mounted (`NativeDataRoute::hooks_run`).
+            hooked: None,
+        },
     )
     .await
 }
@@ -177,13 +290,15 @@ pub(super) async fn serve_signed(
         owner,
         seat,
         route_id,
-        verified,
-        Arc::clone(route.withheld()),
-        Principal::Anonymous,
-        Vec::new(),
-        // A signed sender earns no key for a hook to select by: a hook-bound signed route is
-        // never mounted (`NativeSignedRoute::offered`), so no invocation is handed on.
-        None,
+        ServeParts {
+            snapshot: verified,
+            withheld: Arc::clone(route.withheld()),
+            principal: Principal::Anonymous,
+            members: Vec::new(),
+            // A signed sender earns no key for a hook to select by: a hook-bound signed route is
+            // never mounted (`NativeSignedRoute::offered`), so no invocation is handed on.
+            hooked: None,
+        },
     )
     .await
 }
@@ -202,16 +317,28 @@ fn refused(
     })
 }
 
+/// What a request is served with besides its owner, seat and route.
+struct ServeParts {
+    snapshot: Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot>,
+    withheld: Arc<[Box<str>]>,
+    principal: Principal,
+    members: Vec<String>,
+    hooked: Option<Arc<UnbilledInvocation>>,
+}
+
 async fn serve(
     owner: Arc<PhysicalUnbilledExecution>,
     seat: PortSeat,
     route: u32,
-    snapshot: Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot>,
-    withheld: Arc<[Box<str>]>,
-    principal: Principal,
-    models: Vec<String>,
-    hooked: Option<Arc<UnbilledInvocation>>,
+    parts: ServeParts,
 ) -> Result<UnbilledResponse, InputError> {
+    let ServeParts {
+        snapshot,
+        withheld,
+        principal,
+        members,
+        hooked,
+    } = parts;
     let binding = owner.binding().clone();
     let deadline = binding.deadline().ok_or(InputError::Invalid)?;
     let lease = snapshot.request().clone();
@@ -225,7 +352,7 @@ async fn serve(
     // The plane is given the request minus the carriers the route's chain read, and the verified
     // identity, never the credential.
     http.withhold(withheld);
-    let (pipe, producer) = ClientPipe::open(source.clone());
+    let (pipe, producer) = ClientPipe::open(source.clone(), data::plane_fault(&seat));
     let executing = Arc::clone(&owner);
     // The registration lives until the session's task has ended (it is joined, never dropped
     // running): the hooks are heard under it for exactly that long.
@@ -263,7 +390,8 @@ async fn serve(
                     client: Some(producer.sink()),
                     carrier: seat.carrier.clone(),
                     intents: seat.intents.clone(),
-                    models,
+                    models: members,
+                    deadline: Some(deadline),
                 })
                 .await
         } else {
@@ -285,6 +413,7 @@ async fn serve(
         let _ = work.await;
         return Err(InputError::Invalid);
     };
+    let mut hook_refusal = None;
     let (response, work) = match head {
         Ok(head) => (pipe.response(head), Some(work)),
         Err(_) => {
@@ -294,16 +423,21 @@ async fn serve(
                 // the route's hooks at the hook's own status, before anything of the plane's
                 // answer was released.
                 Some(Served::Refused(refused)) => {
-                    if let Some(hook) = hooked.as_ref().and_then(|hooked| hooked.refused_by()) {
-                        // The refusal names the hook that refused, with no unit to hold it.
-                        tracing::info!(
-                            route,
-                            request_id = binding.invocation().request_id().get(),
-                            hook = hook.as_str(),
-                            status = refused.decision.status,
-                            hooks_ran = hooked.as_ref().map_or(0, |hooked| hooked.hooks().len()),
-                            "a hook refused a request on a route that opens no unit"
-                        );
+                    if let Some(hooked) = hooked.as_ref() {
+                        if let Some(hook) = hooked.refused_by() {
+                            // The refusal names the hook that refused. No unit holds the hooks'
+                            // records: the refusal's own audit line is written from them.
+                            let hooks = hooked.hooks();
+                            tracing::info!(
+                                route,
+                                request_id = binding.invocation().request_id().get(),
+                                hook = hook.as_str(),
+                                status = refused.decision.status,
+                                hooks_ran = hooks.len(),
+                                "a hook refused a request on a route that opens no unit"
+                            );
+                            hook_refusal = Some(hooks);
+                        }
                     }
                     (data::refusal_response(refused.items, &source)?, None)
                 }
@@ -317,7 +451,10 @@ async fn serve(
     };
     Ok(UnbilledResponse {
         response,
-        authority: UnbilledAuthority::Served(owner),
+        authority: match hook_refusal {
+            Some(hooks) => UnbilledAuthority::HookRefused(owner, hooks),
+            None => UnbilledAuthority::Served(owner),
+        },
         work: UnbilledWork(work),
     })
 }

@@ -14,9 +14,6 @@ its README and template today: no vulnerability has been published there.
 | ADV-1.6.0-4 | [A failed request straddling a window roll kept its fee on 1.5.5](refund-across-window-unrecordable.md) | Billing defect in 1.5.x (group bucket over-charged one fee), fixed in 1.6.0 |
 
 Each advisory states its affected versions, its evidence (file:line and/or commit sha), and
-either a fix commit or an explicit "no fix proposed" / "owner decision open" line. Where the
-ledger this was compiled from had no ruling on a question, the advisory says "not found" rather
-than inferring one.
+either its fix or why no fix is made.
 
-See also: [Upgrade from 1.5.5 to 1.6.0](../../migration-1.6.md#what-you-will-notice), "What you will
-notice," for the operator-facing summary these advisories back.
+See also: [Upgrade from 1.5.5 to 1.6.0](../../migration-1.6.md) for the upgrade steps.

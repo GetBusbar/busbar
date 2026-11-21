@@ -19,15 +19,28 @@ impl NestRoute for NoChildren {
     }
 }
 
+/// A key that states every grant a fixture walk needs: key access is deny by default
+/// (ARCH-DECISIONS 7), so a key with no list reaches nothing. `pool` and `server` (a command
+/// registration's kind) are each `["*"]`.
+fn every_scope_key(id: &str) -> Arc<VirtualKey> {
+    Arc::new(VirtualKey {
+        id: id.into(),
+        enabled: true,
+        allowed_scopes: Some(
+            ["pool", "server"]
+                .into_iter()
+                .map(|kind| busbar_contract::records::ScopeRef {
+                    kind: kind.into(),
+                    value: crate::plane_grants::grant::ALL_ITEMS.into(),
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    })
+}
+
 fn context(unit: u64) -> (InvocationContext, NativeInvocationAdmission) {
-    context_with_key(
-        unit,
-        Arc::new(VirtualKey {
-            id: "payer".into(),
-            enabled: true,
-            ..Default::default()
-        }),
-    )
+    context_with_key(unit, every_scope_key("payer"))
 }
 
 fn context_with_key(
@@ -160,15 +173,15 @@ fn catalog_routes() -> RequestRoutes {
 }
 
 fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
-    use crate::config::{self, providers, Grammar};
+    use crate::config::{self, providers};
     use crate::plane_driver::provider_catalog::ProviderPlane;
-    let grammar = Grammar::empty();
+    let grammar = crate::tests::pools_grammar("seat");
     let definitions = providers::catalog_from_str(
         "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
         &grammar,
     )
     .unwrap();
-    let deployment = config::deploy_from_yaml_str("providers:\n  provider: {api_key: none}\nmodels:\n  m:\n    provider: provider\n    upstream_model: wire-m\npools:\n  p: {members: [m]}\n  q: {members: [m]}\n", &grammar).unwrap();
+    let deployment = config::deploy_from_yaml_str("providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  p: {members: [m]}\n  q: {members: [m]}\n", &grammar).unwrap();
     let mut resolved = config::resolve_with_provider_planes(
         &deployment,
         &definitions,
@@ -177,6 +190,8 @@ fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
             image: "image".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }],
     )
     .unwrap();
@@ -193,14 +208,9 @@ fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
 fn named_pool_and_direct_model_have_distinct_admitted_scope() {
     let routes = catalog_routes();
     for (unit, selector, domain, pool) in [
-        (11, "p", RequestDomain::NamedPool("p".into()), "seat\u{1f}p"),
-        (12, "q", RequestDomain::NamedPool("q".into()), "seat\u{1f}q"),
-        (
-            13,
-            "m",
-            RequestDomain::DirectModel("m".into()),
-            "seat\u{1f}m",
-        ),
+        (11, "p", RequestDomain::Named("p".into()), "seat\u{1f}p"),
+        (12, "q", RequestDomain::Named("q".into()), "seat\u{1f}q"),
+        (13, "m", RequestDomain::Named("m".into()), "seat\u{1f}m"),
     ] {
         let (ctx, _lease) = context(unit);
         let walk = RequestWalk::new(&ctx).unwrap();
@@ -231,10 +241,11 @@ fn named_pool_and_direct_model_have_distinct_admitted_scope() {
     }
 }
 
-/// 1.5.5's `allowed_pools` table on the catalog seat (scope kind "pool", as the root states it for
-/// the seat that walks core's catalog): a restricted key reaches its pool and is refused (Scope,
-/// answered 403) on another; an unrestricted key and the open relay's anonymous key reach every
-/// pool. With no kind stated, a restricted key reaches nothing.
+/// The `allowed_pools` table on the catalog seat (scope kind "pool", as the root states it for
+/// the seat that walks core's catalog), under deny by default (ARCH-DECISIONS 7): a restricted key
+/// reaches its pool and is refused (Scope, answered 403) on another; a key granted `pool: ["*"]`
+/// reaches every pool; a key that states no grant, the anonymous key included, reaches none.
+/// With no kind stated, no key reaches anything.
 #[test]
 fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
     let restricted = || {
@@ -245,9 +256,19 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
             ..Default::default()
         })
     };
-    let unrestricted = || {
+    let every_pool = || {
         Arc::new(VirtualKey {
-            id: "unrestricted".into(),
+            id: "every-pool".into(),
+            enabled: true,
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                crate::plane_grants::grant::ALL_ITEMS,
+            )]),
+            ..Default::default()
+        })
+    };
+    let no_grant = || {
+        Arc::new(VirtualKey {
+            id: "no-grant".into(),
             enabled: true,
             ..Default::default()
         })
@@ -264,8 +285,10 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
     let table: Vec<(&str, Arc<VirtualKey>, &str, bool)> = vec![
         ("restricted key, its pool", restricted(), "p", true),
         ("restricted key, another pool", restricted(), "q", false),
-        ("unrestricted key", unrestricted(), "q", true),
-        ("anonymous key", anonymous(), "q", true),
+        ("every-pool key", every_pool(), "q", true),
+        ("every-pool key, its first pool", every_pool(), "p", true),
+        ("key with no grant", no_grant(), "q", false),
+        ("anonymous key with no grant", anonymous(), "q", false),
     ];
     for (unit, (case, key, selector, admitted)) in (40..).zip(table) {
         let (ctx, _lease) = context_with_key(unit, key);
@@ -276,12 +299,14 @@ fn scope_kind_pool_judges_allowed_pools_as_v155_did() {
             assert!(matches!(resolved, Err(AdmissionError::Scope)), "{case}");
         }
     }
-    let (ctx, _lease) = context_with_key(50, restricted());
-    let walk = RequestWalk::new(&ctx).unwrap();
-    assert!(matches!(
-        allocation(ctx).forward(&catalog_routes_with(None), &walk, Some("p")),
-        Err(AdmissionError::Scope)
-    ));
+    for (unit, key) in [(50, restricted()), (51, every_pool())] {
+        let (ctx, _lease) = context_with_key(unit, key);
+        let walk = RequestWalk::new(&ctx).unwrap();
+        assert!(matches!(
+            allocation(ctx).forward(&catalog_routes_with(None), &walk, Some("p")),
+            Err(AdmissionError::Scope)
+        ));
+    }
 }
 
 #[test]
@@ -319,7 +344,7 @@ fn a_member_scope_is_no_pool_grant_on_the_catalog_seat() {
     let routes = catalog_routes();
     let key = |scope: &str| {
         Arc::new(VirtualKey {
-            id: format!("granted-{scope}").into(),
+            id: format!("granted-{scope}"),
             enabled: true,
             allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(scope)]),
             ..Default::default()
@@ -371,6 +396,9 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
             id: "payer".into(),
             enabled: true,
             group: Some("g".into()),
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                crate::plane_grants::grant::ALL_ITEMS,
+            )]),
             ..Default::default()
         }),
     );
@@ -453,7 +481,7 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
             super::super::money::FeeRefund::CallerStatus,
         )
         .unwrap();
-    assert_eq!(child.domain(), &RequestDomain::NamedPool("q".into()));
+    assert_eq!(child.domain(), &RequestDomain::Named("q".into()));
     assert_eq!(
         child.pool(),
         admitted.pool(),
@@ -501,6 +529,9 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
 #[path = "../money/selected_admission_tests.rs"]
 mod selected_money;
 
+#[path = "../money/arrival_window_tests.rs"]
+mod arrival_window;
+
 #[test]
 fn command_registration_retains_the_real_definition_without_a_url_walk() {
     use crate::upstreams::{
@@ -540,10 +571,7 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
         receipt.registered_command().unwrap(),
         &definition
     ));
-    assert_eq!(
-        receipt.domain(),
-        &RequestDomain::Registration("command".into())
-    );
+    assert_eq!(receipt.domain(), &RequestDomain::Named("command".into()));
     assert!(
         receipt.walk_key().is_none(),
         "a command cannot masquerade as an HTTP exchange"

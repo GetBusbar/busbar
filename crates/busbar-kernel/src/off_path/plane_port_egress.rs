@@ -16,13 +16,34 @@ use crate::plane_driver::port_egress::{
 use crate::plane_driver::{MemberRoute, ResponseKeep};
 
 impl SeatPool {
-    /// The pool `instance` walks over `upstreams`.
+    /// The pool `instance` walks over `upstreams`, each upstream's `tls.client_identity` resolved through the
+    /// process's secret custody (by reference, under the core secret deadline, exactly as every core secret
+    /// resolves). A reference is resolved as written (the generation's grammar already read it when the
+    /// registration was typed), so no grammar is read here, least of all the live secret axis.
     ///
     /// # Errors
-    /// An upstream states a TLS check this path cannot enforce (more than one `pin_spki`, or a `client_identity`).
+    /// As [`Self::presenting`].
     pub fn of(
         instance: &str,
         upstreams: &crate::upstreams::ConfiguredUpstreams,
+    ) -> Result<Self, String> {
+        let custody = crate::config::secret::SecretResolver::builtins_only();
+        Self::presenting(instance, upstreams, &custody)
+    }
+
+    /// The pool `instance` walks over `upstreams`, each upstream's `tls.client_identity` (a secret reference to
+    /// one PEM text: the certificate chain, leaf first, and its private key) resolved through `custody` into its
+    /// route's anchors, so the connector presents it when the far end asks for a client certificate.
+    ///
+    /// # Errors
+    /// An upstream states a TLS check this path cannot enforce (more than one `pin_spki`), or a `client_identity`
+    /// that does not resolve, is not a certificate chain and its key, or holds a key that is not its leaf
+    /// certificate's: the seat does not compose (an identity is never silently dropped). The refusal names the
+    /// upstream's key, never the reference's source nor any byte of what it holds.
+    pub fn presenting(
+        instance: &str,
+        upstreams: &crate::upstreams::ConfiguredUpstreams,
+        custody: &dyn busbar_contract::secret::SecretResolve,
     ) -> Result<Self, String> {
         use crate::upstreams::Upstreams;
         use busbar_contract::abi::host::conn::connector::KEEP_ALL_EXCEPT_DENIED;
@@ -36,12 +57,18 @@ impl SeatPool {
             let Some(url) = def.url.as_deref() else {
                 continue;
             };
-            if def.tls.client_identity.is_some() {
-                return Err(format!(
-                    "`upstreams.{name}.tls.client_identity` is set, and plane `{instance}` cannot present a client \
-                     identity to an upstream yet: remove it or reach the upstream another way"
-                ));
-            }
+            let client_identity = def
+                .tls
+                .client_identity
+                .as_ref()
+                .map(|reference| {
+                    client_identity(custody, reference).map_err(|why| {
+                        format!(
+                            "`upstreams.{name}.tls.client_identity` of plane `{instance}` {why}"
+                        )
+                    })
+                })
+                .transpose()?;
             let key_pin = match def.tls.pin_spki.as_slice() {
                 [] => None,
                 [one] => Some(busbar_contract::abi::sdk::digest::tagged(one)),
@@ -60,9 +87,15 @@ impl SeatPool {
             routes.insert(
                 destination,
                 MemberRoute {
-                    connection_required: false,
+                    // A per-caller binding (its style is STYLE_CALLER, `upstream_credentials:
+                    // connection`) presents the verified caller's own grant and nothing shared: with
+                    // none presented the attempt refuses `credential_unavailable`, never sends bare.
+                    connection_required: def.auth.as_ref().is_some_and(|auth| auth.caller),
                     need: NeedId(index),
                     base_url: url.to_owned(),
+                    // The registration's shared binding is attached by the root once its auth
+                    // instance is open (`plane_seats::compose`): never its credential, only the
+                    // binding that asks the instance for it per attempt.
                     auth: None,
                     provider: busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(name)),
                     keep: ResponseKeep {
@@ -79,7 +112,7 @@ impl SeatPool {
                             .map(|anchor| anchor.der.clone())
                             .unwrap_or_default(),
                         key_pin,
-                        client_identity: None,
+                        client_identity,
                         private_reach: def.allow_private,
                     },
                     ride_anchors: Vec::new(),
@@ -93,6 +126,18 @@ impl SeatPool {
                 url: url.into(),
             });
         }
+        // Each member's WebSocket spelling rides a need of its own, numbered after every member's own
+        // need so no two needs of the seat are the same.
+        let mut next = u32::try_from(members.len()).map_err(|_| "too many upstreams".to_owned())?;
+        for member in &members {
+            if let Some(route) = routes.get_mut(&member.destination) {
+                if route.ride_websocket(NeedId(next)) {
+                    next = next
+                        .checked_add(1)
+                        .ok_or_else(|| "too many upstream needs".to_owned())?;
+                }
+            }
+        }
         // The pool is keyed by its own name: one shared text for both.
         let mut pools = foldhash::HashMap::default();
         let pool = busbar_kernel_egress::Pool::new(instance, walked);
@@ -103,6 +148,16 @@ impl SeatPool {
             routes,
             members,
         })
+    }
+
+    /// Every need the seat's members open on: each member's own and each it rides. A need allocated
+    /// beside this seat must be none of these.
+    pub fn needs(&self) -> impl Iterator<Item = NeedId> + '_ {
+        self.members.iter().map(|member| member.need).chain(
+            self.routes
+                .values()
+                .flat_map(|route| route.rides.iter().map(|(need, _)| *need)),
+        )
     }
 
     /// The probe service's members: each walked member's destination and configured upstream name.
@@ -122,6 +177,40 @@ impl SeatPool {
             })
             .collect()
     }
+}
+
+/// THE ONE READER of an upstream's client identity: `reference` resolved through `custody` to one PEM text holding
+/// the certificate chain (leaf first) and its private key, read through rustls-pki-types' PEM reader, the key
+/// checked through the crypto facade to be the leaf's own (`crypto::tls::identity_keys_match`). Err = core
+/// text saying what is wrong, never the reference's source, custody's own text, or any byte of the material.
+fn client_identity(
+    custody: &dyn busbar_contract::secret::SecretResolve,
+    reference: &busbar_contract::secret_ref::SecretRef,
+) -> Result<busbar_contract::transport::trust::ClientIdentity, &'static str> {
+    use rustls_pki_types::pem::PemObject as _;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+    const NOT_AN_IDENTITY: &str =
+        "is not one PEM text holding a certificate chain, leaf first, and its private key";
+    const NOT_ITS_KEY: &str = "holds a private key that is not the key of its leaf certificate";
+    let held = custody
+        .resolve(reference)
+        .map_err(|_| "could not be resolved through the secret kind")?;
+    let seal = crate::seal::lend();
+    let pem = held.expose(&seal).as_slice();
+    let mut cert_chain = Vec::new();
+    for cert in CertificateDer::pem_slice_iter(pem) {
+        cert_chain.push(cert.map_err(|_| NOT_AN_IDENTITY)?.as_ref().to_vec());
+    }
+    let Some(leaf) = cert_chain.first() else {
+        return Err(NOT_AN_IDENTITY);
+    };
+    let key = PrivateKeyDer::from_pem_slice(pem).map_err(|_| NOT_AN_IDENTITY)?;
+    busbar_contract::crypto::tls::identity_keys_match(&CertificateDer::from(leaf.as_slice()), &key)
+        .map_err(|_| NOT_ITS_KEY)?;
+    Ok(busbar_contract::transport::trust::ClientIdentity {
+        cert_chain,
+        private_key: busbar_contract::Secret::new(key.secret_der().to_vec()),
+    })
 }
 
 /// How a configured upstream reads as the plane's `Target` (§6.1): an upstream the instance's table names is a
@@ -146,4 +235,55 @@ pub fn upstream_targets(
         target.definition = Some(TargetDefinition::new(upstream));
         Some(target)
     })
+}
+
+/// The operator egress's far end: off the request path, an admin route's FORWARD walked for an
+/// operator's admin action (`PortUpstream::operator_walk`), never a customer's request.
+impl crate::plane_driver::port_egress::PortEgress {
+    /// Whether `named` (an operator name) is a member of this instance's pool an operator may
+    /// reach: one that does not relay a caller's own credential. An operator egress has no caller,
+    /// and busbar never substitutes its own credential for one.
+    pub(crate) fn operator_reachable(&self, named: &str) -> bool {
+        self.egress.pools.get(self.pool.as_str()).is_some_and(|pool| {
+            pool.members.iter().any(|member| {
+                crate::plane_driver::port_egress::operator_name(member.name.as_bytes()) == named.as_bytes()
+                    && !member.passthrough
+                    && !matches!(
+                        self.egress
+                            .routes
+                            .get(&member.destination)
+                            .and_then(|route| route.auth.as_ref()),
+                        Some(crate::plane_driver::AuthBinding::Configured(binding)) if binding.passthrough
+                    )
+            })
+        })
+    }
+
+    /// The far end of an operator egress: this instance's pool narrowed to the one member `named`
+    /// when an operator may reach it ([`Self::operator_reachable`]), else to no member. It routes
+    /// under no unit, with no caller credential and no delegated authorization; the member's own
+    /// configured credential is presented and the dial is judged exactly as any other dial is.
+    pub(crate) fn operator_far_end(
+        &self,
+        named: &str,
+        wants: &crate::plane_driver::port_upstream::Wants,
+    ) -> crate::plane_driver::EgressFarEnd<'_> {
+        let reachable = !named.is_empty() && self.operator_reachable(named);
+        let mut route = crate::plane_driver::port_egress::route_of(
+            self.egress.pool_name(&self.pool),
+            busbar_contract::UnitKey::new(0),
+            self.accept,
+            wants,
+        );
+        route.affinity = None;
+        route.allowed_member = Some(named.to_owned());
+        // A present map denies every pool absent from it, on fallback and retry too: the walk
+        // reaches the named member of this instance's own pool, or nothing.
+        route.member_grants = Some(if reachable {
+            std::collections::BTreeMap::from([(self.pool.clone(), vec![named.to_owned()])])
+        } else {
+            std::collections::BTreeMap::new()
+        });
+        self.egress.unit(route)
+    }
 }

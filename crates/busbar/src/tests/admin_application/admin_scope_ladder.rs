@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+use busbar_contract::json::{self, JsonValueTrait as _};
+
+use crate::root::test_plugins as plugins;
+use crate::test_common as common;
+
+const AUDIENCE: &str = "api://admin-scope-ladder";
+
+#[tokio::test]
+async fn test_admin_v1_scope_ladder_e2e_with_group_mapped_principals() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_5B5DEF57CAA0";
+    const WITNESS: &str =
+        "actual root case test_admin_v1_scope_ladder_e2e_with_group_mapped_principals completed";
+    if std::env::var_os(CHILD).is_none() {
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let name = std::thread::current()
+            .name()
+            .expect("the test runner names its exact test thread")
+            .to_string();
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("start the isolated actual-root case"),
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                use std::io::Read;
+                let mut output = String::new();
+                child
+                    .0
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut output)
+                    .unwrap();
+                assert!(
+                    status.success(),
+                    "the actual-root child failed: {status}: {output}"
+                );
+                assert!(
+                    output.contains(WITNESS),
+                    "the exact child did not complete its assertions: {output}"
+                );
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the actual-root child timed out"
+            );
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+    }
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    crate::dist_root_install::install();
+    let store_library = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&store_library).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &store_library,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let directory = plugins::scratch(
+        "test_admin_v1_scope_ladder_e2e_with_group_mapped_principals-actual-store",
+    );
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        manifest,
+        &std::fs::read(store_library).expect("the actual Store artifact reads"),
+    );
+    std::fs::write(directory.join("store.tar.gz"), archive).expect("stage the actual Store");
+    let settings: json::Value = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let oidc_path = common::plugins::token_verifier_cdylib_path()
+        .expect("the freshly built actual OIDC product is required");
+    // A native MIN-3 image: its stamp names it (the door statement reader is gone with the door path).
+    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    let viewers_token = common::credentials::token_for("viewers", &["viewers"], AUDIENCE);
+    let admins_token = common::credentials::token_for("admins", &["admins"], AUDIENCE);
+    let strangers_token = common::credentials::token_for("strangers", &["strangers"], AUDIENCE);
+    let sneaky_token = common::credentials::token_for("sneaky", &["sneaky"], AUDIENCE);
+    let hook_path = std::path::PathBuf::from(
+        std::env::var_os("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB")
+            .expect("BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB names the actual webrequest hook image"),
+    );
+    let hook_manifest = crate::root::test_plugins::native_manifest(
+        "hook",
+        &hook_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let archive = plugins::signed(
+        &crate::dist_root_install::release_key(),
+        hook_manifest,
+        &std::fs::read(hook_path).unwrap(),
+    );
+    std::fs::write(directory.join("hook.tar.gz"), archive)
+        .expect("stage actual signed hook product");
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "outbound": { "block_private_addresses": false },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
+    });
+    document["identity-providers"]["test-scope-module"] = json::json!({
+        "module": oidc_module,
+        "settings": common::credentials::settings(AUDIENCE),
+        "max_admin_scope": "full",
+    });
+    document["identity-providers"]["other-module"] = json::json!({
+        "module": oidc_module,
+        "settings": common::credentials::settings("api://other-provider"),
+        "max_admin_scope": "full",
+    });
+    document["auth"]["chain"] = json::json!(["other-module"]);
+    document["auth"]["admin_auth"] = json::json!(["test-scope-module", operator]);
+    document["auth"]["role_bindings"] = json::json!({
+        "test-scope-module": {
+            "viewers": { "admin_scope": "read-only" },
+            "admins": { "admin_scope": "full" },
+        },
+        "other-module": { "sneaky": { "admin_scope": "full" } },
+    });
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
+    )
+    .await;
+    assert!(
+        app.plugin_registry.resolve("webrequest").is_some(),
+        "the actual signed hook product is admitted before any registration request"
+    );
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+    let with = |tok: &str, req: reqwest::RequestBuilder| {
+        req.header("authorization", format!("Bearer {tok}"))
+            .header("content-type", "application/json")
+    };
+    let hook_body = json::json!({
+        "name": "scoped-hook",
+        "config": {"kind": "tap", "module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}}
+    })
+    .to_string();
+    let key_body = json::json!({"name": "k"}).to_string();
+
+    let r = with(
+        &viewers_token,
+        client.get(format!("http://{addr}/api/v1/admin/info")),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(r.status().as_u16(), 200, "read-only can read");
+    let r = with(
+        &viewers_token,
+        client.post(format!("http://{addr}/api/v1/admin/keys")),
+    )
+    .body(key_body.clone())
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(r.status().as_u16(), 403, "read-only cannot mint (Full)");
+    let body: json::Value = r.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "forbidden");
+    let r = with(
+        &viewers_token,
+        client.post(format!("http://{addr}/api/v1/admin/hooks")),
+    )
+    .body(hook_body.clone())
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(
+        r.status().as_u16(),
+        403,
+        "read-only cannot register hooks (Full)"
+    );
+
+    let r = with(
+        &admins_token,
+        client.post(format!("http://{addr}/api/v1/admin/hooks")),
+    )
+    .body(hook_body.clone())
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(r.status().as_u16(), 201, "full registers hooks");
+    let r = with(
+        &admins_token,
+        client.post(format!("http://{addr}/api/v1/admin/keys")),
+    )
+    .body(key_body.clone())
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(r.status().as_u16(), 201, "full mints keys");
+
+    let r = with(
+        &strangers_token,
+        client.get(format!("http://{addr}/api/v1/admin/info")),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(r.status().as_u16(), 403, "unmapped groups grant nothing");
+
+    let r = with(
+        &sneaky_token,
+        client.get(format!("http://{addr}/api/v1/admin/info")),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(
+        r.status().as_u16(),
+        403,
+        "a role bound under another module grants nothing through this one"
+    );
+
+    let r = with(
+        "admintok",
+        client.post(format!("http://{addr}/api/v1/admin/keys")),
+    )
+    .body(key_body)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(r.status().as_u16(), 201, "operator token stays full");
+
+    handle.abort();
+    println!("{WITNESS}");
+}

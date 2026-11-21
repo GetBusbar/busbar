@@ -1,0 +1,1458 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The core/plugin boundary rules (ARCH-PLAN §4, BOUNDARY-AUDIT "Source rules"; owner, 19 Nov: "core knows
+//! nothing about specific plugins, only kinds" and "plugins know only how to talk to core").
+//!
+//! Over core's tree (`core-boundary`), every Rust file of the repository but `dist/` (composition) and test code
+//! (S1; MGR-C1: no list of scanned paths, so a file no card owns is scanned too). Core speaks the seven kinds,
+//! the ONE-PATH steps and its generic services, nothing specific (owner rule, ONE-PATH.md):
+//! - S1: the §15.8 identity rule (`core_scan.rs`) over that whole scope, not the old crate list;
+//! - S2 concept-words: no plugin concept word in an identifier, a string literal or a comment. The words are
+//!   generated, never kept here: each `plugins.yaml` entry's `vocabulary:` (the plugin's root term, resource
+//!   kinds, units and protocol words) plus its distinctive names (repo, manifest name, former names);
+//! - S3 no-plane-string-branch: no literal equal to a plugin word in `==`/`!=`, `eq`, a `match` arm,
+//!   `matches!`, a `const`/`static` array, `serde(rename|alias)`, or a segment of a route path;
+//! - S4 auth-reads-no-plane-block: core's authn, ingress and validation code reads no key out of a plane's
+//!   block (it absorbs busbar-contract's `plane_agnostic_auth`, whose plane words S2 now covers everywhere);
+//! - S5 abi-kind-neutral: the plane kind's ABI items carry no authn word outside the `retired {}` list;
+//! - S6 one-authn-impl: a chain runner (`run_chain*`) is called only from `busbar-kernel/src/auth/native_*`.
+//! - S11 one-arrival: outside the loader's image-arrival code (admission and image identity, archive fetch,
+//!   unpacking, signature check), no branch (`if`/`while` conditions incl. `let` patterns, `match` scrutinee,
+//!   arms and guards, `matches!`) reads whether a plugin was linked or dropped in
+//!   (owner, ONE-PATH.md: "core <> 7 kinds <> drop in or compiled in (same thing)").
+//! - S12 issuer-plane-blind: `busbar-core-oauth2` (tests included) names no plane word; S2 allows `oauth`,
+//!   `dpop`, `cimd` inside that crate only. R22 keeps the kernel's `oauth_as:` block, so S12 does not ask the
+//!   kernel to drop that identifier.
+//!
+//! Over a plugin repository (`plugin-boundary <repo-dir>`, run from the plugin's CI):
+//! - S7 planes-no-auth: a plane names no authn item or word outside a third-party payload module;
+//! - S8 auth-no-planes: an auth plugin names no plane and no route;
+//! - S9 plugin-deps: `Cargo.lock` holds no other plugin's repository, no `busbar-ports`, one engine rev, and
+//!   no auth repo carries a `*-oauth-as` crate or states `D_SERVE_PUBLIC` with a well-known
+//!   authorization-server path, and the repo's own crates depend on no engine crate but `busbar-plugin-abi`, `busbar-plugin-test`,
+//!   `busbar-crypto-backend`;
+//! - S10 fs-by-capability: file access only in a repo whose manifest declares the filesystem need
+//!   (`[package.metadata.busbar] needs = ["filesystem"]`), never by repo name (CC-64).
+//!
+//! Test code is never scanned: `tests/` trees, test files by name, `#[cfg(test)]` items and modules,
+//! `#[test]` fns. There is no allowlist: a finding is fixed in the code.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use quote::ToTokens;
+use syn::parse::ParseStream;
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{BinOp, Expr, ExprLit, Item, Lit, Pat, Token};
+
+use super::core_scan::{identity_hits, test_file};
+use super::fleet::parse_registry;
+use super::plugin_rules::{fs_lines, is_plugin_crate, KINDS};
+use super::{is_test, item_attrs, rel, rust_files, scan_source, sorted_entries, Outcome};
+
+/// Core words a plugin may never claim: `provider(s)`, the generic connection library (D2). `pool(s)` is not
+/// one (E18-C1, M14): a pool is the llm plane's word, refused even as a reserved key.
+pub(crate) const CORE_WORDS: [&str; 2] = ["provider", "providers"];
+/// Core compounds a plugin word may sit inside: the rate card is core money (D3).
+const CORE_COMPOUNDS: [&str; 1] = ["rate_card"];
+/// S4's subject: core's authn, ingress and validation code. `(path, stem)`: a directory or file, or (stem)
+/// every file whose path starts with it.
+const S4_SCOPE: [(&str, bool); 6] = [
+    ("crates/busbar-kernel/src/auth", false),
+    ("crates/busbar-kernel/src/inbound", false),
+    ("crates/busbar-kernel/src/config_validate", false),
+    ("crates/busbar/src/root/min3_auth", true),
+    ("crates/busbar/src/root/listener_native", true),
+    ("crates/busbar/src/root/min3_listener_plan.rs", false),
+];
+/// Receivers that hold a plane's block in core (S4): a keyed read through one is a read of plane config.
+const BLOCK_RECEIVERS: [&str; 6] = ["block", "section", "sections", "plane", "term", "bag"];
+/// Keyed reads (S4).
+const KEYED_READS: [&str; 8] = [
+    "get",
+    "get_mut",
+    "contains_key",
+    "remove",
+    "shift_remove",
+    "get_key",
+    "get_str",
+    "pointer",
+];
+/// S5: where the plugin interface declares its kinds.
+const KINDS_DIR: &str = "crates/busbar-plugin-abi/src/kinds";
+/// S5's subject: the plane kind's ABI items.
+const PLANE_ABI: [&str; 2] = [
+    "crates/busbar-plugin-abi/src/kinds/plane",
+    "crates/busbar-contract/src/abi/plane",
+];
+/// Authn words (core's own vocabulary): S5 refuses them in the plane kind's ABI.
+const AUTHN_WORDS: [&str; 7] = [
+    "auth",
+    "cred",
+    "challenge",
+    "ticket",
+    "mint",
+    "audience",
+    "resource_metadata",
+];
+/// S6: the only home of a chain runner's callers.
+const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
+/// S7: authn items and words a plane never states (core authenticates, then calls the plane).
+const PLANE_AUTH_ITEMS: [&str; 2] = ["D_ROUTE_CRED_HEADER", "D_ROUTE_CHALLENGE"];
+const PLANE_AUTH_WORDS: [&str; 8] = [
+    "bearer",
+    "www-authenticate",
+    "resource_metadata",
+    "oauth-protected-resource",
+    "authorization_servers",
+    "canonical_uri",
+    "issuer",
+    "audience",
+];
+/// S7: a third-party protocol payload module (a path component or file stem) may carry those words.
+const PAYLOAD_MODULES: [&str; 2] = ["payload", "payloads"];
+/// S8: what an auth plugin never names beside the planes themselves.
+const AUTH_NEVER: [&str; 4] = ["plane", "planes", "route", "routes"];
+/// S9: the only engine crates a plugin's own crates depend on.
+const PLUGIN_ENGINE_DEPS: [&str; 3] = [
+    "busbar-plugin-abi",
+    "busbar-plugin-test",
+    "busbar-crypto-backend",
+];
+/// S9: an engine crate no plugin graph may hold at all.
+const NEVER_IN_PLUGIN: [&str; 1] = ["busbar-ports"];
+/// S10: the manifest need that grants file access.
+const FS_NEED: &str = "filesystem";
+/// S2/S12: core's own issuance crate. The words in [`ISSUER_WORDS`] are core's protocol words inside it only.
+const ISSUER_CRATE: &str = "crates/busbar-core-oauth2/";
+/// S2: the concept words (the oauth auth plugin's vocabulary) that are core's own issuance protocol words
+/// inside [`ISSUER_CRATE`]; everywhere else in the S1 scope, the kernel included, they stay refused.
+const ISSUER_WORDS: [&str; 3] = ["oauth", "dpop", "cimd"];
+/// S9: a crate name an auth repo never carries (core serves the authorization server, not a plugin), and the
+/// well-known authorization-server paths an auth repo never serves on the public listener.
+const AUTH_NEVER_CRATE_SUFFIX: &str = "-oauth-as";
+const AUTH_SERVER_PATHS: [&str; 2] = ["oauth-authorization-server", "openid-configuration"];
+const SERVE_PUBLIC: &str = "D_SERVE_PUBLIC";
+
+// ---- the generated vocabulary ---------------------------------------------------------------------------------
+
+/// The words the rules refuse, generated from `plugins.yaml` (and the enterprise stamps).
+#[derive(Debug, Default)]
+pub(crate) struct Vocab {
+    /// S2: each concept word, keyed by its normalized form (lower-case letters and digits only).
+    pub concept: BTreeMap<String, String>,
+    /// S3: literal values (lower-case) that name a plugin or one of its words.
+    pub branch: BTreeSet<String>,
+    /// S8: the planes' names (their aliases), normalized.
+    pub planes: BTreeMap<String, String>,
+    /// S1: the §15.8 identity words.
+    pub identity: BTreeSet<String>,
+}
+
+/// Lower-case letters and digits only: `token_input`, `TokenInput` and `token-input` are one word.
+pub(crate) fn normalize(word: &str) -> String {
+    word.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+impl Vocab {
+    pub(crate) fn new(plugins_yaml: &str, extra: &str) -> Self {
+        let registry = parse_registry(plugins_yaml);
+        let core: BTreeSet<String> = CORE_WORDS.iter().map(|w| normalize(w)).collect();
+        let mut vocab = Vocab {
+            identity: super::fleet::plugin_words(plugins_yaml, extra),
+            ..Vocab::default()
+        };
+        for entry in &registry.entries {
+            let plane = entry.kind.as_deref() == Some("plane");
+            let mut names: Vec<&String> = vec![&entry.repo];
+            names.extend(entry.manifest_name.iter());
+            names.extend(entry.former_names.iter());
+            names.extend(entry.retired.iter().filter(|w| w.contains('-')));
+            for name in names {
+                vocab.branch.insert(name.to_ascii_lowercase());
+                vocab.concept.insert(normalize(name), name.clone());
+            }
+            for word in &entry.vocabulary {
+                if core.contains(&normalize(word)) {
+                    continue;
+                }
+                vocab.branch.insert(word.to_ascii_lowercase());
+                vocab.concept.insert(normalize(word), word.clone());
+            }
+            if plane {
+                if let Some(alias) = &entry.alias {
+                    vocab.planes.insert(normalize(alias), alias.clone());
+                }
+            }
+        }
+        for line in extra.lines().map(str::trim) {
+            if !line.is_empty() && !line.starts_with('#') {
+                vocab.branch.insert(line.to_ascii_lowercase());
+                vocab.concept.insert(normalize(line), line.to_string());
+            }
+        }
+        vocab.concept.retain(|key, _| !key.is_empty());
+        vocab.planes.retain(|key, _| !key.is_empty());
+        vocab
+    }
+}
+
+/// The words of `text`, lower-cased: split at anything that is not a letter or digit and at camel-case
+/// boundaries (`AgentCard` is `agent card`, `MCPServer` is `mcp server`; `a2a` stays one word).
+pub(crate) fn words_of(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut word = String::new();
+    for (at, &c) in chars.iter().enumerate() {
+        if !c.is_ascii_alphanumeric() {
+            if !word.is_empty() {
+                out.push(std::mem::take(&mut word));
+            }
+            continue;
+        }
+        if c.is_ascii_uppercase() && !word.is_empty() {
+            let prev = chars[at - 1];
+            let next_lower = chars.get(at + 1).is_some_and(char::is_ascii_lowercase);
+            if prev.is_ascii_lowercase() || (prev.is_ascii_uppercase() && next_lower) {
+                out.push(std::mem::take(&mut word));
+            }
+        }
+        word.push(c.to_ascii_lowercase());
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+/// Each listed word found in `words` as a run of whole words whose letters joined are the word
+/// (`o` `auth` is `oauth`, `token` `input` is `token_input`), outside the core compounds. Values are the
+/// words as declared, in order of first appearance.
+pub(crate) fn listed_in(words: &[String], list: &BTreeMap<String, String>) -> Vec<String> {
+    let longest = list.keys().map(String::len).max().unwrap_or(0);
+    let mut masked = vec![false; words.len()];
+    for compound in CORE_COMPOUNDS.iter().map(|c| normalize(c)) {
+        for (start, end) in runs(words, |joined| joined == compound, compound.len()) {
+            masked[start..end].fill(true);
+        }
+    }
+    let mut found = Vec::new();
+    for (start, end) in runs(words, |joined| list.contains_key(joined), longest) {
+        if masked[start..end].iter().any(|m| *m) {
+            continue;
+        }
+        let key: String = words[start..end].concat();
+        if let Some(word) = list.get(&key) {
+            if !found.contains(word) {
+                found.push(word.clone());
+            }
+        }
+    }
+    found
+}
+
+/// Every `[start, end)` run of words whose concatenation `hit` accepts, the joined length capped.
+fn runs(words: &[String], hit: impl Fn(&str) -> bool, cap: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for start in 0..words.len() {
+        let mut joined = String::new();
+        for (end, word) in words.iter().enumerate().skip(start) {
+            joined.push_str(word);
+            if joined.len() > cap {
+                break;
+            }
+            if hit(&joined) {
+                out.push((start, end + 1));
+            }
+        }
+    }
+    out
+}
+
+// ---- test regions ---------------------------------------------------------------------------------------------
+
+/// The line ranges of a file's test items (`#[cfg(test)]`, `#[test]`), inline modules entered.
+fn test_ranges(items: &[Item], out: &mut Vec<(usize, usize)>) {
+    for item in items {
+        if is_test(item_attrs(item)) {
+            out.push(span_lines(item));
+            continue;
+        }
+        match item {
+            Item::Mod(module) => {
+                if let Some((_, inner)) = &module.content {
+                    test_ranges(inner, out);
+                }
+            }
+            Item::Impl(block) => {
+                for inner in &block.items {
+                    if let syn::ImplItem::Fn(f) = inner {
+                        if is_test(&f.attrs) {
+                            out.push(span_lines(f));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn span_lines(node: &impl Spanned) -> (usize, usize) {
+    let span = node.span();
+    (span.start().line, span.end().line)
+}
+
+// ---- S2: concept words ----------------------------------------------------------------------------------------
+
+/// S2 over one file: `(line, word)` for every concept word in code, a literal or a comment outside test items.
+pub(crate) fn concept_hits(
+    text: &str,
+    file: Option<&syn::File>,
+    list: &BTreeMap<String, String>,
+) -> Vec<(usize, String)> {
+    let mut skip = Vec::new();
+    if let Some(file) = file {
+        test_ranges(&file.items, &mut skip);
+    }
+    let mut hits = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let number = index + 1;
+        if skip.iter().any(|(a, b)| (*a..=*b).contains(&number)) {
+            continue;
+        }
+        for word in listed_in(&words_of(line), list) {
+            hits.push((number, word));
+        }
+    }
+    hits
+}
+
+/// The concept words as S2 reads them inside the issuer crate: core's issuance protocol words are allowed.
+fn issuer_concept(list: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut out = list.clone();
+    for word in ISSUER_WORDS {
+        out.remove(&normalize(word));
+    }
+    out
+}
+
+/// S12 issuer-plane-blind: the issuer crate (tests included) holds no plane root term, plane key or plane name
+/// (the generated word list of S2, plus the planes' names). The issuance words of [`ISSUER_WORDS`] are its own.
+/// DESIGN-REFINE R22 keeps the kernel's top-level `oauth_as:` block, so the kernel is not asked to drop that
+/// identifier here; the kernel's oauth words stay refused by S2.
+pub(crate) fn issuer_blind(root: &Path, vocab: &Vocab) -> Outcome {
+    let dir = root.join(ISSUER_CRATE.trim_end_matches('/'));
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut list = issuer_concept(&vocab.concept);
+    list.extend(vocab.planes.clone());
+    let mut files = Vec::new();
+    walk_repo(&dir, &mut files)?;
+    let mut findings = Vec::new();
+    for file in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+    {
+        let relative = rel(root, file);
+        let text = std::fs::read_to_string(file).map_err(|error| format!("{relative}: {error}"))?;
+        // No parse: test items and files are read too, so no test range is skipped.
+        for (line, word) in concept_hits(&text, None, &list) {
+            findings.push(format!(
+                "{relative}:{line}: the plane word `{word}` in the issuer crate \
+                 (S12 issuer-plane-blind)"
+            ));
+        }
+    }
+    Ok(findings)
+}
+
+// ---- S3: no plane string branch --------------------------------------------------------------------------------
+
+fn lit_str(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Lit(ExprLit {
+            lit: Lit::Str(s), ..
+        }) => Some(s.value()),
+        Expr::Paren(p) => lit_str(&p.expr),
+        Expr::Reference(r) => lit_str(&r.expr),
+        Expr::Group(g) => lit_str(&g.expr),
+        _ => None,
+    }
+}
+
+struct Branch<'v> {
+    words: &'v BTreeSet<String>,
+    hits: Vec<(usize, String)>,
+}
+
+impl Branch<'_> {
+    fn check(&mut self, value: &str, line: usize, site: &str) {
+        if self.words.contains(&value.to_ascii_lowercase()) {
+            self.hits.push((line, format!("`{value}` in {site}")));
+        }
+    }
+
+    fn check_expr(&mut self, expr: &Expr, site: &str) {
+        if let Some(value) = lit_str(expr) {
+            self.check(&value, expr.span().start().line, site);
+        }
+    }
+
+    fn check_pat(&mut self, pat: &Pat, line: usize) {
+        let mut stack = vec![pat];
+        while let Some(pat) = stack.pop() {
+            match pat {
+                Pat::Or(or) => stack.extend(or.cases.iter()),
+                Pat::Paren(p) => stack.push(&p.pat),
+                Pat::Reference(r) => stack.push(&r.pat),
+                Pat::Lit(l) => {
+                    if let Lit::Str(s) = &l.lit {
+                        self.check(&s.value(), line, "a match arm");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The literals of an array initializer (`[..]`, `&[..]`), recursively.
+    fn check_array(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Array(array) => {
+                for elem in &array.elems {
+                    self.check_expr(elem, "a const array");
+                    self.check_array(elem);
+                }
+            }
+            Expr::Reference(r) => self.check_array(&r.expr),
+            Expr::Tuple(tuple) => {
+                for elem in &tuple.elems {
+                    self.check_expr(elem, "a const array");
+                    self.check_array(elem);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Branch<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !is_test(&node.attrs) {
+            visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
+        self.check_array(&node.expr);
+        visit::visit_item_const(self, node);
+    }
+
+    fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
+        self.check_array(&node.expr);
+        visit::visit_item_static(self, node);
+    }
+
+    fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
+        if matches!(node.op, BinOp::Eq(_) | BinOp::Ne(_)) {
+            self.check_expr(&node.left, "a comparison");
+            self.check_expr(&node.right, "a comparison");
+        }
+        visit::visit_expr_binary(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        if matches!(
+            node.method.to_string().as_str(),
+            "eq" | "ne" | "eq_ignore_ascii_case"
+        ) {
+            self.check_expr(&node.receiver, "a comparison");
+            if let Some(arg) = node.args.first() {
+                self.check_expr(arg, "a comparison");
+            }
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+        for arm in &node.arms {
+            self.check_pat(&arm.pat, arm.pat.span().start().line);
+        }
+        visit::visit_expr_match(self, node);
+    }
+
+    fn visit_attribute(&mut self, node: &'ast syn::Attribute) {
+        if node.path().is_ident("serde") {
+            let mut toks = Vec::new();
+            super::plugin_rules::flatten(node.meta.to_token_stream(), &mut toks);
+            for pair in toks.windows(3) {
+                if matches!(pair[0].text.as_str(), "rename" | "alias")
+                    && pair[1].text == "="
+                    && pair[2].text.starts_with('"')
+                {
+                    let value = pair[2].text.trim_matches('"').to_string();
+                    self.check(&value, pair[2].line, "serde(rename)");
+                }
+            }
+        }
+        if !node.path().is_ident("doc") {
+            visit::visit_attribute(self, node);
+        }
+    }
+
+    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
+        let value = node.value();
+        if value.starts_with('/') {
+            for segment in value.split(['/', '?']).filter(|s| !s.is_empty()) {
+                if self.words.contains(&segment.to_ascii_lowercase()) {
+                    self.hits.push((
+                        node.span().start().line,
+                        format!("`{segment}` in the route path `{value}`"),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "matches")
+        {
+            let parsed = node.parse_body_with(|input: ParseStream| {
+                let _: Expr = input.parse()?;
+                input.parse::<Token![,]>()?;
+                let rest: TokenStream = input.parse()?;
+                Ok(rest)
+            });
+            if let Ok(rest) = parsed {
+                let mut toks = Vec::new();
+                super::plugin_rules::flatten(rest, &mut toks);
+                for tok in toks.iter().filter(|t| t.text.starts_with('"')) {
+                    self.check(tok.text.trim_matches('"'), tok.line, "matches!");
+                }
+            }
+        }
+        visit::visit_macro(self, node);
+    }
+}
+
+/// S3 over one parsed file.
+pub(crate) fn branch_hits(file: &syn::File, words: &BTreeSet<String>) -> Vec<(usize, String)> {
+    let mut scan = Branch {
+        words,
+        hits: Vec::new(),
+    };
+    scan.visit_file(file);
+    scan.hits
+}
+
+// ---- S4: auth reads no plane block -----------------------------------------------------------------------------
+
+fn in_s4_scope(rel: &str) -> bool {
+    S4_SCOPE.iter().any(|(path, stem)| {
+        if *stem {
+            rel.starts_with(path)
+        } else {
+            rel == *path || rel == format!("{path}.rs") || rel.starts_with(&format!("{path}/"))
+        }
+    })
+}
+
+/// The identifiers along a receiver chain (`cfg.sections`, `self.block()`, `plane_block[..]`).
+fn receiver_words(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Path(p) => {
+            if let Some(last) = p.path.segments.last() {
+                out.extend(words_of(&last.ident.to_string()));
+            }
+        }
+        Expr::Field(f) => {
+            receiver_words(&f.base, out);
+            if let syn::Member::Named(id) = &f.member {
+                out.extend(words_of(&id.to_string()));
+            }
+        }
+        Expr::MethodCall(m) => {
+            receiver_words(&m.receiver, out);
+            out.extend(words_of(&m.method.to_string()));
+        }
+        Expr::Reference(r) => receiver_words(&r.expr, out),
+        Expr::Paren(p) => receiver_words(&p.expr, out),
+        Expr::Unary(u) => receiver_words(&u.expr, out),
+        Expr::Index(i) => receiver_words(&i.expr, out),
+        Expr::Call(c) => receiver_words(&c.func, out),
+        Expr::Try(t) => receiver_words(&t.expr, out),
+        _ => {}
+    }
+}
+
+fn names_a_block(receiver: &Expr) -> bool {
+    let mut words = Vec::new();
+    receiver_words(receiver, &mut words);
+    words.iter().any(|w| BLOCK_RECEIVERS.contains(&w.as_str()))
+}
+
+struct BlockReads {
+    hits: Vec<(usize, String)>,
+}
+
+impl<'ast> Visit<'ast> for BlockReads {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !is_test(&node.attrs) {
+            visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        let method = node.method.to_string();
+        if KEYED_READS.contains(&method.as_str()) && names_a_block(&node.receiver) {
+            if let Some(key) = node.args.first().and_then(lit_str) {
+                self.hits.push((
+                    node.method.span().start().line,
+                    format!("reads `{key}` out of a plane block (`.{method}`)"),
+                ));
+            }
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+
+    fn visit_expr_index(&mut self, node: &'ast syn::ExprIndex) {
+        if names_a_block(&node.expr) {
+            if let Some(key) = lit_str(&node.index) {
+                self.hits.push((
+                    node.index.span().start().line,
+                    format!("reads `{key}` out of a plane block (`[..]`)"),
+                ));
+            }
+        }
+        visit::visit_expr_index(self, node);
+    }
+}
+
+/// S4 over one parsed file of its scope.
+pub(crate) fn block_read_hits(file: &syn::File) -> Vec<(usize, String)> {
+    let mut scan = BlockReads { hits: Vec::new() };
+    scan.visit_file(file);
+    scan.hits
+}
+
+// ---- S5: the plane kind's ABI carries no authn word --------------------------------------------------------------
+
+fn in_plane_abi(rel: &str) -> bool {
+    PLANE_ABI.iter().any(|path| {
+        rel == format!("{path}.rs")
+            || rel.starts_with(&format!("{path}/"))
+            || rel.starts_with(&format!("{path}_"))
+    })
+}
+
+/// Identifiers and string literals of `stream` with their lines: doc text and the `retired { .. }` group
+/// (D9: a retired item keeps its number, under the kind's retired list) are not read.
+fn live_tokens(stream: TokenStream, out: &mut Vec<(usize, String)>) {
+    let toks: Vec<TokenTree> = stream.into_iter().collect();
+    let mut at = 0;
+    while at < toks.len() {
+        match &toks[at] {
+            TokenTree::Punct(p) if p.as_char() == '#' => {
+                let next = if matches!(toks.get(at + 1), Some(TokenTree::Punct(b)) if b.as_char() == '!')
+                {
+                    at + 2
+                } else {
+                    at + 1
+                };
+                if let Some(TokenTree::Group(g)) = toks.get(next) {
+                    let doc = g.delimiter() == Delimiter::Bracket
+                        && matches!(g.stream().into_iter().next(), Some(TokenTree::Ident(id)) if id == "doc");
+                    if !doc {
+                        live_tokens(g.stream(), out);
+                    }
+                    at = next + 1;
+                    continue;
+                }
+            }
+            // A kind's `retired { .. }` list: its brace group is not read.
+            TokenTree::Ident(id)
+                if id == "retired"
+                    && matches!(toks.get(at + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace) =>
+            {
+                at += 2;
+                continue;
+            }
+            // `RETIRED_TAGS` / `RETIRED_VALUES` (E01: a retired number with its old name): not read to the `;`.
+            TokenTree::Ident(id) if id == "RETIRED_TAGS" || id == "RETIRED_VALUES" => {
+                while at < toks.len()
+                    && !matches!(&toks[at], TokenTree::Punct(p) if p.as_char() == ';')
+                {
+                    at += 1;
+                }
+                continue;
+            }
+            TokenTree::Group(g) => live_tokens(g.stream(), out),
+            TokenTree::Ident(id) => out.push((id.span().start().line, id.to_string())),
+            TokenTree::Literal(lit) => {
+                let text = lit.to_string();
+                if text.contains('"') {
+                    out.push((lit.span().start().line, text));
+                }
+            }
+            TokenTree::Punct(_) => {}
+        }
+        at += 1;
+    }
+}
+
+/// The live tokens of a file's production items.
+fn production_live(file: &syn::File) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    collect_items(&file.items, &mut out);
+    out
+}
+
+fn collect_items(items: &[Item], out: &mut Vec<(usize, String)>) {
+    for item in items {
+        if is_test(item_attrs(item)) {
+            continue;
+        }
+        if let Item::Mod(module) = item {
+            if let Some((_, inner)) = &module.content {
+                collect_items(inner, out);
+                continue;
+            }
+        }
+        live_tokens(item.to_token_stream(), out);
+    }
+}
+
+fn word_list(list: &[&str]) -> BTreeMap<String, String> {
+    list.iter()
+        .map(|w| (normalize(w), (*w).to_string()))
+        .collect()
+}
+
+/// S5 over one parsed plane-kind ABI file.
+pub(crate) fn plane_abi_hits(file: &syn::File) -> Vec<(usize, String)> {
+    let authn = word_list(&AUTHN_WORDS);
+    let mut hits = Vec::new();
+    for (line, text) in production_live(file) {
+        for word in listed_in(&words_of(&text), &authn) {
+            hits.push((line, format!("the authn word `{word}` in `{text}`")));
+        }
+    }
+    hits
+}
+
+// ---- S6: one authn implementation ------------------------------------------------------------------------------
+
+struct ChainCalls {
+    hits: Vec<(usize, String)>,
+}
+
+impl<'ast> Visit<'ast> for ChainCalls {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !is_test(&node.attrs) {
+            visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        if let Expr::Path(p) = &*node.func {
+            if let Some(last) = p.path.segments.last() {
+                let name = last.ident.to_string();
+                if name.starts_with("run_chain") {
+                    self.hits
+                        .push((last.ident.span().start().line, format!("calls `{name}`")));
+                }
+            }
+        }
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
+        let name = node.method.to_string();
+        if name.starts_with("run_chain") {
+            self.hits
+                .push((node.method.span().start().line, format!("calls `.{name}`")));
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+}
+
+// ---- S11: linked or dropped in is the same plugin ------------------------------------------------------------------
+
+/// The words of an image's arrival (owner, ONE-PATH.md: "drop in or compiled in (same thing)").
+const ARRIVAL_WORDS: [&str; 5] = ["linked", "dropped_in", "drop_in", "dropin", "compiled_in"];
+/// The loader's image-arrival code (admission and image identity: `admit.rs` with `Signer`/`Image`; archive fetch,
+/// unpacking and signature check): the only place that may
+/// tell a linked image from a dropped-in one. A path, or a directory prefix ending in `/`.
+const ARRIVAL_CODE: [&str; 6] = [
+    "crates/plugin-loader/src/admit.rs",
+    "crates/plugin-loader/src/fetch.rs",
+    "crates/plugin-loader/src/tarball.rs",
+    "crates/plugin-loader/src/verification.rs",
+    "crates/plugin-loader/src/sign.rs",
+    "crates/plugin-loader/src/release_trust/",
+];
+
+struct ArrivalBranches {
+    words: BTreeMap<String, String>,
+    hits: Vec<(usize, String)>,
+}
+
+impl ArrivalBranches {
+    /// A branch whose condition reads an arrival word (an identifier, a field, a method or a literal).
+    fn condition(&mut self, tokens: TokenStream, site: &str) {
+        let mut text = Vec::new();
+        live_tokens(tokens, &mut text);
+        for (line, token) in text {
+            for word in listed_in(&words_of(&token), &self.words) {
+                self.hits
+                    .push((line, format!("`{word}` in {site} (`{token}`)")));
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for ArrivalBranches {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        if !is_test(&node.attrs) {
+            visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        self.condition(node.cond.to_token_stream(), "an `if`");
+        visit::visit_expr_if(self, node);
+    }
+
+    fn visit_expr_while(&mut self, node: &'ast syn::ExprWhile) {
+        self.condition(node.cond.to_token_stream(), "a `while`");
+        visit::visit_expr_while(self, node);
+    }
+
+    fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+        self.condition(node.expr.to_token_stream(), "a `match`");
+        for arm in &node.arms {
+            self.condition(arm.pat.to_token_stream(), "a match arm");
+            if let Some((_, guard)) = &arm.guard {
+                self.condition(guard.to_token_stream(), "a match guard");
+            }
+        }
+        visit::visit_expr_match(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if node
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "matches")
+        {
+            self.condition(node.tokens.clone(), "`matches!`");
+        }
+        visit::visit_macro(self, node);
+    }
+}
+
+/// S11 over one parsed file outside the loader's arrival code: no branch on linked versus dropped in.
+pub(crate) fn arrival_branch_hits(file: &syn::File) -> Vec<(usize, String)> {
+    let mut scan = ArrivalBranches {
+        words: word_list(&ARRIVAL_WORDS),
+        hits: Vec::new(),
+    };
+    scan.visit_file(file);
+    scan.hits.sort();
+    scan.hits.dedup();
+    scan.hits
+}
+
+/// S6 over one parsed file outside the chain's home.
+pub(crate) fn chain_call_hits(file: &syn::File) -> Vec<(usize, String)> {
+    let mut scan = ChainCalls { hits: Vec::new() };
+    scan.visit_file(file);
+    scan.hits
+}
+
+// ---- core's tree ---------------------------------------------------------------------------------------------
+
+/// One finding line per hit: `<rel>:<line>: <what><note> (<rule>)`.
+fn emit(findings: &mut Vec<String>, rel: &str, hits: Vec<(usize, String)>, rule: &str, what: &str) {
+    for (line, note) in hits {
+        findings.push(format!("{rel}:{line}: {what}{note} ({rule})"));
+    }
+}
+
+/// Every rule S1-S6 over one core source file (`rel` from the repository root).
+pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<String> {
+    let mut findings = Vec::new();
+    let parsed = syn::parse_file(text);
+    let file = match &parsed {
+        Ok(file) if is_test(&file.attrs) => return findings,
+        Ok(file) => Some(file),
+        Err(error) => {
+            findings.push(format!(
+                "{rel}: syn: {error} (S2 scanned by line; S1, S3-S6 need a parse)"
+            ));
+            None
+        }
+    };
+    if file.is_some() {
+        match identity_hits(text, &vocab.identity) {
+            Ok(hits) => emit(&mut findings, rel, hits, "S1, §15 rule 8", ""),
+            Err(error) => findings.push(format!("{rel}: {error}")),
+        }
+    }
+    let issuer_list;
+    let list = if rel.starts_with(ISSUER_CRATE) {
+        issuer_list = issuer_concept(&vocab.concept);
+        &issuer_list
+    } else {
+        &vocab.concept
+    };
+    let concept: Vec<(usize, String)> = concept_hits(text, file, list)
+        .into_iter()
+        .map(|(line, word)| (line, format!("`{word}`")))
+        .collect();
+    emit(
+        &mut findings,
+        rel,
+        concept,
+        "S2 concept-words",
+        "the plugin concept word ",
+    );
+    if let Some(file) = file {
+        emit(
+            &mut findings,
+            rel,
+            branch_hits(file, &vocab.branch),
+            "S3 no-plane-string-branch",
+            "core branches on a plugin word: ",
+        );
+        if in_s4_scope(rel) {
+            emit(
+                &mut findings,
+                rel,
+                block_read_hits(file),
+                "S4 auth-reads-no-plane-block",
+                "authn/ingress code ",
+            );
+        }
+        if in_plane_abi(rel) {
+            emit(
+                &mut findings,
+                rel,
+                plane_abi_hits(file),
+                "S5 abi-kind-neutral",
+                "the plane kind's ABI carries ",
+            );
+        }
+        if !rel.starts_with(CHAIN_HOME) {
+            emit(
+                &mut findings,
+                rel,
+                chain_call_hits(file),
+                "S6 one-authn-impl",
+                "a second chain runner: ",
+            );
+        }
+        if !ARRIVAL_CODE
+            .iter()
+            .any(|path| rel == *path || rel.starts_with(path))
+        {
+            emit(
+                &mut findings,
+                rel,
+                arrival_branch_hits(file),
+                "S11 one-arrival",
+                "core branches on how a plugin arrived: ",
+            );
+        }
+    }
+    findings
+}
+
+/// S1-S6 over every Rust file under `root` but `dist/`, build output and test code (S1, MGR-C1).
+pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
+    let mut findings = Vec::new();
+    let mut files = Vec::new();
+    for dir in sorted_entries(root)? {
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if matches!(name, "dist" | "target") || name.starts_with('.') {
+            continue;
+        }
+        if dir.is_dir() {
+            rust_files(&dir, &mut files)?;
+        } else if dir.extension().is_some_and(|e| e == "rs") {
+            files.push(dir);
+        }
+    }
+    let mut texts = Vec::new();
+    let mut test_modules = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file)
+            .map_err(|error| format!("{}: {error}", rel(root, &file)))?;
+        test_modules.extend(scan_source(&file, &text).test_modules);
+        texts.push((file, text));
+    }
+    for (file, text) in texts {
+        let relative = rel(root, &file);
+        if test_file(Path::new(&relative)) || test_modules.iter().any(|m| m.covers(&file)) {
+            continue;
+        }
+        findings.extend(core_file_findings(&relative, &text, vocab));
+    }
+    findings.extend(foreign_kinds(root)?);
+    findings.extend(issuer_blind(root, vocab)?);
+    Ok(findings)
+}
+
+/// S5: the plugin interface speaks exactly core's seven kinds: every production module under
+/// `busbar-plugin-abi/src/kinds` is one of them (or the `mod.rs` that lists them).
+fn foreign_kinds(root: &Path) -> Outcome {
+    let dir = root.join(KINDS_DIR);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut findings = Vec::new();
+    for path in sorted_entries(&dir)? {
+        let relative = rel(root, &path);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let module = path.is_dir() || path.extension().is_some_and(|e| e == "rs");
+        if !module || stem == "mod" || test_file(Path::new(&relative)) || KINDS.contains(&stem) {
+            continue;
+        }
+        findings.push(format!(
+            "{relative}: the plugin interface declares `{stem}`, which is not one of core's kinds ({}) \
+             (S5 abi-kind-neutral)",
+            KINDS.join(", ")
+        ));
+    }
+    Ok(findings)
+}
+
+/// `--words <file>`: the enterprise stamps (an empty path is the list absent).
+fn extra_words(args: &[String]) -> Result<String, String> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--words" {
+            let path = iter.next().ok_or("--words needs a file")?;
+            if !path.is_empty() {
+                return std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"));
+            }
+        }
+    }
+    Ok(String::new())
+}
+
+/// `core-boundary [--words <file>]`.
+pub(crate) fn core_boundary(root: &Path, args: &[String]) -> Outcome {
+    let yaml = std::fs::read_to_string(root.join("plugins.yaml"))
+        .map_err(|error| format!("plugins.yaml: {error}"))?;
+    scan_core(root, &Vocab::new(&yaml, &extra_words(args)?))
+}
+
+// ---- a plugin repository ---------------------------------------------------------------------------------------
+
+/// One `[[package]]` of a `Cargo.lock`: its line, name, source and dependency names.
+#[derive(Debug, Default)]
+struct LockPackage {
+    line: usize,
+    name: String,
+    source: Option<String>,
+    deps: Vec<String>,
+}
+
+fn quoted(value: &str) -> String {
+    value
+        .trim()
+        .trim_matches(',')
+        .trim()
+        .trim_matches('"')
+        .to_string()
+}
+
+fn parse_lock(text: &str) -> Vec<LockPackage> {
+    let mut packages: Vec<LockPackage> = Vec::new();
+    let mut in_deps = false;
+    for (index, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed == "[[package]]" {
+            packages.push(LockPackage {
+                line: index + 1,
+                ..LockPackage::default()
+            });
+            in_deps = false;
+            continue;
+        }
+        let Some(package) = packages.last_mut() else {
+            continue;
+        };
+        if in_deps {
+            if trimmed.starts_with(']') {
+                in_deps = false;
+            } else if let Some(name) = quoted(trimmed).split(' ').next() {
+                package.deps.push(name.to_string());
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("name = ") {
+            package.name = quoted(rest);
+            package.line = index + 1;
+        } else if let Some(rest) = trimmed.strip_prefix("source = ") {
+            package.source = Some(quoted(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("dependencies = [") {
+            in_deps = !rest.contains(']');
+            for name in rest.trim_end_matches(']').split(',').map(quoted) {
+                if let Some(name) = name.split(' ').next().filter(|n| !n.is_empty()) {
+                    package.deps.push(name.to_string());
+                }
+            }
+        }
+    }
+    packages
+}
+
+/// The repository a git source names (`git+https://host/Org/busbar-auth-oauth.git?rev=..#..` is
+/// `busbar-auth-oauth`), and its rev.
+fn git_repo(source: &str) -> Option<(String, String)> {
+    let url = source.strip_prefix("git+")?;
+    let (url, rev) = url.split_once('#').unwrap_or((url, ""));
+    let path = url.split('?').next().unwrap_or(url);
+    let repo = path.trim_end_matches('/').rsplit('/').next()?;
+    Some((repo.trim_end_matches(".git").to_string(), rev.to_string()))
+}
+
+/// S9 over a plugin repo's `Cargo.lock`; `own_repo` is `busbar-<kind>-<name>`.
+pub(crate) fn lock_findings(lock: &str, own_repo: &str) -> Vec<String> {
+    let packages = parse_lock(lock);
+    let own: BTreeSet<&str> = packages
+        .iter()
+        .filter(|p| p.source.is_none())
+        .map(|p| p.name.as_str())
+        .collect();
+    let mut findings = Vec::new();
+    let mut revs: BTreeMap<String, usize> = BTreeMap::new();
+    for package in &packages {
+        let at = format!("Cargo.lock:{}", package.line);
+        if package.source.is_none() {
+            for dep in &package.deps {
+                let engine = dep.starts_with("busbar-") || dep == "plugin-loader";
+                if engine
+                    && !own.contains(dep.as_str())
+                    && !PLUGIN_ENGINE_DEPS.contains(&dep.as_str())
+                {
+                    findings.push(format!(
+                        "{at}: {} depends on {dep}; a plugin's engine dependencies are {} (S9 plugin-deps)",
+                        package.name,
+                        PLUGIN_ENGINE_DEPS.join(", ")
+                    ));
+                }
+            }
+        }
+        if NEVER_IN_PLUGIN.contains(&package.name.as_str()) {
+            findings.push(format!(
+                "{at}: {} is in the plugin's graph (S9 plugin-deps)",
+                package.name
+            ));
+        }
+        if let Some((repo, rev)) = package.source.as_deref().and_then(git_repo) {
+            if repo == "busbar" {
+                revs.entry(rev).or_insert(package.line);
+            } else if is_plugin_crate(&repo) && repo != own_repo {
+                findings.push(format!(
+                    "{at}: {} comes from another plugin's repository, {repo} (S9 plugin-deps)",
+                    package.name
+                ));
+            }
+        }
+    }
+    if revs.len() > 1 {
+        let list: Vec<String> = revs
+            .iter()
+            .map(|(rev, line)| format!("{rev} (Cargo.lock:{line})"))
+            .collect();
+        findings.push(format!(
+            "Cargo.lock: engine crates at {} revs: {}; one engine rev per plugin (S9 plugin-deps)",
+            revs.len(),
+            list.join(", ")
+        ));
+    }
+    findings
+}
+
+/// The `[package]` name of a `Cargo.toml`.
+fn package_name(manifest: &str) -> Option<String> {
+    let mut inside = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[package]";
+            continue;
+        }
+        if inside {
+            if let Some(rest) = line.strip_prefix("name") {
+                if let Some(value) = rest.trim_start().strip_prefix('=') {
+                    return Some(quoted(value));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether a `Cargo.toml` declares the filesystem need: `needs = [.. "filesystem" ..]` under
+/// `[package.metadata.busbar]`.
+pub(crate) fn declares_fs_need(manifest: &str) -> bool {
+    let mut inside = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[package.metadata.busbar]";
+            continue;
+        }
+        if inside {
+            if let Some(rest) = line.strip_prefix("needs") {
+                if let Some(value) = rest.trim_start().strip_prefix('=') {
+                    let value = value.split('#').next().unwrap_or("");
+                    return value
+                        .trim()
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .split(',')
+                        .any(|need| quoted(need) == FS_NEED);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// S7 over one plane source file.
+pub(crate) fn plane_auth_hits(file: &syn::File) -> Vec<(usize, String)> {
+    let words = word_list(&PLANE_AUTH_WORDS);
+    let toks = production_live(file);
+    let mut hits = Vec::new();
+    for (line, text) in &toks {
+        if text.starts_with("AUTH_") || PLANE_AUTH_ITEMS.contains(&text.as_str()) {
+            hits.push((*line, format!("the authn item `{text}`")));
+            continue;
+        }
+        for word in listed_in(&words_of(text), &words) {
+            hits.push((*line, format!("the authn word `{word}` in `{text}`")));
+        }
+    }
+    hits.extend(field_auth(file));
+    hits
+}
+
+/// `<expr>.auth` (the plane request's retired `auth` field) in production code.
+fn field_auth(file: &syn::File) -> Vec<(usize, String)> {
+    struct Fields(Vec<(usize, String)>);
+    impl<'ast> Visit<'ast> for Fields {
+        fn visit_item(&mut self, item: &'ast Item) {
+            if !is_test(item_attrs(item)) {
+                visit::visit_item(self, item);
+            }
+        }
+        fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+            if !is_test(&node.attrs) {
+                visit::visit_impl_item_fn(self, node);
+            }
+        }
+        fn visit_expr_field(&mut self, node: &'ast syn::ExprField) {
+            if matches!(&node.member, syn::Member::Named(id) if id == "auth") {
+                self.0.push((
+                    node.member.span().start().line,
+                    "reads the request's `.auth`".to_string(),
+                ));
+            }
+            visit::visit_expr_field(self, node);
+        }
+    }
+    let mut scan = Fields(Vec::new());
+    scan.visit_file(file);
+    scan.0
+}
+
+/// S8 over one auth source file: plane names and words, `plane`, `route`.
+pub(crate) fn auth_plane_hits(
+    file: &syn::File,
+    planes: &BTreeMap<String, String>,
+) -> Vec<(usize, String)> {
+    let mut list = planes.clone();
+    list.extend(word_list(&AUTH_NEVER));
+    let mut hits = Vec::new();
+    for (line, text) in production_live(file) {
+        for word in listed_in(&words_of(&text), &list) {
+            hits.push((line, format!("the plane word `{word}` in `{text}`")));
+        }
+    }
+    hits
+}
+
+fn walk_repo(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    for path in sorted_entries(dir)? {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "target" || name == ".git" {
+            continue;
+        }
+        if path.is_dir() {
+            walk_repo(&path, out)?;
+        } else {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// S7-S10 over one plugin repository checkout.
+pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
+    let mut paths = Vec::new();
+    walk_repo(repo, &mut paths)?;
+    let read = |path: &Path| {
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", rel(repo, path)))
+    };
+    let mut names = Vec::new();
+    let mut fs_need = false;
+    for path in paths.iter().filter(|p| p.ends_with("Cargo.toml")) {
+        let text = read(path)?;
+        names.extend(package_name(&text));
+        fs_need |= declares_fs_need(&text);
+    }
+    let own = names
+        .iter()
+        .filter(|name| is_plugin_crate(name))
+        .map(|name| name.trim_end_matches("-plugin"))
+        .min_by_key(|name| name.len())
+        .ok_or("no busbar-<kind>-<name> package in the repository")?
+        .to_string();
+    let kind = own.split('-').nth(1).unwrap_or("").to_string();
+    let mut findings = Vec::new();
+    if kind == "auth" {
+        for path in paths.iter().filter(|p| p.ends_with("Cargo.toml")) {
+            if let Some(name) = package_name(&read(path)?) {
+                if name.ends_with(AUTH_NEVER_CRATE_SUFFIX) {
+                    findings.push(format!(
+                        "{}: an auth repo carries the crate `{name}`; core serves the authorization \
+                         server, never a plugin (S9 plugin-deps)",
+                        rel(repo, path)
+                    ));
+                }
+            }
+        }
+    }
+    let lock = repo.join("Cargo.lock");
+    if lock.is_file() {
+        findings.extend(lock_findings(&read(&lock)?, &own));
+    }
+    for path in paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+    {
+        let relative = rel(repo, path);
+        let parts: Vec<&str> = relative.split('/').collect();
+        let shipped = parts.contains(&"src")
+            && !parts
+                .iter()
+                .any(|part| matches!(*part, "tests" | "benches" | "examples"))
+            && !test_file(Path::new(&relative));
+        if !shipped {
+            continue;
+        }
+        let text = read(path)?;
+        if !fs_need {
+            for line in fs_lines(&text) {
+                findings.push(format!(
+                    "{relative}:{line}: file access, and no manifest declares the `{FS_NEED}` need \
+                     (S10 fs-by-capability, §15 rule 9)"
+                ));
+            }
+        }
+        let file = match syn::parse_file(&text) {
+            Ok(file) if is_test(&file.attrs) => continue,
+            Ok(file) => file,
+            Err(error) => {
+                findings.push(format!("{relative}: syn: {error}"));
+                continue;
+            }
+        };
+        let payload = parts.iter().any(|part| {
+            let stem = part.strip_suffix(".rs").unwrap_or(part);
+            PAYLOAD_MODULES
+                .iter()
+                .any(|p| stem == *p || stem.ends_with(&format!("_{p}")))
+        });
+        let hits: Vec<(usize, String, &str)> = match kind.as_str() {
+            "plane" if !payload => plane_auth_hits(&file)
+                .into_iter()
+                .map(|(line, note)| (line, note, "S7 planes-no-auth"))
+                .collect(),
+            "auth" => auth_plane_hits(&file, &vocab.planes)
+                .into_iter()
+                .map(|(line, note)| (line, note, "S8 auth-no-planes"))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (line, note, rule) in hits {
+            findings.push(format!("{relative}:{line}: {note} ({rule})"));
+        }
+        if kind == "auth" {
+            let live = production_live(&file);
+            let serves = live.iter().find(|(_, text)| text == SERVE_PUBLIC);
+            let path = live.iter().any(|(_, text)| {
+                text.contains('"') && AUTH_SERVER_PATHS.iter().any(|p| text.contains(p))
+            });
+            if let (Some((line, _)), true) = (serves, path) {
+                findings.push(format!(
+                    "{relative}:{line}: an auth plugin states `{SERVE_PUBLIC}` with a well-known \
+                     authorization-server path; core serves it (S9 plugin-deps)"
+                ));
+            }
+        }
+    }
+    Ok(findings)
+}
+
+/// `plugin-boundary <repo-dir> [--words <file>]`: the plane names come from core's `plugins.yaml`.
+pub(crate) fn plugin_boundary(root: &Path, args: &[String]) -> Outcome {
+    let dir = args
+        .first()
+        .filter(|arg| !arg.starts_with("--"))
+        .ok_or("plugin-boundary <repo-dir> [--words <file>]: the repo dir comes first")?;
+    let yaml = std::fs::read_to_string(root.join("plugins.yaml"))
+        .map_err(|error| format!("plugins.yaml: {error}"))?;
+    let vocab = Vocab::new(&yaml, &extra_words(args)?);
+    scan_plugin_repo(Path::new(dir), &vocab)
+}

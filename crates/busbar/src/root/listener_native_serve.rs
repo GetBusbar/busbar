@@ -2,24 +2,153 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! One supervisor retains the accepted socket, original inputs, and response owners.
+//!
+//! THE CONNECTION'S OWN TASK DOES ITS REQUESTS' WORK: a request's preparation, and its answer
+//! while no other answer of the connection is in flight, are driven in place by the supervisor,
+//! not spawned (a kept-alive connection serves request after request with no task per request).
+//! Only an answer that starts while another is still going (pipelined, multiplexed) runs as its
+//! own task. The connection's deadlines (the requests', an upgraded session's ceiling, the
+//! admitted expiries its revocation cut waits on) are each ONE timer, held across the loop's passes
+//! and moved only when the deadline itself moves.
 
 use std::collections::VecDeque;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
-use busbar_core_connector::framed_stream::session::{self, Inbound, Wiring};
+use busbar_core_connector::framed_stream::session::{
+    self, Feed, Inbound, ReadHolders, RegisterResponse, Wiring,
+};
 use busbar_core_connector::listen::{Admits, Admitted};
 use busbar_kernel::inbound::native::StreamOwner;
 use busbar_plugin_abi::transport::{CR_DRAIN, CR_NORMAL, CR_REVOKED, CR_TIMEOUT};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
+use tokio::time::Sleep;
 
 use super::{InputError, NativeListener, OpenedConnection, ReadyInput};
 use crate::root::durability::core_audit::CoreAudit;
+use crate::root::durability::response_intent::ResponseConnection;
 use crate::root::listener::{ConnBalancer, ConnCountGuard};
 use crate::root::plane_node::Node;
 
 enum ResponseFinished {
     Delivered(super::delivery::CompletedResponse),
+}
+
+/// What a request's preparation is handed: its completed input, and the connection's owners.
+type Preparation = (
+    ReadyInput,
+    Arc<NativeListener>,
+    Arc<Node>,
+    Arc<ResponseConnection>,
+    mpsc::Sender<RegisterResponse>,
+);
+
+/// What a request's preparation ends with: its original owner, and the prepared answer or why not.
+type PrepareEnd = (
+    Arc<StreamOwner>,
+    Result<super::dispatch::Prepared, super::data::DataPrepareError>,
+);
+
+/// A request's preparation, as its connection's supervisor drives it (in place).
+async fn prepare_one((ready, native, node, connection, registrations): Preparation) -> PrepareEnd {
+    let owner = ready.owner.clone();
+    let result = super::dispatch::prepare(ready, native, node, connection, registrations).await;
+    (owner, result)
+}
+
+/// A prepared request's answer, sent to the session's feeds lane.
+async fn deliver(
+    (prepared, feeds): (super::dispatch::Prepared, mpsc::Sender<Feed>),
+) -> ResponseFinished {
+    ResponseFinished::Delivered(prepared.send(&feeds).await)
+}
+
+/// An empty in-place slot for the future `make` returns (the slot's type is named by `make`).
+fn vacant<A, F: Future>(_make: impl FnOnce(A) -> F) -> Option<F> {
+    None
+}
+
+/// Poll the work in `slot`, in place, on the supervisor's own task. Once it is done the slot is
+/// empty again. A panic in it is caught as a spawned task's panic was (`JoinError`): it ends this
+/// connection with a failure, never the listener that serves every other connection.
+fn drive_in_place<F: Future>(
+    mut slot: Pin<&mut Option<F>>,
+    cx: &mut Context<'_>,
+    what: &'static str,
+) -> Poll<Result<F::Output, InputError>> {
+    let Some(work) = slot.as_mut().as_pin_mut() else {
+        return Poll::Pending;
+    };
+    let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.poll(cx)));
+    let ended = match polled {
+        Ok(Poll::Pending) => return Poll::Pending,
+        Ok(Poll::Ready(output)) => Ok(output),
+        Err(payload) => Err(panicked(what, &*payload)),
+    };
+    slot.set(None);
+    Poll::Ready(ended)
+}
+
+/// The failure a panic in work driven in place ends its connection with.
+#[cold]
+fn panicked(what: &'static str, payload: &(dyn std::any::Any + Send)) -> InputError {
+    let said = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    InputError::Io(std::io::Error::other(format!("{what} panicked: {said}")))
+}
+
+/// The next finished answer: the one driven in place, else one that runs as its own task
+/// (an answer that started while another was in flight).
+fn next_answer<F: Future<Output = ResponseFinished>>(
+    in_place: Pin<&mut Option<F>>,
+    spawned: &mut JoinSet<ResponseFinished>,
+    cx: &mut Context<'_>,
+) -> Poll<Result<ResponseFinished, InputError>> {
+    if let Poll::Ready(finished) = drive_in_place(in_place, cx, "a response") {
+        return Poll::Ready(finished);
+    }
+    match spawned.poll_join_next(cx) {
+        Poll::Ready(Some(joined)) => {
+            Poll::Ready(joined.map_err(|error| InputError::Io(std::io::Error::other(error))))
+        }
+        Poll::Ready(None) | Poll::Pending => Poll::Pending,
+    }
+}
+
+/// Aim one of the connection's clocks at `at` (`None`: nothing to wait for). The clock is ONE
+/// timer, made at its first deadline and moved only when the deadline changes: a loop pass whose
+/// deadline is the one already aimed at touches no timer. Returns whether the timer was moved.
+fn aim(
+    mut clock: Pin<&mut Option<Sleep>>,
+    due: &mut Option<tokio::time::Instant>,
+    at: Option<tokio::time::Instant>,
+) -> bool {
+    if *due == at {
+        return false;
+    }
+    *due = at;
+    let Some(at) = at else {
+        // Nothing to wait for: the timer is left as it is and not waited on.
+        return false;
+    };
+    match clock.as_mut().as_pin_mut() {
+        Some(timer) => timer.reset(at),
+        None => clock.set(Some(tokio::time::sleep_until(at))),
+    }
+    true
+}
+
+/// Whether the clock passed its aimed deadline. Waited on only while it is aimed (`due` is set).
+fn clock_passed(clock: Pin<&mut Option<Sleep>>, cx: &mut Context<'_>) -> Poll<()> {
+    clock
+        .as_pin_mut()
+        .map_or(Poll::Pending, |timer| timer.poll(cx))
 }
 
 /// Observation of this original carrier's completed driver and retired actual writer.
@@ -48,10 +177,24 @@ pub(crate) async fn serve_admitted(
     let mut connections = JoinSet::new();
     let mut task_failure = None;
     let mut shutdown = std::pin::pin!(shutdown);
+    // THE HOUSEKEEPING TICK of this listener's connections, the engine's own
+    // (`advanced.usage_flush_interval_ms`, read at each tick as the flusher reads it): each tick
+    // takes back, wiped, the read block of every connection that read nothing since the one
+    // before (`ReadHolders::walk`, the owner's keep-while-active, release-when-idle ruling), so a
+    // kept-alive connection gone idle holds no request bytes.
+    let holders = Arc::new(ReadHolders::default());
+    let mut housekeeping = std::pin::pin!(tokio::time::sleep(housekeeping_every()));
     loop {
         let (admitted, guard) = tokio::select! {
             biased;
             () = &mut shutdown => break,
+            () = &mut housekeeping => {
+                holders.walk();
+                housekeeping
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + housekeeping_every());
+                continue;
+            },
             finished = connections.join_next(), if !connections.is_empty() => {
                 // The connection has already retired its original owners before returning.
                 if let Some(Err(error)) = finished {
@@ -81,6 +224,7 @@ pub(crate) async fn serve_admitted(
             node.clone(),
             Arc::clone(&core),
             stopped.clone(),
+            Arc::clone(&holders),
         ));
     }
     drop(admits);
@@ -94,6 +238,7 @@ pub(crate) async fn serve_admitted(
                 node.clone(),
                 Arc::clone(&core),
                 stopped.clone(),
+                Arc::clone(&holders),
             ));
         }
     }
@@ -117,6 +262,7 @@ async fn accepted(
     node: Arc<Node>,
     core: Arc<CoreAudit>,
     stopped: watch::Receiver<bool>,
+    holders: Arc<ReadHolders>,
 ) -> Result<(), InputError> {
     // The original connector connection permit lives through every terminal join.
     let _hold = admitted.hold;
@@ -124,7 +270,7 @@ async fn accepted(
     let ended = async {
         let stream = tokio::net::TcpStream::from_std(admitted.stream).map_err(InputError::Io)?;
         let opened = native.accepted(stream, security.as_deref()).await?;
-        Box::pin(supervise(opened, native, node, core, stopped)).await
+        Box::pin(supervise(opened, native, node, core, stopped, holders)).await
     }
     .await;
     if let Err(stop) = &ended {
@@ -157,6 +303,9 @@ struct AdoptedSide {
     to_plane: mpsc::Sender<busbar_kernel::plane_driver::port_duplex::ClientEvent>,
     /// The one event read from the adopted session and not yet taken by the plane session.
     held: Option<busbar_kernel::plane_driver::port_duplex::ClientEvent>,
+    /// The upgraded session's limit, its plane's stated ceiling (D_SESSION_CEILING_S), handed to
+    /// this supervisor with the connection. `None`: the plane states none.
+    until: Option<tokio::time::Instant>,
 }
 
 struct Waiting {
@@ -164,9 +313,23 @@ struct Waiting {
     ready: Option<ReadyInput>,
 }
 
+/// The housekeeping tick's period now: `advanced.usage_flush_interval_ms`, bounded as the core
+/// flusher bounds it (`plane_node::Node::run_core_flusher`).
+fn housekeeping_every() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000),
+    )
+}
+
+/// The head whose turn it is, once its input is complete. The queue's array goes with its last
+/// entry: a connection between requests holds none.
 fn next_ready(waiting: &mut VecDeque<Waiting>) -> Option<ReadyInput> {
     if waiting.front().is_some_and(|entry| entry.ready.is_some()) {
-        waiting.pop_front().and_then(|entry| entry.ready)
+        let ready = waiting.pop_front().and_then(|entry| entry.ready);
+        if waiting.is_empty() {
+            *waiting = VecDeque::new();
+        }
+        ready
     } else {
         None
     }
@@ -199,12 +362,25 @@ fn stop_connection(
     }
 }
 
+/// AN UPGRADED SESSION AT ITS LIMIT (its plane's stated ceiling): the engine ends it as timed out
+/// (CR_TIMEOUT: transport-ws 1013, RFC 6455 §7.4.1), not as a failure (E_REFUSE: 1011). Its
+/// request is cancelled as for any end core decides (as at a revocation), so its unit settles
+/// once, as a cut answer billed what its plane stated.
+fn session_limit_reached(
+    ingress: &super::NativeIngress,
+    waiting: &mut VecDeque<Waiting>,
+    close: &mut Option<oneshot::Sender<u32>>,
+) {
+    stop_connection(ingress, waiting, close, CR_TIMEOUT);
+}
+
 async fn supervise(
     opened: OpenedConnection,
     native: Arc<NativeListener>,
     node: Arc<Node>,
     core: Arc<CoreAudit>,
     mut stopped: watch::Receiver<bool>,
+    holders: Arc<ReadHolders>,
 ) -> Result<(), InputError> {
     let OpenedConnection {
         mut ingress,
@@ -222,9 +398,9 @@ async fn supervise(
             .connection(core)
             .map_err(InputError::FinalIntent)?,
     );
-    let (mut registrations, registered) = mpsc::channel(1);
-    let (mut feeds, fed) = mpsc::channel(1);
-    let (inbound, mut inputs) = mpsc::channel(1);
+    // The lanes to the session are made at its first stream item and let go when it goes idle
+    // (`session::lanes`): an accepted connection reserves no channel block.
+    let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
     let driver = session::drive(
@@ -233,23 +409,23 @@ async fn supervise(
         progress,
         Wiring {
             delivery,
-            registrations: registered,
-            feeds: fed,
-            inbound,
+            lanes: session_lanes,
             close: closed,
             write_timeout: native.limits.write_timeout,
             drain_grace: native.limits.drain_grace,
             counters: Arc::default(),
-            // No housekeeping tick walks a listener's read blocks yet (the usage flush tick runs
-            // in the kernel's budget flusher, started in main.rs): until it does, a read block,
-            // once made, is kept until its connection ends.
-            read_holders: None,
+            // The listener's housekeeping tick takes a read block back once the connection is
+            // idle (`serve_admitted`).
+            read_holders: Some(holders),
         },
     );
     let mut driver = std::pin::pin!(driver);
     let mut driver_done = false;
     let mut input_open = true;
-    let mut preparing = JoinSet::new();
+    // The request being prepared (one at a time) and the answer in flight, driven here in place;
+    // an answer that starts while another is still in flight runs as its own task (`responses`).
+    let mut preparing = std::pin::pin!(vacant(prepare_one));
+    let mut answering = std::pin::pin!(vacant(deliver));
     let mut responses = JoinSet::new();
     let mut failure = None;
     // The connection after a committed upgrade's hand-over (`listener_native_handover.rs`): the
@@ -261,8 +437,19 @@ async fn supervise(
     let (mut heads, mut answered) = (0_usize, 0_usize);
     let mut ended = "the supervisor stopped";
     // Fired when a credential or grant a live request of this connection was admitted on is
-    // revoked: the governance revocation itself wakes it, no clock is read for it.
+    // revoked, or its key row is published disabled, rotated or deleted: the governance
+    // publication itself wakes it, no clock is read for it. Its admitted expiry is a deadline
+    // taken from the one reading made at admission.
     let revocation = ingress.connection.revocation();
+    // The cut's wait, held across the passes: the earliest admitted expiry it waits on is one
+    // timer, armed once, not again on every pass.
+    let mut revoked = std::pin::pin!(revocation.revoked());
+    // The earliest deadline of the connection's requests, and an adopted session's ceiling: one
+    // clock each ([`aim`]).
+    let mut request_clock = std::pin::pin!(None::<Sleep>);
+    let mut request_due = None;
+    let mut session_clock = std::pin::pin!(None::<Sleep>);
+    let mut session_due = None;
     loop {
         if driver_done {
             for slot in &mut ingress.slots {
@@ -279,54 +466,80 @@ async fn supervise(
             }
         }
         if let Some(ready) = preparing
-            .is_empty()
+            .is_none()
             .then(|| next_ready(&mut waiting))
             .flatten()
         {
-            let (native, node, connection, registrations) = (
+            // A head came through the lanes, and they stay made while it is in flight.
+            let Some(registrations) = lanes.registrations().cloned() else {
+                failure.get_or_insert(InputError::Invalid);
+                input_open = false;
+                stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                continue;
+            };
+            preparing.set(Some(prepare_one((
+                ready,
                 native.clone(),
                 node.clone(),
                 connection.clone(),
-                registrations.clone(),
-            );
-            preparing.spawn(async move {
-                let owner = ready.owner.clone();
-                let result =
-                    super::dispatch::prepare(ready, native, node, connection, registrations).await;
-                (owner, result)
-            });
+                registrations,
+            ))));
         }
-        if driver_done && preparing.is_empty() && responses.is_empty() {
+        if driver_done && preparing.is_none() && answering.is_none() && responses.is_empty() {
             break;
         }
-        let request_deadline = ingress
-            .slots
-            .iter()
-            .filter_map(super::InputSlot::next_deadline)
-            .min();
+        aim(
+            request_clock.as_mut(),
+            &mut request_due,
+            ingress
+                .slots
+                .iter()
+                .filter_map(super::InputSlot::next_deadline)
+                .min()
+                .map(tokio::time::Instant::from_std),
+        );
+        aim(
+            session_clock.as_mut(),
+            &mut session_due,
+            adopted.as_ref().and_then(|side| side.until),
+        );
         tokio::select! {
             biased;
-            // A credential or grant this connection's live request was admitted on was revoked:
-            // the connection ends now, as revoked (CR_REVOKED, transport-ws 1008). Its requests
-            // are cancelled as for any end core decides, so each open unit settles once, as a
-            // cut answer billed what its plane stated.
-            subject = revocation.revoked(), if close.is_some() => {
+            // A credential or grant this connection's live request was admitted on no longer
+            // stands: revoked, its key row published disabled, rotated or deleted, or its admitted
+            // expiry passed (the cut carries that expiry as its deadline). The connection ends
+            // now, as revoked (CR_REVOKED, transport-ws 1008). Its requests are cancelled as for
+            // any end core decides, so each open unit settles once, as a cut answer billed what
+            // its plane stated.
+            (subject, why) = revoked.as_mut(), if close.is_some() => {
                 tracing::warn!(
                     listener = %native.slot,
                     admin = native.admin.is_some(),
                     key = %subject,
+                    reason = why.as_str(),
                     "a native connection ended: a credential or grant its live request was \
-                     admitted on was revoked (CR_REVOKED)"
+                     admitted on no longer stands (CR_REVOKED)"
                 );
                 input_open = false;
                 stop_connection(&ingress, &mut waiting, &mut close, CR_REVOKED);
+                // The cut fired once and stays fired: a wait made anew reads it at once, should
+                // a later close (an adopted session's) be waited on.
+                revoked.set(revocation.revoked());
             },
-            () = async {
-                match request_deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
-                    None => std::future::pending().await,
-                }
-            }, if close.is_some() => {
+            // The adopted session reached its plane's stated ceiling: the engine ends it, as timed
+            // out (CR_TIMEOUT), and its unit settles once as a cut answer.
+            () = poll_fn(|cx| clock_passed(session_clock.as_mut(), cx)),
+                if close.is_some() && session_due.is_some() => {
+                tracing::info!(
+                    listener = %native.slot,
+                    admin = native.admin.is_some(),
+                    "an upgraded session reached its plane's stated ceiling (CR_TIMEOUT)"
+                );
+                input_open = false;
+                session_limit_reached(&ingress, &mut waiting, &mut close);
+            },
+            () = poll_fn(|cx| clock_passed(request_clock.as_mut(), cx)),
+                if close.is_some() && request_due.is_some() => {
                 // A deadline passed: the connection ends for it, whatever failed before.
                 let passed = InputError::Delivery(busbar_contract::response_delivery::ResponseStop::Deadline);
                 let reason = closed_for(&passed);
@@ -356,11 +569,17 @@ async fn supervise(
                         ) {
                             Ok(next) => {
                                 driver.set(session::drive(next.conn, next.io, next.progress, next.wiring));
-                                inputs = next.inputs;
                                 close = Some(next.close);
-                                registrations = next.registrations;
-                                feeds = next.feeds;
-                                adopted = Some(AdoptedSide { to_plane: next.to_plane, held: None });
+                                lanes = session::CoreLanes::made(session::CoreEnds {
+                                    registrations: next.registrations,
+                                    feeds: next.feeds,
+                                    inputs: next.inputs,
+                                });
+                                adopted = Some(AdoptedSide {
+                                    to_plane: next.to_plane,
+                                    held: None,
+                                    until: next.until,
+                                });
                                 // No further request arrives on an adopted connection.
                                 waiting.clear();
                                 continue;
@@ -380,7 +599,7 @@ async fn supervise(
                 adopted = None;
                 driver_done = true;
                 input_open = false;
-                inputs.close();
+                lanes.close_inputs();
                 waiting.clear();
                 for slot in &ingress.slots {
                     ingress.connection.cancel(&slot.owner);
@@ -395,18 +614,32 @@ async fn supervise(
                     outcome.retire();
                 }
             },
-            prepared = preparing.join_next(), if !preparing.is_empty() => {
+            prepared = poll_fn(|cx| drive_in_place(preparing.as_mut(), cx, "a request's preparation")),
+                if preparing.is_some() => {
                 match prepared {
-                    Some(Ok((owner, Ok(prepared)))) => {
+                    Ok((owner, Ok(prepared))) => {
                         if let Some(slot) = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner)) {
                             slot.node = prepared.native_node_handle();
                         }
-                        let feeds = feeds.clone();
-                        responses.spawn(async move {
-                            ResponseFinished::Delivered(prepared.send(&feeds).await)
-                        });
+                        // The request is in flight: the lanes are made and stay so.
+                        match lanes.feeds().cloned() {
+                            // The connection's one answer in flight is driven here; one that
+                            // starts while another is still going runs as its own task.
+                            Some(feeds) if answering.is_none() => {
+                                answering.set(Some(deliver((prepared, feeds))));
+                            }
+                            Some(feeds) => {
+                                responses.spawn(deliver((prepared, feeds)));
+                            }
+                            None => {
+                                ingress.connection.cancel(&owner);
+                                failure.get_or_insert(InputError::Invalid);
+                                input_open = false;
+                                stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
+                            }
+                        }
                     },
-                    Some(Ok((owner, Err(error)))) => {
+                    Ok((owner, Err(error))) => {
                         ingress.connection.cancel(&owner);
                         let (error, handle) = match error {
                             super::data::DataPrepareError::Input(error) => (error, None),
@@ -420,17 +653,18 @@ async fn supervise(
                         input_open = false;
                         stop_connection(&ingress, &mut waiting, &mut close, reason);
                     },
-                    Some(Err(error)) => {
-                        failure.get_or_insert(InputError::Io(std::io::Error::other(error)));
+                    // The preparation panicked.
+                    Err(error) => {
+                        failure.get_or_insert(error);
                         input_open = false;
                         stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
                     },
-                    None => {},
                 }
             },
-            completed = responses.join_next(), if !responses.is_empty() => {
+            completed = poll_fn(|cx| next_answer(answering.as_mut(), &mut responses, cx)),
+                if answering.is_some() || !responses.is_empty() => {
                 match completed {
-                    Some(Ok(ResponseFinished::Delivered(completed))) => {
+                    Ok(ResponseFinished::Delivered(completed)) => {
                         if let Err(error) = ingress.retire(&completed.owner) {
                             let reason = closed_for(&error);
                             failure.get_or_insert(error);
@@ -442,12 +676,12 @@ async fn supervise(
                             Err(error) => { failure.get_or_insert(error); },
                         }
                     },
-                    Some(Err(error)) => {
-                        failure.get_or_insert(InputError::Io(std::io::Error::other(error)));
+                    // The answer panicked.
+                    Err(error) => {
+                        failure.get_or_insert(error);
                         input_open = false;
                         stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
                     },
-                    None => {},
                 }
             },
             // One event of the caller is held for the plane session at a time: the adopted session
@@ -461,7 +695,7 @@ async fn supervise(
                     _ => {},
                 }
             },
-            input = inputs.recv(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
+            input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
                 let Some(input) = input else { input_open = false; continue };
                 if let Some(side) = adopted.as_mut() {
                     // After the hand-over: a message of the caller, its close, or its loss.
@@ -581,6 +815,31 @@ mod tests {
         }
     }
 
+    /// AN UPGRADED SESSION AT ITS PLANE'S STATED CEILING is ended by the engine as timed out:
+    /// CR_TIMEOUT (transport-ws 1013, RFC 6455 §7.4.1), never a failure's close (E_REFUSE, 1011).
+    /// Its request is cancelled as at a revocation, so its unit settles once as a cut answer
+    /// billed what its plane stated.
+    #[tokio::test]
+    async fn an_upgraded_session_at_its_planes_ceiling_is_closed_cr_timeout() {
+        let (mut ingress, source) = super::super::tests::ingress_fixture().await;
+        let ready = ingress
+            .accept(super::super::tests::public_head(&source, 1, true), None)
+            .unwrap()
+            .unwrap();
+        let (close, mut closed) = oneshot::channel();
+        let mut close = Some(close);
+        let mut waiting = VecDeque::new();
+        session_limit_reached(&ingress, &mut waiting, &mut close);
+        assert_eq!(closed.try_recv(), Ok(CR_TIMEOUT));
+        assert!(close.is_none(), "the session is closed once");
+        let binding = ready.request.binding().clone();
+        tokio::select! {
+            biased;
+            () = binding.cancelled() => {},
+            () = std::future::ready(()) => panic!("the session's request was not cancelled"),
+        }
+    }
+
     #[tokio::test]
     async fn later_input_eof_cannot_overtake_original_head_registration() {
         let (mut ingress, source) = super::super::tests::ingress_fixture().await;
@@ -612,5 +871,140 @@ mod tests {
         assert_eq!(second.request.binding().stream(), 2);
         assert!(second.request.binding().owns_stream(&second.owner));
         assert!(next_ready(&mut waiting).is_none());
+    }
+
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    /// Wait until `clock` passes. The tests run on paused time: the runtime moves the clock to
+    /// the next timer, so a clock that never passes fails at once, named, instead of hanging.
+    async fn passes(mut clock: Pin<&mut Option<Sleep>>) {
+        tokio::time::timeout(
+            Duration::from_secs(24 * 3600),
+            poll_fn(|cx| clock_passed(clock.as_mut(), cx)),
+        )
+        .await
+        .expect("the clock never passed");
+    }
+
+    /// Whether `clock` passes before `until`.
+    async fn passes_before(clock: Pin<&mut Option<Sleep>>, until: Instant) -> bool {
+        tokio::time::timeout_at(until, passes(clock)).await.is_ok()
+    }
+
+    /// THE REQUEST DEADLINE: the connection's request clock passes at the deadline it was aimed
+    /// at, and not before (the supervisor then ends the connection, CR_TIMEOUT).
+    #[tokio::test(start_paused = true)]
+    async fn the_request_clock_passes_at_its_deadline_and_not_before() {
+        let mut clock = std::pin::pin!(None::<Sleep>);
+        let mut due = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(aim(clock.as_mut(), &mut due, Some(deadline)));
+        assert!(
+            !passes_before(clock.as_mut(), deadline - Duration::from_millis(1)).await,
+            "the request clock passed before its deadline"
+        );
+        passes(clock.as_mut()).await;
+        assert!(Instant::now() >= deadline);
+    }
+
+    /// A KEPT-ALIVE CONNECTION'S NEXT REQUEST is held to its own deadline: the one clock, aimed
+    /// at the first request's deadline and left unwatched once that request was answered, is
+    /// moved to the next request's deadline, later or earlier, and passes there only.
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_alive_connections_next_request_moves_the_one_clock_to_its_own_deadline() {
+        let mut clock = std::pin::pin!(None::<Sleep>);
+        let mut due = None;
+        let start = Instant::now();
+        let (first, second) = (
+            start + Duration::from_secs(1),
+            start + Duration::from_secs(3),
+        );
+        assert!(aim(clock.as_mut(), &mut due, Some(first)));
+        // The first request is answered: the connection holds no deadline.
+        assert!(!aim(clock.as_mut(), &mut due, None));
+        assert_eq!(due, None);
+        // The next request arrives: its own deadline, later than the first's.
+        assert!(aim(clock.as_mut(), &mut due, Some(second)));
+        assert!(
+            !passes_before(clock.as_mut(), second - Duration::from_millis(1)).await,
+            "the clock passed at the answered request's deadline, not the live one's"
+        );
+        passes(clock.as_mut()).await;
+        assert!(Instant::now() >= second);
+
+        // A deadline earlier than the one aimed at (a request whose body deadline comes first)
+        // moves the clock back.
+        let now = Instant::now();
+        let (later, earlier) = (now + Duration::from_secs(10), now + Duration::from_secs(2));
+        assert!(aim(clock.as_mut(), &mut due, Some(later)));
+        assert!(aim(clock.as_mut(), &mut due, Some(earlier)));
+        passes(clock.as_mut()).await;
+        assert!(Instant::now() >= earlier && Instant::now() < later);
+    }
+
+    /// NO RE-ARM PER PASS: a loop pass whose deadline is the one already aimed at moves no timer.
+    #[tokio::test(start_paused = true)]
+    async fn the_same_deadline_on_every_pass_leaves_the_clock_alone() {
+        let mut clock = std::pin::pin!(None::<Sleep>);
+        let mut due = None;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(aim(clock.as_mut(), &mut due, Some(deadline)));
+        for _ in 0..100 {
+            assert!(!aim(clock.as_mut(), &mut due, Some(deadline)));
+        }
+        assert_eq!(
+            clock.as_ref().get_ref().as_ref().map(Sleep::deadline),
+            Some(deadline)
+        );
+        passes(clock.as_mut()).await;
+        assert!(Instant::now() >= deadline);
+    }
+
+    /// AN UPGRADED SESSION'S CEILING: the session clock passes at the ceiling its plane stated,
+    /// and not before (the supervisor then ends the session, CR_TIMEOUT).
+    #[tokio::test(start_paused = true)]
+    async fn the_session_clock_passes_at_its_ceiling_and_not_before() {
+        let mut clock = std::pin::pin!(None::<Sleep>);
+        let mut due = None;
+        // No adopted session: nothing to wait for, and no timer is made.
+        assert!(!aim(clock.as_mut(), &mut due, None));
+        assert!(clock.is_none());
+        let ceiling = Instant::now() + Duration::from_secs(30);
+        assert!(aim(clock.as_mut(), &mut due, Some(ceiling)));
+        assert!(
+            !passes_before(clock.as_mut(), ceiling - Duration::from_millis(1)).await,
+            "the session clock passed before its ceiling"
+        );
+        passes(clock.as_mut()).await;
+        assert!(Instant::now() >= ceiling);
+    }
+
+    /// Work driven in place hands its output up and leaves its slot empty; a panic in it is a
+    /// failure of its own connection (as a spawned task's `JoinError` was), not of the listener.
+    #[tokio::test]
+    async fn work_driven_in_place_hands_up_its_output_and_a_panic_ends_only_its_connection() {
+        let mut done = std::pin::pin!(Some(async { 7_u32 }));
+        let output = poll_fn(|cx| drive_in_place(done.as_mut(), cx, "a test's work")).await;
+        assert!(matches!(output, Ok(7)));
+        assert!(done.is_none(), "the slot is empty once its work is done");
+
+        let mut panicking = std::pin::pin!(Some(async {
+            if done_flag() {
+                panic!("the work broke");
+            }
+        }));
+        let ended = poll_fn(|cx| drive_in_place(panicking.as_mut(), cx, "a test's work")).await;
+        match ended {
+            Err(InputError::Io(error)) => {
+                assert!(error.to_string().contains("the work broke"), "{error}");
+            }
+            other => panic!("a panic ends its connection with a failure: {other:?}"),
+        }
+        assert!(panicking.is_none(), "a panicked work is never polled again");
+    }
+
+    fn done_flag() -> bool {
+        true
     }
 }

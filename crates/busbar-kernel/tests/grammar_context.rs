@@ -88,9 +88,10 @@ fn an_admission_with_no_secret_images_refuses_explicit_instances() {
 #[tokio::test]
 async fn a_reader_without_boot_owners_cannot_open_configured_secrets() {
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "providers: {}\nmodels: {}\nsecrets:\n  selected:\n    module: fixture-secret\n    settings: {}\n",
+        "providers: {}\nsecrets:\n  selected:\n    module: fixture-secret\n    settings: {}\n",
         &Grammar::empty(),
-    ).expect("fixture configuration");
+    )
+    .expect("fixture configuration");
     let root =
         busbar_kernel::config::resolve(&deploy, &Default::default()).expect("fixture projection");
     let result = busbar_kernel::appbuild::AcceptAll

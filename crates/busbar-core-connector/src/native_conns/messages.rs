@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! MESSAGES ON A WEBSOCKET UPSTREAM: the write after the open, and the read's message ends.
+//! MESSAGES ON A MESSAGE-FRAMING UPSTREAM: the write after the open, and the read's message ends.
 //!
 //! An HTTP exchange hands the connection its whole request at the open, so `Exchange::write`
-//! refuses any later bytes. A WebSocket exchange is the opposite: its open is the handshake, and
+//! refuses any later bytes. A message-framing exchange is the opposite: its open is the upgrade, and
 //! everything after the 101 is messages, both ways, until one side closes. The states are
-//! `crate::outbound::ws::Upstream`; this file is where the exchange and the connection use them.
+//! `crate::outbound::upgraded::Upstream`; this file is where the exchange and the connection use them.
 //!
-//! DECLARED by `native_conns.rs`: `Exchange::ws` is set by `open_native` for a WebSocket carrier,
+//! DECLARED by `native_conns.rs`: `Exchange::upgraded` is set by `open_native` for a carrier whose transport
+//! declares message framing,
 //! `Exchange::write` and `Exchange::read` call the two functions below.
 
 use std::task::{Context, Poll};
@@ -20,9 +21,9 @@ use super::{Exchange, State};
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
-use crate::outbound::ws::{Kind, Message, Refusal, Upstream};
+use crate::outbound::upgraded::{Kind, Message, Refusal, Upstream};
 
-/// WHAT THE READS OF A WEBSOCKET ENTRY STATED, for the connection table's reader
+/// WHAT THE READS OF A MESSAGE-FRAMING ENTRY STATED, for the connection table's reader
 /// (`PollConns::message_text`, `PollConns::close_code`): the kind of the message the body piece last read
 /// belongs to, and the code the far end closed with. Kept in the entry beside its exchange (which is out
 /// of the entry while any call has it, a write included), so the reader's question never waits and never
@@ -73,7 +74,7 @@ impl Said {
 }
 
 impl Exchange {
-    /// CALLED by `Exchange::write` in place of its refusal of a non-empty write, when `self.ws`
+    /// CALLED by `Exchange::write` in place of its refusal of a non-empty write, when `self.upgraded`
     /// is set. `text` and `end` are the connection table's own write arguments: the message's
     /// kind (on its first piece) and whether this piece ends it. An empty write with `end` after
     /// a finished message is the engine's close.
@@ -95,7 +96,7 @@ impl Exchange {
             Poll::Ready(Err(error)) => return Err(error),
             Poll::Ready(Ok(stream)) => stream,
         };
-        let Some(upstream) = self.ws.as_mut() else {
+        let Some(upstream) = self.upgraded.as_mut() else {
             return Err(ConnError::Closed);
         };
         if matches!(upstream, Upstream::Handshaking) {
@@ -111,7 +112,7 @@ impl Exchange {
                 Poll::Pending => Err(ConnError::Pending),
                 Poll::Ready(Err(failure)) => Err(self.attempt_failed(&failure)),
                 Poll::Ready(Ok(())) => {
-                    if let Some(upstream) = self.ws.as_mut() {
+                    if let Some(upstream) = self.upgraded.as_mut() {
                         upstream.closing();
                     }
                     Ok(0)
@@ -139,7 +140,7 @@ impl Exchange {
             Poll::Pending => Err(ConnError::Pending),
             Poll::Ready(Err(failure)) => Err(self.attempt_failed(&failure)),
             Poll::Ready(Ok(taken)) => {
-                if let Some(upstream) = self.ws.as_mut() {
+                if let Some(upstream) = self.upgraded.as_mut() {
                     *upstream = next;
                 }
                 Ok(taken)
@@ -147,11 +148,11 @@ impl Exchange {
         }
     }
 
-    /// CALLED by `Exchange::read` on every piece it is about to hand up, when `self.ws` is set:
+    /// CALLED by `Exchange::read` on every piece it is about to hand up, when `self.upgraded` is set:
     /// the answer's head opens (or refuses) the session, and the end closes it. A body piece's
     /// `end` already says whether it ends its message (the transport's `MSG_FIN`).
     pub(super) fn message_read(&mut self, piece: &Piece) {
-        let Some(upstream) = self.ws.as_mut() else {
+        let Some(upstream) = self.upgraded.as_mut() else {
             return;
         };
         match piece.kind {
@@ -161,11 +162,6 @@ impl Exchange {
             PieceKind::Completion => upstream.ended(),
             PieceKind::Fields | PieceKind::Body | PieceKind::HookReply => {}
         }
-    }
-
-    /// A WebSocket connection is never kept for another exchange: `release` answers `Err` for it.
-    pub(super) fn never_kept(&self) -> bool {
-        self.ws.is_some()
     }
 }
 

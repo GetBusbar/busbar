@@ -30,7 +30,6 @@ async fn base_store_bootstrap_and_effective_build_share_the_same_opened_store() 
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
@@ -65,7 +64,7 @@ async fn base_store_bootstrap_and_effective_build_share_the_same_opened_store() 
     persist_root(
         Some(&backend),
         &RootSettings {
-            per_request_fee: Some(23),
+            admin_require_mtls: Some(true),
             ..Default::default()
         },
     )
@@ -126,7 +125,6 @@ async fn a_cross_node_sibling_update_and_intervening_get_cannot_authorize_a_stal
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
@@ -255,7 +253,6 @@ async fn bootstrap_opens_the_anchor_before_requiring_modules_whose_pins_it_must_
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
@@ -336,7 +333,6 @@ async fn root_recovery_can_run_before_hydration_without_changing_standalone_buil
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},
-                "models": {},
                 "auth": { "chain": [] },
                 "store": { "module": module, "settings": settings },
                 "advanced": {  },

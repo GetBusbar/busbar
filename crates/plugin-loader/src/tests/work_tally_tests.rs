@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! WORK-TALLY: the two work counters the CI work-budget gate reads (`perf/work-budget.toml`) are counted at the
+//! loader's own boundaries (`busbar_contract::work_count`): `Work::Crossing` where the loader calls into a plugin
+//! (the one crossing place of `call`, which every kind adapter goes through) and `Work::StoreRoundTrip` where the
+//! loader submits one request to the store plugin (the store adapter's one submit).
+//!
+//! The image is a real linked store image, admitted and opened through the registry exactly as production opens a
+//! store (`test_host::NativeStores`: describe, the DRY_RUN check, open, `info`), and called through the
+//! `PersistenceBackend` the kernel holds.
+//!
+//! The counters are process-wide and other tests of this binary cross concurrently. Every case runs under one
+//! test-local lock and measures the least of [`TRIALS`] identical runs: concurrent work only ever adds to a
+//! difference, so the least run is this run's own work, and it is asserted EXACTLY (a count that doubled is as
+//! red as a count that vanished).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use busbar_contract::caps::SlotSeal;
+use busbar_contract::persistence::control::SLOT_NS;
+use busbar_contract::persistence::{
+    Address, AttemptId, Candidate, CommitKey, DatasetId, Decision, ExpectedValue, Failure,
+    Mutation, NamespaceId, Predicate, PreparedCandidate, Read, ReadResult, Scan, CANDIDATE_VERSION,
+};
+use busbar_contract::plugin::KernelSeal;
+use busbar_contract::secret_ref::SecretRef;
+use busbar_contract::secure::SecureVec;
+use busbar_contract::work_count::Tally;
+use busbar_contract::Secret;
+use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_ports::binder::{
+    BindError, ConfigBinder, DestDef, NetworkEndpoint, RefSource, TrustAnchor,
+};
+use busbar_ports::store::StoreHandle;
+
+use crate::instance::{InstanceSpec, OpenPurpose, StoreSeal};
+use crate::test_host::NativeStores;
+
+/// Identical runs per measurement; the least is the run's own work.
+const TRIALS: usize = 8;
+
+/// The stub's dataset, atomic domain and clock authority (its `info` states them; every answer names them).
+const DATASET: [u8; 16] = [0x31; 16];
+const DOMAIN: [u8; 16] = [0x32; 16];
+const AUTHORITY: [u8; 16] = [0x33; 16];
+const OBSERVED_AT: u64 = 1_700_000_000;
+/// The stub's verified identity (its stamp name).
+const IDENTITY: &str = "work-tally-store";
+
+/// Needs the stub's `read` made and was resumed from (one per address it was asked for).
+static RESUMED: AtomicUsize = AtomicUsize::new(0);
+
+/// The store image: every method answers OK with the records the store adapter decodes; `read` first makes one
+/// NEED per address it is asked for (denied by the test host's Needs), so its chain parks and is resumed that
+/// many times before its terminal answer.
+mod image {
+    use super::{AUTHORITY, DATASET, DOMAIN, OBSERVED_AT, RESUMED};
+    use std::sync::atomic::Ordering;
+
+    use busbar_plugin_abi::fail::Fail;
+    use busbar_plugin_abi::host::Host;
+    use busbar_plugin_abi::need::need::secret;
+    use busbar_plugin_abi::need::{ChainBytes, SecretHandle};
+    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_abi::records::{Out, Records, Reply, Writer};
+    use busbar_plugin_abi::store as wire;
+    use busbar_plugin_abi::Store;
+
+    pub struct TallyStore;
+
+    impl Open for TallyStore {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(TallyStore)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+            // Inline (no F_BLOCKING_FILE), so a chain may NEED; ephemeral, so `info` answers DUR_EPHEMERAL.
+            d.facts(wire::FB_EPHEMERAL);
+        }
+    }
+
+    impl Store for TallyStore {
+        async fn read(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+            let addresses = req.with(|bytes| {
+                Records::new(bytes)
+                    .filter(|rec| matches!(rec, Ok(rec) if rec.tag == wire::tag::ADDRESS))
+                    .count()
+            });
+            for _ in 0..addresses {
+                // Denied by the host; the answer does not matter, the park and the resume do.
+                let _ = secret(SecretHandle(1)).await;
+                RESUMED.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut reply = Reply::new();
+            let done = wire::ReadDone {
+                code: wire::READ_VALUES,
+                _r: 0,
+                observed_at: OBSERVED_AT,
+                authority: AUTHORITY,
+            };
+            reply.put_pod(wire::tag::READ_DONE, &done)?;
+            for _ in 0..addresses {
+                let absent = wire::ValueRec { found: 0, _r: 0 };
+                reply.put_pod_tail(wire::tag::VALUE, &absent, &[])?;
+            }
+            Ok(reply)
+        }
+
+        async fn scan(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+            let mut reply = Reply::new();
+            let done = wire::ScanDone {
+                code: wire::SCAN_PAGE,
+                continuation: wire::SCAN_EXHAUSTED,
+                generation: 0,
+            };
+            reply.put_pod(wire::tag::SCAN_DONE, &done)?;
+            Ok(reply)
+        }
+
+        async fn commit(&self, _h: &'static Host, _cand: ChainBytes) -> Result<Reply, Fail> {
+            let mut reply = Reply::new();
+            let done = wire::Committed {
+                code: wire::COMMIT_APPLIED,
+                _r: 0,
+                observed_at: OBSERVED_AT,
+                authority: AUTHORITY,
+            };
+            reply.put_pod(wire::tag::COMMITTED, &done)?;
+            Ok(reply)
+        }
+
+        async fn clock(&self, _h: &'static Host, _dataset: ChainBytes) -> Result<Reply, Fail> {
+            let mut reply = Reply::new();
+            let clock = wire::ClockRec {
+                observed_at: OBSERVED_AT,
+                authority: AUTHORITY,
+            };
+            reply.put_pod(wire::tag::CLOCK, &clock)?;
+            Ok(reply)
+        }
+
+        fn info(&self, _h: &Host, out: &mut Out<'_>) -> Result<(), Fail> {
+            let info = wire::InfoRec {
+                dataset: DATASET,
+                atomic_domain: DOMAIN,
+                clock_authority: AUTHORITY,
+                physical_version: 1,
+                durability: wire::DUR_EPHEMERAL,
+            };
+            out.put_pod(wire::tag::INFO, &info)?;
+            Ok(())
+        }
+    }
+
+    busbar_plugin_abi::plugin!(Store, TallyStore, name: "work-tally-store");
+}
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The two counts the work-budget gate reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Work {
+    crossings: u64,
+    store_round_trips: u64,
+}
+
+/// The least work of [`TRIALS`] runs of `run`, counter by counter.
+fn least(mut run: impl FnMut()) -> Work {
+    let mut work = Work {
+        crossings: u64::MAX,
+        store_round_trips: u64::MAX,
+    };
+    for _ in 0..TRIALS {
+        let before = Tally::now();
+        run();
+        let done = Tally::now().since(before);
+        work.crossings = work.crossings.min(done.crossings);
+        work.store_round_trips = work.store_round_trips.min(done.store_round_trips);
+    }
+    work
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_time()
+        .build()
+        .expect("runtime")
+}
+
+fn seal() -> StoreSeal {
+    Arc::new(|| -> Box<dyn KernelSeal + Send + Sync> {
+        Box::new(busbar_contract::plugin::TestKernelSeal)
+    })
+}
+
+fn spec(name: &str) -> InstanceSpec<'_> {
+    InstanceSpec {
+        purpose: OpenPurpose::Canonical,
+        store_migration: None,
+        identity: IDENTITY,
+        name,
+        config_json: b"{}",
+        limits: InstanceLimits::default(),
+        public_url: None,
+        caller_upstreams: &[],
+    }
+}
+
+/// The stub's binder: its config holds no secret, trust, dest or reference position (one that holds a value is
+/// refused), and its CHECK states no network endpoint, so the only network authority it freezes is the empty
+/// set; any endpoint is refused (fail closed).
+struct TallyBinder;
+
+impl ConfigBinder for TallyBinder {
+    fn freeze_network(
+        &self,
+        _instance: u64,
+        endpoints: &[NetworkEndpoint],
+    ) -> Result<(), BindError> {
+        if endpoints.is_empty() {
+            Ok(())
+        } else {
+            Err(BindError::BadNetwork)
+        }
+    }
+    fn bind(
+        &self,
+        _instance: u64,
+        config: &[u8],
+        secret_paths: &[&str],
+        trust_paths: &[&str],
+        dest_paths: &[&str],
+        ref_paths: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        match secret_paths
+            .iter()
+            .chain(trust_paths)
+            .chain(dest_paths)
+            .chain(ref_paths)
+            .next()
+        {
+            Some(pointer) => Err(BindError::NotAReference {
+                pointer: (*pointer).into(),
+            }),
+            None => Ok(config.to_vec()),
+        }
+    }
+    fn resolve_refs<'a>(
+        &'a self,
+        _instance: u64,
+        _slot: u32,
+        bound: Vec<u8>,
+        _source: &'a dyn RefSource,
+    ) -> BoxFut<'a, Result<SecureVec, BindError>> {
+        Box::pin(async move { Ok(SecureVec::from(bound)) })
+    }
+    fn unbind(&self, _instance: u64) {}
+    fn bind_any(
+        &self,
+        instance: u64,
+        config: &[u8],
+        secret_paths: &[&str],
+        trust_paths: &[&str],
+        dest_paths: &[&str],
+        ref_paths: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        self.bind(
+            instance,
+            config,
+            secret_paths,
+            trust_paths,
+            dest_paths,
+            ref_paths,
+        )
+    }
+    fn unbind_refs(&self, _instance: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
+        Ok(bound.to_vec())
+    }
+    fn secret(&self, _instance: u64, _handle: u32) -> Option<SecretRef> {
+        None
+    }
+    fn trust(&self, _instance: u64, _handle: u32) -> Option<Arc<TrustAnchor>> {
+        None
+    }
+    fn dest(&self, _instance: u64, _handle: u32) -> Option<Arc<DestDef>> {
+        None
+    }
+}
+
+/// One registry over the linked stub image.
+fn stores() -> NativeStores {
+    let admitted =
+        crate::test_host::admit_linked(&image::PLUGIN).expect("the linked store image admits");
+    NativeStores::new(admitted, Arc::new(TallyBinder)).expect("one registry over the store image")
+}
+
+/// An opened stub instance. `handle` is declared first so it drops before the registry that opened it.
+struct Opened {
+    handle: StoreHandle,
+    _stores: NativeStores,
+}
+
+fn opened(rt: &tokio::runtime::Runtime, name: &str) -> Opened {
+    let stores = stores();
+    let handle = rt
+        .block_on(stores.open(&spec(name), seal()))
+        .expect("the stub store opens");
+    Opened {
+        handle,
+        _stores: stores,
+    }
+}
+
+fn read(dataset: [u8; 16], addresses: usize) -> Arc<Read> {
+    Arc::new(Read {
+        dataset: DatasetId(dataset),
+        addresses: (0..addresses)
+            .map(|at| Address {
+                namespace: [5; 16],
+                key: at.to_le_bytes().to_vec(),
+            })
+            .collect(),
+        time: None,
+    })
+}
+
+fn scan(continued_without_generation: bool) -> Arc<Scan> {
+    Arc::new(Scan {
+        dataset: DatasetId(DATASET),
+        namespace: NamespaceId([5; 16]),
+        prefix: Vec::new(),
+        after: continued_without_generation.then(|| b"k".to_vec()),
+        generation: None,
+        allow_change: false,
+        max_items: 10,
+        max_bytes: 1024,
+    })
+}
+
+fn candidate(guard_slot_ns: bool) -> PreparedCandidate {
+    let namespace = if guard_slot_ns { SLOT_NS.0 } else { [5; 16] };
+    PreparedCandidate::new(Candidate {
+        id: AttemptId {
+            dataset: DatasetId(DATASET),
+            writer_epoch: 1,
+            writer: [2; 16],
+            execution_epoch: 1,
+            operation: [3; 16],
+        },
+        codec: CANDIDATE_VERSION,
+        predicates: vec![Predicate {
+            address: Address {
+                namespace,
+                key: b"a".to_vec(),
+            },
+            expected: ExpectedValue::Absent,
+        }],
+        mutations: vec![Mutation::Put {
+            address: Address {
+                namespace: [5; 16],
+                key: b"a".to_vec(),
+            },
+            value: Secret::new(b"v".to_vec()),
+        }],
+        time: None,
+        result: Secret::new(b"r".to_vec()),
+    })
+    .expect("a valid candidate")
+}
+
+fn key() -> CommitKey {
+    CommitKey::slotted(4, 9, &SlotSeal::acquire_for_tests()).expect("slot 4, seq 9")
+}
+
+/// Opening a store crosses three times and submits no store request: the DRY_RUN check (the `open` entry with
+/// `OPEN_DRY_RUN`), the `open` itself (each through the header's `open` entry), and the one sync `info` call the
+/// store adapter makes (a plain call of the table).
+#[test]
+fn work_tally_an_open_counts_its_check_its_open_and_its_info() {
+    let _serial = serial();
+    let rt = runtime();
+    let stores = stores();
+    let mut opened = 0usize;
+    let work = least(|| {
+        opened += 1;
+        let name = format!("open-{opened}");
+        let handle = rt
+            .block_on(stores.open(&spec(&name), seal()))
+            .expect("the stub store opens");
+        drop(handle);
+    });
+    assert_eq!(
+        work,
+        Work {
+            crossings: 3,
+            store_round_trips: 0
+        },
+        "an open is its check, its open and its info, and no store request"
+    );
+}
+
+/// N calls into the image through the loader's call path raise the crossings by exactly N.
+#[test]
+fn work_tally_n_calls_into_a_plugin_are_n_crossings() {
+    const N: u64 = 5;
+    let _serial = serial();
+    let rt = runtime();
+    let store = opened(&rt, "n-calls");
+    let backend = &store.handle.backend;
+    let work = least(|| {
+        for _ in 0..N {
+            let clock = rt
+                .block_on(backend.clock(DatasetId(DATASET)))
+                .expect("the stub answers its clock");
+            assert_eq!(clock.authority, AUTHORITY);
+        }
+    });
+    assert_eq!(
+        work,
+        Work {
+            crossings: N,
+            store_round_trips: N
+        },
+        "{N} store calls"
+    );
+}
+
+/// One read, one scan, one commit and one clock request are each exactly one store round trip and one crossing.
+#[test]
+fn work_tally_each_store_request_is_one_round_trip() {
+    let one = Work {
+        crossings: 1,
+        store_round_trips: 1,
+    };
+    let _serial = serial();
+    let rt = runtime();
+    let store = opened(&rt, "each-request");
+    let backend = &store.handle.backend;
+
+    let work = least(|| {
+        let got = rt.block_on(backend.read(read(DATASET, 0)));
+        assert!(
+            matches!(&got, Ok(ReadResult::Values { values, .. }) if values.is_empty()),
+            "{got:?}"
+        );
+    });
+    assert_eq!(work, one, "one read");
+
+    let work = least(|| {
+        let page = rt
+            .block_on(backend.scan(scan(false)))
+            .expect("the stub answers a page");
+        assert!(page.rows.is_empty() && page.next.is_none());
+    });
+    assert_eq!(work, one, "one scan");
+
+    let work = least(|| {
+        let got = rt.block_on(backend.commit(candidate(false), key()));
+        assert!(matches!(got, Ok(Decision::Applied(_))), "{got:?}");
+    });
+    assert_eq!(work, one, "one commit");
+
+    let work = least(|| {
+        let clock = rt
+            .block_on(backend.clock(DatasetId(DATASET)))
+            .expect("the stub answers its clock");
+        assert_eq!(clock.unix_seconds, OBSERVED_AT);
+    });
+    assert_eq!(work, one, "one clock");
+}
+
+/// A store request refused before it is submitted (another dataset, a continued scan that states no generation,
+/// a commit the `control::admit` choke point refuses) never reaches the store: no round trip, no crossing.
+#[test]
+fn work_tally_a_store_request_refused_before_submit_is_not_a_round_trip() {
+    let none = Work {
+        crossings: 0,
+        store_round_trips: 0,
+    };
+    let _serial = serial();
+    let rt = runtime();
+    let store = opened(&rt, "refused");
+    let backend = &store.handle.backend;
+
+    let work = least(|| {
+        let got = rt.block_on(backend.read(read([0x77; 16], 1)));
+        assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
+    });
+    assert_eq!(work, none, "a read for another dataset");
+
+    let work = least(|| {
+        let got = rt.block_on(backend.scan(scan(true)));
+        assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
+    });
+    assert_eq!(work, none, "a continued scan with no generation");
+
+    let work = least(|| {
+        let got = rt.block_on(backend.commit(candidate(true), key()));
+        assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
+    });
+    assert_eq!(work, none, "a commit guarding SLOT_NS");
+
+    let work = least(|| {
+        let got = rt.block_on(backend.clock(DatasetId([0x77; 16])));
+        assert!(matches!(got, Err(Failure::Refused)), "{got:?}");
+    });
+    assert_eq!(work, none, "a clock for another dataset");
+}
+
+/// What the code does with a resume: the loader counts the one call into the table entry (the chain's start);
+/// each resume re-enters the image through its header's resume entry, driven by the host half's step loop, and
+/// is not another crossing. A read whose chain parks on four NEEDs and is resumed four times is one crossing and
+/// one store round trip, exactly as a read that never parks.
+#[test]
+fn work_tally_a_call_counts_once_however_often_it_is_resumed() {
+    const ADDRESSES: usize = 4;
+    let one = Work {
+        crossings: 1,
+        store_round_trips: 1,
+    };
+    let _serial = serial();
+    let rt = runtime();
+    let store = opened(&rt, "resumed");
+    let backend = &store.handle.backend;
+
+    let work = least(|| {
+        let resumed = RESUMED.load(Ordering::Relaxed);
+        let got = rt.block_on(backend.read(read(DATASET, ADDRESSES)));
+        assert!(
+            matches!(&got, Ok(ReadResult::Values { values, .. })
+                if values.len() == ADDRESSES && values.iter().all(Option::is_none)),
+            "{got:?}"
+        );
+        assert_eq!(
+            RESUMED.load(Ordering::Relaxed) - resumed,
+            ADDRESSES,
+            "the read's chain was resumed once per NEED"
+        );
+    });
+    assert_eq!(work, one, "a read resumed {ADDRESSES} times");
+
+    let work = least(|| {
+        let resumed = RESUMED.load(Ordering::Relaxed);
+        let got = rt.block_on(backend.read(read(DATASET, 0)));
+        assert!(got.is_ok(), "{got:?}");
+        assert_eq!(RESUMED.load(Ordering::Relaxed), resumed, "never parked");
+    });
+    assert_eq!(work, one, "a read that never parks");
+}

@@ -18,7 +18,7 @@ const UNVERIFIABLE: &str = "This deployment does not verify DPoP proofs, so a DP
                             unbound bearer token.";
 
 /// The actual product, with an actual OIDC chain and Store, and no authorization server.
-async fn no_authorization_server(tag: &str) -> Arc<busbar_kernel::state::App> {
+async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -43,13 +43,15 @@ async fn no_authorization_server(tag: &str) -> Arc<busbar_kernel::state::App> {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "corp", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
+        // The battery's identity provider is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) }
         },
@@ -100,12 +102,54 @@ async fn no_authorization_server(tag: &str) -> Arc<busbar_kernel::state::App> {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // The deployment's data chain, as root installs `App::native_data` (BA-F-9): its OIDC
+    // instance opened as serving opens it. A line session is judged by it.
+    let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let (store, serving) = crate::root::min3_boot::fixture::open(
+        &auth_cfg,
+        &crate::root::test_plugins::trusted_config(&directory),
+        Arc::new(crate::root::door_steps::Rules::default())
+            as Arc<dyn busbar_kernel::appbuild::RootRules>,
+    )
+    .await
+    .expect("the actual root admits the signed OIDC product")
+    .admit_serving()
+    .await;
+    let auth = serving
+        .auth(&auth_cfg, &app)
+        .await
+        .expect("the configured OIDC provider opens as serving opens it");
+    let mut app = app;
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    app.native_data = Some(Arc::new(
+        auth.set
+            .data_chain(epoch, &[Box::from("corp")])
+            .expect("the configured data chain builds"),
+    ));
     let app = Arc::new(app);
     assert!(
-        app.oauth_as.is_none(),
+        app.issuer.is_none(),
         "precondition: no actual authorization server is configured"
     );
-    app
+    (
+        app,
+        NativeAuth {
+            _store: store,
+            _serving: serving,
+            _auth: auth,
+        },
+    )
+}
+
+/// The native auth owners the deployment's data chain verifies with, held for as long as its app
+/// is used.
+struct NativeAuth {
+    _store: crate::root::min3_boot::fixture::Admitted,
+    _serving: crate::root::min3_boot::fixture::ServingFixture,
+    _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
 }
 
 async fn answer(
@@ -118,12 +162,33 @@ async fn answer(
     for (name, value) in headers {
         request = request.header(*name, value);
     }
+    let mut request = request.body(axum::body::Body::empty()).unwrap();
+    // The head as the native listener charges it and hands it to a public core route (the token
+    // exchange judges it with the data chain, BA-F-9).
+    let fields: Vec<(&str, &[u8])> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_bytes()))
+        .collect();
+    let snapshot = busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot::capture(
+        busbar_kernel::inbound::request_snapshot::SnapshotInput {
+            method,
+            path: uri,
+            query: "",
+            query_present: false,
+            authority: "",
+            headers: fields.iter().copied(),
+            peer: "",
+            tls_peer_cert: &[],
+            body: &[],
+            now_s: busbar_kernel::store::now(),
+        },
+        &super::auth_admit_tests::lease(),
+    )
+    .expect("the request head is charged");
+    request.extensions_mut().insert(snapshot);
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        tower::ServiceExt::oneshot(
-            router.clone(),
-            request.body(axum::body::Body::empty()).unwrap(),
-        ),
+        tower::ServiceExt::oneshot(router.clone(), request),
     )
     .await
     .expect("the actual request is bounded")
@@ -137,6 +202,20 @@ async fn answer(
     .expect("the actual body is bounded")
     .unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+/// Whether the deployment's native data chain admits `token` (BA-F-9: the one Authenticate).
+async fn admitted_by_the_data_chain(app: &Arc<busbar_kernel::state::App>, token: &str) -> bool {
+    crate::root::serve::lines::session(
+        Arc::clone(app),
+        super::auth_admit_tests::lease(),
+        "mcp",
+        "stdio",
+        Some(AUDIENCE),
+        Some(token.into()),
+    )
+    .await
+    .is_ok()
 }
 
 #[derive(Clone, Default)]
@@ -193,9 +272,9 @@ fn bound_token(jkt: serde_json::Value) -> String {
 
 #[tokio::test]
 async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_explained() {
-    let app = no_authorization_server("presentation").await;
+    let (app, _auth) = no_authorization_server("presentation").await;
     let token = common::credentials::token_for("alice", &["eng"], AUDIENCE);
-    let router = busbar_kernel::build_router(app);
+    let router = busbar_kernel::build_router(Arc::clone(&app));
     let (absent_status, absent_body) = answer(&router, "GET", "/stats", &[]).await;
     assert_eq!(absent_status, 401, "the actual chain requires a credential");
     let (buf, _guard) = capture();
@@ -219,15 +298,8 @@ async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_expl
         "a refused DPoP presentation is not answered as an absent credential"
     );
     assert_refused_record(&buf.take(), "door", "unverifiable", "DPoP scheme");
-    let (genuine, _) = answer(
-        &router,
-        "GET",
-        "/stats",
-        &[("authorization", format!("Bearer {token}"))],
-    )
-    .await;
-    assert_eq!(
-        genuine, 200,
+    assert!(
+        admitted_by_the_data_chain(&app, &token).await,
         "a genuinely signed unbound OIDC bearer is admitted"
     );
     let anonymous = answer(&router, "POST", "/auth/token", &[]).await;
@@ -239,14 +311,12 @@ async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_expl
 
 #[tokio::test]
 async fn without_an_authorization_server_a_dpop_bound_token_is_refused_at_the_door() {
-    let app = no_authorization_server("door").await;
-    let router = busbar_kernel::build_router(app);
+    let (app, _auth) = no_authorization_server("door").await;
+    let router = busbar_kernel::build_router(Arc::clone(&app));
     let unbound = common::credentials::token_for("alice", &["eng"], AUDIENCE);
-    let (precondition, _) =
-        answer(&router, "GET", "/stats", &[("x-api-key", unbound.clone())]).await;
-    assert_eq!(
-        precondition, 200,
-        "precondition: x-api-key carries a credential here"
+    assert!(
+        admitted_by_the_data_chain(&app, &unbound).await,
+        "precondition: the data chain admits the unbound credential"
     );
     let bound = bound_token(serde_json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
@@ -321,7 +391,7 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_refused_at_the_do
 
 #[tokio::test]
 async fn without_an_authorization_server_a_dpop_bound_token_is_never_exchanged() {
-    let app = no_authorization_server("exchange").await;
+    let (app, _auth) = no_authorization_server("exchange").await;
     let gov = app.governance.clone().expect("governance mints keys here");
     let router = busbar_kernel::build_router(app);
     let bound = bound_token(serde_json::json!(
@@ -390,19 +460,20 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_never_exchanged()
 
 #[tokio::test]
 async fn a_dpop_bound_line_session_credential_is_refused_and_explained() {
-    let app = no_authorization_server("session").await;
+    let (app, _auth) = no_authorization_server("session").await;
     let mut with_as = (*app).clone();
-    with_as.oauth_as = Some(Arc::new(()));
+    with_as.issuer = Some(Arc::new(()));
     let env = crate::root::serve::lines::env_credential("mcp", "stdio");
     let bound = bound_token(serde_json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
     ));
     let unbound = common::credentials::token_for("alice", &["eng"], AUDIENCE);
     for app in [app, Arc::new(with_as)] {
-        let configured = app.oauth_as.is_some();
+        let configured = app.issuer.is_some();
         let (buf, guard) = capture();
         let refused = crate::root::serve::lines::session(
             app.clone(),
+            super::auth_admit_tests::lease(),
             "mcp",
             "stdio",
             Some(AUDIENCE),
@@ -421,6 +492,7 @@ async fn a_dpop_bound_line_session_credential_is_refused_and_explained() {
         assert!(
             crate::root::serve::lines::session(
                 app.clone(),
+                super::auth_admit_tests::lease(),
                 "mcp",
                 "stdio",
                 Some(AUDIENCE),

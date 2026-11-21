@@ -42,6 +42,35 @@ async fn get(client: &reqwest::Client, endpoint: &str) -> Value {
     json::parse_value(&response.bytes().await.unwrap()).unwrap()
 }
 
+/// The LLM plane's instance name; its block is written under its root term `pools:`.
+const LLM: &str = "llm";
+
+/// The `work` pool's members as a loaded document's LLM plane block writes them (ROOT-TERM-CUT:
+/// the pools are the plane's own configuration, carried raw in its block).
+fn work_members(deploy: &busbar_kernel::config::DeployCfg) -> Vec<serde_json::Value> {
+    let block = deploy
+        .door_sections()
+        .remove(LLM)
+        .expect("the llm plane's `pools` block is written");
+    let block: serde_json::Value =
+        busbar_contract::yaml::from_value(block).expect("the plane block reads as a tree");
+    block["work"]["members"]
+        .as_array()
+        .expect("`pools.work.members` is written")
+        .clone()
+}
+
+/// The `work` pool as the running generation's LLM plane instance reads back its `pools` block:
+/// the topology core's removed `pools.authored` view used to show.
+async fn plane_work_pool(client: &reqwest::Client, addr: std::net::SocketAddr) -> Value {
+    let plane = get(
+        client,
+        &format!("http://{addr}/api/v1/admin/kinds/{LLM}/instances/{LLM}"),
+    )
+    .await;
+    plane["config"]["pools"]["work"].clone()
+}
+
 fn configured_cap(body: &Value) -> usize {
     body["configuration"]["values"]["sections"]["limits"]["request_body_max_bytes"]
         .as_u64()
@@ -151,7 +180,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
     let plugin_config = plugins::trusted_config(&directory);
     let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": {"chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key}},
         "store": {"module": module, "settings": plugins::application_store_settings(&directory)},
@@ -163,14 +192,16 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let key = directory.join("hidden-provider-key");
         std::fs::write(&key, "unused-provider-key").unwrap();
         document["providers"] = serde_json::json!({"spare": {"api_key": {"file": key}}});
-        document["models"] = serde_json::json!({
-            "a": {"provider": "spare"}, "b": {"provider": "spare"},
-            "c": {"provider": "spare"}, "d": {"provider": "spare"},
+        document["pools"] = serde_json::json!({
+            "models": {
+                "a": {"provider": "spare"}, "b": {"provider": "spare"},
+                "c": {"provider": "spare"}, "d": {"provider": "spare"},
+            },
+            "work": {
+                "members": [{"model": "a", "weight": 1}, {"model": "b", "weight": 2, "tags": ["hidden-routing-tag"]}],
+                "hooks": ["weighted"],
+            },
         });
-        document["pools"] = serde_json::json!({"work": {
-            "members": [{"model": "a", "weight": 1}, {"model": "b", "weight": 2, "tags": ["hidden-routing-tag"]}],
-            "hooks": ["weighted"],
-        }});
     }
     if phase == "source-init-absent" {
         document["pools"]["work"]
@@ -353,8 +384,8 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         .await
         .unwrap();
         assert_eq!(
-            loaded.deploy.pools.pools["work"].members[1].tags,
-            vec!["hidden-routing-tag"]
+            work_members(&loaded.deploy)[1]["tags"],
+            serde_json::json!(["hidden-routing-tag"])
         );
         assert_eq!(std::fs::read(&config_path).unwrap(), external);
         server.abort();
@@ -394,10 +425,8 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let status = reload.status();
         let text = reload.text().await.unwrap();
         assert_eq!(status, StatusCode::OK, "source drift reload: {text}");
-        let refreshed = get(&client, &endpoint).await;
-        let entries = &refreshed["configuration"]["values"]["sections"]["pools"]["authored"]
-            ["definitions"]["work"]["members"]["entries"];
-        assert_eq!(entries[0]["model"], "b");
+        let refreshed = plane_work_pool(&client, addr).await;
+        assert_eq!(refreshed["members"][0]["model"], "b", "{refreshed}");
         for weight in [19, 23] {
             let response = put(
                 &client,
@@ -424,11 +453,12 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         )
         .await
         .unwrap();
-        assert_eq!(loaded.deploy.pools.pools["work"].members[0].model, "b");
-        assert_eq!(loaded.deploy.pools.pools["work"].members[0].weight, 23);
+        let members = work_members(&loaded.deploy);
+        assert_eq!(members[0]["model"], "b");
+        assert_eq!(members[0]["weight"], 23);
         assert_eq!(
-            loaded.deploy.pools.pools["work"].members[0].tags,
-            vec!["hidden-routing-tag"]
+            members[0]["tags"],
+            serde_json::json!(["hidden-routing-tag"])
         );
         assert_eq!(std::fs::read(&config_path).unwrap(), external);
         server.abort();
@@ -438,11 +468,10 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
     }
 
     if phase == "sequences" {
-        let authored = |body: &Value| {
-            body["configuration"]["values"]["sections"]["pools"]["authored"]["definitions"]["work"]
-                .clone()
-        };
-        assert_eq!(authored(&before)["members"]["entries"][1]["model"], "b");
+        assert_eq!(
+            plane_work_pool(&client, addr).await["members"][1]["model"],
+            "b"
+        );
         for (request, expected) in [
             (
                 patch(
@@ -483,13 +512,11 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
                 body["configuration"]["config_version"],
                 body["config_version"]
             );
-            let view = authored(&body);
-            let entries = view["members"]["entries"].as_array().unwrap();
-            assert_eq!(entries.len(), expected.len());
-            for (index, (entry, model)) in entries.iter().zip(expected).enumerate() {
-                assert_eq!(entry["index"], index);
-                assert_eq!(entry["path"], format!("/pools/work/members/{index}"));
-                assert_eq!(entry["model"], model);
+            let view = plane_work_pool(&client, addr).await;
+            let members = view["members"].as_array().unwrap();
+            assert_eq!(members.len(), expected.len(), "{view}");
+            for (member, model) in members.iter().zip(expected) {
+                assert_eq!(member["model"], model, "{view}");
             }
             assert!(!body.to_string().contains("hidden-routing-tag"));
         }
@@ -524,14 +551,11 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         let text = reload.text().await.unwrap();
         assert_eq!(status, StatusCode::OK, "sequence reload: {text}");
         let current = get(&client, &endpoint).await;
-        let view = authored(&current);
-        assert_eq!(view["members"]["entries"][0]["model"], "b");
-        assert_eq!(view["members"]["entries"][0]["values"]["weight"], 9);
-        assert_eq!(view["members"]["entries"][1]["values"]["weight"], 7);
-        assert_eq!(
-            view["hooks"]["entries"][0]["entry"],
-            json::json!({"strategy": "fastest"})
-        );
+        let view = plane_work_pool(&client, addr).await;
+        assert_eq!(view["members"][0]["model"], "b");
+        assert_eq!(view["members"][0]["weight"], 9);
+        assert_eq!(view["members"][1]["weight"], 7);
+        assert_eq!(view["hooks"][0], json::json!({"strategy": "fastest"}));
         assert!(!current.to_string().contains("hidden-routing-tag"));
         let loaded = busbar_kernel::load_config_from_disk_with_store(
             &config_path,
@@ -543,17 +567,20 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         )
         .await
         .unwrap();
-        let members = &loaded.deploy.pools.pools["work"].members;
+        let members = work_members(&loaded.deploy);
         assert_eq!(
             members
                 .iter()
-                .map(|member| member.model.as_str())
+                .map(|member| member["model"].as_str().unwrap())
                 .collect::<Vec<_>>(),
             vec!["b", "c", "d"]
         );
-        assert_eq!(members[0].tags, vec!["hidden-routing-tag"]);
-        assert_eq!(members[0].weight, 9);
-        assert_eq!(members[1].weight, 7);
+        assert_eq!(
+            members[0]["tags"],
+            serde_json::json!(["hidden-routing-tag"])
+        );
+        assert_eq!(members[0]["weight"], 9);
+        assert_eq!(members[1]["weight"], 7);
         assert_eq!(std::fs::read(&config_path).unwrap(), base_bytes);
         server.abort();
         let _ = server.await;
@@ -739,7 +766,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         for invalid in [
             patch("/limits/request_body_max_bytes", json::json!("invalid-cap")),
             patch("/unknown-config-section", json::json!(true)),
-            json::json!({"document_patch": {"set": {"/per_request_fee": 13}},
+            json::json!({"document_patch": {"set": {"/routing/default_policy_timeout_ms": 13}},
             "providers_patch": {"remove": ["/spare/protocol"]}}),
         ] {
             let response = put(&client, &endpoint, stable.config_version, &invalid).await;
@@ -796,7 +823,7 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             &client,
             &endpoint,
             locked.config_version,
-            &patch("/per_request_fee", json::json!(3)),
+            &patch("/routing/default_policy_timeout_ms", json::json!(3)),
         )
         .await;
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
@@ -940,7 +967,7 @@ async fn configured_admin_in_directory(
     let plugin_config = plugins::trusted_config(&directory);
     let operator = crate::root::test_plugins::bind_operator();
     let document = serde_json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": {"chain": [], "admin_auth": [operator]},
         "store": {"module": module, "settings": plugins::application_store_settings(&directory)},

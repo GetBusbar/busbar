@@ -43,7 +43,7 @@ use crate::outbound::wire::Fault;
 use crate::response_delivery::{DeliveryControl, DeliveryLedger, ResponseHandles};
 use busbar_contract::response_delivery::{CarrierProgressReader, ResponseKey, ResponseStop};
 use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::records::RecErr;
+use busbar_plugin_abi::records::{tag, RecErr, Records, U32Rec};
 use busbar_plugin_abi::transport as wire;
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut, TransportPort, TransportSession};
 use busbar_ports::PortError;
@@ -111,6 +111,17 @@ impl Actions {
 
     pub(crate) fn last_mut(&mut self) -> Option<&mut Act> {
         self.items.last_mut()
+    }
+
+    /// IDLE RELEASE, between answers only: the action array and the output buffer (wiped) go with
+    /// their charges; the next answer makes them again. Actions or bytes still held are never let
+    /// go here ([`storage::Held`]: nothing changes).
+    pub(crate) fn release_idle(&mut self) -> Result<(), storage::Held> {
+        if !self.items.is_empty() {
+            return Err(storage::Held);
+        }
+        self.out.release_idle()?;
+        self.items.release_idle()
     }
 
     /// The connection took the socket bytes, given from this buffer (the only copy, charged): they
@@ -335,6 +346,8 @@ pub(crate) enum Called {
     Timer,
     /// `emit(0, E_CLOSE, ..)`.
     Close,
+    /// `emit(0, E_IDLE)`, the idle notice: its answer carries no record the session takes.
+    Idle,
 }
 
 /// The connector's side of the answer grammar and of the held streams, with no port in it: every
@@ -461,6 +474,12 @@ impl Answers {
         out: &TransportOut<'_>,
     ) -> Result<(), busbar_contract::storage::StorageDenied> {
         if self.broke.is_some() || self.capacity_failed {
+            return Ok(());
+        }
+        if self.called == Called::Idle {
+            // The idle notice is answered with no record but METRIC (which the adapter keeps for
+            // the metrics and never hands here): anything else is FAULT BadRecords.
+            self.breach();
             return Ok(());
         }
         if self.called == Called::Close {
@@ -653,7 +672,8 @@ impl Answers {
                 self.full.clear();
                 return Err(GRAMMAR);
             }
-            let ends = matches!(piece, wire::E_END | wire::E_RESET | wire::E_REFUSE);
+            // A set that carries E_END ends the stream as E_END alone does.
+            let ends = piece & (wire::E_END | wire::E_RESET | wire::E_REFUSE) != 0;
             if ends {
                 // The stream's end releases it: nothing more is emitted on it.
                 self.holds.release(stream);
@@ -745,7 +765,8 @@ pub(crate) enum Call<'a> {
         arg: u32,
         /// The bytes of credit an `E_CONSUMED` gives, else 0.
         credit: u64,
-        bytes: &'a [u8],
+        /// One entry per byte-carrying piece of the set (`parts_of` for one piece).
+        parts: EmitParts<'a>,
     },
     Timer,
 }
@@ -809,11 +830,6 @@ impl TransportConn {
         Ok(session)
     }
 
-    #[cfg(test)]
-    pub(crate) fn scripted(script: tests::Script, stall_ms: Option<u32>, now: Instant) -> Self {
-        Self::scripted_as(script, stall_ms, now, true)
-    }
-
     /// A scripted session has no `begin`: its first actions state what `begin` would have (a session
     /// that carries several streams with the reference windows, or one that carries one stream).
     #[cfg(test)]
@@ -829,6 +845,23 @@ impl TransportConn {
             records::Session::stated(false, 0, 0)
         };
         Self::scripted_stating(script, stall_ms, now, session)
+    }
+
+    /// A session whose framer answers by `answer` alone (no state, nothing recorded): what a test of a
+    /// connection that drives a session (the native dial's) puts in place of a port's.
+    #[cfg(test)]
+    pub(crate) fn lean(
+        answer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>)),
+        multiplex: bool,
+        now: Instant,
+    ) -> Self {
+        Self::scripted_as(tests::lean_script(answer), None, now, multiplex)
+    }
+
+    /// The reading the last crossing of this session stated (tests only).
+    #[cfg(test)]
+    pub(crate) fn stated_now(&self) -> Instant {
+        self.answers.now
     }
 
     /// As [`Self::scripted_as`], stating exactly `session` (a test of the windows states small ones).
@@ -934,9 +967,100 @@ impl TransportConn {
             piece,
             arg,
             credit: 0,
-            bytes,
+            parts: parts_of(piece, bytes),
         };
         self.call(Called::Emit { stream, piece }, call, now)
+    }
+
+    /// ONE TURN, ONE WRITE: [`Self::emit`], its answer judged on its own and kept after the turn's
+    /// answers already in the session's array, so the turn's bytes go to the connection together.
+    fn emit_gathered(
+        &mut self,
+        stream: u64,
+        piece: u32,
+        arg: u32,
+        bytes: &[u8],
+        now: Instant,
+    ) -> Result<(), Ended> {
+        self.answers.gathering = true;
+        let answered = self.emit(stream, piece, arg, bytes, now).map(|_| ());
+        self.answers.gathering = false;
+        answered
+    }
+
+    /// ONE CROSSING FOR WHAT IS READY (transport 2.0: `emit`'s `pieces` is a set): `set` is pieces
+    /// of `stream` in the contract's order, each of E_HEAD, E_BODY, E_TRAILERS and E_END at most
+    /// once ([`gather`] built it), sent in ONE call with one entry per piece. `arg` is E_BODY's
+    /// when a body is in the set, else E_HEAD's. A set of one is [`Self::emit`] exactly.
+    /// `gathered`: the answer is kept after the turn's answers already in the session's array.
+    fn emit_set(
+        &mut self,
+        stream: u64,
+        set: &[Piece],
+        now: Instant,
+        gathered: bool,
+    ) -> Result<(), Ended> {
+        let [first, rest @ ..] = set else {
+            return Err(Ended::Misuse("an emit of no piece"));
+        };
+        if rest.is_empty() {
+            return if gathered {
+                self.emit_gathered(stream, first.piece, first.arg, &first.bytes, now)
+            } else {
+                self.emit(stream, first.piece, first.arg, &first.bytes, now)
+                    .map(|_| ())
+            };
+        }
+        let mut pieces = 0;
+        let mut parts = EmitParts::default();
+        let (mut head_arg, mut body_arg) = (None, None);
+        for piece in set {
+            // Each piece once, in the contract's order: a later piece's bit is above every bit before.
+            if piece.piece & SET_PIECES == 0
+                || !piece.piece.is_power_of_two()
+                || piece.piece <= pieces
+            {
+                return Err(Ended::Misuse("a set out of the contract's order"));
+            }
+            pieces |= piece.piece;
+            let bytes: &[u8] = &piece.bytes;
+            match piece.piece {
+                wire::E_HEAD => {
+                    parts.head = Some(bytes);
+                    head_arg = Some(piece.arg);
+                }
+                wire::E_BODY => {
+                    parts.body = Some(bytes);
+                    body_arg = Some(piece.arg);
+                }
+                wire::E_TRAILERS => parts.trailers = Some(bytes),
+                _ if bytes.is_empty() => parts.end = Some(&[]),
+                _ => return Err(Ended::Misuse("an end or a reset carries no bytes")),
+            }
+        }
+        if self.answers.is_held(stream) {
+            return Err(Ended::Misuse("an emit on a held stream"));
+        }
+        let call = Call::Emit {
+            stream,
+            piece: pieces,
+            arg: body_arg.or(head_arg).unwrap_or(0),
+            credit: 0,
+            parts,
+        };
+        self.answers.gathering = gathered;
+        let answered = self
+            .call(
+                Called::Emit {
+                    stream,
+                    piece: pieces,
+                },
+                call,
+                now,
+            )
+            .map(|_| ());
+        self.answers.gathering = false;
+        answered
     }
 
     /// The reader of `stream` took `count` inbound body bytes: `emit(stream, E_CONSUMED)` with the
@@ -957,7 +1081,7 @@ impl TransportConn {
             piece: wire::E_CONSUMED,
             arg: 0,
             credit: count,
-            bytes: &[],
+            parts: EmitParts::default(),
         };
         self.call(
             Called::Emit {
@@ -1049,11 +1173,48 @@ impl TransportConn {
             piece: wire::E_CLOSE,
             arg: reason,
             credit: 0,
-            bytes: &[],
+            parts: EmitParts::default(),
         };
         self.call(Called::Close, call, now)?;
         self.core_closed = true;
         Ok(Some(&mut self.answers.acts))
+    }
+
+    /// Whether the session's transport takes the idle notice: its image stated D_IDLE
+    /// ([`TransportPort::idle_notice`]). No other image is ever sent it.
+    fn takes_idle_notice(&self) -> bool {
+        match &self.backend {
+            Some(Backend::Port { port, .. }) => port.idle_notice(),
+            #[cfg(test)]
+            Some(Backend::Script(script)) => script.idle_notice,
+            None => false,
+        }
+    }
+
+    /// THE IDLE POINT, the session's part (owner's ruling: keep while active, release when idle;
+    /// the caller has found no stream open and no byte read since the tick before): the idle notice
+    /// `emit(0, E_IDLE)` goes to a transport that stated D_IDLE and is still live, so it lets go of
+    /// what it keeps between messages; then the session's own answer array and output buffer
+    /// (wiped) go with their charges. Called once per idle spell: the next spell starts only once
+    /// bytes were read again.
+    ///
+    /// # Errors
+    /// The notice's call failed, or its answer carried a record (FAULT BadRecords).
+    pub fn release_idle(&mut self, now: Instant) -> Result<(), Ended> {
+        if self.is_live() && !self.peer_closed && self.takes_idle_notice() {
+            let call = Call::Emit {
+                stream: 0,
+                piece: wire::E_IDLE,
+                arg: 0,
+                credit: 0,
+                parts: EmitParts::default(),
+            };
+            self.call(Called::Idle, call, now)?;
+        }
+        // Between answers the array and the buffer hold nothing; were an answer's still held,
+        // they would be kept ([`storage::Held`]), never cut.
+        let _kept = self.answers.acts.release_idle();
+        Ok(())
     }
 
     fn call(
@@ -1081,16 +1242,8 @@ impl TransportConn {
                     piece,
                     arg,
                     credit,
-                    bytes,
-                } => port.emit(
-                    handle,
-                    stream,
-                    piece,
-                    arg,
-                    credit,
-                    parts_of(piece, bytes),
-                    sink,
-                ),
+                    parts,
+                } => port.emit(handle, stream, piece, arg, credit, parts, sink),
                 Call::Timer => port.timer(handle, sink),
             },
             #[cfg(test)]
@@ -1252,12 +1405,10 @@ pub struct Wiring {
     /// The connection's delivery driver and its answers' owners: empty for a fresh connection, the
     /// ledger handed over for an adopted upgrade.
     pub delivery: DeliveryLedger,
-    /// Dedicated bounded admission queue, independent of held or full body feeds.
-    pub registrations: mpsc::Receiver<RegisterResponse>,
-    /// Feeds core attaches as streams appear (and, ROLE_CLIENT, as it opens them).
-    pub feeds: mpsc::Receiver<Feed>,
-    /// Where the framer's stream items go. When it is full the task stops reading the connection.
-    pub inbound: mpsc::Sender<Inbound>,
+    /// The session's ends of its three lanes to core: the registrations, the feeds and the inbound
+    /// items. Made at first use and let go at the idle point ([`lanes`]), or made already (an
+    /// adopted upgrade's, [`SessionLanes::made`]).
+    pub lanes: SessionLanes,
     /// Core ends the session with this CR_* reason; a dropped sender is CR_NORMAL.
     pub close: oneshot::Receiver<u32>,
     /// The conn's write timeout.
@@ -1269,6 +1420,238 @@ pub struct Wiring {
     /// The list the housekeeping tick walks to take back idle read blocks (the listener's); `None`
     /// keeps a read block, once made, until the connection ends.
     pub read_holders: Option<Arc<ReadHolders>>,
+}
+
+/// Core's ends of a connection's three lanes.
+#[derive(Debug)]
+pub struct CoreEnds {
+    /// Dedicated bounded admission queue, independent of held or full body feeds.
+    pub registrations: mpsc::Sender<RegisterResponse>,
+    /// Feeds core attaches as streams appear (and, ROLE_CLIENT, as it opens them).
+    pub feeds: mpsc::Sender<Feed>,
+    /// The framer's stream items, in order.
+    pub inputs: mpsc::Receiver<Inbound>,
+}
+
+/// The session's ends of the same lanes.
+#[derive(Debug)]
+struct SessionEnds {
+    registrations: mpsc::Receiver<RegisterResponse>,
+    feeds: mpsc::Receiver<Feed>,
+    /// When it is full the task stops reading the connection.
+    inbound: mpsc::Sender<Inbound>,
+}
+
+/// Where the session leaves core's ends of lanes it made, for core to take: made at accept, and
+/// small (no channel in it). Its lock is taken once when the session makes the lanes and once when
+/// core takes them, never per item.
+#[derive(Debug, Default)]
+struct Handoff {
+    ends: std::sync::Mutex<Option<CoreEnds>>,
+    /// `ends` holds lanes core has not taken yet.
+    ready: std::sync::atomic::AtomicBool,
+    /// Core's task, woken when the lanes are left for it.
+    wake: futures::task::AtomicWaker,
+}
+
+impl Handoff {
+    fn leave(&self, ends: CoreEnds) {
+        *self
+            .ends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ends);
+        self.ready.store(true, Ordering::Release);
+        self.wake.wake();
+    }
+
+    fn take(&self) -> Option<CoreEnds> {
+        if !self.ready.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        self.ends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// THE LANES OF ONE ACCEPTED CONNECTION, MADE AT FIRST USE (owner's ruling: keep while active,
+/// release when idle). A bounded channel reserves its first block of slots when it is made, so
+/// nothing is made at accept: the session makes the three lanes when its first stream item is
+/// ready for core, leaves core's ends in the hand-off, and keeps them while the connection is
+/// active. At the idle point (no stream open, nothing in flight, no byte read for a tick) it lets
+/// its ends go; core, finding the inbound lane closed while the session goes on, lets its ends go
+/// too, and both are made again by the next request. One make and one hand-off per idle spell,
+/// none per request.
+pub fn lanes() -> (CoreLanes, SessionLanes) {
+    let handoff = Arc::new(Handoff::default());
+    (
+        CoreLanes {
+            handoff: Some(Arc::clone(&handoff)),
+            ends: None,
+        },
+        SessionLanes {
+            handoff: Some(handoff),
+            ends: None,
+        },
+    )
+}
+
+/// Core's side of a connection's lanes ([`lanes`], or [`CoreLanes::made`]).
+#[derive(Debug)]
+pub struct CoreLanes {
+    /// `None`: the lanes were made already and are never let go (an adopted upgrade's).
+    handoff: Option<Arc<Handoff>>,
+    ends: Option<CoreEnds>,
+}
+
+impl CoreLanes {
+    /// Lanes made already, kept for the session's life.
+    #[must_use]
+    pub fn made(ends: CoreEnds) -> Self {
+        Self {
+            handoff: None,
+            ends: Some(ends),
+        }
+    }
+
+    /// The registrations lane, once the lanes are made (they are while a request is in flight).
+    #[must_use]
+    pub fn registrations(&self) -> Option<&mpsc::Sender<RegisterResponse>> {
+        self.ends.as_ref().map(|ends| &ends.registrations)
+    }
+
+    /// The feeds lane, once the lanes are made (they are while a request is in flight).
+    #[must_use]
+    pub fn feeds(&self) -> Option<&mpsc::Sender<Feed>> {
+        self.ends.as_ref().map(|ends| &ends.feeds)
+    }
+
+    /// No further item is taken (the session is over).
+    pub fn close_inputs(&mut self) {
+        if let Some(ends) = &mut self.ends {
+            ends.inputs.close();
+        }
+    }
+
+    /// The next stream item; `None` once the session is gone. Lanes the session let go at its
+    /// idle point are let go here too (after every item they still held), and the next ones the
+    /// session makes are taken from the hand-off. Cancel-safe: dropped between items, nothing is
+    /// lost.
+    pub async fn next_input(&mut self) -> Option<Inbound> {
+        loop {
+            if let Some(ends) = &mut self.ends {
+                match ends.inputs.recv().await {
+                    Some(input) => return Some(input),
+                    // Made already: the lane closed because the session is gone.
+                    None if self.handoff.is_none() => return None,
+                    // Let go at the session's idle point: core's ends go too.
+                    None => self.ends = None,
+                }
+            }
+            let handoff = self.handoff.as_ref()?;
+            let ends = poll_fn(|cx| {
+                handoff.wake.register(cx.waker());
+                match handoff.take() {
+                    Some(ends) => Poll::Ready(ends),
+                    None => Poll::Pending,
+                }
+            })
+            .await;
+            self.ends = Some(ends);
+        }
+    }
+
+    /// Whether core holds made lanes now (tests).
+    #[must_use]
+    pub fn is_made(&self) -> bool {
+        self.ends.is_some()
+    }
+}
+
+/// The session's side of a connection's lanes ([`lanes`], or [`SessionLanes::made`]).
+#[derive(Debug)]
+pub struct SessionLanes {
+    /// `None`: the lanes were made already and are never let go (an adopted upgrade's).
+    handoff: Option<Arc<Handoff>>,
+    ends: Option<SessionEnds>,
+}
+
+impl SessionLanes {
+    /// Lanes made already, kept for the session's life: the session's ends of channels whose other
+    /// ends core holds.
+    #[must_use]
+    pub fn made(
+        registrations: mpsc::Receiver<RegisterResponse>,
+        feeds: mpsc::Receiver<Feed>,
+        inbound: mpsc::Sender<Inbound>,
+    ) -> Self {
+        Self {
+            handoff: None,
+            ends: Some(SessionEnds {
+                registrations,
+                feeds,
+                inbound,
+            }),
+        }
+    }
+
+    /// The lanes, made now if they are not (the first stream item since accept or since the idle
+    /// point): core's ends are left in the hand-off and core's task is woken.
+    fn make(&mut self) {
+        if self.ends.is_some() {
+            return;
+        }
+        let Some(handoff) = &self.handoff else {
+            return;
+        };
+        let (registrations, registered) = mpsc::channel(1);
+        let (feeds, fed) = mpsc::channel(1);
+        let (inbound, inputs) = mpsc::channel(1);
+        handoff.leave(CoreEnds {
+            registrations,
+            feeds,
+            inputs,
+        });
+        self.ends = Some(SessionEnds {
+            registrations: registered,
+            feeds: fed,
+            inbound,
+        });
+    }
+
+    /// THE IDLE POINT: the session's ends go (core's follow, [`CoreLanes::next_input`]), and so do
+    /// lanes core never took. Lanes made already are kept.
+    fn release_idle(&mut self) {
+        let Some(handoff) = &self.handoff else {
+            return;
+        };
+        self.ends = None;
+        drop(handoff.take());
+    }
+
+    /// The feeds core attached already (the session reads no more after EOF).
+    fn try_feed(&mut self) -> Option<Feed> {
+        self.ends.as_mut()?.feeds.try_recv().ok()
+    }
+}
+
+/// The next item of a lane, or never while the lane is not made.
+async fn lane_recv<T>(lane: Option<&mut mpsc::Receiver<T>>) -> Option<T> {
+    match lane {
+        Some(lane) => lane.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// A permit for the inbound lane, or never while it is not made.
+async fn lane_reserve(
+    lane: Option<&mpsc::Sender<Inbound>>,
+) -> Result<mpsc::Permit<'_, Inbound>, mpsc::error::SendError<()>> {
+    match lane {
+        Some(lane) => lane.reserve().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// How a driven session ended.
@@ -1330,6 +1713,9 @@ impl<S> Outcome<S> {
 /// One stream core feeds.
 struct Slot {
     pieces: mpsc::Receiver<Piece>,
+    /// A piece taken from `pieces` to see whether it joins a set ([`gather`]) that did not, and that
+    /// its turn then did not emit: it is this stream's next piece, before anything in `pieces`.
+    ahead: Option<Piece>,
     held: bool,
     head_sent: bool,
 }
@@ -1348,6 +1734,11 @@ impl Slots {
             return None;
         }
         let stream = *self.by_stream.keys().next()?;
+        // A piece already taken out of the feed cannot be handed on with it. None is: a set is
+        // never gathered after an interim (1xx) head, and the 101 is the upgrade's first piece.
+        if self.by_stream.get(&stream)?.ahead.is_some() {
+            return None;
+        }
         self.by_stream
             .remove(&stream)
             .map(|slot| (stream, slot.pieces))
@@ -1365,6 +1756,9 @@ fn next_piece(slots: &mut Slots) -> impl std::future::Future<Output = Next> + '_
         for (stream, slot) in &mut slots.by_stream {
             if slot.held {
                 continue;
+            }
+            if let Some(piece) = slot.ahead.take() {
+                return Poll::Ready(Next::Piece(*stream, Some(piece)));
             }
             if let Poll::Ready(piece) = slot.pieces.poll_recv(cx) {
                 return Poll::Ready(Next::Piece(*stream, piece));
@@ -1450,16 +1844,124 @@ impl Task {
             Ok(answered) => answered,
             Err(fault) => return Flow::Rejected(fault),
         };
+        self.carry(
+            std::slice::from_ref(&answered),
+            acts,
+            io,
+            write_timeout,
+            clock,
+        )
+        .await
+    }
+
+    /// ONE FEED TURN, ONE WRITE: `piece` of `stream` is emitted, and so is every further piece of
+    /// the stream core has already queued: what joins it ([`gather`]: a small answer's head, body
+    /// and end) in the same `emit` call, the rest each in its own, every call answered and checked
+    /// whole on its own as it is made (the driver is told of each piece before its answer is judged).
+    /// The answers' runs then go to the connection in one write, flushed once, on this task: no
+    /// wait, no timer and no hand-over between "the answer is ready" and "written". The turn stops
+    /// gathering at an answer that asks core for more than bytes (an end, a hold, a timer), at a
+    /// held or ended stream, or when the feed has nothing more ready. However it ends, the
+    /// session's output buffer is wiped before it returns.
+    async fn feed<S: AsyncWrite + Unpin>(
+        &mut self,
+        conn: &mut TransportConn,
+        io: &mut DeliveryIo<S>,
+        (stream, piece): (u64, Piece),
+        write_timeout: Duration,
+        clock: &mut Option<(Instant, u64)>,
+    ) -> Flow {
+        let flow = self
+            .feed_turn(conn, io, (stream, piece), write_timeout, clock)
+            .await;
+        conn.actions().clear();
+        flow
+    }
+
+    async fn feed_turn<S: AsyncWrite + Unpin>(
+        &mut self,
+        conn: &mut TransportConn,
+        io: &mut DeliveryIo<S>,
+        (stream, piece): (u64, Piece),
+        write_timeout: Duration,
+        clock: &mut Option<(Instant, u64)>,
+    ) -> Flow {
+        // The wake's one reading: every emit of the turn is stated at it.
+        let (now, _) = wake_clock(clock);
+        let mut answered: smallvec::SmallVec<[delivery::Answered; 4]> = smallvec::SmallVec::new();
+        let mut set: smallvec::SmallVec<[Piece; 4]> = smallvec::SmallVec::new();
+        let mut piece = piece;
+        loop {
+            let gathered = !answered.is_empty();
+            let from = if gathered { conn.actions().len() } else { 0 };
+            set.clear();
+            set.push(piece);
+            // What core has ready that joins this piece crosses with it, in one call.
+            let mut ahead = gather(&mut self.slots, stream, &mut set);
+            let emitted = emit_pieces(
+                conn,
+                &mut self.slots,
+                io.ledger(),
+                stream,
+                &set,
+                now,
+                gathered,
+            );
+            if let Err(ended) = emitted {
+                return Flow::Ended(ended);
+            }
+            let acts = conn.actions();
+            let checked = if gathered {
+                io.answered_next(acts, from)
+            } else {
+                io.answered(acts)
+            };
+            match checked {
+                Ok(answer) => answered.push(answer),
+                Err(fault) => return Flow::Rejected(fault),
+            }
+            let bytes_only = acts.as_slice()[from..]
+                .iter()
+                .all(|act| matches!(act, Act::WirePart { .. }));
+            let Some(slot) = self.slots.by_stream.get_mut(&stream) else {
+                // The stream's output ended: nothing more is emitted on it.
+                break;
+            };
+            if !bytes_only || !conn.is_live() || !io.ledger().takes_pieces(stream) || slot.held {
+                // A piece taken to see whether it joined stays the stream's next.
+                slot.ahead = ahead.take();
+                break;
+            }
+            // Only what core has already queued: the turn never waits for a piece.
+            match ahead.take().or_else(|| slot.pieces.try_recv().ok()) {
+                Some(next) => piece = next,
+                None => break,
+            }
+        }
+        self.carry(&answered, conn.actions(), io, write_timeout, clock)
+            .await
+    }
+
+    /// The turn's answers, checked and placed: their runs go to the connection in one write and are
+    /// flushed; only then are their other acts taken, in order.
+    async fn carry<S: AsyncWrite + Unpin>(
+        &mut self,
+        answered: &[delivery::Answered],
+        acts: &mut Actions,
+        io: &mut DeliveryIo<S>,
+        write_timeout: Duration,
+        clock: &mut Option<(Instant, u64)>,
+    ) -> Flow {
         let deadline = tokio::time::Instant::from_std(wake_clock(clock).0) + write_timeout;
-        if answered.wrote() {
-            // The one copy of the answer's bytes is the session's own, charged: the connection is
-            // given them from it. A write that fails returns here, and `apply` wipes them.
-            if let Err(error) = io.deliver(&answered, acts, deadline).await {
+        if answered.iter().any(delivery::Answered::wrote) {
+            // The one copy of the answers' bytes is the session's own, charged: the connection is
+            // given them from it. A write that fails returns here, and the caller wipes them.
+            if let Err(error) = io.deliver(answered, acts, deadline).await {
                 return Flow::Lost(error);
             }
             self.flushed = true;
         }
-        // The connection took the run: the session's copy is wiped now, and the acts stay to be
+        // The connection took the runs: the session's copy is wiped now, and the acts stay to be
         // taken in order.
         acts.handed_over();
         for act in acts.drain() {
@@ -1545,6 +2047,15 @@ impl Task {
     fn idle(&self) -> bool {
         self.slots.by_stream.is_empty() && self.slots.opening.is_empty() && self.pending.is_empty()
     }
+
+    /// THE IDLE POINT, the loop's part: with nothing left to carry ([`Self::idle`]), the emptied
+    /// stream table and queues go; the next stream makes them again.
+    fn release_idle(&mut self) {
+        if self.idle() {
+            self.slots = Slots::default();
+            self.pending = VecDeque::new();
+        }
+    }
 }
 
 /// The session's last answer applied, and then every credit the driver says is owed
@@ -1561,11 +2072,22 @@ async fn applied<S: AsyncWrite + Unpin>(
     write_timeout: Duration,
     clock: &mut Option<(Instant, u64)>,
 ) -> Flow {
+    match task.apply(conn.actions(), io, write_timeout, clock).await {
+        Flow::Go => owed(task, conn, io, write_timeout, clock).await,
+        flow => flow,
+    }
+}
+
+/// Every credit the driver says is owed after an answer was applied (see [`applied`]), each
+/// credit's own answer applied in turn.
+async fn owed<S: AsyncWrite + Unpin>(
+    task: &mut Task,
+    conn: &mut TransportConn,
+    io: &mut DeliveryIo<S>,
+    write_timeout: Duration,
+    clock: &mut Option<(Instant, u64)>,
+) -> Flow {
     loop {
-        match task.apply(conn.actions(), io, write_timeout, clock).await {
-            Flow::Go => {}
-            flow => return flow,
-        }
         let mut gave = false;
         while let Some((stream, count)) = io.ledger().take_owed() {
             if !conn.is_live() {
@@ -1580,6 +2102,10 @@ async fn applied<S: AsyncWrite + Unpin>(
         }
         if !gave {
             return Flow::Go;
+        }
+        match task.apply(conn.actions(), io, write_timeout, clock).await {
+            Flow::Go => {}
+            flow => return flow,
         }
     }
 }
@@ -1756,7 +2282,7 @@ where
         // time the pass needs it. Before the wait only the close below reads it, and it returns.
         let mut clock = None;
         if eof && task.idle() {
-            while let Ok(feed) = wiring.feeds.try_recv() {
+            while let Some(feed) = wiring.lanes.try_feed() {
                 attach(&mut task.slots, feed);
             }
             if task.idle() && !io.ledger().has_responses() {
@@ -1780,7 +2306,21 @@ where
         if std::mem::take(&mut task.flushed) {
             room.wipe_used();
         }
-        room.answer_release(!task.idle() || io.ledger().has_responses());
+        // THE IDLE POINT (owner's ruling: keep while active, release when idle): the housekeeping
+        // tick found no byte read since the tick before. With no stream open and nothing the
+        // delivery driver still carries, everything the connection made for its requests goes:
+        // the read block (wiped), the loop's tables, the driver's arrays, the session's answer
+        // storage (wiped), and the transport is told (E_IDLE, once per idle spell, to an image
+        // that stated D_IDLE). Nothing here runs on a request's path.
+        if room.answer_release(!task.idle() || !io.ledger().is_quiet()) {
+            task.release_idle();
+            io.ledger().release_idle();
+            wiring.lanes.release_idle();
+            let (now, _) = wake_clock(&mut clock);
+            if let Err(ended) = conn.release_idle(now) {
+                return over(&mut io, ended);
+            }
+        }
         // The soonest of: the framer's timer, a held stream's stall, and a stream the engine reset
         // whose end mark the transport still owes.
         let deadline = [
@@ -1796,10 +2336,22 @@ where
         // while a session with one stream holds body its reader is behind on.
         let can_read = io.ledger().reads_socket() && task.pending.is_empty() && !eof;
         let can_feed = !task.slots.by_stream.is_empty() || !task.slots.opening.is_empty();
+        // The first stream item since accept or since the idle point makes the lanes to core.
+        if !task.pending.is_empty() {
+            wiring.lanes.make();
+        }
+        let (registered, fed, inbound) = match wiring.lanes.ends.as_mut() {
+            Some(ends) => (
+                Some(&mut ends.registrations),
+                Some(&mut ends.feeds),
+                Some(&ends.inbound),
+            ),
+            None => (None, None, None),
+        };
         let step = tokio::select! {
             biased;
             reason = &mut wiring.close => Step::Close(reason.unwrap_or(wire::CR_NORMAL)),
-            registration = wiring.registrations.recv(), if registrations_open => {
+            registration = lane_recv(registered), if registrations_open => {
                 match registration {
                     Some(registration) => {
                         // The answer's owner is bound to the stream the transport announced; an
@@ -1816,7 +2368,7 @@ where
                 Step::Again
             },
             event = next_io(&mut io, &mut room, &mut conn, &mut clock, can_read, sleep_until) => event,
-            permit = wiring.inbound.reserve(), if !task.pending.is_empty() => match permit {
+            permit = lane_reserve(inbound), if !task.pending.is_empty() => match permit {
                 Ok(permit) => match task.pending.pop_front() {
                     Some(item) => {
                         let took = match &item {
@@ -1830,7 +2382,7 @@ where
                 },
                 Err(_) => Step::Close(wire::CR_NORMAL),
             },
-            feed = wiring.feeds.recv(), if feeds_open => match feed {
+            feed = lane_recv(fed), if feeds_open => match feed {
                 Some(feed) => {
                     attach(&mut task.slots, feed);
                     Step::Again
@@ -1933,7 +2485,34 @@ where
             }
             Step::Feed(Next::Piece(stream, Some(piece))) => {
                 if io.ledger().takes_pieces(stream) {
-                    emit_piece(&mut conn, &mut task.slots, io.ledger(), stream, &piece, now)
+                    // The piece and every piece of the stream already queued behind it: one turn,
+                    // one write.
+                    let flow = match task
+                        .feed(
+                            &mut conn,
+                            &mut io,
+                            (stream, piece),
+                            wiring.write_timeout,
+                            &mut clock,
+                        )
+                        .await
+                    {
+                        Flow::Go => {
+                            owed(
+                                &mut task,
+                                &mut conn,
+                                &mut io,
+                                wiring.write_timeout,
+                                &mut clock,
+                            )
+                            .await
+                        }
+                        flow => flow,
+                    };
+                    match flow {
+                        Flow::Go => continue,
+                        flow => return finished(flow, conn, io),
+                    }
                 } else {
                     // The stream's output is over (its end mark, a reset), or the transport never
                     // announced it: nothing is emitted on it.
@@ -2110,14 +2689,23 @@ impl ReadHolders {
 /// does not return counts the whole room). [`ReadRoom::wipe_used`] zeroes exactly that, in one block
 /// store per room; the session calls it after the answer's bytes are flushed, off the request's
 /// path. Releasing the block, the end of the connection and dropping the task wipe what is left.
+///
+/// THE IDLE POINT (owner's ruling: keep while active, release when idle): the connection is in the
+/// tick's list from the first bytes read after it was last released (not only while it holds a
+/// block: what an answer leaves, the session's output buffer and arrays, is let go at the same
+/// point), so a connection that never filled [`FIRST_READ`] is walked and released too. The walk
+/// takes the entry out of its list when it asks, and the next bytes put it back: one list entry per
+/// idle spell, none per request (the entry itself, made by the first bytes, is kept).
 struct ReadRoom {
     first: [MaybeUninit<u8>; FIRST_READ],
     first_used: usize,
     block: Option<ReadBlock>,
-    /// Where the block is registered for the tick, and this connection's entry (made with its
-    /// first block, reused for later ones).
+    /// Where the connection is registered for the tick, and its entry (made by the first bytes read
+    /// after a release, let go by the release).
     holders: Option<Arc<ReadHolders>>,
     keep: Option<Arc<ReadKeep>>,
+    /// The entry is in the tick's list now.
+    registered: bool,
     storage: busbar_contract::storage::StorageSource,
 }
 
@@ -2145,11 +2733,13 @@ impl ReadRoom {
             block: None,
             holders,
             keep: None,
+            registered: false,
             storage,
         }
     }
 
-    /// The block is in the tick's list (once per block, not per request): marked active now.
+    /// The connection is in the tick's list (once per idle spell, not per request): marked active
+    /// now.
     fn register(&mut self) {
         let Some(holders) = &self.holders else {
             return;
@@ -2158,19 +2748,26 @@ impl ReadRoom {
         keep.release.store(false, Ordering::Release);
         keep.active.store(true, Ordering::Release);
         holders.hold(keep);
+        self.registered = true;
     }
 
-    /// Bytes arrived: the tick keeps the block.
-    fn mark_active(&self) {
+    /// Bytes arrived: the tick keeps what the connection holds. The first bytes after a release
+    /// put the connection in the tick's list again.
+    fn mark_active(&mut self) {
+        if !self.registered {
+            self.register();
+            return;
+        }
         if let Some(keep) = &self.keep {
             keep.active.store(true, Ordering::Relaxed);
         }
     }
 
-    /// Whether the tick asked for the block back (the task's waker registered for it first).
+    /// Whether the tick asked for what the connection holds (the task's waker registered for it
+    /// first).
     fn release_asked(&self, cx: &mut std::task::Context<'_>) -> bool {
-        match (&self.block, &self.keep) {
-            (Some(_), Some(keep)) => {
+        match (self.registered, &self.keep) {
+            (true, Some(keep)) => {
                 keep.wake.register(cx.waker());
                 keep.release.load(Ordering::Acquire)
             }
@@ -2178,21 +2775,26 @@ impl ReadRoom {
         }
     }
 
-    /// The tick asked for the block back: it goes, wiped first, unless a request is still in
-    /// flight, in which case it is registered again for the next tick.
-    fn answer_release(&mut self, in_flight: bool) {
+    /// THE IDLE POINT. The tick asked for what the connection holds: unless a request is still in
+    /// flight (then it is registered again for the next tick), the read block goes, wiped first,
+    /// the entry with it, and `true` tells the session to let go of the rest
+    /// ([`TransportConn::release_idle`]). `false`: nothing was asked, or something is in flight.
+    fn answer_release(&mut self, in_flight: bool) -> bool {
         let asked = self
             .keep
             .as_ref()
             .is_some_and(|keep| keep.release.swap(false, Ordering::AcqRel));
-        if !asked || self.block.is_none() {
-            return;
+        if !asked {
+            return false;
         }
+        // The walk took the entry out of its list when it asked.
+        self.registered = false;
         if in_flight {
             self.register();
-        } else {
-            self.release();
+            return false;
         }
+        self.release();
+        true
     }
 
     /// A read block, charged before it is made; `None` when the account or the allocator says no.
@@ -2269,12 +2871,10 @@ impl ReadRoom {
                 }))
             }
             Poll::Ready(Ok((read, answered))) => {
+                // In the tick's list from here (registered by the first bytes), block or none.
                 self.mark_active();
                 if read == room && !in_block {
                     self.block = self.make_block();
-                    if self.block.is_some() {
-                        self.register();
-                    }
                 }
                 Poll::Ready(Ok(Ingested {
                     eof: false,
@@ -2338,6 +2938,7 @@ fn attach(slots: &mut Slots, feed: Feed) {
             feed.stream,
             Slot {
                 pieces: feed.pieces,
+                ahead: None,
                 held: false,
                 head_sent: false,
             },
@@ -2345,22 +2946,89 @@ fn attach(slots: &mut Slots, feed: Feed) {
     }
 }
 
-/// A piece on a stream that is not held. The delivery driver is told what the engine asks before the
-/// transport is: a body's bytes, an end, a refusal, a reset (what L5 and L6 are judged against).
-fn emit_piece(
+/// The pieces an `emit` set may carry together (transport 2.0), in the contract's order.
+const SET_PIECES: u32 = wire::E_HEAD | wire::E_BODY | wire::E_TRAILERS | wire::E_END;
+
+/// The most bytes a body piece may carry to cross in a set with other pieces. A small answer's body
+/// crosses with its head and its end; a larger piece crosses on its own, as it always did, so a
+/// transport's STREAM_FULL holds the stream before core has handed it the end, and a reader that
+/// stops is still reset at its stall deadline.
+const SET_BODY_MAX: usize = 16 * 1024;
+
+/// Whether a head's records state an interim status (1xx, the 101 an upgrade answers among them):
+/// such a head crosses alone, since what follows it may be a new owner's. A head whose status
+/// cannot be read is no upgrade (the transport refuses it), so what follows it may join it.
+fn interim_head(head: &[u8]) -> bool {
+    Records::new(head)
+        .map_while(Result::ok)
+        .find(|record| record.tag == tag::H_STATUS)
+        .and_then(|record| record.pod::<U32Rec>().ok())
+        .is_some_and(|status| status.value < 200)
+}
+
+/// SMALL ANSWER, ONE CROSSING: the pieces of `stream` core has already queued that join `set` (its
+/// first piece, already taken) are taken into it, for the turn to send in ONE `emit`: each of E_HEAD,
+/// E_BODY, E_TRAILERS and E_END at most once, in that order, nothing past the end. A body joins only
+/// when it is small ([`SET_BODY_MAX`]) and, after a head, only when the head states no flag (the
+/// set's `arg` is then the body's); after a head that states one, only the end joins. Nothing joins
+/// an interim head ([`interim_head`]), a reset or a refusal, and the turn never waits for a piece.
+/// Returns a piece taken that did not join: it is the stream's next.
+fn gather(
+    slots: &mut Slots,
+    stream: u64,
+    set: &mut smallvec::SmallVec<[Piece; 4]>,
+) -> Option<Piece> {
+    let slot = slots.by_stream.get_mut(&stream)?;
+    let first = set.first()?;
+    if first.piece & SET_PIECES == 0
+        || (first.piece == wire::E_HEAD && interim_head(&first.bytes))
+        || (first.piece == wire::E_BODY && first.bytes.len() > SET_BODY_MAX)
+    {
+        return None;
+    }
+    let flagged_head = first.piece == wire::E_HEAD && first.arg != 0;
+    let mut have = first.piece;
+    while have & wire::E_END == 0 {
+        let next = slot.ahead.take().or_else(|| slot.pieces.try_recv().ok())?;
+        let joins = next.piece & SET_PIECES != 0
+            && next.piece > have
+            && match next.piece {
+                wire::E_BODY => !flagged_head && next.bytes.len() <= SET_BODY_MAX,
+                wire::E_TRAILERS => !flagged_head,
+                _ => next.bytes.is_empty(),
+            };
+        if !joins {
+            return Some(next);
+        }
+        have |= next.piece;
+        set.push(next);
+    }
+    None
+}
+
+/// Pieces of a stream that is not held, crossing as one call ([`TransportConn::emit_set`]). The
+/// delivery driver is told what the engine asks before the transport is, piece by piece: a body's
+/// bytes, an end, a refusal, a reset (what L5 and L6 are judged against). `gathered`: the answer
+/// goes after the turn's answers already in the session's array.
+fn emit_pieces(
     conn: &mut TransportConn,
     slots: &mut Slots,
     ledger: &mut DeliveryLedger,
     stream: u64,
-    piece: &Piece,
+    set: &[Piece],
     now: Instant,
+    gathered: bool,
 ) -> Result<(), Ended> {
-    ledger.emitting(stream, piece.piece, piece.bytes.len() as u64);
-    conn.emit(stream, piece.piece, piece.arg, &piece.bytes, now)?;
-    if matches!(piece.piece, wire::E_END | wire::E_RESET | wire::E_REFUSE) {
+    let mut pieces = 0;
+    for piece in set {
+        ledger.emitting(stream, piece.piece, piece.bytes.len() as u64);
+        pieces |= piece.piece;
+    }
+    conn.emit_set(stream, set, now, gathered)?;
+    if pieces & (wire::E_END | wire::E_RESET | wire::E_REFUSE) != 0 {
         slots.by_stream.remove(&stream);
     } else if let Some(slot) = slots.by_stream.get_mut(&stream) {
-        if piece.piece == wire::E_HEAD {
+        if pieces & wire::E_HEAD != 0 {
             slot.head_sent = true;
         }
         slot.held = conn.is_held(stream);
@@ -2400,6 +3068,7 @@ fn open_stream(
             id,
             Slot {
                 pieces,
+                ahead: None,
                 held: conn.is_held(id),
                 head_sent: true,
             },

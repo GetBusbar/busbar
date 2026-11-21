@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use crate::plane_driver::port_probes::{PortProbes, ProbeFar};
+use crate::plane_driver::port_session::Calls;
 use crate::plane_driver::route_input::HealthModeInput as HealthMode;
 
 pub const NEVER_PROBE_DEADLINE: Duration = Duration::from_secs(30 * 365 * 86_400);
@@ -124,12 +126,6 @@ fn advance_owned_deadline(slot: &AtomicU64, owned: u64, next: u64) -> u64 {
     }
 }
 
-pub trait ProbeTarget: Send + Sync + 'static {
-    fn suppressing(&self, member: usize) -> bool;
-
-    fn probe(&self, member: usize, timeout: Duration) -> impl Future<Output = ()> + Send;
-}
-
 /// One member the service may probe.
 #[derive(Debug, Clone)]
 pub struct ProbeMember {
@@ -141,11 +137,15 @@ pub struct ProbeMember {
     pub cfg: ProbeCfg,
 }
 
-pub fn spawn_probers<T: ProbeTarget>(
-    target: &Arc<T>,
+pub fn spawn_probers<K, F>(
+    target: &Arc<PortProbes<K, F>>,
     schedule: &Arc<ProbeSchedule>,
     members: &[ProbeMember],
-) -> u64 {
+) -> u64
+where
+    K: Calls + ?Sized + Send + Sync + 'static,
+    F: ProbeFar,
+{
     let (generation, work) = prepare_probers(target, schedule, members);
     for worker in work {
         tokio::spawn(worker);
@@ -155,22 +155,29 @@ pub fn spawn_probers<T: ProbeTarget>(
 
 /// A generation-owned probe loop. It prepares the schedule only when first polled;
 /// dropping it cancels all of its members rather than leaving detached probe tasks.
-pub async fn run_probers<T: ProbeTarget>(
-    target: Arc<T>,
+pub async fn run_probers<K, F>(
+    target: Arc<PortProbes<K, F>>,
     schedule: Arc<ProbeSchedule>,
     members: Vec<ProbeMember>,
-) {
+) where
+    K: Calls + ?Sized + Send + Sync + 'static,
+    F: ProbeFar,
+{
     let (_, work) = prepare_probers(&target, &schedule, &members);
     futures::future::join_all(work).await;
 }
 
 type ProbeWork = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
-fn prepare_probers<T: ProbeTarget>(
-    target: &Arc<T>,
+fn prepare_probers<K, F>(
+    target: &Arc<PortProbes<K, F>>,
     schedule: &Arc<ProbeSchedule>,
     members: &[ProbeMember],
-) -> (u64, Vec<ProbeWork>) {
+) -> (u64, Vec<ProbeWork>)
+where
+    K: Calls + ?Sized + Send + Sync + 'static,
+    F: ProbeFar,
+{
     let my_gen = schedule.begin();
     let mut work: Vec<ProbeWork> = Vec::new();
     for m in members.iter().filter(|m| m.cfg.probes()) {
@@ -184,7 +191,7 @@ fn prepare_probers<T: ProbeTarget>(
                 "active health probing enabled for lane"
             );
         }
-        let weak: Weak<T> = Arc::downgrade(target);
+        let weak: Weak<PortProbes<K, F>> = Arc::downgrade(target);
         let schedule = schedule.clone();
         let m = m.clone();
         work.push(Box::pin(async move {

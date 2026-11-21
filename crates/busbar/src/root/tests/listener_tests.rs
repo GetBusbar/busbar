@@ -41,6 +41,22 @@ fn accept_backoff_spins_only_on_per_connection_transients() {
     assert_eq!(b.next_delay(&emfile), Some(super::AcceptBackoff::FIRST));
 }
 
+/// The socket accept path (non-unix, and tests) hands each admitted socket up with TCP_NODELAY set, as
+/// 1.5.5 set it on every accepted connection.
+#[tokio::test]
+async fn an_admitted_stream_has_nodelay_set() {
+    use busbar_core_connector::listen::Admits as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut admits = super::SocketAdmits::new(listener);
+    let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let a = admits.admit().await;
+    assert!(
+        a.stream.nodelay().expect("TCP_NODELAY reads"),
+        "the admitted socket is handed up with TCP_NODELAY set"
+    );
+}
+
 async fn socket_pair(
     listener: &tokio::net::TcpListener,
 ) -> (
@@ -194,4 +210,31 @@ fn recv_side_from_std_failure_releases_the_sender_increment() {
         baseline,
         "a from_std-failure continue must release the sender's increment, not strand it"
     );
+}
+
+/// A listener that subscribes to the shutdown broadcast after it was sent has missed the edge; it still stops
+/// within the drain grace because `recv_shutdown` also watches the worker's shutdown LEVEL. Without that level
+/// the late subscriber waits out the whole grace, so the level is what ends it.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_listener_subscribed_after_the_shutdown_broadcast_observes_the_level() {
+    let grace = busbar_kernel::detached::DETACHED_DRAIN_GRACE;
+    let (broadcast, _earlier) = tokio::sync::broadcast::channel::<()>(1);
+    broadcast
+        .send(())
+        .expect("the earlier receiver holds the broadcast open");
+
+    let missed = tokio::time::timeout(grace, crate::recv_shutdown(broadcast.subscribe())).await;
+    assert!(
+        missed.is_err(),
+        "with no worker shutdown level, a receiver subscribed after the broadcast sees nothing"
+    );
+
+    let (shutdown, stopped) = tokio::sync::watch::channel(false);
+    busbar_kernel::detached::set_worker_shutdown(stopped);
+    shutdown
+        .send(true)
+        .expect("the worker's shutdown receiver is held");
+    tokio::time::timeout(grace, crate::recv_shutdown(broadcast.subscribe()))
+        .await
+        .expect("a late listener cannot miss the process shutdown");
 }

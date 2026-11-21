@@ -34,7 +34,7 @@ pub enum SelectedTargetKind {
 pub struct SelectedTargetConfig<'a> {
     pub instance: &'a str,
     pub kind: SelectedTargetKind,
-    pub pool: &'a str,
+    pub walk: &'a str,
     pub member: &'a str,
     pub resource: Option<&'a str>,
     pub attempt_accounting: bool,
@@ -53,17 +53,27 @@ struct CompiledRule {
     activated_minute: Option<u64>,
 }
 
+/// Which (instance, resource) the generation's actual targets offer, and whether every target
+/// of it accounts its attempts. Derived once from the targets the generation compiled against
+/// and shared by every policy of that generation: a group-only change (admin group create,
+/// replace, delete, mint auto-provisioning) keeps the same targets, so it re-prepares its rules
+/// against this, never against a guess. Holds no routing, member or credential fact.
+type Availability = BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>;
+
 /// Configuration compiled before the publication gate. It retains only its predecessor's
-/// identity marker, never a policy history, targets map or rate cells.
+/// identity marker and its generation's availability, never a policy history, targets map or
+/// rate cells.
 pub struct PendingSelectedPolicy {
-    groups: BTreeMap<String, Box<[CompiledRule]>>,
+    groups: BTreeMap<String, Vec<CompiledRule>>,
     cost: Arc<CostModel>,
+    available: Arc<Availability>,
     previous: Option<Arc<()>>,
 }
 
 pub struct SelectedPolicy {
-    groups: BTreeMap<String, Box<[CompiledRule]>>,
+    groups: BTreeMap<String, Vec<CompiledRule>>,
     cost: Arc<CostModel>,
+    available: Arc<Availability>,
     revision: u64,
     activated_minute: u64,
     identity: Arc<()>,
@@ -236,12 +246,71 @@ impl SelectedPolicy {
     }
 
     /// Run against the same validated groups, CostModel and actual target set that the
-    /// candidate App will publish. Ordinary group/pool validation remains with its owner.
+    /// candidate App will publish. Ordinary group and member validation remains with its owner.
     pub fn compile(
         groups: &BTreeMap<String, GroupCfg>,
         cost: Arc<CostModel>,
         targets: &[SelectedTargetConfig<'_>],
         previous: Option<&Self>,
+    ) -> Result<PendingSelectedPolicy, Vec<String>> {
+        let mut errors = Vec::new();
+        // Temporary validation index, dropped before publication; actual target metadata
+        // remains solely in the candidate's existing routing/catalog owners.
+        let mut actual = BTreeMap::new();
+        let mut available = Availability::new();
+        for target in targets {
+            if !valid_selected_identifier(target.instance)
+                || target
+                    .resource
+                    .is_some_and(|resource| !valid_selected_identifier(resource))
+                || target.walk.is_empty()
+                || target.member.is_empty()
+            {
+                errors.push("selected target contains an invalid configured identity".into());
+                continue;
+            }
+            let key = (target.instance, target.kind, target.walk, target.member);
+            let value = (target.resource, target.attempt_accounting);
+            if actual.insert(key, value).is_some_and(|old| old != value) {
+                errors.push("one actual selected target has conflicting resource metadata".into());
+            }
+            if let Some(resource) = target.resource {
+                available
+                    .entry(target.instance.into())
+                    .or_default()
+                    .entry(resource.into())
+                    .and_modify(|supported| *supported &= target.attempt_accounting)
+                    .or_insert(target.attempt_accounting);
+            }
+        }
+        Self::compile_groups(groups, cost, Arc::new(available), previous, errors)
+    }
+
+    /// A group-only change: the candidate's groups and its CostModel, against the same actual
+    /// targets this policy was compiled for (their availability is unchanged by a group change).
+    /// Activation keeps each unchanged rule's activation minute, as a reload does.
+    pub fn regroup(
+        &self,
+        groups: &BTreeMap<String, GroupCfg>,
+        cost: Arc<CostModel>,
+    ) -> Result<PendingSelectedPolicy, Vec<String>> {
+        Self::compile_groups(
+            groups,
+            cost,
+            Arc::clone(&self.available),
+            Some(self),
+            Vec::new(),
+        )
+    }
+
+    /// The rules of `groups` against `available`; `target_errors` (the targets' own refusals)
+    /// are reported after the group checks, as one compile always reported them.
+    fn compile_groups(
+        groups: &BTreeMap<String, GroupCfg>,
+        cost: Arc<CostModel>,
+        available: Arc<Availability>,
+        previous: Option<&Self>,
+        target_errors: Vec<String>,
     ) -> Result<PendingSelectedPolicy, Vec<String>> {
         let mut errors = Vec::new();
         crate::config::groups::validate_groups(groups, &|_| true, &mut errors);
@@ -263,44 +332,18 @@ impl SelectedPolicy {
                 );
             }
         }
-        // Temporary validation indexes are dropped before publication; actual target metadata
-        // remains solely in the candidate's existing routing/catalog owners.
-        let mut actual = BTreeMap::new();
-        let mut resources = BTreeMap::new();
-        for target in targets {
-            if !valid_selected_identifier(target.instance)
-                || target
-                    .resource
-                    .is_some_and(|resource| !valid_selected_identifier(resource))
-                || target.pool.is_empty()
-                || target.member.is_empty()
-            {
-                errors.push("selected target contains an invalid configured identity".into());
-                continue;
-            }
-            let key = (target.instance, target.kind, target.pool, target.member);
-            let value = (target.resource, target.attempt_accounting);
-            if actual.insert(key, value).is_some_and(|old| old != value) {
-                errors.push("one actual selected target has conflicting resource metadata".into());
-            }
-            if let Some(resource) = target.resource {
-                resources
-                    .entry((target.instance, resource))
-                    .and_modify(|supported| *supported &= target.attempt_accounting)
-                    .or_insert(target.attempt_accounting);
-            }
-        }
+        errors.extend(target_errors);
         let mut compiled = BTreeMap::new();
         for (name, group) in groups {
             let mut rows = Vec::new();
             for limit in &group.limits {
-                if let Some(row) = compile_row(name, limit, &resources, &mut errors) {
+                if let Some(row) = compile_row(name, limit, &available, &mut errors) {
                     rows.push(row);
                 }
             }
             if let Some(template) = &group.child_default {
                 for limit in &template.limits {
-                    let _ = compile_row(name, limit, &resources, &mut errors);
+                    let _ = compile_row(name, limit, &available, &mut errors);
                 }
             }
             if let Some(old) = previous {
@@ -319,7 +362,7 @@ impl SelectedPolicy {
                         .map(|old_row| old_row.activated_minute.unwrap_or(old.activated_minute));
                 }
             }
-            compiled.insert(name.clone(), rows.into_boxed_slice());
+            compiled.insert(name.clone(), rows);
         }
         // Invalid graph errors must precede a walk; never silently stop a cyclic traversal.
         if !errors.is_empty() {
@@ -365,6 +408,7 @@ impl SelectedPolicy {
         Ok(PendingSelectedPolicy {
             groups: compiled,
             cost,
+            available,
             previous: previous.map(|policy| Arc::clone(&policy.identity)),
         })
     }
@@ -396,7 +440,7 @@ fn check_current_target(
     let target = seat
         .upstream
         .as_ref()
-        .and_then(|upstream| upstream.target(&original.pool, &original.qualified_member))
+        .and_then(|upstream| upstream.target(original.walked(), &original.qualified_member))
         .ok_or(StalePolicyTarget)?;
     if target.identity != original.identity
         || target.resource != original.resource
@@ -479,7 +523,7 @@ fn compatible_definition(
 fn compile_row(
     group: &str,
     limit: &LimitCfg,
-    resources: &BTreeMap<(&str, &str), bool>,
+    available: &Availability,
     errors: &mut Vec<String>,
 ) -> Option<CompiledRule> {
     let selected = limit.selected.as_ref()?;
@@ -487,7 +531,10 @@ fn compile_row(
         errors.push(crate::cold::governance::selected_policy::selected_policy_invalid_rule(group));
         return None;
     }
-    match resources.get(&(selected.instance(), selected.resource())) {
+    match available
+        .get(selected.instance())
+        .and_then(|resources| resources.get(selected.resource()))
+    {
         None => errors.push(
             crate::cold::governance::selected_policy::selected_policy_unavailable_target(
                 group,
@@ -570,6 +617,7 @@ impl PendingSelectedPolicy {
         Ok(SelectedPolicy {
             groups: self.groups,
             cost: self.cost,
+            available: self.available,
             revision,
             activated_minute: minute,
             identity: Arc::new(()),

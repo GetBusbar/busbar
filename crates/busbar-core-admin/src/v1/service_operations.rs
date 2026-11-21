@@ -114,11 +114,36 @@ impl AdminService {
         if busbar_kernel::appbuild::booted_with_ignore_overlay() {
             warnings.push(InfoWarning {
                 code: "overlay_ignored",
-                message: "booted with --ignore-overlay: the persisted config overlay was not \
+                message: "booted with --config-only: the persisted config overlay was not \
                           merged; a later reload or apply re-merges it",
                 since_ms: started_at_ms.unwrap_or(0),
             });
         }
+        let deployment_id = live.map(|l| l.deployment_id().to_string());
+        let node_id = live.map(|l| l.node_id());
+        let incarnation =
+            busbar_kernel::snapshot::process_generation().map(|(nonce, _)| nonce.to_string());
+        let engine_identity = match (self.app.governance.as_deref(), incarnation.as_deref()) {
+            (Some(gov), Some(incarnation)) => {
+                let observed_at_ms = busbar_kernel::store::now_ms();
+                let statement = crate::v1::contract::engine_identity_statement(
+                    deployment_id.as_deref(),
+                    node_id.as_deref(),
+                    incarnation,
+                    observed_at_ms,
+                );
+                gov.sign_engine_identity(statement.as_bytes())
+                    .map(
+                        |(public_key, signature)| crate::v1::contract::EngineIdentityProof {
+                            identity: hex::encode(busbar_contract::digest::sha256(&public_key)),
+                            public_key: hex::encode(public_key),
+                            observed_at_ms,
+                            signature: hex::encode(signature),
+                        },
+                    )
+            }
+            _ => None,
+        };
         Ok(InfoView {
             version: env!("CARGO_PKG_VERSION"),
             api_revision: crate::v1::contract::ADMIN_API_REVISION,
@@ -134,10 +159,9 @@ impl AdminService {
                     .collect(),
                 weighted_floor: true,
             },
-            deployment_id: live.map(|l| l.deployment_id().to_string()),
-            node_id: live.map(|l| l.node_id()),
-            incarnation: busbar_kernel::snapshot::process_generation()
-                .map(|(nonce, _)| nonce.to_string()),
+            deployment_id,
+            node_id,
+            incarnation,
             started_at_ms,
             config_generation: self
                 .app
@@ -148,6 +172,7 @@ impl AdminService {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
                 validation: busbar_contract::crypto::VALIDATION,
             },
+            engine_identity,
         })
     }
 
@@ -534,13 +559,9 @@ impl AdminService {
                 plugins.append(&mut dynamic_auth);
             }
             PluginQuery::Hooks => {
-                plugins.push(PluginView::basic(
-                    "weighted".to_string(),
-                    "hooks",
-                    "compiled-in",
-                    None,
-                    None,
-                ));
+                // 1.6.0: hooks are native images and nothing links one in, so no hook is listed
+                // `compiled-in`. `weighted` is a reserved on_error/on_empty terminal and the
+                // default pool ordering strategy, not a hook plugin; it has no catalog row.
                 let mut externals: Vec<PluginView> = self
                     .app
                     .hook_registry
@@ -1141,14 +1162,7 @@ impl AdminService {
         let dependencies = busbar_kernel::appbuild::bootstrap_dependency_names(&cfg, rows.as_ref());
         let selected_early_plugin = matches!(manifest.kind.as_str(), "transport" | "plane")
             && admission
-                .bootstrap_probe_selected(
-                    bytes,
-                    config_path,
-                    &cfg.providers
-                        .values()
-                        .map(|provider| provider.base_url.clone())
-                        .collect::<Vec<_>>(),
-                )
+                .bootstrap_probe_selected(bytes, config_path)
                 .map_err(refused)?;
         if dependencies.contains(&manifest.name)
             || dependencies.contains(&manifest.alias)
@@ -1325,7 +1339,7 @@ impl AdminService {
 
             rate_card_version: None,
             total: UsageBreakdown::default(),
-            by_model: Vec::new(),
+            by_member: Vec::new(),
             by_key: Vec::new(),
             by_key_truncated: false,
             others: None,
@@ -1532,7 +1546,7 @@ pub(super) fn project_usage_rows_with_observations(
     }
 
     let mut total = UsageRollup::default();
-    let mut by_model: std::collections::BTreeMap<(String, String), UsageRollup> =
+    let mut by_member: std::collections::BTreeMap<(String, String), UsageRollup> =
         std::collections::BTreeMap::new();
     let mut by_key: std::collections::BTreeMap<String, UsageRollup> =
         std::collections::BTreeMap::new();
@@ -1542,7 +1556,7 @@ pub(super) fn project_usage_rows_with_observations(
         let row = priced_row.rollup;
         for aggregate in [
             &mut total,
-            by_model
+            by_member
                 .entry((r.model.clone(), r.provider.clone()))
                 .or_default(),
             by_key.entry(r.key_id.clone()).or_default(),
@@ -1559,7 +1573,7 @@ pub(super) fn project_usage_rows_with_observations(
         let rated_subject = observation_subject(&record.rated_subject);
         for aggregate in [
             &mut total,
-            by_model
+            by_member
                 .entry((rated_subject.to_string(), record.destination.clone()))
                 .or_default(),
             by_key.entry(record.principal.clone()).or_default(),
@@ -1591,11 +1605,11 @@ pub(super) fn project_usage_rows_with_observations(
             },
         });
     }
-    let by_model = by_model
+    let by_member = by_member
         .into_iter()
-        .map(|((model, provider), usage)| {
-            Ok(ModelUsageView {
-                model,
+        .map(|((member, provider), usage)| {
+            Ok(MemberUsageView {
+                member,
                 upstream: provider,
                 usage: usage.project()?,
             })
@@ -1636,7 +1650,7 @@ pub(super) fn project_usage_rows_with_observations(
         currency: (),
         rate_card_version: priced_by.map(|key| key.hex()),
         total: total.project()?,
-        by_model,
+        by_member,
         by_key,
         by_key_truncated,
         others,
@@ -1650,7 +1664,7 @@ pub(crate) enum UsageDim {
     Bucket,
     Key,
     Group,
-    Model,
+    Member,
     Provider,
     Kind,
     Instance,
@@ -1662,7 +1676,7 @@ impl UsageDim {
             "bucket" => Self::Bucket,
             "key" => Self::Key,
             "group" => Self::Group,
-            "model" => Self::Model,
+            "member" => Self::Member,
             "provider" => Self::Provider,
             "kind" => Self::Kind,
             "instance" => Self::Instance,
@@ -1703,17 +1717,17 @@ fn row_instance(provider: &str) -> String {
 struct DimValues {
     key: String,
     group: String,
-    model: String,
+    member: String,
     provider: String,
     instance: String,
 }
 
 impl DimValues {
-    fn of(key: &str, group: &str, model: &str, provider: &str, instance: String) -> Self {
+    fn of(key: &str, group: &str, member: &str, provider: &str, instance: String) -> Self {
         Self {
             key: key.to_string(),
             group: group.to_string(),
-            model: model.to_string(),
+            member: member.to_string(),
             provider: provider.to_string(),
             instance,
         }
@@ -1724,7 +1738,7 @@ impl DimValues {
             UsageDim::Bucket => true,
             UsageDim::Key => &self.key == want,
             UsageDim::Group => &self.group == want,
-            UsageDim::Model => &self.model == want,
+            UsageDim::Member => &self.member == want,
             UsageDim::Provider => &self.provider == want,
             UsageDim::Kind => want == SERIES_INSTANCE_KIND,
             UsageDim::Instance => &self.instance == want,
@@ -1754,7 +1768,7 @@ fn fold_series(
             UsageDim::Bucket => format!("{bucket:020}"),
             UsageDim::Key => dims.key.clone(),
             UsageDim::Group => dims.group.clone(),
-            UsageDim::Model => dims.model.clone(),
+            UsageDim::Member => dims.member.clone(),
             UsageDim::Provider => dims.provider.clone(),
             UsageDim::Kind => SERIES_INSTANCE_KIND.to_string(),
             UsageDim::Instance => dims.instance.clone(),
@@ -1850,7 +1864,7 @@ pub(super) fn project_usage_series(
                 bucket_start: has(UsageDim::Bucket).then_some(cell.bucket),
                 key: has(UsageDim::Key).then(|| cell.dims.key.clone()),
                 group: has(UsageDim::Group).then(|| cell.dims.group.clone()),
-                model: has(UsageDim::Model).then(|| cell.dims.model.clone()),
+                member: has(UsageDim::Member).then(|| cell.dims.member.clone()),
                 provider: has(UsageDim::Provider).then(|| cell.dims.provider.clone()),
                 kind: has(UsageDim::Kind).then(|| SERIES_INSTANCE_KIND.to_string()),
                 instance: has(UsageDim::Instance).then(|| cell.dims.instance.clone()),
@@ -1966,38 +1980,41 @@ fn price_metering_row(
         }
     };
     row.exact = price(&row.usage, &classes)?;
+    // Every raw class is served with its own cost, priced alone in the form the row priced it in:
+    // a stored class through the class map, a legacy ledger column through its column.
     for (class, count) in &classes {
-        if !busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()) {
-            let one = std::collections::BTreeMap::from([(class.clone(), *count)]);
-            row.class_exact
-                .insert(class.clone(), price(&UsageBreakdown::default(), &one)?);
-            row.usage.classes.insert(
-                class.clone(),
-                ClassUsage {
-                    count: *count,
-                    cost: 0,
-                },
-            );
+        let one = std::collections::BTreeMap::from([(class.clone(), *count)]);
+        row.class_exact
+            .insert(class.clone(), price(&UsageBreakdown::default(), &one)?);
+        row.usage.classes.insert(
+            class.clone(),
+            ClassUsage {
+                count: *count,
+                cost: 0,
+            },
+        );
+    }
+    for (class, column) in column_counts(&row.usage) {
+        if column.is_zero() || classes.contains_key(class) {
+            continue;
         }
+        let alone = column_alone(&row.usage, class);
+        row.class_exact.insert(
+            class.to_string(),
+            price(&alone, &std::collections::BTreeMap::new())?,
+        );
+        row.usage.classes.insert(
+            class.to_string(),
+            ClassUsage {
+                count: column,
+                cost: 0,
+            },
+        );
     }
     // Price the disjoint stored classes first. Reserved usage columns are reporting
     // views only; their declared descendants must not be charged again as parent usage.
     let mut raw = classes.clone();
-    for (class, count) in [
-        (busbar_contract::records::UNIT_INPUT, row.usage.tokens_input),
-        (
-            busbar_contract::records::UNIT_OUTPUT,
-            row.usage.tokens_output,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_READ,
-            row.usage.tokens_cache_read,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_WRITE,
-            row.usage.tokens_cache_creation,
-        ),
-    ] {
+    for (class, count) in column_counts(&row.usage) {
         // Named planes carry all raw classes in usage_units; fallback lanes use columns.
         raw.entry(class.to_string()).or_insert(count);
     }
@@ -2043,15 +2060,13 @@ fn price_selected_metering_row(
     rollup.usage.requests = r.requests;
     project_reserved_counts(&lane, &classes, &mut rollup.usage)?;
     for (class, count) in &classes {
-        if !busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()) {
-            rollup.usage.classes.insert(
-                class.clone(),
-                ClassUsage {
-                    count: *count,
-                    cost: 0,
-                },
-            );
-        }
+        rollup.usage.classes.insert(
+            class.clone(),
+            ClassUsage {
+                count: *count,
+                cost: 0,
+            },
+        );
     }
     // Request counters carry no fee; a resolved refund carries no monetary term.
     if matches!(
@@ -2123,21 +2138,19 @@ fn price_selected_metering_row(
     }
     if matches!(pricing, Pricing::SelectedUsage) {
         for (class, count) in &classes {
-            if !busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()) {
-                let mut term = Tally::at_card_seq(key, card);
-                term.row(
-                    &lane,
-                    0,
-                    STANDARD_TIER_BP,
-                    [(class.as_str(), *count)],
-                    Count::ZERO,
-                )
-                .map_err(|e| usage_refusal("usage.price", &e))?;
-                rollup.class_exact.insert(
-                    class.clone(),
-                    term.exact().map_err(|e| usage_refusal("usage.price", &e))?,
-                );
-            }
+            let mut term = Tally::at_card_seq(key, card);
+            term.row(
+                &lane,
+                0,
+                STANDARD_TIER_BP,
+                [(class.as_str(), *count)],
+                Count::ZERO,
+            )
+            .map_err(|e| usage_refusal("usage.price", &e))?;
+            rollup.class_exact.insert(
+                class.clone(),
+                term.exact().map_err(|e| usage_refusal("usage.price", &e))?,
+            );
         }
     }
     Ok(PricedRow {
@@ -2151,7 +2164,7 @@ fn price_selected_metering_row(
 mod selected_meter_pricing_tests {
     use super::*;
     use busbar_contract::records::{MeteringPricingV1 as Pricing, MeteringRow};
-    use busbar_kernel::cost::{Author, CardEntryDraft, History, RateCard};
+    use busbar_kernel::cost::{Author, History, PriceEntryDraft, RateCard};
 
     fn row(pricing: Pricing, version: String) -> MeteringRow {
         MeteringRow {
@@ -2206,7 +2219,7 @@ mod selected_meter_pricing_tests {
     #[test]
     fn selected_fee_prices_flat_origin_not_display_target() {
         let mut history = History::new();
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
             card: RateCard::absent(7),
@@ -2248,6 +2261,54 @@ mod selected_meter_pricing_tests {
         )
         .is_err());
     }
+}
+
+/// The four legacy ledger columns of a row, by the unit word each counts.
+fn column_counts(usage: &UsageBreakdown) -> [(&'static str, Count); 4] {
+    [
+        (busbar_contract::records::UNIT_INPUT, usage.tokens_input),
+        (busbar_contract::records::UNIT_OUTPUT, usage.tokens_output),
+        (
+            busbar_contract::records::UNIT_CACHE_READ,
+            usage.tokens_cache_read,
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_WRITE,
+            usage.tokens_cache_creation,
+        ),
+    ]
+}
+
+/// A row holding only `usage`'s legacy column of unit `keep`, every other count zero.
+fn column_alone(usage: &UsageBreakdown, keep: &str) -> UsageBreakdown {
+    let mut alone = UsageBreakdown::default();
+    for (class, into, from) in [
+        (
+            busbar_contract::records::UNIT_INPUT,
+            &mut alone.tokens_input,
+            usage.tokens_input,
+        ),
+        (
+            busbar_contract::records::UNIT_OUTPUT,
+            &mut alone.tokens_output,
+            usage.tokens_output,
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_READ,
+            &mut alone.tokens_cache_read,
+            usage.tokens_cache_read,
+        ),
+        (
+            busbar_contract::records::UNIT_CACHE_WRITE,
+            &mut alone.tokens_cache_creation,
+            usage.tokens_cache_creation,
+        ),
+    ] {
+        if class == keep {
+            *into = from;
+        }
+    }
+    alone
 }
 
 fn project_reserved_counts(
@@ -2309,20 +2370,18 @@ fn observation_rollup(
         if count.is_negative() || raw.insert(class.clone(), *count).is_some() {
             return Err(rollup_refused("invalid observation class counts"));
         }
-        if !busbar_contract::records::RESERVED_UNITS.contains(&class.as_str()) {
-            let exact = count
-                .micros()
-                .checked_mul(i128::from(*rate))
-                .ok_or_else(|| rollup_refused("the observation class price left the range"))?;
-            row.class_exact.insert(class.clone(), exact);
-            row.usage.classes.insert(
-                class.clone(),
-                ClassUsage {
-                    count: *count,
-                    cost: 0,
-                },
-            );
-        }
+        let exact = count
+            .micros()
+            .checked_mul(i128::from(*rate))
+            .ok_or_else(|| rollup_refused("the observation class price left the range"))?;
+        row.class_exact.insert(class.clone(), exact);
+        row.usage.classes.insert(
+            class.clone(),
+            ClassUsage {
+                count: *count,
+                cost: 0,
+            },
+        );
     }
     project_reserved_counts(&record.serving_subject, &raw, &mut row.usage)?;
     Ok((row, raw))
@@ -2706,11 +2765,13 @@ mod linked_store_rows_tests {
                         identity: "busbar-store-memory".into(),
                         alias: "memory".into(),
                         kind: "store",
+                        former_names: Vec::new(),
                     },
                     busbar_kernel::preflight::LinkedImage {
                         identity: "busbar-plane-llm".into(),
                         alias: "llm".into(),
                         kind: "plane",
+                        former_names: Vec::new(),
                     },
                 ]
             });

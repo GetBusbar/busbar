@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
+use crate::io_compat::IoCompat;
 use busbar_contract::crypto::tls as crypto_tls;
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_contract::transport::wire::{ConnectionSecurity, RawIo, SecuredIo, SecuredIoFut};
-use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// A client identity (the key and chain a mutual handshake presents) the TLS stack cannot use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,6 +253,104 @@ pub fn peer_key_pin(leaf_der: &[u8]) -> Option<String> {
     subject_public_key_info(leaf_der).map(busbar_contract::transport::trust::key_pin)
 }
 
+/// THE CHANNEL BINDING of a DER certificate (RFC 5929 section 4.1, `tls-server-end-point`): the
+/// certificate hashed with the hash its `signatureAlgorithm` names (RSASSA-PSS through its
+/// `hashAlgorithm`); SHA-256 when that is MD5, SHA-1, SHA-256 or a hash this does not read.
+#[must_use]
+pub fn end_point_binding(cert_der: &[u8]) -> EndPointBinding {
+    match signature_hash(cert_der) {
+        Some(EndPointHash::Sha384) => {
+            EndPointBinding::of(&busbar_contract::crypto::sha384(cert_der))
+        }
+        Some(EndPointHash::Sha512) => {
+            EndPointBinding::of(&busbar_contract::crypto::sha512(cert_der))
+        }
+        None => EndPointBinding::of(&busbar_contract::crypto::sha256(cert_der)),
+    }
+}
+
+/// A certificate's channel binding ([`end_point_binding`]): its 32, 48 or 64 digest bytes, held
+/// inline (no heap copy per connection); empty in the clear. It reads as the digest's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndPointBinding {
+    digest: [u8; 64],
+    len: usize,
+}
+
+impl EndPointBinding {
+    /// The binding holding `digest` (at most 64 bytes: the longest hash it is made with).
+    fn of(digest: &[u8]) -> Self {
+        let mut held = Self::default();
+        held.digest[..digest.len()].copy_from_slice(digest);
+        held.len = digest.len();
+        held
+    }
+}
+
+impl Default for EndPointBinding {
+    /// No binding (a connection in the clear).
+    fn default() -> Self {
+        Self {
+            digest: [0; 64],
+            len: 0,
+        }
+    }
+}
+
+impl std::ops::Deref for EndPointBinding {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.digest[..self.len]
+    }
+}
+
+/// A hash other than SHA-256 that RFC 5929 `tls-server-end-point` may pick.
+enum EndPointHash {
+    Sha384,
+    Sha512,
+}
+
+/// The SHA-384 or SHA-512 a certificate's `signatureAlgorithm` names, `None` for anything else.
+fn signature_hash(cert_der: &[u8]) -> Option<EndPointHash> {
+    /// ASN.1 OBJECT IDENTIFIER.
+    const TAG_OID: u8 = 0x06;
+    /// `[0] EXPLICIT`, `RSASSA-PSS-params.hashAlgorithm`.
+    const TAG_PSS_HASH: u8 = 0xA0;
+    const SHA384_RSA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0C];
+    const SHA512_RSA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0D];
+    const RSA_PSS: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0A];
+    const ECDSA_SHA384: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03];
+    const ECDSA_SHA512: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x04];
+    const SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
+    const SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+
+    fn algorithm(identifier: &[u8]) -> Option<(&[u8], &[u8])> {
+        let body = contents(expect_sequence(identifier)?)?;
+        let (tag, oid) = element(body)?;
+        (tag == TAG_OID).then_some((contents(oid)?, &body[oid.len()..]))
+    }
+    fn hash(oid: &[u8]) -> Option<EndPointHash> {
+        match oid {
+            SHA384_RSA | ECDSA_SHA384 | SHA384 => Some(EndPointHash::Sha384),
+            SHA512_RSA | ECDSA_SHA512 | SHA512 => Some(EndPointHash::Sha512),
+            _ => None,
+        }
+    }
+
+    let body = contents(expect_sequence(cert_der)?)?;
+    let (_, tbs) = element(body)?;
+    let (oid, params) = algorithm(&body[tbs.len()..])?;
+    if oid != RSA_PSS {
+        return hash(oid);
+    }
+    let (tag, first) = element(contents(expect_sequence(params)?)?)?;
+    if tag != TAG_PSS_HASH {
+        return None;
+    }
+    hash(algorithm(contents(first)?)?.0)
+}
+
 /// THE SubjectPublicKeyInfo of a DER certificate, whole (tag and length included), or `None` when the
 fn subject_public_key_info(cert_der: &[u8]) -> Option<&[u8]> {
     /// `[0] EXPLICIT`, the optional context tag carrying `TBSCertificate.version`.
@@ -355,7 +453,7 @@ impl ConnectionSecurity for TlsDial {
                 .try_reserve(plan.requested_bytes())
                 .map_err(std::io::Error::other)?;
             let storage = io.storage;
-            let tokio_io = FuturesAsyncReadCompatExt::compat(io.io);
+            let tokio_io = IoCompat::new(io.io);
             let connector = tokio_rustls::TlsConnector::from(self.config.clone());
             let funded = super::write_progress::handshake(credit, || {
                 connector.connect(self.server_name.clone(), tokio_io)
@@ -375,7 +473,7 @@ impl ConnectionSecurity for TlsDial {
                 .map_err(std::io::Error::other)?,
             );
             let (tls_stream, progress) = super::write_progress::TrackedTls::new(funded, plan)?;
-            let raw: Box<dyn RawIo> = Box::new(TokioAsyncReadCompatExt::compat(tls_stream));
+            let raw: Box<dyn RawIo> = Box::new(IoCompat::new(tls_stream));
             let mut secured = SecuredIo::anonymous(busbar_contract::transport::ConnectionIo {
                 io: raw,
                 progress,

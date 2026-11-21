@@ -47,7 +47,7 @@ fn duplicate_provider_names_are_refused_in_deployment_and_catalog_readers() {
 }
 
 const POLICY_VAR: &str = "BUSBAR_TEST_KC_DUPLICATE_POLICY_TTL";
-const POLICY_TEMPLATE: &str = r#"{providers: {}, models: {}, store: {module: memory}, auth: {policy: {self_mint: false, max_ttl: "${BUSBAR_TEST_KC_DUPLICATE_POLICY_TTL}"}}}"#;
+const POLICY_TEMPLATE: &str = r#"{providers: {}, store: {module: memory}, auth: {policy: {self_mint: false, max_ttl: "${BUSBAR_TEST_KC_DUPLICATE_POLICY_TTL}"}}}"#;
 
 #[test]
 fn interpolation_cannot_replace_a_lifted_auth_policy() {

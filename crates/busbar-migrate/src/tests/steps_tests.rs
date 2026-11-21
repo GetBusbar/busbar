@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 
-use crate::scratch::{accept, facts, Scratch};
+use crate::scratch::{accept, facts, Scratch, CARRIED_LISTEN};
 use crate::{plan, write, Facts, Inputs, Refusal, Written, UPGRADE_FIRST};
 
 /// Plan and write `config` (beside an empty providers.yaml) with `facts`; the written config.yaml
@@ -30,7 +30,8 @@ fn upgrade(config: &str, facts: &Facts) -> (String, Vec<String>) {
 /// the patch writer. The store-less default install gains `store: {module: memory}`, the block
 /// 1.5.5 implied (AGREED QM2); the fleet config loses its overlay selector, its zero cache-write
 /// rate and its hostless metadata entry, gains the open unit at 0 and the ungoverned binding, and
-/// keeps every comment, quote and blank line, its store module word as written.
+/// keeps every comment, quote and blank line, its store module word as written. Both served
+/// `listen: 0.0.0.0:8080` without TLS, so both gain its carried plaintext acceptance (UD-22).
 #[test]
 fn the_1_5_5_goldens_are_rewritten_byte_for_byte() {
     let fleet = Facts {
@@ -96,13 +97,18 @@ fn a_store_less_1_5_5_config_names_the_store_1_5_5_implied() {
         "auth: {chain: [keys]}\nstore:\n  module: postgres\n",
         &facts(),
     );
+    // No `listen`: 1.5.5 served its default 0.0.0.0:8080 without TLS, so the listener's acceptance is
+    // carried (UD-22); the store block is kept.
     assert_eq!(
         written,
-        "config_version: 1\nauth: {chain: [keys]}\nstore:\n  module: postgres\n"
+        format!("config_version: 1\n{CARRIED_LISTEN}auth: {{chain: [keys]}}\nstore:\n  module: postgres\n")
     );
-    // 1b always reports the overlay it looked for (package 2); the chain itself changed nothing.
+    // 1b always reports the overlay it looked for (package 2) and, from 1.5.5, where the log filter
+    // now lives (UD-45); the chain changed nothing of the store.
     assert!(
-        report.iter().all(|line| line.starts_with("overlay: ")),
+        report.iter().all(|line| line.starts_with("overlay: ")
+            || line == crate::LOG_SURFACE_LINE
+            || crate::carried_listener_audit(line).is_some()),
         "{report:?}"
     );
 }
@@ -131,7 +137,7 @@ fn a_1_5_5_config_with_no_auth_block_is_reported_and_left_unwritten() {
         assert_eq!(items.len(), 1, "{report:?}");
         assert!(
             items[0].contains("no `auth:` block")
-                && items[0].contains("add `auth: { chain: [] }` explicitly to run an open relay")
+                && items[0].contains(busbar_kernel::config_validate::OPEN_RELAY_REMEDY)
                 && items[0].contains("or configure a chain")
                 && items[0].contains("chain: [keys]"),
             "the item gives the boot refusal's remedy: {}",
@@ -140,7 +146,7 @@ fn a_1_5_5_config_with_no_auth_block_is_reported_and_left_unwritten() {
     }
     for source in [
         "listen: x\nauth:\n  chain: [keys]\nstore: {module: sqlite}\n",
-        "listen: x\nauth: {chain: []}\nstore: {module: sqlite}\n",
+        "listen: x\nauth: {chain: [keys]}\nstore: {module: sqlite}\n",
     ] {
         let (written, report) = upgrade(source, &facts());
         assert_eq!(
@@ -178,7 +184,10 @@ fn module_words_are_left_as_written() {
         let path = scratch.deployment(&source);
         let planned = plan(&Inputs::new(&path, &facts(), &check))
             .unwrap_or_else(|refusal| panic!("{module}: {refusal}"));
-        assert_eq!(planned.planned(), format!("config_version: 1\n{source}"));
+        assert_eq!(
+            planned.planned(),
+            format!("config_version: 1\n{CARRIED_LISTEN}{source}")
+        );
         assert_eq!(seen.borrow().as_deref(), Some(planned.planned()));
     }
 }
@@ -206,8 +215,8 @@ fn the_deleted_passes_inputs_reach_the_strict_parse_unchanged() {
         let refused = plan(&Inputs::new(&path, &facts(), &check)).unwrap_err();
         assert_eq!(
             seen.borrow().as_deref(),
-            Some(format!("config_version: 1\n{source}").as_str()),
-            "{shape:?} reaches the parse unchanged"
+            Some(format!("config_version: 1\n{CARRIED_LISTEN}{source}").as_str()),
+            "{shape:?} reaches the parse unchanged (beside the carried listener acceptance, UD-22)"
         );
         assert_eq!(
             refused.to_string(),
@@ -259,8 +268,10 @@ fn the_open_units_are_the_boots_facts_and_the_boots_parse_judges_them() {
     let (written, report) = upgrade(source, &with(&["web_search"]));
     assert_eq!(
         written,
-        "config_version: 1\nrate_card:\n  claude: {input_utok: 3, output_utok: 15, units: \
-         {web_search: 0}}\nstore: {module: sqlite}\n"
+        format!(
+            "config_version: 1\n{CARRIED_LISTEN}rate_card:\n  claude: {{input_utok: 3, output_utok: \
+             15, units: {{web_search: 0}}}}\nstore: {{module: sqlite}}\n"
+        )
     );
     assert_eq!(
         report

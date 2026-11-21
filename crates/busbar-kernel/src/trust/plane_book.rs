@@ -9,19 +9,19 @@
 use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
     DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_QUARANTINED, DISTRUST_UNKNOWN,
     DISTRUST_UNKNOWN_ITEM, DISTRUST_UNSIGHTED, SIGNED_MALFORMED_ROOT, SIGNED_MALFORMED_SIGNATURE,
     SIGNED_VERIFIED,
 };
-use busbar_plugin_abi::types::KindCode;
 use busbar_ports::plane::TrustItem;
 
 use super::book::{self as kernel_book, Distrust, Effect, Reviewed, Ruling, RulingRow, TrustFacts};
+use super::demotion::DemotionRecord;
 use super::section::{DeclaredPin, TrustEntry};
-use crate::plane_grants::core_name;
-use crate::plugin_records::{PluginRecords, RecordsDenied, Scope};
+use crate::host_services::demotion_key;
+use crate::plugin_records::RecordsDenied;
 
 /// Audit action: a sighting moved from its approval (the counterparty's catalogue or one item); the detail names
 /// the item, empty for the catalogue.
@@ -85,14 +85,6 @@ impl TrustAudit {
     }
 }
 
-/// The core-only namespace the book keeps its durable rows in: a stamp name no plugin can hold (it starts with
-/// NUL), and the plane instance name with core's `trust` tag. Rows: `R`-keyed operator decisions and drift
-/// demotions of items ([`RulingRow`]), `D`-keyed counterparty quarantines (the epoch-ms they were recorded at).
-const BOOK_PLUGIN: &str = "\0busbar";
-const TAG: &str = "trust";
-/// The most rows of one kind an admission reads back.
-const MAX_ROWS: u32 = 4_096;
-
 /// `sha256:<hex>` of a digest.
 #[must_use]
 pub fn digest_text(digest: &[u8; 32]) -> String {
@@ -119,23 +111,9 @@ fn distrust_code(why: Distrust) -> u32 {
     }
 }
 
-fn decision_key(party: &str, item: Option<&str>) -> Vec<u8> {
-    let mut key = Vec::with_capacity(4 + party.len() + item.map_or(0, str::len));
-    key.push(b'R');
-    key.extend_from_slice(&u16::try_from(party.len()).unwrap_or(u16::MAX).to_be_bytes());
-    key.extend_from_slice(party.as_bytes());
-    if let Some(item) = item {
-        key.extend_from_slice(item.as_bytes());
-    }
-    key
-}
-
-fn demotion_key(party: &str) -> Vec<u8> {
-    [b"D".as_slice(), party.as_bytes()].concat()
-}
-
 /// One `trust.<plane instance>.<upstream>` value (IF §12.10 CORE_CFG(TRUST_APPROVAL), §12.14): `root` =
-/// `{mechanism, key}` (the authenticity root `verify` checks signatures with, e.g. plane-a2a's `jws_issuer_key`),
+/// `{mechanism, key}` (the registration pin: the authenticity root `verify` checks signatures with; the
+/// mechanism word is the plane's),
 /// `fingerprint` = the catalogue hash the operator approved, `items` = item name → its approved `sha256:` digest.
 /// Every key is optional; any other key, or a digest in another form, is refused with core's text.
 pub fn approval_entry(at: &str, value: &Value) -> Result<TrustEntry, String> {
@@ -231,28 +209,59 @@ fn fingerprint_pin(fingerprint: String) -> DeclaredPin {
     }
 }
 
-/// The trust book planes run on (IF §12.14): the kernel's judge ([`kernel_book::TrustBook`], shared, so the core
-/// admin trust API lists and decides the same keys) over durable rows in `R`, keyed by the plane instance name
-/// and the configured upstream name, so every replica and every restart reads the same decisions.
-pub struct CoreTrustBook<R> {
+/// A plane instance's configured upstreams as its counterparties when no `trust.<plane instance>.<upstream>` value
+/// is configured for them: nothing pinned, nothing approved. Every native trust check on such a counterparty
+/// refuses until the operator approves what the plane sighted (or a kept decision replays at admission).
+#[must_use]
+pub fn unapproved<'a>(upstreams: impl IntoIterator<Item = &'a str>) -> Vec<(String, TrustEntry)> {
+    upstreams
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_owned(),
+                TrustEntry {
+                    pin: None,
+                    policy: super::reverify::Policy {
+                        ttl_ms: 0,
+                        recovery_backoff_ms: 0,
+                    },
+                    approved: std::collections::BTreeMap::new(),
+                },
+            )
+        })
+        .collect()
+}
+
+/// The trust book planes run on (IF §12.14): the kernel's judge ([`kernel_book::TrustBook`], the serving
+/// kernel's own, so the core admin trust API lists and decides the same keys) over core's durable trust record
+/// ([`DemotionRecord`]: the host-private `trust` rows of the core Store the admin trust verbs keep their decisions
+/// in), keyed by the plane instance name and the configured upstream name, so every replica and every restart
+/// reads the same decisions, whichever path made them.
+pub struct CoreTrustBook {
     book: Arc<kernel_book::TrustBook>,
-    records: R,
+    record: Arc<DemotionRecord>,
     audit: Arc<TrustAudit>,
     clock_ms: fn() -> u64,
 }
 
-impl<R: PluginRecords> CoreTrustBook<R> {
-    /// A book over the kernel judge `book`, keeping its rows in `records`, auditing to `audit`, timed by
+/// A durable write the record did not definitely apply: the book refuses (fail closed). An unknown outcome is
+/// refused too; its attempt stays retained in the record and may still land.
+fn unkept<E>(_: E) -> RecordsDenied {
+    RecordsDenied::Unavailable
+}
+
+impl CoreTrustBook {
+    /// A book over the kernel judge `book`, keeping its rows in `record`, auditing to `audit`, timed by
     /// `clock_ms` (UNIX milliseconds).
     pub fn new(
         book: Arc<kernel_book::TrustBook>,
-        records: R,
+        record: Arc<DemotionRecord>,
         audit: Arc<TrustAudit>,
         clock_ms: fn() -> u64,
     ) -> Self {
         Self {
             book,
-            records,
+            record,
             audit,
             clock_ms,
         }
@@ -264,97 +273,65 @@ impl<R: PluginRecords> CoreTrustBook<R> {
         &self.book
     }
 
-    fn rows_ns<'a>(name: &'a str) -> Caller<'a> {
-        Caller {
-            plugin: BOOK_PLUGIN,
-            kind: KindCode::Plane,
-            name,
-            instance: 0,
-            slot: 0,
-            chain: 0,
-            deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
-            stack: CallStack::default(),
-            out_of_process: false,
-            limits: InstanceLimits::default(),
-        }
-    }
-
     /// Admits plane instance `plane_name` with its approvals (one per configured upstream, from
-    /// [`approval_entry`]), replaying the decisions and quarantines its durable rows hold. A reload admits again;
-    /// a counterparty whose declaration did not change keeps its state. The live book changes only once both reads
-    /// are done: a reload dropped or refused before then leaves it as it was. A counterparty decided while the
-    /// rows were being read keeps that decision, never an older row read before it.
+    /// [`approval_entry`] or [`unapproved`]), replaying the decisions and quarantines the durable record holds for
+    /// it. A reload admits again; a counterparty whose declaration did not change keeps its state. The live book
+    /// changes only once the read is done: a reload dropped or refused before then leaves it as it was. A
+    /// counterparty decided while the rows were being read keeps that decision, never an older row read before it.
+    /// A record with no Store attached keeps nothing, so it admits nothing (fail closed: every check stays unknown).
     pub async fn admit(
         &self,
         plane_name: &str,
         entries: Vec<(String, TrustEntry)>,
     ) -> Result<(), RecordsDenied> {
-        let read_at = self.book.decision_snapshot();
-        let name = core_name(plane_name, TAG);
-        let ns = Self::rows_ns(&name);
-        let mut decided: Vec<RulingRow> = Vec::new();
-        self.records
-            .list(&ns, Scope::default(), b"R", MAX_ROWS, &mut |_, value| {
-                if let Ok(row) = json::parse::<RulingRow>(value) {
-                    decided.push(row);
-                }
-            })
-            .await?;
-        let mut demoted: Vec<(String, u64)> = Vec::new();
-        self.records
-            .list(&ns, Scope::default(), b"D", MAX_ROWS, &mut |key, value| {
-                let party = key.get(1..).and_then(|p| std::str::from_utf8(p).ok());
-                let at = value.try_into().ok().map(u64::from_be_bytes);
-                if let (Some(party), Some(at)) = (party, at) {
-                    demoted.push((party.to_owned(), at));
-                }
-            })
-            .await?;
+        if !self.record.bound() {
+            return Err(RecordsDenied::Unavailable);
+        }
+        let read_at = self.book.ruling_snapshot();
+        let kept = self.record.snapshot().await.map_err(unkept)?;
+        let prefix = demotion_key(plane_name, "");
+        let demoted = kept.demotions.iter().filter_map(|row| {
+            let party = row.upstream.strip_prefix(prefix.as_str())?;
+            Some((party, row.recorded_at.saturating_mul(1_000)))
+        });
         self.book.admit_read_since(
             &Arc::from(plane_name),
             entries,
-            demoted.iter().map(|(party, at)| (party.as_str(), *at)),
-            &decided,
+            demoted,
+            &kept.rulings,
             Some(&read_at),
         );
         Ok(())
     }
 
-    async fn keep_decision(&self, row: &RulingRow) -> Result<(), RecordsDenied> {
-        let value = json::to_vec(row).map_err(|_| RecordsDenied::Invalid)?;
-        let name = core_name(&row.instance, TAG);
-        let ns = Self::rows_ns(&name);
-        self.records
-            .put(
-                &ns,
-                Scope::default(),
-                &decision_key(&row.counterparty, row.item.as_deref()),
-                &value,
-                0,
-            )
+    /// Keep one ruling, clearing the quarantine rows it supersedes in the same commit.
+    async fn keep_decision(&self, row: &RulingRow, clear: &[String]) -> Result<(), RecordsDenied> {
+        self.record
+            .keep_decision_attempt(row, clear)
             .await
+            .map_err(unkept)
     }
 
+    /// Keep (`Some`, at that UNIX millisecond) or clear (`None`) the counterparty's quarantine.
     async fn keep_quarantine(
         &self,
         plane_name: &str,
         party: &str,
         at_ms: Option<u64>,
     ) -> Result<(), RecordsDenied> {
-        let name = core_name(plane_name, TAG);
-        let ns = Self::rows_ns(&name);
-        let key = demotion_key(party);
+        let key = demotion_key(plane_name, party);
         match at_ms {
-            Some(at) => {
-                self.records
-                    .put(&ns, Scope::default(), &key, &at.to_be_bytes(), 0)
-                    .await
-            }
-            None => self.records.del(&ns, Scope::default(), &key).await,
+            Some(at) => self
+                .record
+                .record(&key, super::TrustState::Quarantined.word(), at / 1_000)
+                .await
+                .map_err(unkept),
+            None => self.record.clear(&key).await.map_err(unkept),
         }
     }
 
-    /// One operator decision: rule it under the book's permit, keep it durably, then apply it.
+    /// One operator decision: rule it under the book's permit, keep it durably (with the quarantine rows it
+    /// supersedes, `clear`), then apply it.
     async fn decide(
         &self,
         plane_name: &str,
@@ -371,7 +348,12 @@ impl<R: PluginRecords> CoreTrustBook<R> {
             .book
             .rule(plane_name, party, item, ruling, reviewed)
             .map_err(|_| RecordsDenied::Invalid)?;
-        self.keep_decision(&fact).await?;
+        let clear = if item.is_none() && ruling == Ruling::Approve {
+            vec![demotion_key(plane_name, party)]
+        } else {
+            Vec::new()
+        };
+        self.keep_decision(&fact, &clear).await?;
         permit.apply(&fact).map_err(|_| RecordsDenied::Invalid)?;
         Ok(())
     }
@@ -395,8 +377,8 @@ impl<R: PluginRecords> CoreTrustBook<R> {
     }
 }
 
-/// Keyed by (plane plugin, plane instance name, configured upstream name): durable, replica-shared.
-impl<R: PluginRecords> CoreTrustBook<R> {
+/// Keyed by (plane instance name, configured upstream name): durable, replica-shared.
+impl CoreTrustBook {
     /// SIGHT: record the observation (catalogue hash stamps the re-verification clock; each item digest is
     /// compared with the approval; drift quarantines the counterparty and is audited `trust_drift`).
     pub fn sight<'a>(
@@ -409,19 +391,20 @@ impl<R: PluginRecords> CoreTrustBook<R> {
         Box::pin(async move {
             let label = plane.name;
             if let Some(catalog) = catalog {
+                // The sighting's one reading of the clock: its judgement and its quarantine row's.
+                let now_ms = (self.clock_ms)();
                 let _permit = self
                     .book
                     .begin_sighting(label, party, None)
                     .map_err(|_| RecordsDenied::Invalid)?;
                 let (_, effect) = self
                     .book
-                    .sight(label, party, &digest_text(&catalog), (self.clock_ms)())
+                    .sight(label, party, &digest_text(&catalog), now_ms)
                     .map_err(|_| RecordsDenied::Invalid)?;
                 match effect {
                     Effect::Demote => {
                         self.audit.record(AUDIT_TRUST_DRIFT, label, party, "");
-                        self.keep_quarantine(label, party, Some((self.clock_ms)()))
-                            .await?;
+                        self.keep_quarantine(label, party, Some(now_ms)).await?;
                     }
                     Effect::Clear => self.keep_quarantine(label, party, None).await?,
                     Effect::None => {}
@@ -439,7 +422,7 @@ impl<R: PluginRecords> CoreTrustBook<R> {
                 if let Some(fact) = demotion {
                     permit.demoted();
                     self.audit.record(AUDIT_TRUST_DRIFT, label, party, item);
-                    self.keep_decision(&fact).await?;
+                    self.keep_decision(&fact, &[]).await?;
                 }
             }
             Ok(())
@@ -551,11 +534,7 @@ impl<R: PluginRecords> CoreTrustBook<R> {
                 Ruling::Approve,
                 Some(Reviewed::Seen(&reviewed)),
             )
-            .await?;
-            if item.is_none() {
-                self.keep_quarantine(plane_name, party, None).await?;
-            }
-            Ok(())
+            .await
         })
     }
 
@@ -579,8 +558,7 @@ impl<R: PluginRecords> CoreTrustBook<R> {
     ) -> BoxFut<'a, Result<(), RecordsDenied>> {
         Box::pin(async move {
             self.decide(plane_name, party, None, Ruling::Approve, None)
-                .await?;
-            self.keep_quarantine(plane_name, party, None).await
+                .await
         })
     }
 }

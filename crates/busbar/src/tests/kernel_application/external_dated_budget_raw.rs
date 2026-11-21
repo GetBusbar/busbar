@@ -65,7 +65,7 @@ fn raw_card(rate: f64, fee: i64) -> RateCard {
 fn confirm(holder: &Holder, at: u64, rate: f64, fee: i64, epoch: u64) -> RawRateEra {
     let mut pinned = holder.0.lock().unwrap();
     let mut history = History::clone(&pinned);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: at,
         effective_until: None,
         card: raw_card(rate, fee),

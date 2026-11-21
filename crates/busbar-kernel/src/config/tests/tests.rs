@@ -100,6 +100,7 @@ fn provider_deploy(env_var: &str) -> ProviderDeploy {
         auth: None,
         allow_metadata_hosts: None,
         health: None,
+        insecure_transport: None,
         options: Default::default(),
     }
 }
@@ -110,7 +111,6 @@ pub(crate) fn base_deploy() -> DeployCfg {
         config_version: None,
         listen: DEFAULT_LISTEN_ADDR.into(),
         listen_explicit: false,
-        authored_routing: None,
         document_source_fingerprints: None,
         operator_overlay_names: Vec::new(),
         grammar: crate::config::GrammarField::bound(crate::config::Grammar::empty()),
@@ -126,19 +126,17 @@ pub(crate) fn base_deploy() -> DeployCfg {
         inert_listener_acceptances: Vec::new(),
         config: Default::default(),
         providers_file: None,
+        log: None,
         auth: None,
         identity_providers: Default::default(),
         providers: HashMap::new(),
-        models: HashMap::new(),
-        pools: Default::default(),
         hooks: Default::default(),
         groups: Default::default(),
-        rate_card: None,
-        per_request_fee: 0,
         plane_rate_cards: Default::default(),
         plane_fees: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
+        plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
         store: None,
         secrets: Default::default(),
@@ -156,6 +154,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         telemetry: Default::default(),
         records: Default::default(),
         audit: Default::default(),
+        trust: Default::default(),
     }
 }
 
@@ -314,7 +313,7 @@ fn test_removed_key_aliases_are_rejected() {
 #[test]
 fn current_reader_rejects_retired_observability_fields() {
     for key in ["observability", "metrics"] {
-        let yaml = format!("{key}: {{}}\nproviders: {{}}\nmodels: {{}}\npools: {{}}\n");
+        let yaml = format!("{key}: {{}}\nproviders: {{}}\n");
         let err = busbar_contract::yaml::from_str::<DeployCfg>(&yaml)
             .map_err(crate::config::augment_config_error)
             .expect_err("retired root field");
@@ -354,7 +353,7 @@ fn removed_pre_release_limits_and_drain_keys_are_refused_as_unknown() {
             "governance",
         ),
     ] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\n{document}");
+        let yaml = format!("providers: {{}}\n{document}");
         let err = deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty())
             .expect_err("a removed pre-release key must be refused");
         let msg = err.to_string();
@@ -368,7 +367,7 @@ fn removed_pre_release_limits_and_drain_keys_are_refused_as_unknown() {
 #[test]
 fn test_emit_server_timing_moved_to_advanced_response_headers() {
     let err = busbar_contract::yaml::from_str::<DeployCfg>(
-        "observability:\n  emit_server_timing: true\nproviders: {}\nmodels: {}\npools: {}\n",
+        "observability:\n  emit_server_timing: true\nproviders: {}\n",
     )
     .expect_err("the removed observability block must be rejected");
     let msg = err.to_string();
@@ -387,13 +386,15 @@ fn test_response_headers_cfg_defaults_and_parses() {
         busbar_contract::yaml::from_str("server_timing: true").expect("the toggle parses");
     assert!(cfg.server_timing);
 
-    // `route_policy` was removed in 1.6.0 (DES-NATIVE-HOOKS-PARITY r3 §C): Busbar names no routing
-    // policy or member in a response header, so the key is an unknown field.
-    let err = busbar_contract::yaml::from_str::<ResponseHeadersCfg>("route_policy: false")
-        .expect_err("the removed key is refused");
+    // `route_policy` is kept (owner, UD-34): the opt-in `x-busbar-route-policy` /
+    // `x-busbar-route-target` headers, default OFF (a fingerprint, as in 1.5.5).
+    assert!(!default.route_policy, "route_policy defaults OFF");
+    let cfg: ResponseHeadersCfg =
+        busbar_contract::yaml::from_str("route_policy: true").expect("the kept toggle parses");
+    assert!(cfg.route_policy);
     assert!(
-        err.to_string().contains("unknown field") && err.to_string().contains("route_policy"),
-        "{err}"
+        !cfg.server_timing,
+        "setting one toggle leaves the other OFF"
     );
 
     let err =
@@ -409,15 +410,24 @@ listen: "0.0.0.0:8080"
 providers:
   acme:
     api_key: { module: fixture-source, settings: { slot: ACME_KEY } }
-models:
-  widget:
-    provider: acme
-    max_concurrent: 10
+pools:
+  models:
+    widget:
+      provider: acme
+      max_concurrent: 10
 "#;
-    let deploy: DeployCfg =
-        busbar_contract::yaml::from_str(yaml).expect("config without pools must parse");
-    assert!(deploy.pools.pools.is_empty());
-    assert!(deploy.models.contains_key("widget"));
+    let deploy = deploy_from_yaml_str(yaml, &crate::tests::pools_grammar(crate::tests::LLM))
+        .expect("config without pools must parse");
+    let block = crate::tests::pools_block(&deploy);
+    assert_eq!(
+        block.as_mapping().map(|m| m.len()),
+        Some(1),
+        "the block holds its members and no pool: {block:?}"
+    );
+    assert_eq!(
+        crate::tests::pools_model(&deploy, "widget").max_concurrent,
+        Some(10)
+    );
     assert_eq!(
         deploy.providers["acme"].api_key,
         crate::config::secret::descriptor_reference("ACME_KEY")
@@ -460,19 +470,72 @@ fn test_provider_path_override_resolves() {
     );
 }
 
+/// Loopback is the literal address the admin listener binds (127.0.0.0/8 or `::1` with a port), never a
+/// host name: the binder resolves a name through the system resolver when it binds, so `localhost` binds
+/// wherever the host's resolver points it and its spelling proves nothing.
 #[test]
 fn bind_is_loopback_classification() {
     assert!(bind_is_loopback("127.0.0.1:8081"));
-    assert!(bind_is_loopback("localhost:8081"));
-    assert!(bind_is_loopback("LocalHost:8081"));
     assert!(bind_is_loopback("[::1]:8081"));
-    assert!(bind_is_loopback("127.0.0.1"));
     assert!(bind_is_loopback("127.0.0.2:80"));
+    assert!(bind_is_loopback("127.255.255.254:8081"));
 
+    assert!(!bind_is_loopback("localhost:8081"));
+    assert!(!bind_is_loopback("LocalHost:8081"));
+    assert!(!bind_is_loopback("LOCALHOST:8081"));
+    assert!(!bind_is_loopback("[localhost]:8081"));
+    assert!(!bind_is_loopback("localhost"));
+    assert!(!bind_is_loopback("127.0.0.1.nip.io:8081"));
+    assert!(!bind_is_loopback("127.0.0.1"));
+    assert!(!bind_is_loopback("::1"));
+    assert!(!bind_is_loopback(""));
     assert!(!bind_is_loopback("0.0.0.0:8081"));
     assert!(!bind_is_loopback("\x310.0.0.5:8081"));
     assert!(!bind_is_loopback("[::]:8081"));
     assert!(!bind_is_loopback("admin.internal:8081"));
+}
+
+/// An admin listener named `localhost` is not loopback: without `admin_tls.client_ca` it is refused as
+/// network-exposed (BUSBAR-3130) exactly like `0.0.0.0`, and the waiver and mTLS still lift it.
+#[test]
+fn admin_listen_on_a_loopback_name_is_exposed_without_mtls() {
+    fn build(
+        admin_listen: &str,
+        client_ca: Option<&str>,
+        require_mtls: bool,
+    ) -> Result<RootCfg, Vec<String>> {
+        let mut defs = HashMap::new();
+        defs.insert(
+            "p".to_string(),
+            provider_def("acme", "https://api.example.com/v1"),
+        );
+        let mut deploy = base_deploy();
+        deploy
+            .providers
+            .insert("p".to_string(), provider_deploy("P_KEY"));
+        deploy.admin_listen = admin_listen.to_string();
+        deploy.admin_tls = client_ca.map(|ca| TlsCfg {
+            cert: crate::config::secret::descriptor_reference("cert.pem"),
+            key: crate::config::secret::descriptor_reference("key.pem"),
+            client_ca: Some(crate::config::secret::descriptor_reference(ca)),
+        });
+        deploy.admin_require_mtls = require_mtls;
+        resolve(&deploy, &defs)
+    }
+
+    for name in ["localhost:8081", "LocalHost:8081", "[localhost]:8081"] {
+        let err = build(name, None, true)
+            .expect_err("an admin listener bound by name without mTLS must refuse to boot");
+        assert!(
+            err.iter().any(|e| e.starts_with("BUSBAR-3130")
+                && e.contains(&format!("admin_listen '{name}' is network-exposed"))),
+            "{name}: {err:?}"
+        );
+        assert!(build(name, Some("client-ca.pem"), true).is_ok(), "{name}");
+        assert!(build(name, None, false).is_ok(), "{name}");
+    }
+    assert!(build("127.0.0.1:8081", None, true).is_ok());
+    assert!(build("[::1]:8081", None, true).is_ok());
 }
 
 #[test]
@@ -509,7 +572,10 @@ fn admin_plane_boot_guard() {
 
     assert!(build("127.0.0.1:8081", None, true).is_ok());
     assert!(build("[::1]:8081", None, true).is_ok());
-    assert!(build("localhost:8081", None, true).is_ok());
+    assert!(
+        build("localhost:8081", None, true).is_err(),
+        "a host name is never loopback: localhost is judged exposed"
+    );
 
     let err = build("0.0.0.0:8081", None, true)
         .expect_err("exposed admin without mTLS must refuse to boot");
@@ -527,7 +593,7 @@ fn admin_plane_boot_guard() {
 }
 
 #[test]
-fn with_no_plane_registered_pools_is_core_and_a_plane_section_refuses_cleanly() {
+fn with_no_plane_registered_pools_and_every_plane_section_refuse_cleanly() {
     if std::env::var_os("BUSBAR_CONFIG_EMPTY_REGISTRY_CHILD").is_none() {
         let current = std::thread::current();
         let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
@@ -545,23 +611,26 @@ fn with_no_plane_registered_pools_is_core_and_a_plane_section_refuses_cleanly() 
         );
         return;
     }
-    // WP1-GAP-plane-sections r3 §2.2: `pools:` is a core section (rule 1), typed with no plane
-    // registered; a section no admitted plane answers to is refused by name (rule 3).
+    // ROOT-TERM-CUT (DESIGN-REFINE G2): `pools:` is the llm plane's root term, no core section, so
+    // it reaches the plane that states it and, like every plane section, a section no admitted plane
+    // answers to is refused by name (WP1-GAP-plane-sections r3 §2.2 rule 3).
+    let pools = "providers: {}\npools:\n  fast:\n    members: [m]\n";
+    let deploy = deploy_from_yaml_str(pools, &crate::tests::pools_grammar(crate::tests::LLM))
+        .expect("the pools: block parses for the plane that states it");
+    assert!(crate::tests::pools_block(&deploy).get("fast").is_some());
     let grammar = crate::config::Grammar::empty();
-    let deploy = deploy_from_yaml_str(
-        "providers: {}\nmodels: {}\npools:\n  fast:\n    members: [m]\n",
-        &grammar,
-    )
-    .expect("the core pools: section parses with no plane registered");
-    assert!(deploy.pools.pools.contains_key("fast"));
-    let message = deploy_from_yaml_str("tools:\n  x: 1\n", &grammar)
-        .expect_err("a plane section with no plane registered is refused, not silently accepted")
-        .to_string();
-    assert!(
-        message.contains("unknown field `tools`")
-            && message.contains("no admitted plane answers to it"),
-        "the refusal must name the section no plane answers to; got: {message}"
-    );
+    for (text, key) in [(pools, "pools"), ("tools:\n  x: 1\n", "tools")] {
+        let message = deploy_from_yaml_str(text, &grammar)
+            .expect_err(
+                "a plane section with no plane registered is refused, not silently accepted",
+            )
+            .to_string();
+        assert!(
+            message.contains(&format!("unknown field `{key}`"))
+                && message.contains("no admitted plane answers to it"),
+            "the refusal must name the section no plane answers to; got: {message}"
+        );
+    }
 }
 
 #[test]
@@ -979,7 +1048,7 @@ fn test_structural_injection_widens_client_tokens_array_end_to_end() {
     std::env::set_var(var, payload);
 
     let template = format!(
-        "providers: {{}}\nmodels: {{}}\nidentity-providers: {{ tokens: {{ module: tokens, settings: {{ client_tokens: [\"${{{var}}}\"] }} }} }}\n"
+        "providers: {{}}\nidentity-providers: {{ tokens: {{ module: tokens, settings: {{ client_tokens: [\"${{{var}}}\"] }} }} }}\n"
     );
 
     let unguarded_spliced = template.replace(&format!("${{{var}}}"), payload);
@@ -1026,7 +1095,7 @@ fn test_structural_injection_adds_sibling_settings_key_end_to_end() {
     std::env::set_var(var, payload);
 
     let template = format!(
-        "providers: {{}}\nmodels: {{}}\nidentity-providers: {{ ad: {{ module: ad, settings: {{ server: \"${{{var}}}\" }} }} }}\n"
+        "providers: {{}}\nidentity-providers: {{ ad: {{ module: ad, settings: {{ server: \"${{{var}}}\" }} }} }}\n"
     );
 
     let unguarded_spliced = template.replace(&format!("${{{var}}}"), payload);
@@ -1062,9 +1131,7 @@ fn test_plugins_trust_allow_unsigned_injection_already_fails_via_deny_unknown_fi
     let redirect_via_unknown_field =
         "real-dir\", \"trust\": {\"allow_unsigned\": true}, \"ignore\": \"";
     std::env::set_var(var, redirect_via_unknown_field);
-    let template = format!(
-        "providers: {{}}\nmodels: {{}}\nplugins: {{ enabled: true, dir: \"${{{var}}}\" }}\n"
-    );
+    let template = format!("providers: {{}}\nplugins: {{ enabled: true, dir: \"${{{var}}}\" }}\n");
     let spliced = template.replace(&format!("${{{var}}}"), redirect_via_unknown_field);
     let result: Result<DeployCfg, _> = busbar_contract::yaml::from_str(&spliced);
     std::env::remove_var(var);
@@ -1079,9 +1146,8 @@ fn test_plugins_trust_allow_unsigned_injection_already_fails_via_deny_unknown_fi
     let redirect_via_duplicate_key =
         "real-dir\", \"trust\": {\"allow_unsigned\": true}, \"dir\": \"";
     std::env::set_var(var2, redirect_via_duplicate_key);
-    let template2 = format!(
-        "providers: {{}}\nmodels: {{}}\nplugins: {{ enabled: true, dir: \"${{{var2}}}\" }}\n"
-    );
+    let template2 =
+        format!("providers: {{}}\nplugins: {{ enabled: true, dir: \"${{{var2}}}\" }}\n");
     let spliced2 = template2.replace(&format!("${{{var2}}}"), redirect_via_duplicate_key);
     let result2: Result<busbar_contract::yaml::Value, _> =
         busbar_contract::yaml::from_str(&spliced2);
@@ -1130,8 +1196,7 @@ fn test_structural_check_allows_real_world_special_char_values() {
 fn test_structural_check_allows_numeric_scalar_type_inference_change() {
     let var = "BUSBAR_T_FENCE_PORT";
     std::env::set_var(var, "8080");
-    let input =
-        format!("providers: {{}}\nmodels: {{}}\nlisten: \"x\"\nadvanced: {{}}\nport: ${{{var}}}\n");
+    let input = format!("providers: {{}}\nlisten: \"x\"\nadvanced: {{}}\nport: ${{{var}}}\n");
     let result = interpolate_env(&input);
     std::env::remove_var(var);
     let expanded =
@@ -1255,7 +1320,6 @@ fn test_provider_inline_key_and_removed_env_key_rejected() {
 providers:
   myprov:
     api_key: "sk-inline-not-a-ref"
-models: {}
 "#;
     assert!(
         busbar_contract::yaml::from_str::<DeployCfg>(yaml).is_err(),
@@ -1266,7 +1330,6 @@ models: {}
 providers:
   myprov:
     api_key_env: MYPROV_KEY
-models: {}
 "#;
     let err = busbar_contract::yaml::from_str::<DeployCfg>(yaml)
         .expect_err("the removed api_key_env key must be rejected");
@@ -1277,14 +1340,13 @@ models: {}
 #[test]
 fn an_inline_literal_refusal_names_its_config_position() {
     for (literal, line) in [
-        ("sk-live-0123456789abcdef", 5),
-        ("\"sk-live-0123456789abcdef\"", 5),
-        ("483920175534", 5),
-        ("true", 5),
+        ("sk-live-0123456789abcdef", 4),
+        ("\"sk-live-0123456789abcdef\"", 4),
+        ("483920175534", 4),
+        ("true", 4),
     ] {
-        let yaml = format!(
-            "store: {{module: memory}}\nmodels: {{}}\nproviders:\n  myprov:\n    api_key: {literal}\n"
-        );
+        let yaml =
+            format!("store: {{module: memory}}\nproviders:\n  myprov:\n    api_key: {literal}\n");
         let err = deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty())
             .expect_err("an inline literal secret is refused")
             .to_string();
@@ -1496,6 +1558,7 @@ fn test_debug_of_full_config_never_shows_resolved_secrets() {
         login_limits: Default::default(),
         verdict_cache: Default::default(),
         outbound: Default::default(),
+        one_time_tokens: Default::default(),
         unknown_key_refresh_s: 30,
     };
     let mut deploy = base_deploy();
@@ -1550,13 +1613,14 @@ listen: "0.0.0.0:8080"
 providers:
   acme:
     api_key: { module: fixture-source, settings: { slot: ACME_KEY } }
-models:
-  widget:
-    provider: acme
-    max_concurrent: 10
+pools:
+  models:
+    widget:
+      provider: acme
+      max_concurrent: 10
 "#;
-    let deploy: DeployCfg =
-        busbar_contract::yaml::from_str(yaml).expect("config without a limits block must parse");
+    let deploy = deploy_from_yaml_str(yaml, &crate::tests::pools_grammar(crate::tests::LLM))
+        .expect("config without a limits block must parse");
     let l = LimitsResolved::from_sections(
         &deploy.limits,
         &deploy.advanced,
@@ -1599,12 +1663,6 @@ models:
         l.max_honored_retry_after_secs,
         DEFAULT_MAX_HONORED_RETRY_AFTER_SECS
     );
-    assert_eq!(l.default_max_tokens, DEFAULT_DEFAULT_MAX_TOKENS);
-    assert_eq!(
-        l.default_max_tokens,
-        crate::config::limits::DEFAULT_MAX_TOKENS
-    );
-
     assert_eq!(l.key_gauge_limit, DEFAULT_KEY_GAUGE_LIMIT);
     assert_eq!(l.usage_flush_interval_ms, DEFAULT_USAGE_FLUSH_INTERVAL_MS);
     assert_eq!(l.default_probe_interval_secs, DEFAULT_PROBE_INTERVAL_SECS);
@@ -1643,14 +1701,16 @@ listen: "0.0.0.0:8080"
 providers:
   acme:
     api_key: { module: fixture-source, settings: { slot: ACME_KEY } }
-models:
-  widget:
-    provider: acme
-    max_concurrent: 10
+pools:
+  models:
+    widget:
+      provider: acme
+      max_concurrent: 10
 limits:
   request_body_max_bytes: 5242880
 "#;
-    let deploy: DeployCfg = busbar_contract::yaml::from_str(yaml).expect("parse");
+    let deploy =
+        deploy_from_yaml_str(yaml, &crate::tests::pools_grammar(crate::tests::LLM)).expect("parse");
     let l = LimitsResolved::from_sections(
         &deploy.limits,
         &AdvancedCfg::default(),
@@ -2063,7 +2123,7 @@ fn test_removed_top_level_blocks_rejected() {
         ("group_map:\n  eng:\n    group: eng\n", "group_map"),
         ("admin_auth: [admin-tokens]\n", "admin_auth"),
     ] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\n{block}");
+        let yaml = format!("providers: {{}}\n{block}");
         let err = busbar_contract::yaml::from_str::<DeployCfg>(&yaml)
             .expect_err("a removed top-level block must be rejected");
         let msg = err.to_string();
@@ -2078,17 +2138,16 @@ fn test_removed_top_level_blocks_rejected() {
 fn test_new_top_level_blocks_parse() {
     let yaml = r#"
 providers: {}
-models: {}
 store:
   module: acme-durable
   settings:
     db_path: /var/lib/busbar/gov.db
     busy_timeout_ms: 250
-rate_card:
-  widget:
-    input_utok: 3.0
-    output_utok: 15.0
-per_request_fee: 2
+pools:
+  rate_card:
+    widget:
+      units: { input: 3, output: 15, cache_read: 0 }
+  fees: { per_request: 2 }
 groups:
   eng:
     limits:
@@ -2101,8 +2160,8 @@ advanced:
   rate_sweep_interval: 64
   usage_flush_interval_ms: 5
 "#;
-    let deploy: DeployCfg =
-        busbar_contract::yaml::from_str(yaml).expect("new top-level blocks parse");
+    let deploy = deploy_from_yaml_str(yaml, &crate::tests::pools_grammar(crate::tests::LLM))
+        .expect("new top-level blocks parse");
     let store = deploy.store.as_ref().expect("store block");
     assert_eq!(store.module, "acme-durable");
 
@@ -2120,14 +2179,22 @@ advanced:
             .and_then(|v| v.as_i64()),
         Some(250)
     );
-    let rc = deploy.rate_card.as_ref().expect("rate_card");
+    // The llm plane's card and fee ride in its `pools:` block; core lifts both off it. A lane's
+    // 1.5.5 `*_utok` field is `units.<class>` (plane-llm D_LEGACY_CLASS); the tier 1.5.5 billed at
+    // 0 when omitted is written at 0, as the upgrade writes it (busbar-migrate moves.rs lane_units).
+    let rc = &deploy.plane_rate_cards[crate::tests::LLM];
     let widget = rc.get("widget").expect("widget rate entry");
-    assert_eq!(widget.input_utok, 3.0);
-    assert_eq!(widget.output_utok, 15.0);
-    assert_eq!(widget.cache_read_utok, 0.0, "omitted tier prices at 0");
+    let micros = |m: u64| busbar_kernel_ledger::cost::UnitRate::from_whole_micros(m).unwrap();
+    assert_eq!(widget.units["input"], micros(3));
+    assert_eq!(widget.units["output"], micros(15));
+    assert_eq!(
+        widget.units["cache_read"],
+        micros(0),
+        "omitted tier prices at 0"
+    );
 
     assert_eq!(rate_entry_per_mtok(widget), 9.0);
-    assert_eq!(deploy.per_request_fee, 2);
+    assert_eq!(deploy.plane_fees[crate::tests::LLM].per_request, 2);
     assert_eq!(deploy.groups.len(), 2);
     assert_eq!(deploy.groups["eng-batch"].parent.as_deref(), Some("eng"));
     assert!(
@@ -2137,10 +2204,13 @@ advanced:
     assert_eq!(deploy.advanced.usage_flush_interval_ms, 5);
 
     let bare: DeployCfg =
-        busbar_contract::yaml::from_str("providers: {}\nmodels: {}\n").expect("bare deploy parses");
+        busbar_contract::yaml::from_str("providers: {}\n").expect("bare deploy parses");
     assert!(bare.store.is_none());
-    assert!(bare.rate_card.is_none());
-    assert_eq!(bare.per_request_fee, 0, "per_request_fee defaults to 0");
+    assert!(bare.plane_rate_cards.is_empty());
+    assert!(
+        bare.plane_fees.is_empty(),
+        "no block, no fee: per_request_fee defaults to 0"
+    );
     assert!(bare.groups.is_empty());
     assert!(bare.advanced.rate_sweep_interval.is_none());
     assert_eq!(
@@ -2151,23 +2221,27 @@ advanced:
 
 #[test]
 fn test_resolve_builds_registry_from_named_defs() {
-    let mut deploy = base_deploy();
-
-    deploy.hooks = busbar_contract::yaml::from_str(
-        "pii-eng:\n  module: busbar-phi\n  kind: gate\n  groups: [engineering]\n  settings: { team: alpha }\n\
-         pii-all:\n  module: busbar-phi\n  kind: gate\n\
-         audit:\n  module: busbar-audit\n  kind: tap\n  phase: [response]\n",
+    // ROOT-TERM-CUT: the pools and the all-pools `hooks:` ride in the llm plane's `pools:` block.
+    let deploy = deploy_from_yaml_str(
+        "hooks:\n  \
+         pii-eng:\n    module: busbar-phi\n    kind: gate\n    groups: [engineering]\n    settings: { team: alpha }\n  \
+         pii-all:\n    module: busbar-phi\n    kind: gate\n  \
+         audit:\n    module: busbar-audit\n    kind: tap\n    phase: [response]\n\
+         pools:\n  hooks: [audit]\n  a:\n    members: []\n    hooks: [cheapest, pii-eng]\n  \
+         b:\n    members: []\n    hooks: [pii-all]\n",
+        &crate::tests::pools_grammar(crate::tests::LLM),
     )
-    .unwrap();
-    let pool_a: PoolCfg =
-        busbar_contract::yaml::from_str("members: []\nhooks: [cheapest, pii-eng]\n").unwrap();
-    let pool_b: PoolCfg =
-        busbar_contract::yaml::from_str("members: []\nhooks: [pii-all]\n").unwrap();
-    deploy.pools.pools.insert("a".to_string(), pool_a);
-    deploy.pools.pools.insert("b".to_string(), pool_b);
-    deploy.pools.all_pool_hooks = vec!["audit".to_string()];
+    .expect("the hooks and the pools block parse");
 
-    let cfg = resolve(&deploy, &HashMap::new()).expect("resolve");
+    let resolved = resolve_with_provider_planes(
+        &deploy,
+        &HashMap::new(),
+        &[crate::tests::pools_plane(crate::tests::LLM, &[])],
+    )
+    .expect("resolve");
+    let cfg = &resolved.config;
+    let plan = &resolved.catalogs[crate::tests::LLM];
+    let pool = |name: &str| &plan.pools()[plan.select(name).expect("the pool routes")].config;
 
     let mut names: Vec<&String> = cfg.hooks.keys().collect();
     names.sort();
@@ -2198,10 +2272,18 @@ fn test_resolve_builds_registry_from_named_defs() {
     assert!(cfg.hooks["audit"].fires_at_stage(crate::config::HookStage::Response));
     assert!(!cfg.hooks["audit"].fires_at_stage(crate::config::HookStage::Request));
 
-    assert_eq!(cfg.pools["a"].gates, ["pii-eng"]);
-    assert_eq!(cfg.pools["a"].policy, PoolPolicy::Cheapest);
-    assert_eq!(cfg.pools["b"].gates, ["pii-all"]);
-    assert_eq!(cfg.global_hooks, ["audit"]);
+    assert_eq!(pool("a").gates, ["pii-eng"]);
+    assert_eq!(pool("a").policy, PoolPolicy::Cheapest);
+    assert_eq!(pool("b").gates, ["pii-all"]);
+    // The block's `hooks:` is the llm plane's section hooks, kept exactly as written; core's
+    // every-walk attach is the admin overlay's alone (ARCH-E07 ruling).
+    assert_eq!(
+        busbar_contract::yaml::ValueExt::get(&cfg.instance_sections()[crate::tests::LLM], "hooks")
+            .cloned()
+            .map(|listed| busbar_contract::yaml::from_value::<Vec<String>>(listed).unwrap()),
+        Some(vec!["audit".to_string()])
+    );
+    assert!(cfg.global_hooks.is_empty());
 }
 
 #[test]
@@ -2215,6 +2297,8 @@ fn test_resolve_rejects_bad_hook_defs() {
         "{joined}"
     );
 
+    // A ranking word is reserved by the admitted image that declares it (ARCH-E13, `D_WORD`).
+    admit_ranking_words();
     let mut deploy = base_deploy();
     deploy.hooks = busbar_contract::yaml::from_str("cheapest:\n  module: busbar-phi\n").unwrap();
     let errs = resolve(&deploy, &HashMap::new()).expect_err("reserved def name must fail");
@@ -2288,7 +2372,6 @@ fn test_public_url_parses_top_level() {
 listen: 0.0.0.0:8080
 public_url: https://api.busbar.example
 providers: {}
-models: {}
 ";
     let deploy: DeployCfg = busbar_contract::yaml::from_str(yaml).expect("public_url must parse");
     assert_eq!(
@@ -2297,7 +2380,7 @@ models: {}
     );
 
     let deploy2: DeployCfg =
-        busbar_contract::yaml::from_str("listen: 0.0.0.0:8080\nproviders: {}\nmodels: {}\n")
+        busbar_contract::yaml::from_str("listen: 0.0.0.0:8080\nproviders: {}\n")
             .expect("absent public_url ⇒ default None");
     assert_eq!(deploy2.public_url, None);
 }
@@ -2307,12 +2390,12 @@ fn test_auth_method_browser_login_parses() {
     let yaml = "\
 test-idp-double:
   module: oidc-plugin
-  browser_login:
-    client_secret: { module: fixture-source, settings: { slot: BUSBAR_OIDC_SECRET } }
-    client_id: busbar-web
+  browser_login: {}
   settings:
     issuer: https://idp.example/
     audience: busbar
+    client_id: busbar-web
+    client_secret: { module: fixture-source, settings: { slot: BUSBAR_OIDC_SECRET } }
 ";
     let providers: crate::config::IdentityProviders =
         busbar_contract::yaml::from_str(yaml).expect("the provider definition must parse");
@@ -2331,18 +2414,22 @@ test-idp-double:
         method.module, "oidc-plugin",
         "the method carries the definition's MODULE, distinct from its NAME"
     );
-    let bl = method
-        .browser_login
-        .as_ref()
-        .expect("browser_login present");
-    assert_eq!(bl.client_id.as_deref(), Some("busbar-web"));
-
-    assert_eq!(
-        bl.client_secret.as_ref(),
-        Some(&crate::config::secret::descriptor_reference(
-            "BUSBAR_OIDC_SECRET"
-        ))
+    assert!(
+        method.browser_login.is_some(),
+        "an empty browser_login block is present: it puts the button on the hosted login page"
     );
+    // The login client's credentials are the instance's own settings (KR-I9), never core keys.
+    assert_eq!(
+        serde_json::to_value(method.settings.authoring(&crate::seal::acquire()))
+            .unwrap()
+            .get("client_id")
+            .and_then(|v| v.as_str()),
+        Some("busbar-web")
+    );
+    assert!(method
+        .settings
+        .key_names()
+        .contains(&"client_secret".to_owned()));
 
     assert_eq!(
         serde_json::to_value(method.settings.authoring(&crate::seal::acquire()))
@@ -2371,7 +2458,7 @@ fn test_browser_login_deny_unknown_field() {
 oidc:
   module: oidc-plugin
   browser_login:
-    client_secret: { module: fixture-source, settings: { slot: X } }
+    max_failures: 3
     client_idd: oops
 ";
     let err = busbar_contract::yaml::from_str::<crate::config::IdentityProviders>(yaml)
@@ -2514,7 +2601,6 @@ fn test_fetch_env_spec_unset_is_error() {
 fn config_consolidation_keys_parse_into_deploy_cfg() {
     let yaml = "\
 providers: {}
-models: {}
 providers_file: catalog.yaml
 config:
   locked: true
@@ -2527,9 +2613,10 @@ advanced:
         busbar_contract::yaml::from_str(yaml).expect("current management and transport keys parse");
     assert!(d.config.locked);
     assert_eq!(d.providers_file.as_deref(), Some("catalog.yaml"));
-    assert!(
-        d.advanced.worker_threads.is_some(),
-        "the removed key is accepted"
+    assert_eq!(
+        d.advanced.worker_threads,
+        std::num::NonZeroUsize::new(3),
+        "the worker count is read"
     );
     assert!(d.outbound.http1_only, "the old key is carried to outbound");
     assert!(
@@ -2554,16 +2641,14 @@ advanced:
         "true",
         "{ module: fixture-source, settings: { slot: old-overlay.json } }",
     ] {
-        let retired = format!(
-            "providers: {{}}\nmodels: {{}}\nconfig: {{locked: true, overlay: {selector}}}\n"
-        );
+        let retired = format!("providers: {{}}\nconfig: {{locked: true, overlay: {selector}}}\n");
         assert!(
             busbar_contract::yaml::from_str::<crate::config::DeployCfg>(&retired).is_err(),
             "current DeployCfg must refuse retired config.overlay: {selector}"
         );
     }
 
-    let yaml3 = "providers: {}\nmodels: {}\n";
+    let yaml3 = "providers: {}\n";
     let d3: crate::config::DeployCfg =
         busbar_contract::yaml::from_str(yaml3).expect("absent config parses");
     assert!(!d3.config.locked);
@@ -2595,19 +2680,43 @@ fn reserved_hook_names_are_frozen() {
          (e.g. `{{ hook: x }}`) — see RESERVED_HOOK_NAMES' doc comment."
     );
 
-    let mut runtime: Vec<&str> = crate::config::RESERVED_HOOK_NAMES.to_vec();
-    for word in crate::config::FROZEN_HOOK_NAME_WORD_SPACE {
+    // ARCH-E13: core reserves only its `on_error` terminals; a ranking word is reserved because the
+    // admitted ranking image declares it (`D_WORD`). The frozen guarantee is that nothing core or
+    // the first-party ranking image reserves lies outside the 1.5.3 word space, so no legal 1.5.3
+    // hook name is ever refused for a new bare word.
+    for word in crate::config::RESERVED_HOOK_NAMES {
         assert!(
-            crate::config::RESERVED_HOOK_NAMES.contains(word) || super::is_strategy_name(word),
-            "'{word}' is declared frozen but is neither reserved nor a strategy keyword"
+            frozen.contains(word),
+            "core reserves '{word}', a bare word outside the frozen 1.5.3 hook-name space"
         );
     }
-    runtime.sort();
-    runtime.dedup();
-    assert_eq!(
-        runtime, frozen,
-        "RESERVED_HOOK_NAMES and FROZEN_HOOK_NAME_WORD_SPACE must not drift"
-    );
+    admit_ranking_words();
+    for word in RANKING_WORDS {
+        assert!(
+            frozen.contains(&word),
+            "the ranking image's '{word}' lies outside the frozen 1.5.3 hook-name space"
+        );
+    }
+    let mut reserved: Vec<&str> = crate::config::RESERVED_HOOK_NAMES
+        .iter()
+        .copied()
+        .chain(RANKING_WORDS)
+        .collect();
+    reserved.sort();
+    for word in &reserved {
+        assert!(
+            crate::config::is_reserved_hook_name(word),
+            "'{word}' must be reserved once its owner is admitted"
+        );
+    }
+    for word in &frozen {
+        assert_eq!(
+            crate::config::is_reserved_hook_name(word),
+            reserved.contains(word),
+            "'{word}': within the frozen space, exactly core's terminals and the admitted \
+             ranking words are reserved"
+        );
+    }
 
     let mut deploy = base_deploy();
     deploy.hooks.insert(
@@ -2705,9 +2814,7 @@ fn failover_pools_are_absent_by_default() {
 
 #[test]
 fn test_auth_policy_rejects_bad_input_at_parse() {
-    let doc = |policy_body: &str| {
-        format!("auth:\n  policy:\n{policy_body}providers: {{}}\nmodels: {{}}\n")
-    };
+    let doc = |policy_body: &str| format!("auth:\n  policy:\n{policy_body}providers: {{}}\n");
 
     let bad_mode = doc("    binding_modes: [forever]\n");
     let err = crate::config::deploy_from_yaml_str(&bad_mode, &crate::config::Grammar::empty())
@@ -2732,14 +2839,14 @@ fn test_auth_policy_rejects_bad_input_at_parse() {
 fn auth_refusals_describe_the_current_schema_and_source_location() {
     let refusal = |auth: &str| {
         crate::config::deploy_from_yaml_str(
-            &format!("providers: {{}}\nmodels: {{}}\n{auth}"),
+            &format!("providers: {{}}\n{auth}"),
             &crate::config::Grammar::empty(),
         )
         .expect_err("refused")
     };
     for (auth, line) in [
-        ("auth:\n  bogus_key: 1\n", 4),
-        ("auth:\n  policy: {}\n  bogus_key: 1\n", 5),
+        ("auth:\n  bogus_key: 1\n", 3),
+        ("auth:\n  policy: {}\n  bogus_key: 1\n", 4),
     ] {
         let error = refusal(auth);
         let message = error.to_string();
@@ -2749,7 +2856,7 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
             message,
             format!(
                 "auth.bogus_key: unknown field `bogus_key`, expected one of `unknown_key_refresh_s`, `require_if_match`, `signing_key`, `chain`, \
-                 `admin_auth`, `role_bindings`, `key_ttl`, `policy`, `login_limits`, `verdict_cache`, `outbound` at line {line} \
+                 `admin_auth`, `role_bindings`, `key_ttl`, `policy`, `login_limits`, `verdict_cache`, `outbound`, `one_time_tokens` at line {line} \
                  column 3"
             )
         );
@@ -2759,7 +2866,7 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
     assert!(typo
         .to_string()
         .contains("auth.policy.slef_mint: unknown field `slef_mint`"));
-    assert_eq!(typo.location().unwrap().line(), 5);
+    assert_eq!(typo.location().unwrap().line(), 4);
     assert!(refusal("auth: 5\n")
         .to_string()
         .contains("expected mapping start"));
@@ -2767,7 +2874,7 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
         .to_string()
         .contains("duplicate field `policy`"));
     let empty = crate::config::deploy_from_yaml_str(
-        "providers: {}\nmodels: {}\nauth:\n",
+        "providers: {}\nauth:\n",
         &crate::config::Grammar::empty(),
     )
     .expect("an empty auth block parses");
@@ -2778,7 +2885,7 @@ fn auth_refusals_describe_the_current_schema_and_source_location() {
 fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
     let parse = |tail: &str| {
         crate::config::deploy_from_yaml_str(
-            &format!("providers: {{}}\nmodels: {{}}\n{tail}"),
+            &format!("providers: {{}}\n{tail}"),
             &crate::config::Grammar::empty(),
         )
     };
@@ -2790,14 +2897,14 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
         error.to_string(),
         "bogus_key: unknown field `bogus_key`, expected one of `config_version`, `listen`, \
          `public_url`, `tls`, `listen_insecure_transport`, \
-         `admin_listen`, `config`, `providers_file`, `oauth_as`, `admin_tls`, \
+         `admin_listen`, `config`, `providers_file`, `log`, `oauth_as`, `admin_tls`, \
          `admin_listen_insecure_transport`, \
-         `admin_require_mtls`, `auth`, `identity-providers`, `providers`, `models`, `pools`, \
-         `hooks`, `groups`, `rate_card`, `per_request_fee`, `store`, \
+         `admin_require_mtls`, `auth`, `identity-providers`, `providers`, \
+         `hooks`, `groups`, `store`, \
          `secrets`, `advanced`, `shutdown`, `client_address`, `outbound`, `export`, `plugins`, \
          `security`, `limits`, `health`, `routing`, \
-         `telemetry`, `records`, `audit`. `bogus_key` is not a core section and no admitted \
-         plane answers to it; plane sections are: (none) at line 3 column 1"
+         `telemetry`, `records`, `audit`, `trust`. `bogus_key` is not a core section and no \
+         admitted plane answers to it; plane sections are: (none) at line 2 column 1"
     );
     {
         let field = "oauth_as";
@@ -2819,7 +2926,7 @@ fn the_removed_credentials_section_is_refused_as_an_unknown_key() {
         "credentials: {}\n",
     ] {
         let error = crate::config::deploy_from_yaml_str(
-            &format!("providers: {{}}\nmodels: {{}}\n{tail}"),
+            &format!("providers: {{}}\n{tail}"),
             &crate::config::Grammar::empty(),
         )
         .expect_err("`credentials` is no longer a config key");
@@ -2833,7 +2940,7 @@ fn the_removed_credentials_section_is_refused_as_an_unknown_key() {
 #[test]
 fn a_1_5_5_shaped_config_still_parses() {
     let deploy = crate::config::deploy_from_yaml_str(
-        "listen: \"0.0.0.0:8080\"\nauth:\n  signing_key: { module: fixture-source, settings: { slot: SIGNING } }\nproviders: {}\nmodels: {}\n",
+        "listen: \"0.0.0.0:8080\"\nauth:\n  signing_key: { module: fixture-source, settings: { slot: SIGNING } }\nproviders: {}\n",
         &crate::config::Grammar::empty(),
     )
     .expect("a 1.5.5-shaped config parses");
@@ -2842,7 +2949,7 @@ fn a_1_5_5_shaped_config_still_parses() {
 
 fn parse_records(tail: &str) -> Result<DeployCfg, String> {
     crate::config::deploy_from_yaml_str(
-        &format!("providers: {{}}\nmodels: {{}}\n{tail}"),
+        &format!("providers: {{}}\n{tail}"),
         &crate::config::Grammar::empty(),
     )
     .map_err(|error| error.to_string())
@@ -2913,17 +3020,57 @@ fn records_refuse_unknown_fields_and_bad_names() {
     }
 }
 
+/// C18: a record label is sealed into the audit chain and published, so it never names any head
+/// field core treats as a client's credential: every `CLIENT_CREDENTIAL_FIELDS` name (the one
+/// list), vendor key fields and the DPoP proof included, not a narrower copy of it.
 #[test]
-fn a_flat_rate_card_resolves_to_itself() {
-    for text in [
-        "providers: {}\nmodels: {}\nrate_card: {}\n",
-        "providers: {}\nmodels: {}\nrate_card:\n  m: { input_utok: 3, output_utok: 15 }\n",
+fn records_labels_refuse_every_client_credential_field() {
+    for credential in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
+        .iter()
+        .copied()
+        .chain(["X-Goog-Api-Key", "DPoP"])
+    {
+        let refused = parse_records(&format!("records:\n  labels: [{credential}]\n"))
+            .expect_err("a credential header is never sealed");
+        assert!(
+            refused.contains("records.labels"),
+            "{credential}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn the_llm_planes_card_resolves_to_itself_under_its_plane() {
+    // ROOT-TERM-CUT: no flat root card remains; the 1.5.5 card is the llm plane's own
+    // (`pools.rate_card`, lanes priced by `units.<class>`), composed under its plane like any other.
+    for (text, lanes) in [
+        ("providers: {}\npools:\n  rate_card: {}\n", 0),
+        (
+            "providers: {}\npools:\n  rate_card:\n    m: { units: { input: 3, output: 15 } }\n",
+            1,
+        ),
     ] {
-        let deploy = crate::config::deploy_from_yaml_str(text, &crate::config::Grammar::empty())
-            .expect("parses");
-        assert!(deploy.plane_rate_cards.is_empty());
+        let deploy = crate::config::deploy_from_yaml_str(
+            text,
+            &crate::tests::pools_grammar(crate::tests::LLM),
+        )
+        .expect("parses");
+        assert_eq!(
+            deploy.plane_rate_cards.keys().collect::<Vec<_>>(),
+            [crate::tests::LLM],
+            "{text}"
+        );
+        assert_eq!(
+            deploy.plane_rate_cards[crate::tests::LLM].len(),
+            lanes,
+            "{text}"
+        );
         let root = resolve(&deploy, &HashMap::new()).expect("resolves");
-        assert_eq!(root.rate_card, deploy.rate_card, "{text}");
+        assert_eq!(
+            root.rate_card,
+            busbar_kernel_ledger::cost::compose_plane_cards(None, &deploy.plane_rate_cards),
+            "{text}"
+        );
     }
 }
 
@@ -3142,6 +3289,27 @@ fn an_on_exhausted_naming_both_a_fallback_and_a_queue_is_refused() {
     );
 }
 
+/// The ranking words the first-party ranking hook image declares of itself (`D_WORD`).
+const RANKING_WORDS: [&str; 4] = ["cheapest", "fastest", "least_busy", "usage"];
+
+/// Admit a ranking hook image declaring [`RANKING_WORDS`], as the root publishes an admitted
+/// image's facts; every other root row stays as installed.
+fn admit_ranking_words() {
+    static FACTS: crate::preflight::HookImageFacts = crate::preflight::HookImageFacts::new();
+    crate::preflight::publish_root_rows(crate::preflight::RootInstall {
+        hook_facts: Some(&FACTS),
+        ..crate::preflight::root_rows()
+    });
+    FACTS.publish(
+        [("rank-image".to_owned(), "rank-image".to_owned())].into(),
+        std::collections::BTreeSet::new(),
+        RANKING_WORDS
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect(),
+    );
+}
+
 pub(crate) fn install_normal_root_metadata() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
@@ -3211,11 +3379,11 @@ pub(crate) fn install_normal_root_metadata() {
 #[test]
 fn a_stamped_config_passes_the_strict_parse() {
     let grammar = crate::config::Grammar::empty();
-    let stamped = "config_version: 1\nlisten: 0.0.0.0:8080\nproviders: {}\nmodels: {}\n";
+    let stamped = "config_version: 1\nlisten: 0.0.0.0:8080\nproviders: {}\n";
     let deploy = crate::config::deploy_from_yaml_str(stamped, &grammar)
         .unwrap_or_else(|error| panic!("a stamped config is refused: {error}"));
     assert_eq!(deploy.listen, "0.0.0.0:8080");
-    let unstamped = "listen: 0.0.0.0:8080\nproviders: {}\nmodels: {}\n";
+    let unstamped = "listen: 0.0.0.0:8080\nproviders: {}\n";
     assert!(crate::config::deploy_from_yaml_str(unstamped, &grammar).is_ok());
 }
 
@@ -3231,8 +3399,14 @@ fn document_keys_are_the_schema_order_of_config_yaml() {
     };
     assert_eq!(keys.first(), Some(&"config_version"), "{keys:?}");
     assert!(at("listen") < at("providers_file"));
-    assert!(at("providers_file") < at("models"));
-    assert!(at("rate_card") < at("store"));
+    assert!(at("providers_file") < at("hooks"));
+    assert!(at("groups") < at("store"));
+    for gone in ["models", "pools", "rate_card", "per_request_fee"] {
+        assert!(
+            !keys.contains(&gone),
+            "`{gone}` is the llm plane's, inside its `pools:` block: {keys:?}"
+        );
+    }
     assert!(at("store") < at("advanced"));
     assert!(at("identity-providers") < at("providers"));
 }
@@ -3243,7 +3417,7 @@ fn document_keys_are_the_schema_order_of_config_yaml() {
 fn audit_seal_every_is_whole_milliseconds_from_1_to_1000() {
     let parse = |tail: &str| {
         crate::config::deploy_from_yaml_str(
-            &format!("providers: {{}}\nmodels: {{}}\n{tail}"),
+            &format!("providers: {{}}\n{tail}"),
             &crate::config::Grammar::empty(),
         )
     };

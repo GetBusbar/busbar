@@ -63,7 +63,7 @@ const IMDS: &str = "169.254.169.254";
 fn deployment(providers: &[(&str, &str, &[&str])], security: &str) -> RootCfg {
     crate::root::linked::register_stores();
     let mut defs = std::collections::HashMap::new();
-    let mut yaml = String::from("store: {module: memory}\nmodels: {}\nproviders:");
+    let mut yaml = String::from("store: {module: memory}\nauth: {chain: [anonymous]}\nproviders:");
     yaml.push_str(if providers.is_empty() { " {}\n" } else { "\n" });
     for (name, url, carve) in providers {
         let def: busbar_kernel::config::ProviderDef =
@@ -183,7 +183,7 @@ async fn metadata_stays_refused_across_reload() {
     );
     let store = crate::root::real_store::core().await;
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        deployment(&[], ""),
+        crate::root::test_plugins::plaintext_listeners(deployment(&[], "")),
         Default::default(),
         None,
         Default::default(),
@@ -333,5 +333,40 @@ fn a_provider_host_grants_no_authority_to_generic_destination_judging() {
         ),
         Some(DEST_METADATA),
         "operator infrastructure refuses metadata whatever is carved"
+    );
+}
+
+/// With no idle pool stated (`limits.pool_max_idle_per_host: 0`), the root hands the process connector a
+/// posture that keeps no connection: the connector keys no idle line under it (`native_conns.rs`, the pool
+/// key exists only while `max_idle_per_host > 0`), so every exchange dials its own connection. A stated
+/// pool is carried exactly as stated.
+#[test]
+fn without_a_pool_each_request_dials() {
+    let unpooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 0\n");
+    let settings = crate::root::policy::client_settings(&unpooled.limits);
+    assert_eq!(settings.pool_max_idle_per_host, 0);
+    let posture = pool_posture(&settings);
+    assert_eq!(
+        posture,
+        PoolPosture {
+            max_idle_per_host: 0,
+            idle_timeout: std::time::Duration::from_secs(settings.pool_idle_timeout_secs),
+        },
+        "no idle pool is stated, so none is kept"
+    );
+    process::build_with_secrets(
+        judge(),
+        &[],
+        Arc::new(|_, _| {}),
+        posture,
+        busbar_core_connector::spawn_env::linked_spawn_secret,
+    )
+    .expect("the process connector builds keeping no idle connection");
+
+    let pooled = deployment(&[], "limits:\n  pool_max_idle_per_host: 3\n");
+    assert_eq!(
+        pool_posture(&crate::root::policy::client_settings(&pooled.limits)).max_idle_per_host,
+        3,
+        "a stated pool is carried as stated"
     );
 }

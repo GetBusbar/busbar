@@ -495,6 +495,13 @@ async fn a_principal_route_is_never_satisfied_by_the_operator_or_a_signature_alo
 // proof drives the production path: `PortDriver::serve` and `PortSeat::answer_line` over a plane
 // faked at its port that notes what every crossing was handed; `run_session` with the production
 // books for the audit subject; the config resolver for the all-pools credential default.
+// The batch's other rows live where their path is: A:101 (later far-end turns stay inside the
+// destination set sealed at open) in far_end_tests.rs
+// `followup_refuses_a_changed_member_or_newly_open_breaker` and
+// `host_member_binding_confines_candidates_dispatch_and_followup`; F:154 in
+// dist/default/tests/interpolated_credential_reference.rs (the booted node and a recording plane).
+// E:30 (a public route lent its own authorization) is retired, not ported: own-token pass-through
+// is retired (security) and no caller credential field reaches any plane (E:29 above pins it).
 // ---------------------------------------------------------------------------------------------
 
 mod carriers {
@@ -947,6 +954,7 @@ mod carriers {
             carrier: None,
             intents: Arc::new(NoIntents),
             models: vec!["m-a".to_owned(), "m-b".to_owned()],
+            deadline: None,
         }
     }
 
@@ -1195,6 +1203,94 @@ mod carriers {
         }
     }
 
+    /// OWED-095 F:139 (cut-root/TESTS.tsv:408, IF §12.23 / C-LINE-CARRIER): a native line arrival
+    /// carries its carrier id in the typed carrier field (`PlaneIn.carrier`), set only by the host
+    /// line carrier (`PortSeat::answer_line`); every other arrival on the same seat, a data request
+    /// the plane serves and a refusal it renders, carries 0.
+    #[test]
+    fn a_line_arrival_carries_its_carrier_id_in_the_typed_field() {
+        let plane = Recording::new(vec![
+            route(LINE, ROUTE_LINE, AUTH_PRINCIPAL, "/line"),
+            route(CLAIM, 0, AUTH_PRINCIPAL, "/claim"),
+        ]);
+        let seat = PortSeat {
+            public_url: None,
+            image: Arc::new(
+                crate::plane_driver::image_identity::PlaneImageIdentity::new(
+                    "carrier-field".into(),
+                    None,
+                )
+                .unwrap(),
+            ),
+            instance: "carrier-field".into(),
+            request_routes: Arc::new(
+                crate::plane_driver::request_admission::RequestRoutes::new(
+                    "carrier-field",
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            ),
+            channel_budget: crate::channels::budget::ChannelBudget::new().instance(),
+            driver: Arc::new(driver_of(&plane)),
+            audience: None,
+            intents: Arc::new(NoIntents),
+            who: Namespace {
+                plugin: Arc::from("carrier-field"),
+                name: Arc::from("carrier-field"),
+                instance: 1,
+                slot: 1,
+            },
+            upstream: None,
+            carrier: None,
+        };
+
+        let carrier = NonZeroU64::new(7).unwrap();
+        let from = LineCaller {
+            principal: Arc::from("key-alice"),
+            authenticated: true,
+        };
+        let input = crate::plane_driver::SessionInput {
+            bytes: b"{\"op\":1}".to_vec(),
+            custody: None,
+        };
+        let _ = core().block_on(seat.answer_line(carrier, 9, input, &from));
+        let line = plane.take();
+        assert!(
+            line.iter().any(|c| c.call == "request"),
+            "the line is served: {line:?}"
+        );
+        for c in &line {
+            assert_eq!(
+                (c.route, c.carrier),
+                (LINE, 7),
+                "a line arrival carries its carrier's id"
+            );
+        }
+
+        let budget = ProcessAdmission::with_limits(4, 64, 8);
+        for (case, creds) in [
+            ("a served data request", keyed("key-alice")),
+            ("a rendered refusal", anonymous()),
+        ] {
+            let _ = core().block_on(
+                seat.driver
+                    .serve(serve_in(&budget, CLAIM, "/claim", creds, None)),
+            );
+            let crossed = plane.take();
+            assert!(!crossed.is_empty(), "{case}: the plane was crossed");
+            for c in &crossed {
+                assert_eq!(
+                    (c.route, c.carrier),
+                    (CLAIM, 0),
+                    "{case}: a {} crossing that is no line carries 0",
+                    c.call
+                );
+            }
+        }
+    }
+
     /// OWED-095 D:84 (cut/TESTS.tsv:641): the port lends a plane no caller reference. On a
     /// governed unit and on an ungoverned request alike, the plane's request is handed the
     /// verified identity records (one ID_SUBJECT, LEDGER S-C8) and nothing else of the caller:
@@ -1425,11 +1521,11 @@ mod carriers {
 
     const PROVIDERS: &str = "p:\n  protocol: wire-a\n  base_url: https://upstream.example/api\n  required_option: catalog\n";
     const SCHEMA: &str = r#"{"type":"object","properties":{"required_option":{"type":"string"}},"required":["required_option"],"additionalProperties":false}"#;
-    const MODELS: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\nmodels:\n  m0:\n    provider: p\n    upstream_model: wire-model-a\n  m1:\n    provider: p\n    upstream_model: wire-model-b\n";
+    const MODELS: &str = "providers:\n  p:\n    api_key: {module: fixture-secret, settings: {slot: lane-key}}\npools:\n  models:\n    m0:\n      provider: p\n      upstream_model: wire-model-a\n    m1:\n      provider: p\n      upstream_model: wire-model-b\n";
 
     /// Each (selector, member) of a deployment's catalog with the credential mode it resolved to.
     fn modes(pools: &str) -> Vec<(&'static str, &'static str, UpstreamCreds)> {
-        let grammar = crate::config::Grammar::empty();
+        let grammar = crate::tests::pools_grammar("chat");
         let definitions = crate::config::providers::catalog_from_str(PROVIDERS, &grammar)
             .expect("catalog core grammar");
         let deploy = crate::config::deploy_from_yaml_str(&format!("{MODELS}{pools}"), &grammar)
@@ -1439,6 +1535,8 @@ mod carriers {
             image: "image-chat".into(),
             dialects: ["wire-a".to_owned()].into(),
             schema: SCHEMA.into(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));
@@ -1472,7 +1570,7 @@ mod carriers {
         use UpstreamCreds::{Own, Passthrough};
         assert_eq!(
             modes(
-                "pools:\n  upstream_credentials: passthrough\n  inherits:\n    members: [m0]\n  owns:\n    members: [m1]\n    upstream_credentials: own\n"
+                "  upstream_credentials: passthrough\n  inherits:\n    members: [m0]\n  owns:\n    members: [m1]\n    upstream_credentials: own\n"
             ),
             vec![
                 ("inherits", "m0", Passthrough),
@@ -1484,7 +1582,7 @@ mod carriers {
         );
         assert_eq!(
             modes(
-                "pools:\n  inherits:\n    members: [m0]\n  owns:\n    members: [m1]\n    upstream_credentials: passthrough\n"
+                "  inherits:\n    members: [m0]\n  owns:\n    members: [m1]\n    upstream_credentials: passthrough\n"
             ),
             vec![
                 ("inherits", "m0", Own),

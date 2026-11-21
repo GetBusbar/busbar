@@ -41,8 +41,9 @@ fn authoring_views_preserve_nested_settings_references_and_omitted_overlay_field
 #[test]
 fn auth_authoring_retains_null_options_and_exact_owner_document() {
     let expected = json!({
-        "module":"auth-owner","max_admin_scope":null,"token":null,
-        "browser_login":{"client_secret":{"module":"source-owner","settings":{"slot":"client-canary"}},"client_id":null},
+        "module":"auth-owner","max_admin_scope":null,
+        "token":{"module":"source-owner","settings":{"slot":"client-canary"}},
+        "browser_login":{},
         "settings":{"owner-specific":{"nested":[true,null,"opaque"]}}
     });
     let provider: IdentityProviderCfg = serde_json::from_value(expected.clone()).unwrap();

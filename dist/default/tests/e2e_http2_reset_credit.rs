@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use busbar_contract::json::json;
 use bytes::Bytes;
 use e2e_support::{bearer, chat_answer, llm, Scripted, CHAT};
-use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// The connection window the http transport grants an accepted HTTP/2 connection

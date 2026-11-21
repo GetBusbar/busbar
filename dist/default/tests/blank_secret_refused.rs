@@ -26,7 +26,7 @@ fn workdir(tag: &str) -> PathBuf {
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(
         d.join("providers.yaml"),
-        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
     )
     .unwrap();
     d
@@ -37,6 +37,7 @@ fn write_config(dir: &Path, api_key: &str) {
         dir.join("config.yaml"),
         format!(
             "listen: \"127.0.0.1:0\"\nadmin_listen: \"127.0.0.1:0\"\nstore: {{module: memory}}\n\
+             auth:\n  chain: [anonymous]\n\
              providers:\n  mock:\n    api_key: {api_key}\nmodels:\n  test-model:\n    provider: mock\n"
         ),
     )
@@ -102,7 +103,7 @@ fn validate_refuses_a_whitespace_only_env_secret() {
         !ok,
         "a whitespace-only env secret must not validate: {output}"
     );
-    assert_blank_refusal(&output, "busbar-secret-env", "   ");
+    assert_blank_refusal(&output, "env", "   ");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -118,7 +119,7 @@ fn validate_refuses_a_blank_file_secret() {
             !ok,
             "a blank file secret ({content:?}) must not validate: {output}"
         );
-        assert_blank_refusal(&output, "busbar-secret-file", content);
+        assert_blank_refusal(&output, "file", content);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

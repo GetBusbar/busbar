@@ -45,12 +45,20 @@ mod route;
 // Sending a request again, from the evidence of what was sent of it.
 #[path = "native_conns/again.rs"]
 mod again;
-// Messages on a WebSocket upstream.
+// Messages on a message-framing upstream.
 #[path = "native_conns/messages.rs"]
 mod messages;
 // Many requests on one connection, owned by one core.
 #[path = "native_conns/shared.rs"]
 mod shared;
+// The plaintext rule for a credential, both ways.
+#[cfg(test)]
+#[path = "native_conns/plaintext_loopback_tests.rs"]
+mod plaintext_loopback_tests;
+// An operator's addition published at a commit holds at the next exchange: a kept connection is not lent past it.
+#[cfg(test)]
+#[path = "native_conns/native_egress_guard_tests.rs"]
+mod native_egress_guard;
 
 /// The carriers the root assigned at boot and the account every native dial's framer session is charged to.
 pub(crate) struct Natives {
@@ -96,6 +104,142 @@ pub(crate) struct PendingDial {
     /// `advanced.tls.destinations` entry).
     pub(crate) plain: bool,
     pub(crate) within: Within,
+    /// A credential rides this dial and the dial is not secured: the owner whose instance's own
+    /// `insecure_transport` acceptance let it ([`loopback_clear`]). Such a dial is made only directly (never
+    /// through the operator's proxy) and only when every address it would go to is loopback.
+    pub(crate) credential_in_clear: Option<super::InstanceId>,
+}
+
+/// THE PLAINTEXT RULE FOR A CREDENTIAL (`docs/configuration.md` "The plaintext rule": "Credentials are never
+/// sent in clear to a host that is not loopback, whatever an entry says (BUSBAR-3146)"; the outbound-guard
+/// design, M12: "require_secure is never lifted toward a non-loopback host"). A credential crosses a connection
+/// that is not secured only when its instance accepted plaintext AND the dial is judged, on the LOCATED
+/// addresses and never on the name, to go to loopback alone: `addr` and every other address the dial may fall
+/// back to. Loopback is 127.0.0.0/8, `::1` and an IPv4-mapped loopback; nothing else is (not link-local, not a
+/// private address, not an IPv4-compatible `::127.x.y.z`).
+pub(crate) fn loopback_clear(addr: std::net::SocketAddr, also: &[std::net::SocketAddr]) -> bool {
+    std::iter::once(&addr)
+        .chain(also)
+        .all(|at| is_loopback(at.ip()))
+}
+
+/// Whether `ip` is a loopback address, by the credential rule's narrow reading ([`loopback_clear`]).
+fn is_loopback(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// The audit action of a dial on which a credential was admitted in clear to loopback.
+pub(crate) const CREDENTIAL_IN_CLEAR_ACTION: &str = "egress.credential_in_clear_admitted";
+
+/// A CREDENTIAL ADMITTED IN CLEAR TO LOOPBACK: one audit record per dial, naming the instance and the
+/// address dialled (never the credential). Its outcome is `degraded`: the dial runs below verified TLS, by the
+/// instance's own acceptance.
+#[cold]
+fn credential_in_clear_audited(
+    owner: super::InstanceId,
+    authority: &str,
+    addr: std::net::SocketAddr,
+) {
+    // The host as a record may name it (`shown`: at most 256 characters), the address and the instance number.
+    const RESOURCE_TEXT: usize =
+        256 + super::SOCKET_TEXT + "dest: addr: instance:".len() + (u64::MAX.ilog10() as usize + 1);
+    let resource = super::StackText::<RESOURCE_TEXT>::of(&format_args!(
+        "dest:{} addr:{addr} instance:{}",
+        crate::conns::egress_audit::shown(authority),
+        owner.0
+    ));
+    #[cfg(test)]
+    audited::record(resource.as_str());
+    busbar_kernel::audit_ring::AUDIT.record_by(
+        CREDENTIAL_IN_CLEAR_ACTION,
+        resource.as_str(),
+        busbar_kernel::audit_ring::OUTCOME_DEGRADED,
+        "system",
+    );
+}
+
+/// What [`credential_in_clear_audited`] wrote, as the tests read it back (the admin audit lands only in the
+/// store-backed log, which a connector test has none of).
+#[cfg(test)]
+pub(crate) mod audited {
+    use std::sync::Mutex;
+
+    static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(resource: &str) {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(resource.to_owned());
+    }
+
+    /// The records written so far whose resource names `addr`.
+    pub(crate) fn naming(addr: &str) -> Vec<String> {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|resource| resource.contains(addr))
+            .cloned()
+            .collect()
+    }
+}
+
+/// THE DIAL'S ONE BOUND (`PendingDial::open_timeout`, from the open's one clock reading): the judgement's wait, the
+/// connect and the TLS handshake are all spent from it. A judgement that pends is not given a fresh bound when it
+/// answers: the dial gets only what is left, and past it the open is answered `Timeout` (stage DEADLINE) with
+/// nothing dialled. The reader parked on the pended judgement is woken when it passes.
+pub(crate) struct DialBound {
+    /// When it passes; `None` = no instant names it (an unbounded wait).
+    at: Option<Instant>,
+    /// The waiting reader's wake at `at`, made the first time the judgement pends.
+    timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl DialBound {
+    /// `whole` from `from` (the operation's one clock reading).
+    pub(crate) fn new(from: Instant, whole: Duration) -> Self {
+        Self {
+            at: from.checked_add(whole),
+            timer: None,
+        }
+    }
+
+    /// Whether it has passed while the judgement pends; `cx`'s waker is woken when it does.
+    fn passed(&mut self, cx: &mut Context<'_>) -> bool {
+        let Some(at) = self.at else {
+            return false;
+        };
+        if self.timer.is_none() {
+            let _entered = crate::io::enter_process_runtime();
+            if tokio::runtime::Handle::try_current().is_err() {
+                // Off any runtime no timer can wake the reader: the bound still holds at every poll.
+                return crate::clock::now() >= at;
+            }
+            self.timer = Some(Box::pin(tokio::time::sleep_until(
+                tokio::time::Instant::from_std(at),
+            )));
+        }
+        self.timer
+            .as_mut()
+            .is_some_and(|timer| std::future::Future::poll(timer.as_mut(), cx).is_ready())
+    }
+
+    /// What is left of it at `now` for the connect and the handshake (`whole` where no instant names its end);
+    /// `None` once it has passed.
+    fn left(&self, whole: Duration, now: Instant) -> Option<Duration> {
+        match self.at {
+            None => Some(whole),
+            Some(at) => at
+                .checked_duration_since(now)
+                .filter(|left| !left.is_zero()),
+        }
+    }
 }
 
 /// Where an entry's connection is.
@@ -106,6 +250,8 @@ pub(crate) enum State {
         dial: PendingDial,
         /// The operator's proxy this dial goes through, with the judgement of the proxy's own host.
         via: Option<route::Via>,
+        /// The dial's one bound, running while the judgement pends.
+        bound: DialBound,
     },
     Dialled(NativeConnection),
     /// A stream on a connection other exchanges on this core ride too (its session multiplexes).
@@ -133,6 +279,9 @@ pub(crate) struct Exchange {
     pub(crate) failed: Option<ConnError>,
     /// Why it failed, where a stage is known.
     pub(crate) cause: Option<ConnCause>,
+    /// Why its judgement or its dial failed before a line existed, in words naming who failed
+    /// (`DeclaredConns::conn_refusal`): a pended refusal is busbar's policy, never the path's.
+    pub(crate) refused: Option<NeedRefusal>,
     /// Where the connection goes back to when the exchange ended whole; `None` = it is never kept. Moved into the
     /// idle set with the connection (never copied).
     pub(crate) key: Option<PoolKey>,
@@ -148,16 +297,17 @@ pub(crate) struct Exchange {
     pub(crate) sealed: Option<crate::outbound::seal::Slots>,
     /// What is recorded of each attempt, in order.
     pub(crate) evidence: smallvec::SmallVec<[crate::outbound::redial::Recorded; 2]>,
-    /// The final failure charges the provider's breaker.
-    pub(crate) charge: bool,
-    /// A WebSocket upstream's states; `None` for an HTTP exchange.
-    pub(crate) ws: Option<crate::outbound::ws::Upstream>,
-    /// A WebSocket upstream only: the kind of the message the body piece last read belongs to
+    /// A message-framing upstream's states; `None` for an HTTP exchange.
+    pub(crate) upgraded: Option<crate::outbound::upgraded::Upstream>,
+    /// A message-framing upstream only: the kind of the message the body piece last read belongs to
     /// (`NativeConnection::message_text` at that read).
     pub(crate) last_text: Option<bool>,
-    /// A WebSocket upstream only: the code the far end reset the stream with, taken from the connection at
+    /// A message-framing upstream only: the code the far end reset the stream with, taken from the connection at
     /// the read that failed, before the connection is let go (`NativeConnection::close_code`).
     pub(crate) closed_with: Option<u32>,
+    /// The guard's publication generation its connection was judged under ([`crate::guard::generation`], read
+    /// once at the open, before its judgement or its lend): kept or shared under it, never lent under a later one.
+    pub(crate) judged_under: u64,
 }
 
 /// The exchange's slot in its entry: out while a call has it.
@@ -174,9 +324,9 @@ pub(crate) struct NativeHeld {
     /// The core whose idle set the connection goes back to: the core the open ran on, which dialled it or was lent
     /// it from its own set.
     pub(crate) core: usize,
-    /// The upstream is a WebSocket: a write after the open is a message.
+    /// The upstream frames messages: a write after the open is a message.
     messages: bool,
-    /// What the reads of a WebSocket upstream stated: the kind of the piece last read and the code the far
+    /// What the reads of a message-framing upstream stated: the kind of the piece last read and the code the far
     /// end closed with. Beside the slot, not in it, so the reader asks without waiting for a write that has
     /// the exchange out.
     said: messages::Said,
@@ -185,7 +335,7 @@ pub(crate) struct NativeHeld {
 impl NativeHeld {
     pub(crate) fn new(exchange: Exchange, core: usize) -> Self {
         Self {
-            messages: exchange.ws.is_some(),
+            messages: exchange.upgraded.is_some(),
             said: messages::Said::default(),
             slot: Mutex::new(Slot {
                 exchange: Some(exchange),
@@ -196,12 +346,12 @@ impl NativeHeld {
         }
     }
 
-    /// What the reads of a WebSocket upstream stated (nothing, for any other entry).
+    /// What the reads of a message-framing upstream stated (nothing, for any other entry).
     pub(crate) fn said(&self) -> &messages::Said {
         &self.said
     }
 
-    /// The upstream is a WebSocket: a write after the open is a message.
+    /// The upstream frames messages: a write after the open is a message.
     pub(crate) fn carries_messages(&self) -> bool {
         self.messages
     }
@@ -284,6 +434,7 @@ pub(crate) fn dial_at(
         egress_class,
         plain,
         within,
+        credential_in_clear,
     } = dial;
     if !class_admits(egress_class, located.secure, plain, &within, addr) {
         crate::conns::egress_audit::dial_refused(
@@ -295,6 +446,21 @@ pub(crate) fn dial_at(
         );
         *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
         return Err(ConnError::Refused);
+    }
+    // A credential in clear: every located address, the fall-backs included, before any is dropped or dialled.
+    if let Some(owner) = credential_in_clear {
+        if !loopback_clear(addr, &also) {
+            crate::conns::egress_audit::dial_refused(
+                &located.authority,
+                Some(egress_class),
+                "plaintext",
+                None,
+                &mut None,
+            );
+            *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
+            return Err(ConnError::AuthRefused);
+        }
+        credential_in_clear_audited(owner, &located.authority, addr);
     }
     // The other addresses are tried only where the same rule admits them.
     let mut also = also;
@@ -323,6 +489,20 @@ pub(crate) fn dial_at(
         *why = Some(crate::cold::conns::native_unreached(&failure));
         error_of(&failure)
     })
+}
+
+/// A credential in clear whose dial the operator's proxy would carry: refused as the credential's refusal
+/// ([`loopback_clear`] judges a direct dial only), nothing shown to the proxy.
+fn proxied_credential_refused(dial: &PendingDial, why: &mut Option<NeedRefusal>) -> ConnError {
+    crate::conns::egress_audit::dial_refused(
+        &dial.located.authority,
+        Some(dial.egress_class),
+        "plaintext",
+        None,
+        &mut None,
+    );
+    *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
+    ConnError::AuthRefused
 }
 
 /// What a native failure answers the connection's caller.
@@ -384,14 +564,37 @@ impl Exchange {
             }
         };
         let Some(((verdict, also), proxy)) = got else {
+            // The dial's one bound runs while the judgement pends: the parked reader is woken when it passes.
+            if let State::Judging { bound, .. } = &mut self.state {
+                if bound.passed(cx) {
+                    return self.dial_bound_passed();
+                }
+            }
             return Poll::Pending;
         };
-        let State::Judging { dial, via, .. } = std::mem::replace(&mut self.state, State::Gone)
+        let State::Judging {
+            mut dial,
+            via,
+            bound,
+            ..
+        } = std::mem::replace(&mut self.state, State::Gone)
         else {
             return Poll::Ready(Err(ConnError::Closed));
         };
+        // A judgement that pended hands the connect and the handshake only what is left of the bound, never a new
+        // one; a refusal is answered as the refusal it is.
+        if verdict.is_ok() {
+            match bound.left(dial.open_timeout, crate::clock::now()) {
+                Some(left) => dial.open_timeout = left,
+                None => return self.dial_bound_passed(),
+            }
+        }
         let mut why = None;
         let dialled = match (via, proxy) {
+            // A credential in clear never goes through the operator's proxy: a proxied dial is never loopback.
+            (Some(_), Some(_)) if dial.credential_in_clear.is_some() => {
+                Err(proxied_credential_refused(&dial, &mut why))
+            }
             // Through the proxy: the two judgements, the tunnel's target, the plaintext rule on the
             // target's own address. A refused target never reaches the proxy.
             (Some(via), Some(proxy)) => {
@@ -406,6 +609,7 @@ impl Exchange {
                         None,
                         &mut None,
                     );
+                    why = Some(crate::cold::conns::verdict_reason(v, false));
                     Err(super::pended_verdict(v))
                 }
                 Ok(addr) => dial_at(dial, addr, also, storage, &mut why),
@@ -422,16 +626,39 @@ impl Exchange {
                 if let Some(NeedRefusal::ProxyPolicy(_) | NeedRefusal::ProxyUnreached(_)) = &why {
                     self.cause = Some(ConnCause {
                         stage: stage::PROXY,
-                        text: route::text::PROXY_UNREACHED.to_owned(),
+                        text: std::borrow::Cow::Borrowed(route::text::PROXY_UNREACHED),
                         outbound: false,
                     });
                     self.evidence
                         .push(crate::outbound::redial::Recorded::AtProxy);
                 }
+                self.refused = why;
                 self.failed = Some(error);
                 Poll::Ready(Err(error))
             }
         }
+    }
+
+    /// The dial's bound passed before its judgement let the dial begin: nothing is dialled, the judgement is let
+    /// go of and the head wiped, and the open is answered `Timeout` at stage DEADLINE. No far end was reached, so
+    /// no provider is charged for it.
+    fn dial_bound_passed(&mut self) -> Poll<Result<(), ConnError>> {
+        self.state = State::Gone;
+        let failure = NativeFailure {
+            cause: ConnCause {
+                stage: stage::DEADLINE,
+                text: std::borrow::Cow::Borrowed(
+                    "the dial's bound passed before its destination was judged",
+                ),
+                outbound: false,
+            },
+        };
+        self.refused = Some(crate::cold::conns::native_unreached(&failure));
+        let error = error_of(&failure);
+        self.cause = Some(failure.cause);
+        self.failed = Some(error);
+        self.let_go_of_head(true);
+        Poll::Ready(Err(error))
     }
 
     /// A failed attempt, decided from what was sent of it (`again::attempt_failed`): `Pending` when the
@@ -517,9 +744,9 @@ impl Exchange {
                 Poll::Pending
             }
             Poll::Ready(Err(failure)) => {
-                // A WebSocket upstream that closed with a code: the code is read off the stream now, while
+                // A message-framing upstream that closed with a code: the code is read off the stream now, while
                 // the connection still has it (the failure lets the connection go).
-                if self.ws.is_some() {
+                if self.upgraded.is_some() {
                     if let Some(code) = conn.close_code(stream) {
                         self.closed_with = Some(code);
                     }
@@ -527,12 +754,12 @@ impl Exchange {
                 self.attempt_ended(&failure)
             }
             Poll::Ready(Ok(piece)) => {
-                // A WebSocket upstream's body piece is of a message: its kind is the stream's statement
+                // A message-framing upstream's body piece is of a message: its kind is the stream's statement
                 // at this read.
-                if self.ws.is_some() && piece.kind == PieceKind::Body {
+                if self.upgraded.is_some() && piece.kind == PieceKind::Body {
                     self.last_text = conn.message_text(stream);
                 }
-                // A WebSocket upstream: the answer's head opens (or refuses) the session, its end closes it.
+                // A message-framing upstream: the answer's head opens (or refuses) the session, its end closes it.
                 self.message_read(&piece);
                 if piece.kind == PieceKind::Completion {
                     self.ended = true;
@@ -559,9 +786,9 @@ impl Exchange {
             Poll::Pending => Err(ConnError::Pending),
             Poll::Ready(Err(error)) => Err(error),
             Poll::Ready(Ok(_)) if bytes.is_empty() => Ok(0),
-            // A WebSocket upstream carries messages after its open (a binary piece that ends its message;
+            // A message-framing upstream carries messages after its open (a binary piece that ends its message;
             // the connection table's typed write is `Connector::write_native_message`).
-            Poll::Ready(Ok(_)) if self.ws.is_some() => {
+            Poll::Ready(Ok(_)) if self.upgraded.is_some() => {
                 self.write_message(cx, bytes, (false, true), storage)
             }
             Poll::Ready(Ok(_)) => Err(ConnError::Closed),
@@ -599,7 +826,7 @@ impl Exchange {
         let State::Dialled(mut conn) = state else {
             return Err(None);
         };
-        // A WebSocket connection is never kept (`conn.reusable()` answers no for its carrier).
+        // A message-framing connection is never kept (`conn.reusable()` answers no for its carrier).
         if let Some(key) = key.filter(|_| ended && failed.is_none() && conn.reusable()) {
             return Ok((key, conn));
         }
@@ -610,13 +837,41 @@ impl Exchange {
     }
 }
 
+/// A KEPT CONNECTION: an idle connection and the guard's publication generation its dial was judged under
+/// ([`crate::guard::generation`]). It is lent only while that generation is still in force.
+pub(crate) struct Kept {
+    conn: NativeConnection,
+    judged_under: u64,
+}
+
+impl Kept {
+    /// Closed, never lent again.
+    pub(crate) fn close(self) {
+        self.conn.close();
+    }
+}
+
+/// A connection a test hands to the idle set itself was dialled (and so judged) just now.
+#[cfg(test)]
+impl From<NativeConnection> for Kept {
+    fn from(conn: NativeConnection) -> Self {
+        Self {
+            conn,
+            judged_under: crate::guard::generation(),
+        }
+    }
+}
+
 /// One core's idle connections, by key, and when its next sweep of expired ones is due.
 pub(crate) struct CoreIdle {
     /// The core's connections in use that other opens to the same key may ride, with what is known of
     /// each key. Empty until a session states that it multiplexes; a key's entry goes with its last
     /// connection.
     pub(crate) in_use: Mutex<shared::InUse<PoolKey, Arc<shared::Shared>>>,
-    pub(crate) map: Mutex<HashMap<PoolKey, Vec<(NativeConnection, Instant)>>>,
+    /// The guard's publication generation every connection in `in_use` was judged under or after; read and
+    /// moved on only with `in_use` locked. It never moves back.
+    shared_under: AtomicU64,
+    pub(crate) map: Mutex<HashMap<PoolKey, Vec<(Kept, Instant)>>>,
     /// In nanoseconds since [`Idle::epoch`]; `u64::MAX` = none due.
     pub(crate) sweep_due: AtomicU64,
 }
@@ -625,8 +880,21 @@ impl Default for CoreIdle {
     fn default() -> Self {
         Self {
             in_use: Mutex::new(shared::InUse::new()),
+            shared_under: AtomicU64::new(0),
             map: Mutex::new(HashMap::new()),
             sweep_due: AtomicU64::new(u64::MAX),
+        }
+    }
+}
+
+impl CoreIdle {
+    /// Bring the connections in use (`set`, this core's `in_use`, locked) to generation `now`: a publication
+    /// since they were judged retires them all. They leave the set, the streams riding them finish on their own
+    /// handles, and none is lent again.
+    fn shared_current(&self, set: &mut shared::InUse<PoolKey, Arc<shared::Shared>>, now: u64) {
+        if self.shared_under.load(Ordering::Relaxed) < now {
+            set.sweep(|_| false);
+            self.shared_under.store(now, Ordering::Relaxed);
         }
     }
 }
@@ -655,29 +923,37 @@ impl Default for Idle {
 }
 
 impl Idle {
-    /// A connection in use on `core` to `key` that takes another stream now.
+    /// A connection in use on `core` to `key` that takes another stream now, judged under the guard's publication
+    /// generation `generation` (the open's one read) or a later one: none judged before a publication is lent.
     pub(crate) fn lend_stream(
         &self,
         core: usize,
         key: &PoolKey,
         now: Instant,
         posture: PoolPosture,
+        generation: u64,
     ) -> Option<Arc<shared::Shared>> {
         let held = self.core(core)?;
         let mut set = held.in_use.lock().expect("native connections in use");
+        held.shared_current(&mut set, generation);
         shared::lend_stream(&mut set, key, false, now, posture.idle_timeout)
     }
 
-    /// Share `exchange`'s connection on `core` once its session states that it multiplexes.
+    /// Share `exchange`'s connection on `core` once its session states that it multiplexes. A connection judged
+    /// before the guard's last publication is never shared: it finishes its exchange alone and is never lent.
     pub(crate) fn share(&self, core: usize, exchange: &mut Exchange, posture: PoolPosture) {
         if !matches!(&exchange.state, State::Dialled(conn) if conn.multiplexes()) {
             return;
         }
-        let cores = self
-            .cores
-            .get_or_init(|| crate::off_path::conns::idle_cores(super::pool::shard_count()));
+        let cores = self.made_cores();
         if let Some(held) = cores.get(core) {
             let mut set = held.in_use.lock().expect("native connections in use");
+            // Read with the set locked, so no lend moves the set past it before the connection goes in.
+            let generation = crate::guard::generation();
+            if exchange.judged_under < generation {
+                return;
+            }
+            held.shared_current(&mut set, generation);
             exchange.share(&mut set);
             // One pass over the core's shared connections, at a promotion (rare, never per request):
             // those that failed, drained, or idled past the timeout leave the set and are closed.
@@ -693,8 +969,10 @@ impl Idle {
         self.cores.get().and_then(|cores| cores.get(core))
     }
 
-    /// An idle connection to `key` that `core` holds, still able to carry an exchange: one the posture's timeout let
-    /// lapse, or whose far end closed it while it idled, is closed here and the next is tried.
+    /// An idle connection to `key` that `core` holds, still able to carry an exchange: one judged before the guard's
+    /// last publication, one the posture's timeout let lapse, or one whose far end closed it while it idled, is
+    /// closed here and the next is tried. A connection judged before an operator's addition is never lent: the open
+    /// dials afresh, through the guard.
     pub(crate) fn take(
         &self,
         core: usize,
@@ -703,6 +981,8 @@ impl Idle {
         posture: PoolPosture,
     ) -> Option<NativeConnection> {
         let held = self.core(core)?;
+        // The lend's one read of the guard's publication generation.
+        let generation = crate::guard::generation();
         loop {
             let got = {
                 let mut map = held.map.lock().expect("idle native connections");
@@ -713,11 +993,14 @@ impl Idle {
                 }
                 one
             };
-            let (mut conn, since) = got?;
-            if now.saturating_duration_since(since) >= posture.idle_timeout {
-                conn.close();
+            let (kept, since) = got?;
+            if kept.judged_under < generation
+                || now.saturating_duration_since(since) >= posture.idle_timeout
+            {
+                kept.close();
                 continue;
             }
+            let mut conn = kept.conn;
             // One look at the socket with no waker: a far end that closed the idle connection is seen here.
             let _ = conn.poll_flushed(&mut Context::from_waker(Waker::noop()));
             if conn.reusable() {
@@ -727,19 +1010,19 @@ impl Idle {
         }
     }
 
-    /// Keep `conn` on `core` (the core that dialled it) for the next exchange to `key`; past the posture's bound it
-    /// is closed instead. Expired connections of every key on that core are closed when its sweep is due.
+    /// Keep `conn` (with the generation it was judged under) on `core` (the core that dialled it) for the next
+    /// exchange to `key`; past the posture's bound it is closed instead. Expired connections of every key on that
+    /// core are closed when its sweep is due.
     pub(crate) fn put(
         &self,
         core: usize,
         key: PoolKey,
-        conn: NativeConnection,
+        conn: impl Into<Kept>,
         now: Instant,
         posture: PoolPosture,
     ) {
-        let cores = self
-            .cores
-            .get_or_init(|| crate::off_path::conns::idle_cores(super::pool::shard_count()));
+        let conn = conn.into();
+        let cores = self.made_cores();
         let Some(held) = cores.get(core) else {
             conn.close();
             return;
@@ -812,7 +1095,7 @@ impl super::Connector {
         (
             Option<Arc<crate::tls::client::Sealed>>,
             String,
-            Option<String>,
+            Option<Arc<str>>,
         ),
         ConnError,
     > {
@@ -822,12 +1105,14 @@ impl super::Connector {
                     .lock()
                     .expect("anchors")
                     .get(caller, need, member)
-                    .filter(|(at, _)| *at == authority)
-                    .map(|(_, sealed)| sealed.clone())
+                    .filter(|(at, _, _)| *at == authority)
+                    .map(|(_, sealed, name)| (sealed.clone(), Arc::clone(name)))
             })
             .flatten();
 
-        let anchored_as = own.is_some().then(|| crate::off_path::conns::owned(member));
+        // The registration's name, shared from its seal: no copy per open.
+        let (own, anchored_as) =
+            own.map_or((None, None), |(sealed, name)| (Some(sealed), Some(name)));
 
         // The lowered authority keys the anchor books here and the pool below: it is made once,
         // lent to the books' key and taken back.
@@ -913,7 +1198,12 @@ impl super::Connector {
             *why = Some(NeedRefusal::Policy(super::refusal_text::UNLOCATED));
             ConnError::Refused
         })?;
-        if require_secure && !located.secure {
+        // A credential on a connection that is not secured: refused here unless the opener's own judged
+        // acceptance admits plaintext to the target (the instance's `insecure_transport`, never the owner-wide
+        // switch nor a destination entry); where it does, the dial is judged on its located addresses
+        // ([`loopback_clear`], in `dial_at`).
+        let credential_in_clear = require_secure && !located.secure;
+        if credential_in_clear && !desc.plaintext_accepted {
             return Err(ConnError::AuthRefused);
         }
         if let Some(declared) = declared_target {
@@ -970,6 +1260,9 @@ impl super::Connector {
         );
         let core = self.pools.shard();
         let posture = self.pools.posture();
+        // The open's one read of the guard's publication generation, before any lend or judgement: what a dialled
+        // connection is recorded as judged under, and what a lent one must have been judged under (or after).
+        let generation = crate::guard::generation();
         let key = (posture.max_idle_per_host > 0 && desc.within.is_empty()).then(|| {
             self.pools.keyed(PoolKey {
                 owner: caller,
@@ -988,9 +1281,9 @@ impl super::Connector {
         });
         let plain =
             self.plaintext_accepted(caller, desc) || self.plaintext_admitted(&located.authority);
-        // A WebSocket upstream: the open is the handshake; after its 101 the exchange carries messages both
-        // ways and its connection is never kept or shared.
-        let websocket = located.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
+        // A message-framing upstream (its transport declares it): the open is the upgrade; after its 101 the
+        // exchange carries messages both ways and its connection is never kept or shared.
+        let upgraded = carrier.messages;
         let sending = Sending {
             head: Some(NativeHead {
                 method: crate::off_path::conns::owned_bytes(desc.method),
@@ -1015,6 +1308,7 @@ impl super::Connector {
             open_timeout,
             egress_class: native.egress_class,
             within: Within::from_slice(desc.within),
+            credential_in_clear: credential_in_clear.then_some(caller),
         };
         // What it takes to dial this same request again, kept while the evidence may still allow it.
         let reopen = again::Reopen {
@@ -1030,6 +1324,7 @@ impl super::Connector {
                 ended: false,
                 failed: None,
                 cause: None,
+                refused: None,
                 key,
                 reopen: Some(reopen),
                 kept,
@@ -1037,10 +1332,10 @@ impl super::Connector {
                 resend: false,
                 sealed: None,
                 evidence: smallvec::SmallVec::new(),
-                charge: false,
-                ws: websocket.then(crate::outbound::ws::Upstream::new),
+                upgraded: upgraded.then(crate::outbound::upgraded::Upstream::new),
                 last_text: None,
                 closed_with: None,
+                judged_under: generation,
             };
             let mut held = super::Held::new().bounded(started, desc.timeout_ms);
             held.native = Some(NativeHeld::new(exchange, core));
@@ -1049,22 +1344,25 @@ impl super::Connector {
         // Many requests on one connection: a connection in use on this core to the same key, whose session
         // multiplexes and takes another stream now, carries this exchange as one more stream. No dial, no
         // handshake, no socket. The key separates owner, need, trust, seal and reach, so a stream is never
-        // opened on a connection another registration's trust made; the plaintext rule is the idle set's.
-        if let Some(shared) = key
-            .as_ref()
-            .filter(|_| secure || plain)
-            .and_then(|key| self.native_idle.lend_stream(core, key, started, posture))
-        {
+        // opened on a connection another registration's trust made; the plaintext rule is the idle set's. A
+        // credential in clear is never lent a connection: it rides only one dialled for it, its addresses judged
+        // loopback ([`loopback_clear`]). Nor is one judged before the guard's last publication: an operator's
+        // addition holds at the next exchange, and the open dials afresh through the guard.
+        let lendable = secure || (plain && !credential_in_clear);
+        if let Some(shared) = key.as_ref().filter(|_| lendable).and_then(|key| {
+            self.native_idle
+                .lend_stream(core, key, started, posture, generation)
+        }) {
             return Ok(held(State::Shared(shared), None, true));
         }
         // HTTP keep-alive: an idle connection this core dialled to the same key carries the exchange (it was judged
-        // when it was dialled, under this very key, and tunnelled then where the operator's proxy carries it:
-        // nothing about the proxy is done again). A plaintext one is lent only to an open whose own plaintext
-        // admission holds: the key does not carry the opener's acceptance, so an open without it dials and is held
-        // to the plaintext rule.
+        // when it was dialled, under this very key and the guard's publication still in force, and tunnelled then
+        // where the operator's proxy carries it: nothing about the proxy is done again). A plaintext one is lent
+        // only to an open whose own plaintext admission holds: the key does not carry the opener's acceptance, so
+        // an open without it dials and is held to the plaintext rule.
         if let Some(conn) = key
             .as_ref()
-            .filter(|_| secure || plain)
+            .filter(|_| lendable)
             .and_then(|key| self.native_idle.take(core, key, started, posture))
         {
             return Ok(held(State::Dialled(conn), key, true));
@@ -1084,8 +1382,16 @@ impl super::Connector {
             Some(Err(_)) => None,
             _ => self.via_for(secure, &dial.located.authority)?,
         };
+        if via.is_some() && dial.credential_in_clear.is_some() {
+            return Err(proxied_credential_refused(&dial, why));
+        }
         let state = match (judged, via) {
-            (None, via) => State::Judging { answer, dial, via },
+            (None, via) => State::Judging {
+                answer,
+                dial,
+                via,
+                bound: DialBound::new(started, open_timeout),
+            },
             (Some(Err(v)), _) => {
                 crate::conns::egress_audit::dial_refused(
                     &dial.located.authority,
@@ -1107,6 +1413,7 @@ impl super::Connector {
                     answer,
                     dial,
                     via: Some(via),
+                    bound: DialBound::new(started, open_timeout),
                 }
             }
         };
@@ -1127,7 +1434,7 @@ impl super::Connector {
             return Err(ConnError::Pending);
         };
         let read = exchange.read(&mut Context::from_waker(waker), buf, storage);
-        // A WebSocket upstream: what this read stated is kept in the entry for the reader's next question
+        // A message-framing upstream: what this read stated is kept in the entry for the reader's next question
         // (the kind of the piece it was handed; the code the far end closed with).
         if native.carries_messages() {
             match &read {
@@ -1173,7 +1480,7 @@ impl super::Connector {
         wrote
     }
 
-    /// One message piece on a native entry whose upstream is a WebSocket (`text` = the message's kind on
+    /// One message piece on a native entry whose upstream frames messages (`text` = the message's kind on
     /// its first piece; `end` = this piece ends the message; an empty piece with `end` after a finished
     /// message is the engine's close).
     pub(crate) fn write_native_message(
@@ -1239,7 +1546,7 @@ impl super::Connector {
     }
 
     /// The kind of the message the body piece last read from a native entry belongs to
-    /// (`PollConns::message_text`); `None` for an entry whose upstream is not a WebSocket.
+    /// (`PollConns::message_text`); `None` for an entry whose upstream does not frame messages.
     pub(crate) fn native_message_text(native: &NativeHeld) -> Option<bool> {
         if !native.carries_messages() {
             return None;
@@ -1247,8 +1554,8 @@ impl super::Connector {
         native.said().text()
     }
 
-    /// The code a native entry's WebSocket upstream closed with (`PollConns::close_code`); `None` for an
-    /// entry whose upstream is not a WebSocket.
+    /// The code a native entry's message-framing upstream closed with (`PollConns::close_code`); `None` for an
+    /// entry whose upstream does not frame messages.
     pub(crate) fn native_close_code(native: &NativeHeld) -> Option<u32> {
         if !native.carries_messages() {
             return None;
@@ -1267,19 +1574,12 @@ impl super::Connector {
         cause
     }
 
-    /// The facts of a native entry's connection, once it exists.
-    pub(crate) fn native_facts(
-        native: &NativeHeld,
-    ) -> Result<busbar_contract::transport::ConnFacts, ConnError> {
-        let Some(exchange) = native.begin(Waker::noop()) else {
-            return Err(ConnError::Pending);
-        };
-        let facts = exchange
-            .connection()
-            .map(crate::off_path::conns::native_facts)
-            .ok_or(ConnError::Pending);
+    /// Why a native entry's judgement or dial failed before a line existed, where it did.
+    pub(crate) fn native_refusal(native: &NativeHeld) -> Option<NeedRefusal> {
+        let exchange = native.begin(Waker::noop())?;
+        let refused = exchange.refused.clone();
         native.end(exchange);
-        facts
+        refused
     }
 
     /// THE NATIVE CLOSE: the connection goes back to its core's idle set when its answer was read whole and it can
@@ -1289,12 +1589,18 @@ impl super::Connector {
         let Some(exchange) = native.take() else {
             return;
         };
+        let judged_under = exchange.judged_under;
         match exchange.release() {
             Ok((key, conn)) => {
                 // The close's one clock reading: when the connection began to idle.
                 let now = Instant::now();
-                self.native_idle
-                    .put(native.core, key, conn, now, self.pools.posture());
+                self.native_idle.put(
+                    native.core,
+                    key,
+                    Kept { conn, judged_under },
+                    now,
+                    self.pools.posture(),
+                );
             }
             Err(Some(conn)) => conn.close(),
             Err(None) => {}

@@ -937,14 +937,14 @@ mod tests {
             let number: Value = serde_json::from_str(text).unwrap();
             let expected = number.to_string();
             let edited = patch(json!({"set": {"/admin_listen": number}}))
-                .parse_deploy_yaml("providers: {}\nmodels: {}\n")
+                .parse_deploy_yaml("providers: {}\n")
                 .unwrap();
             assert_eq!(edited.admin_listen, expected);
         }
-        let base = "providers: {}\nmodels: {}\ngroups:\n  '18446744073709551617': {}\n  child:\n    parent: 18446744073709551617\n";
+        let base = "providers: {}\ngroups:\n  '18446744073709551617': {}\n  child:\n    parent: 18446744073709551617\n";
         let original =
             super::super::deploy_from_yaml_str(base, &super::super::Grammar::empty()).unwrap();
-        let edited = patch(json!({"set": {"/per_request_fee": 3}}))
+        let edited = patch(json!({"set": {"/config_version": 1}}))
             .parse_deploy_yaml(base)
             .unwrap();
         assert_eq!(
@@ -972,10 +972,10 @@ mod tests {
 
     #[test]
     fn unrelated_edits_preserve_implicit_scalar_string_spellings_and_aliases() {
-        let base = "providers: {}\nmodels: {}\npublic_url: TRUE\nadmin_listen: 0x10\ngroups:\n  TRUE: {}\n  0x20: {}\n";
+        let base = "providers: {}\npublic_url: TRUE\nadmin_listen: 0x10\ngroups:\n  TRUE: {}\n  0x20: {}\n";
         let original =
             super::super::deploy_from_yaml_str(base, &super::super::Grammar::empty()).unwrap();
-        let edited = patch(json!({"set": {"/per_request_fee": 3}}))
+        let edited = patch(json!({"set": {"/config_version": 1}}))
             .parse_deploy_yaml(base)
             .unwrap();
         assert_eq!(original.public_url.as_deref(), Some("TRUE"));
@@ -988,7 +988,7 @@ mod tests {
         );
         assert!(edited.groups.contains_key("TRUE"));
         assert!(edited.groups.contains_key("0x20"));
-        assert_eq!(edited.per_request_fee, 3);
+        assert_eq!(edited.config_version, Some(1));
         let changed = patch(json!({"set": {"/admin_listen": 32}}))
             .parse_deploy_yaml(base)
             .unwrap();
@@ -1041,7 +1041,7 @@ mod tests {
     #[test]
     fn catalog_edits_refuse_shadowed_deployment_fields_without_exposing_credentials() {
         let deploy = super::super::deploy_from_yaml_str(
-            "providers:\n  example:\n    api_key: {module: fixture-source, settings: {slot: PRIVATE_KEY}}\n    base_url: opaque:deployment\nmodels: {}\n",
+            "providers:\n  example:\n    api_key: {module: fixture-source, settings: {slot: PRIVATE_KEY}}\n    base_url: opaque:deployment\n",
             &super::super::Grammar::empty(),
         ).unwrap();
         let patch = |path: &str| {
@@ -1126,9 +1126,9 @@ mod tests {
                 json!({}),
                 json!("127.0.0.1:8088"),
             ] {
-                let mut direct = json!({"providers": {}, "models": {}});
+                let mut direct = json!({"providers": {}});
                 direct[&field] = value.clone();
-                let mut base = yaml("providers: {}\nmodels: {}\n");
+                let mut base = yaml("providers: {}\n");
                 let edit = patch(
                     json!({"set": {format!("/{}", field.replace('~', "~0").replace('/', "~1")): value}}),
                 );
@@ -1145,9 +1145,7 @@ mod tests {
                 let boot =
                     super::super::deploy_from_yaml_str(&file_text, &super::super::Grammar::empty())
                         .is_ok();
-                let admin = edit
-                    .parse_deploy_yaml("providers: {}\nmodels: {}\n")
-                    .is_ok();
+                let admin = edit.parse_deploy_yaml("providers: {}\n").is_ok();
                 assert_eq!(admin, boot, "file/admin schema drift for {field}");
                 accepted += usize::from(boot);
             }
@@ -1492,7 +1490,7 @@ mod tests {
         let patch = patch(json!({"set":{"/listen":"127.0.0.1:9876"}}));
         // This kernel-only fixture declares no plane sections. Its base must independently
         // pass boot before the test can attribute any failure to the document edit.
-        let base = "providers: {}\nmodels: {}\n";
+        let base = "providers: {}\n";
         super::super::deploy_from_yaml_str(base, &super::super::Grammar::empty())
             .expect("boot accepts the kernel-only base");
         let deploy = patch
@@ -1501,7 +1499,7 @@ mod tests {
         assert_eq!(deploy.listen, "127.0.0.1:9876");
         assert!(deploy.listen_explicit);
         for malformed in [
-            "providers: {}\nmodels: {}\nadmin_require_mtls: CANARY\n",
+            "providers: {}\nadmin_require_mtls: CANARY\n",
             "providers: [CANARY",
         ] {
             let error = patch.parse_deploy_yaml(malformed).unwrap_err();

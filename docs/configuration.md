@@ -30,6 +30,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
 - [`config.yaml`](#configyaml)
   - [`listen`](#listen)
   - [`tls`](#tls)
+  - [Listeners without TLS](#listeners-without-tls)
   - [`auth`](#auth)
   - [`groups`](#groups)
   - [`rate_card` and `per_request_fee`](#rate_card-and-per_request_fee)
@@ -49,6 +50,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [Virtual keys and enforcement](#virtual-keys-and-enforcement)
   - [`plugins`](#plugins)
   - [`secrets`](#secrets)
+  - [`trust`](#trust)
   - [`security`](#security)
   - [`advanced`](#advanced)
   - [`client_address`](#client_address)
@@ -59,7 +61,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [Login attempt limits](#login-attempt-limits)
   - [`outbound.tls`](#advancedtls)
   - [`providers_file`](#providers_file)
-- [Migrating a 1.4.x config](#migrating-a-14x-config)
+  - [`log`](#log)
 - [Reserved names](#reserved-names)
 - [Minimal working example](#minimal-working-example)
 - [Full annotated example](#full-annotated-example)
@@ -74,11 +76,10 @@ The environment variables Busbar reads by design (excluding test-only `BUSBAR_T_
 | Variable | Where read | Purpose / default |
 |---|---|---|
 | `BUSBAR_CONFIG` | boot (config path) | Path to `config.yaml`. Default: `/etc/busbar/config.yaml`. **The one bootstrap env var**: it locates config.yaml itself. Overridden by the `-c`/`--config` flag. |
-| `RUST_LOG` | logging init | Console log filter; logs always go to stderr. A bare level (`error`, `warn`, `info`, `debug`, `trace`, or `off`) or comma-separated per-target directives over a default level, e.g. `busbar=debug,hyper=warn` or `info,busbar::request=debug` (the per-request `request finished` summary alone). Default: `info`. A value that is not a filter stops boot with `BUSBAR-9007`. See [Observability](observability.md). |
 | *(each provider's `api_key: { env: VAR }` reference)* | secret resolution at boot | The env var **named by** the secret reference holds that provider's upstream credential. Resolved once at boot per provider; unset is a fatal boot error (use `api_key: none` for a keyless upstream). |
 | *(any `${VAR}` in `config.yaml`)* | config load | Expanded before YAML is parsed. Unset → fatal boot error. |
 
-`BUSBAR_ADMIN_TOKEN` is not special-cased in the code. It appears in the shipped `config.yaml` only because the file references `{ env: BUSBAR_ADMIN_TOKEN }` as the `token:` of the `admin-tokens` identity provider (`identity-providers.admin-tokens.token`). Any variable name works.
+`BUSBAR_ADMIN_TOKEN_SHA256` is not special-cased in the code. It appears in the shipped `config.yaml` only as the `${...}` interpolation that fills the operator credential's digest (`identity-providers.admin-tokens.settings.sha256`). Any variable name works.
 
 **CLI flags for the input files (1.6.0).** `-c`/`--config <path>` (also `--config=<path>`) points
 Busbar at config.yaml, taking precedence over `BUSBAR_CONFIG`; `--providers <path>` (also
@@ -91,15 +92,18 @@ never echoing its value, and go on: `BUSBAR_PROVIDERS` is read as the catalog pa
 it, unless `--providers` names one; `BUSBAR_UPSTREAM_HTTP1_ONLY` and
 `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` are applied over their configuration keys, as 1.5.5 applied
 them (`0` or empty is off, anything else on); `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS`
-are ignored, because the worker count is no longer a setting (one data worker per CPU core the
-process may use). Move the values into configuration using
+choose the data-plane worker count around `advanced.worker_threads`, as 1.5.5 ordered them (see
+[`advanced.worker_threads`](#advancedworker_threads)). Move the values into configuration using
 [the environment-input mappings](migration-1.6.md#environment-inputs) and remove the variables
 from the launcher when convenient. An empty `BUSBAR_PROVIDERS` selects nothing and counts as unset.
 
 `BUSBAR_CONFIG_OVERLAY` is a separate one-time selector for the old overlay, whose contents are
 folded into `config.yaml` on upgrade; runtime configuration is persisted through the Store.
-`BUSBAR_CONFIG` (bootstrap), explicit secret `{ env: NAME }` references and `RUST_LOG` remain
-supported.
+`BUSBAR_CONFIG` (bootstrap) and explicit secret `{ env: NAME }` references remain supported.
+
+**`RUST_LOG` is not read (1.6.0).** The console log filter is [`log:`](#log) in config.yaml, or
+`--log <filter>` for one run. When `RUST_LOG` is set, the start says once that it is ignored and
+names `log:` and `--log`; its value is never read or printed.
 
 ### `config`
 
@@ -113,15 +117,15 @@ config:
 - **`locked: true`**: admin-API config mutations are refused at runtime; change config by editing `config.yaml` + `POST /config/reload`. The overlay is ignored.
 - Mutable management requires the Store's atomic conditional-record capability. Persistence must succeed before a new config generation is published; failure refuses the mutation.
 - A read-only config directory has no effect on Store persistence. `config.overlay` (including file and boolean selectors) is not part of the current grammar and is refused. One-time migration removes that selector while preserving `config.locked` and imports old file state separately. Serving does not read `BUSBAR_CONFIG_OVERLAY`.
-- Boot recovers the complete overlay from the base Store before opening effective application plugins. An unavailable, incomplete, corrupt or newer overlay refuses recovery. `--ignore-overlay` explicitly ignores it (left untouched) without deleting its Store records. `--validate` does not open a Store or recover its overlay. See [Operations](operations.md#config-mutability-locked--overlay) for recovery and anchor changes.
+- Boot recovers the complete overlay from the base Store before opening effective application plugins. An unavailable, incomplete, corrupt or newer overlay refuses recovery. `--config-only` explicitly ignores it (left untouched) without deleting its Store records. `--validate` does not open a Store or recover its overlay. See [Operations](operations.md#config-mutability-locked--overlay) for recovery and anchor changes.
 
 ### `config_version`
 
 `config_version: 1` is the config stamp, `config.yaml`'s first key. The first 1.6.0 boot of a 1.5.5
 config (one with no stamp) upgrades it in place, writes the stamp, and keeps the original beside it as
 `config.yaml.1.5.5` (see [the 1.6 upgrade instructions](migration-1.6.md)). A config that already
-carries the stamp is read as written; a value other than the current one is refused at boot. Do not
-add or edit it by hand.
+carries the stamp is read as written; a value other than the current one is refused at boot. A new
+1.6.0 config starts with `config_version: 1`; never edit the stamp of an upgraded file.
 
 ### `telemetry`
 
@@ -137,13 +141,51 @@ telemetry:
 
 ### Plane sections and `oauth_as`
 
-A plane owns its own top-level section (`tools:`, `agents:`, `streams:`, `decisions:`, `mcp:`, and
+A plane owns its own top-level section (`pools:`, `tools:`, `agents:`, `streams:`, `decisions:`, and
 any other registered plane), parsed by that plane and documented in that plane's own documentation:
-[MCP](mcp.md), [A2A](a2a.md) and
-[voice.md](voice.md). Core reserves only the words listed under [Reserved names](#reserved-names) inside
+[MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md), [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) and
+[voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). Core reserves only the words listed under [Reserved names](#reserved-names) inside
 a plane section. `oauth_as:` is likewise an opaque section owned by the OAuth authorization-server
 plane (the MCP protected-resource metadata and its authorization servers); see that plane's
 documentation. Both are judged by their owners, not by this reference.
+
+#### Binding a route to its auth instances (`<plane>.routes.<id>.auth_instances`)
+
+Planes know nothing of auth, and auth plugins know nothing of planes: core authenticates a request,
+then calls the plane. A plane only states the class of caller a route admits (a key holder, anyone,
+or a **signed sender**). Which configured auth instances judge a route is core configuration, keyed
+by the plane instance's section and the route's id:
+
+```yaml
+identity-providers:
+  openai-webhooks:
+    module: webhook-signature
+    settings:
+      variant: standard-webhooks
+      signing_secret: { env: OPENAI_WEBHOOK_SECRET }   # whsec_...
+
+pools:
+  routes:
+    "11": { auth_instances: [openai-webhooks] }        # POST /v1/llm/webhooks/openai
+```
+
+- **Signed-ingress routes are not served until bound.** A route whose caller is a signed sender
+  (a webhook such as `POST /v1/llm/webhooks/openai`, route `11` of the plane rooted at `pools:`) has no verifier
+  until an entry here names one. Unbound, it is not mounted: a request to it is answered exactly as a
+  request to no route, and the boot log says `route '<plane>/<id>' ... is not served`.
+- **Bound, core verifies before the plane sees a byte.** The named instances verify the signature
+  over the exact body received. A missing or wrong signature, a body changed after signing, or a
+  message delivered a second time (each message id is admitted once) gets the one `401`, and the
+  plane is not called. Whether a signed route opens a unit is the route's own stated admission; a delivery route that states none is never billed.
+- **A route that states its caller's credential header and has no entry here** (plane-llm's Bedrock
+  routes state `authorization`, where SigV4 arrives) is judged by every configured auth instance that
+  reads that header (never one opened only for `auth.admin_auth`), and by the built-in `keys` where
+  `auth.chain` names it: `keys` reads a Busbar key from `authorization` as a Bearer (or from the
+  carriers its chain entry names). So `auth.chain: [keys, aws]` admits a SigV4-signed request and a
+  Bearer key alike on the Bedrock routes; a credential no member accepts is refused. With no member
+  reading the header the route is not mounted. A signed-ingress route never takes `keys` this way.
+- Each name must be an instance defined under `identity-providers:`; an empty list, an unknown name
+  or a route id the plane instance does not serve refuses the configuration, naming the route.
 
 ---
 
@@ -254,7 +296,7 @@ providers:
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `protocol` | string | **yes** (catalog) | n/a | The wire protocol (dialect) the provider speaks, for example `anthropic`, `openai`, `gemini`, `bedrock`, `responses` or `cohere`. Required in the catalog; there is no default. In a `config.yaml` provider entry an omitted `protocol` falls back to the catalog's value. An unknown protocol is a startup error. |
+| `protocol` | string | **yes** (catalog) | n/a | The wire protocol (dialect) the provider speaks, one of the words the loaded planes declare (the LLM plane: `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`, `bedrock-invoke`; the decisions plane: `jev`, `nanojev`, `gemini-decisions`, `openai-decisions`; the streaming plane: its realtime words, `openai` and `gemini`). Required in the catalog; there is no default. In a `config.yaml` provider entry an omitted `protocol` falls back to the catalog's value. A word no loaded plane declares is a startup error once a model reaches it, naming the supported words. |
 | `base_url` | string | **yes** | n/a | Scheme + host (+ optional path prefix). Must start with `https://` for external endpoints. An `http://` URL in the catalog is not blocked at parse time but will be rejected by the SSRF guard on deployment use. Trailing slash is trimmed. |
 | `error_map` | map<string, string> | no | `{}` | Maps a provider-specific error **code string** (from the JSON error body) to a canonical disposition class. Valid values: `rate_limit`, `overloaded`, `server_error`, `timeout`, `network`, `auth`, `billing`, `client_error`, `context_length`. An unrecognized class value is a startup error. HTTP-status classification (401→auth, 429→rate_limit, 5xx→server_error, etc.) applies automatically without an `error_map`; this field is only for provider-specific JSON codes. |
 | `path` | string | no | Protocol's standard path | Overrides the upstream request path appended to `base_url`. Must begin with `/`. Static, ignores the per-request model. Use when the API version is in `base_url` and the endpoint path differs from the protocol default (e.g. `/chat/completions` without `/v1`). |
@@ -329,13 +371,22 @@ listen: "0.0.0.0:8080"
 
 The value is passed directly to `tokio::net::TcpListener::bind`. An invalid or already-bound address is a fatal startup error.
 
+**Connection cap (new in 1.6.0).** `listen` is served by one listener per data worker (each binds the
+address with `SO_REUSEPORT`), and each of them holds at most 1024 connections at once; `admin_listen`
+is one listener with the same cap. The cap is not a setting. A worker that holds 1024 connections
+accepts no more until one ends, so later arrivals wait in the kernel's accept backlog. A connection
+accepted past the cap is closed without a byte, logged as a warning (the listener, the peer and the
+cap), and the listener backs off before it accepts again (5 ms, doubling to 250 ms; an admitted
+connection starts the sequence over). v1.5.5 had no connection cap on `listen`: it bounded requests
+only (`limits.max_inbound_concurrent`, 8192, excess shed with 503), which 1.6.0 keeps.
+
 ---
 
 ### `tls`
 
 Optional. When present, Busbar terminates inbound TLS natively (and, with
-`client_ca`, requires mutual TLS). When **absent**, Busbar serves plain HTTP,
-the historical default, unchanged.
+`client_ca`, requires mutual TLS). When **absent**, the listener serves plain HTTP
+only as [Listeners without TLS](#listeners-without-tls) allows.
 
 ```yaml
 tls:
@@ -360,7 +411,40 @@ Certs/keys are loaded once at startup; any missing or unparseable file is a fata
 startup error naming the file. ALPN offers `h2, http/1.1`: a client that offers h2 speaks
 HTTP/2, one that offers only http/1.1 is served HTTP/1.1. Rotate certs by replacing
 the files and restarting. Full operational guide:
-[`operations.md`](operations.md#inbound-tls--mutual-tls-mtls).
+[Inbound TLS and mutual TLS](tls.md).
+
+### Listeners without TLS
+
+The data listener (`listen`) and the admin listener (`admin_listen`) are judged each on its own:
+
+| The listener | Without TLS |
+|---|---|
+| Bound only to a loopback address: `127.0.0.0/8`, `[::1]`, or an IPv4-mapped loopback (`[::ffff:127.0.0.1]`) | Boots. It serves this host alone, so it needs no acceptance; the boot logs one warning line for it, naming its key and that it serves in the clear to this host only. |
+| Any other address: `0.0.0.0`, `[::]`, a private or link-local address, or a host name | Refused (BUSBAR-3172) unless its acceptance is written beside it with a reason. |
+
+Loopback is judged on the address the listener binds. A host name is never loopback by its spelling, not
+even `localhost`: the listener resolves a name through the host's resolver when it binds, so write
+`127.0.0.1:8080` or `[::1]:8080` to bind loopback. To serve a network listener in the clear deliberately
+(TLS ends at a load balancer in front of it, for example), write its acceptance:
+
+```yaml
+listen_insecure_transport: { accept: [plaintext], reason: "TLS terminates at the load balancer" }
+admin_listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific justification>" }
+```
+
+The reason is required (one printable line, at most 256 characters, not the `<why>` placeholder) and
+`plaintext` is the only word a listener accepts. A listener with TLS takes no acceptance: writing both is
+refused. The acceptance is file-only; the Store overlay cannot set it, and an overlay that sets TLS makes a
+file acceptance inert (the boot warns that it can be removed). Each listener served in the clear under an
+acceptance prints an error banner at boot and writes a `config.insecure_transport_accepted` audit row with
+resource `listener:<setting>:accept=plaintext`. An acceptance on a loopback listener is honoured the same
+way.
+
+The acceptance never implies admin mTLS: a network-exposed `admin_listen` without `admin_tls.client_ca`
+still refuses to boot unless `admin_require_mtls: false` is set (BUSBAR-3130).
+
+The upgrade from 1.5.5 writes the acceptance for each listener 1.5.5 served to the network without TLS; see
+[Listeners without TLS](migration-1.6.md#listeners-without-tls) in the migration guide.
 
 ---
 
@@ -369,7 +453,7 @@ the files and restarting. Full operational guide:
 Front-door identity for the data plane plus the admin chain and role policy.
 
 **Define once, reference by name.** Every identity provider is DEFINED once in the top-level
-`identity-providers:` map (`name -> {module, settings, max_admin_scope, token, browser_login}`) and
+`identity-providers:` map (`name -> {module, settings, max_admin_scope, browser_login}`) and
 REFERENCED BY BARE NAME from `auth.chain:`, `auth.admin_auth:` and `auth.role_bindings:`. One IdP that
 serves both planes is therefore configured ONCE. Under the retired grammar it had to be written
 inline in both chains, and nothing stopped the two copies from drifting. The built-ins `keys` (the
@@ -388,7 +472,7 @@ regroup or rotation stands ([Admin actions and self-service](token-exchange.md#a
 
 ```yaml
 identity-providers:
-  <operator-auth>: { module: <operator-auth-module>, token: { env: BUSBAR_ADMIN_TOKEN } }
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }
   ad:
     module: ad                                            # a `kind: auth` plugin
     settings: { server: "ldaps://corp", base_dn: "dc=corp" }
@@ -399,31 +483,33 @@ identity-providers:
 auth:
   signing_key: { file: /run/secrets/busbar-signing.key }  # REQUIRED with `keys`; busbar --generate-signing-key
   chain: [keys, ad]                                       # bare PROVIDER NAMES
-  admin_auth: [<operator-auth>, ad]
+  admin_auth: [admin-tokens, ad]
   role_bindings:
     ad:
       growth-eng: { allowed_pools: [fast], group: growth }
-      platform:   { group: acme, admin_scope: full }      # allowed_pools omitted = ALL pools
+      platform:   { group: acme, admin_scope: full }      # allowed_pools omitted = NO pools (write ["*"] for all)
 ```
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
 | `signing_key` | secret reference | **when `keys` is in the chain** | none | The ed25519 key Busbar signs + verifies virtual-key tokens with, as a secret reference (the canonical `{ module: <secret-plugin>, settings: {…} }` form, or a shorthand an admitted secret module declares; never an inline literal). Fleet-shared (every node verifying the same tokens resolves the same key). **Required whenever the data-plane chain names the built-in `keys` verifier**; its absence there fails `--validate`/boot. Busbar does **not** auto-generate one. Generate a key with `busbar --generate-signing-key`. Rotating it revokes every outstanding key. |
-| `chain` | list of provider NAMES | no | `[]` | The ordered DATA-PLANE authentication chain: the **sole** authority over whether a data-plane request needs a credential (the admin token never gates the data plane; see the axis note below). Each entry is a bare NAME: either a built-in (`keys`) or a key of the top-level `identity-providers:` map. A name that is neither is a **hard startup error** (fail-closed: never a silently-skipped identity provider). `[]` (default) is the open front door: development only, loud startup warning (the admin API stays gated by `admin_auth`). When the chain names `keys`, a **usable admin mint path** must exist (an `admin-tokens` provider with a `token:`, or an admin provider granting `full`). Otherwise no virtual key could ever be minted and the data plane would reject every request, so it is a **hard startup error**. A configured auth plugin that cannot be loaded (missing/untrusted tarball, wrong kind, `plugins.enabled: false`, or an ABI failure) is likewise a **hard startup error**. |
-| `admin_auth` | list of provider NAMES | no | `[admin-tokens]` | The chain gating `/api/v1/admin/*`, same bare-name references as `chain`. The built-in `admin-tokens` provider carries the operator credential as a secret reference (`token:`) on its definition. `[]` is refused at boot: there is no open admin posture. |
+| `chain` | list of provider NAMES | **yes** | none | The ordered DATA-PLANE authentication chain: the **sole** authority over whether a data-plane request needs a credential (the admin token never gates the data plane; see the axis note below). Each entry is a bare NAME: a built-in (`keys`, or `anonymous` for callers presenting no credential) or a key of the top-level `identity-providers:` map. A name that is neither is a **hard startup error** (fail-closed: never a silently-skipped identity provider). An empty chain, or a config with no `auth:` block, is refused at boot: an open relay is written explicitly as `chain: [anonymous]`, granted under `role_bindings.anonymous`. When the chain names `keys`, a **usable admin mint path** must exist (an `admin-tokens` provider with its `settings`, or an admin provider granting `full`). Otherwise no virtual key could ever be minted and the data plane would reject every request, so it is a **hard startup error**. A configured auth plugin that cannot be loaded (missing/untrusted tarball, wrong kind, `plugins.enabled: false`, or an ABI failure) is likewise a **hard startup error**. |
+| `admin_auth` | list of provider NAMES | no | `[admin-tokens, keys]` | The chain gating `/api/v1/admin/*`, same bare-name references as `chain`. The `admin-tokens` provider carries the operator credential as the SHA-256 of the admin token in its `settings` (`settings: { sha256: "<64 lower-case hex>" }`). `[]` is refused at boot: there is no open admin posture. |
 | `role_bindings` | map | no | `{}` | Role policy, NESTED BY PROVIDER NAME: `role_bindings.<provider>.<role> -> { allowed_pools?, group?, admin_scope?, verbs? }`. Keying by NAME (not by the backing plugin's own name) is what lets two named providers share one module and still hold independent grants. See below. |
 | `key_ttl` | duration string | no | `90d` | The lifetime of a key minted by the self-serve token exchange (`POST /auth/token`): the key expires `key_ttl` after it is minted. Read at every apply/reload. |
 | `require_if_match` | bool | no | `false` | When `true`, a guarded config mutation through the admin API that carries no `If-Match` header is refused `428` (`invalid_request` / `if_match_required`). Absent or `false` accepts a missing `If-Match`. `auth.policy.require_if_match` is not a key: it is refused as an unknown field. |
+| `one_time_tokens.max_unused_per_key` | integer | no | `256` | The most unused one-time tokens one issuer key may hold on one node (tokens a plane mints for a served principal, until each is used or expires). A mint past it is refused before any token is written: the plane is answered rate-limited (`R_RATE_LIMITED`). Always applied; at least `1` and at most `one_time_tokens.max_unused_per_node`, else the config is refused at load. Takes effect at the next apply or reload (a reload starts a fresh count). `auth.policy.max_outstanding_tickets_per_key` and `auth.tickets` are not keys: they are refused, and the `auth.tickets` refusal names these keys. |
+| `one_time_tokens.max_unused_per_node` | integer | no | `4096` | The most unused one-time tokens one node holds across every key; a mint past it is refused the same way. Always applied; at least `1`. Sixteen keys at the per-key default fill a node. |
 
-**The `identity-providers:` definition map.** `name -> { module, settings?, max_admin_scope?, token?, browser_login? }`.
+**The `identity-providers:` definition map.** `name -> { module, settings?, max_admin_scope?, browser_login? }`.
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
 | `module` | string | **yes** | n/a | Which `kind: auth` plugin (or built-in) backs this provider: the built-in `keys` / `admin-tokens`, or a `kind: auth` plugin name/alias. The SAME module may back SEVERAL named providers (different issuers, different ceilings). The NAME is the instance. |
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
 | `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token and fails `--validate`/boot. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
-| `token` | secret reference | no | none | The operator ADMIN credential, only meaningful on a provider whose `module` is the built-in `admin-tokens`; anywhere else it is a boot error. |
-| `browser_login` | map | no | none | `{ client_id?, client_secret? }`. PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). Failed credential sign-ins are limited by fixed engine constants (see [Login attempt limits](#login-attempt-limits)). <!-- docs-truth: depends on !2696 (unmerged; deletes `browser_login.failure_window`, `auth.login_limits.*`) and the owner ruling fixing `browser_login.max_failures` at 3 (no MR yet) --> |
+| `token` | n/a | no | n/a | The 1.5 operator credential. Refused in 1.6.0: the operator credential is the `admin-tokens` provider's `settings: { sha256: ... }` (the first-boot upgrade converts it). |
+| `browser_login` | map | no | none | `{ max_failures?, failure_window? }`: this provider's per-account sign-in limit (`max_failures` 1..=100, `failure_window` 1m..=24h), overriding `auth.login_limits.per_account` (see [Login attempt limits](#login-attempt-limits)). It holds no credential (the login client's `client_id`/`client_secret` are the plugin's own `settings:`, a `client_secret` there being a secret reference; `client_id`/`client_secret` under `browser_login` are refused, and the 1.5.5 upgrade moves them into `settings`). PRESENCE puts a button on the hosted login page; a provider without it is headless-only (still usable via `POST /auth/token`). |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
 
@@ -453,8 +539,8 @@ the shared principal: a session or task is reached only by presenting its id, a 
 and nothing lists state across anonymous callers.
 
 **Bedrock ingress.** Native Bedrock SDK clients authenticate with AWS SigV4. Mint a key with
-`"issue_aws_credential": true`; the response includes `aws_access_key_id` +
-`aws_secret_access_key` (shown once). Busbar verifies the inbound SigV4 signature natively
+`"issue": ["sigv4"]`; the response's `issued` carries `{kind: "sigv4", public_id, secret}`, the
+access key id and secret access key (shown once). Busbar verifies the inbound SigV4 signature natively
 (including body-hash integrity), then applies the key's group limits and pool ACL.
 
 #### `auth.role_bindings`: provider-scoped role policy
@@ -467,16 +553,27 @@ still hold independent grants.
 
 | Field | Notes |
 |---|---|
-| `allowed_pools` | DATA-PLANE grant: pools this role may target. OMITTED = ALL pools; an explicit `[]` = NO pools (an empty list is the empty set, everywhere in the config). Pool lists union across a principal's granting roles; any omitted grant widens the union to all pools. |
-| `allowed_<kind>s` | PLANE grant: the names of a plane kind's items this role may use, for example the servers or tools of a tool plane or the agents of an agent plane (the key is `allowed_` plus the plane's kind plus `s`). Three-state exactly as `allowed_pools`: omitted = all, an explicit `[]` = none, and the lists union across a principal's granting roles. The plane's own documentation names its kinds. |
+| `allowed_pools` | DATA-PLANE grant: pools this role may target. See the grant rule below: `["*"]` = every pool, `[]` = none, a list = those pools. |
+| `allowed_<root term>` | PLANE grant: the names of a plane's items this role may use. The key is `allowed_` plus the plane's root term exactly as the plane declares it, never with an `s` appended: `allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`. Any other spelling (`allowed_streamss`, `allowed_mcp_servers`, `allowed_tool`) is refused. A list = those items, `["*"]` = every item of that kind, `[]` = none. The plane's own documentation names its kinds. |
 | `group` | The `groups:` bucket this role's principals charge through. Absent = no group (authed + unlimited). With several bound groups the first in role order wins. |
 | `admin_scope` | The admin authority this role grants: `read-only` \| `full` (see [admin-api.md](admin-api.md#authentication--scopes)). Absent = none. A principal holds the highest scope its bound roles grant, then the asserting provider's `max_admin_scope` ceiling caps it (a `read-only` ceiling, which is the default and the recommended posture for an external IdP, reduces a `full` grant to `read-only`). Omitting `admin_scope` here is how a role gets no admin authority at all. |
-| *the role `"*"`* | 1.6.0. Binds the principals 1.5.5 admitted with no grant: a principal that asserts no roles, and, when the provider's table binds no other role, every principal the provider identifies. It grants what its fields state, like any role. A principal whose roles a named binding grants is judged by those alone; one asserting only roles the table does not name is still refused. 1.6.0 refuses a signed-in principal no binding grants (401), so the 1.6.0 upgrade writes `"*": {}` (every pool, no budget) for each data-plane provider whose users 1.5.5 admitted that way, with a warning: it keeps 1.5.5's access and is yours to tighten or remove. |
+| *the role `"*"`* | 1.6.0. Binds the principals 1.5.5 admitted with no grant: a principal that asserts no roles, and, when the provider's table binds no other role, every principal the provider identifies. It grants what its fields state, like any role. A principal whose roles a named binding grants is judged by those alone; one asserting only roles the table does not name is still refused. 1.6.0 refuses a signed-in principal no binding grants (401), so the 1.6.0 upgrade writes `"*": { allowed_pools: ["*"] }` (every pool, no budget) for each data-plane provider whose users 1.5.5 admitted that way, with a warning: it keeps 1.5.5's access and is yours to tighten or remove. Every migrated key and binding keeps `allowed_pools` as it had it, or gets `["*"]` when it had none (see the grant rule below). |
 | `verbs` | 1.6.0. The PER-VERB admin allow-list this role grants: `"*"` (every verb, exactly `admin_scope: full`) or a list of admin operation names from the closed verb table, e.g. `[get_keys, post_keys, get_ledger_totals]` (the snake-case operation names of the [admin API](admin-api.md), the 1.6.0 verbs by their own names). A named verb is admitted whatever scope it needs; any verb the list does not name is `403 forbidden`, the same answer a missing scope gets. `admin_scope` stays the 1.5.5 shorthand beside it (`read-only` = every read, `full` = every verb), and a principal holds the UNION of both across its bound roles. The provider's `max_admin_scope` caps a named verb as it caps `admin_scope`. Absent = only what `admin_scope` grants, as in 1.5.5. Any other shape, or a name the table does not declare, fails `--validate`/boot. |
+
+**The grant rule (deny by default: one judgement for every plane and every kind, applied to keys and role bindings alike).**
+
+1. A key or role binding reaches only what it is granted. Each plane has one grant, `allowed_<root term>` (the plane's root term exactly as it declares it, never pluralised: `allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`; any other spelling is refused): a list names those items, `["*"]` is every item of that kind, and `[]` or an absent key is none.
+2. A key or binding that states no `allowed_*` reaches nothing. Restricting or granting one kind never opens another.
+3. `"*"` is legal only as the sole member of a list, and no item of any kind may be named `*` (the configuration is refused).
+4. Roles union per kind: a role adds only the kinds it states.
+5. A plane installed later is reachable by no existing key until a grant names it.
+6. When a plane needs two kinds for one action (a tool call needs both the server and the tool), its one list must name both (`allowed_tools: [github, github_search_code]`).
+
+To give a key a whole kind, write it: `allowed_pools: [fast]` with `allowed_agents: ["*"]`.
 
 Admin access is therefore EITHER a role's `admin_scope` (through an identity provider named in `admin_auth`)
 OR the `admin-tokens` operator token. The admin chain is live-mutable over the API
-(`PUT /api/v1/admin/auth`) with an anti-lockout guard; see the [Admin API guide](./admin-api.md).
+(`PUT /api/v1/admin/admin-auth`) with an anti-lockout guard; see the [Admin API guide](./admin-api.md).
 
 #### identity-provider plugins
 
@@ -508,12 +605,12 @@ silent no-match, not an error.
 public_url: "https://busbar.example.com"
 plugins: { enabled: true }                      # the auth plugin's tarball is in plugins.dir
 identity-providers:
-  <operator-auth>: { module: <operator-auth-module>, token: { env: BUSBAR_ADMIN_TOKEN } }   # mints the keys
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }   # mints the keys
   sso:                                          # the provider NAME
     module: <auth-plugin>                       # the `kind: auth` plugin
-    settings: { }                               # the plugin's own settings
-    browser_login:
-      client_secret: { env: SSO_CLIENT_SECRET }
+    settings:                                   # the plugin's own settings
+      client_secret: { env: SSO_CLIENT_SECRET }   # the IdP app's secret, a reference
+    browser_login: {}                           # presence = a hosted-login button
     # max_admin_scope omitted ⇒ read-only, the most restrictive ceiling; with no
     # `admin_scope` in the role_bindings below, SSO grants no admin authority at all.
 auth:
@@ -644,67 +741,7 @@ other limit's.
 
 ### `rate_card` and `per_request_fee`
 
-Host-owned rate cards are the cost source.
-Every billable class a plane declares is the ledger (the four reserved LLM
-token tiers, plus any OPEN class a plane counts — a rerank's `search_units`, an A2A hop's `bytes`).
-Every count a provider reports is a ledger line under its class (owner ruling LEDGER-100): beside
-its tokens the LLM plane ledgers `search_units` (rerank search units, Anthropic web searches),
-`classifications` (Cohere `billed_units.classifications`), `web_fetch_requests` (Anthropic),
-`unitemized_tokens` (the tokens a provider's stated total counts above its itemized buckets),
-`images` (per-image answers: dall-e, Imagen, Titan, SDXL), `audio_ms` (a transcription's reported
-duration, in whole milliseconds) and one class per Bedrock guardrail policy-unit count
-(`guardrail_*`). None of these counts toward a `tokens:` cap;
-every spend figure is DERIVED at read time from exact class counts and the applicable dated rates,
-including fee units. A new card prices subsequent arrivals without repricing earlier usage.
-An attributed backdated amendment corrects only its declared window; `as_of` selects a reproducible
-history point. No derived money or rewritten booked row is stored. Card history and activation
-confirmation belong to the configured Store: a new card activates only after the Store confirms it
-was saved, and boot refuses if it cannot confirm its card.
-
-```yaml
-rate_card:
-  sonnet-anthropic: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75,
-                       units: { search_units: 0, classifications: 0, web_fetch_requests: 0,
-                               unitemized_tokens: 0, images: 0, audio_ms: 0,
-                               guardrail_automated_reasoning_policies: 0,
-                               guardrail_automated_reasoning_policy_units: 0,
-                               guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0,
-                               guardrail_contextual_grounding_policy_units: 0,
-                               guardrail_sensitive_information_policy_free_units: 0,
-                               guardrail_sensitive_information_policy_units: 0,
-                               guardrail_topic_policy_units: 0, guardrail_word_policy_units: 0 } }   # open classes: free, but explicitly configured
-  sonnet-bedrock:   { input_utok: 2.8, output_utok: 14.0, cache_write_utok: 3.5 }
-per_request_fee: 0
-```
-
-| Field | Type | Default | Notes |
-|---|---|---|---|
-| `rate_card` | map | absent (usage-based pricing off) | Rates keyed by configured model and plugin-declared unit. A present card must name every configured model: otherwise startup, `--validate` and `PUT /config/settings` refuse with a paste-ready zeroed stub of exactly the missing models (the card is AUTHORITATIVE and COMPLETE). A named model missing an open-unit rate only warns; quantities are still recorded and that unit is unpriced, not free. Configure an explicit `0` for a free unit. An omitted `input_utok`, `output_utok` or `cache_read_utok` prices at 0; an omitted `cache_write_utok` prices at `input_utok` (no separate write tariff, never 0). Invalid rates, unknown model names and undeclared unit names remain errors. Rates use MICRO-units (1e-6 abstract cost unit); `*_utok` values must be exactly representable in whole nano-units, with at most three decimal places. |
-| `units` | map, per entry | `{}` | Rates for OPEN (non-reserved) billable classes, alongside a model's four `*_utok` tiers: `{ <class>: <rate> }`, same MICRO-units-per-unit scale. The wire form is a non-negative integer, or an exact decimal STRING (`"0.5"`); a bare YAML/JSON float is refused — it has already lost precision through a binary double by the time serde sees it. A rate finer than 0.001 micro-units per unit, negative, or past ~1.8e16 is refused at parse ("finer than one nano-unit, the finest rate the card holds; round it to three decimal places"). A reserved class name (`input`, `output`, `cache_read`, `cache_write`) under `units:` is refused — it already has its own `*_utok` field. An unpriced class under a card that IS configured for the model REFUSES at the point it is hit, rather than silently billing `0` (see [Virtual keys and enforcement](#virtual-keys-and-enforcement)). |
-| `per_request_fee` | integer | `0` | Flat charge per request in MINOR units (hundredths of the abstract cost unit, the same unit as a `budget` limit), charged at admission into every chain bucket's request count (refunded on a non-2xx outcome). |
-
-Plugins report measurements, not prices. The host records each report under the current work's
-identity and computes cost from the ledger and applicable rate card. Unit names are plugin data:
-adding a new measured unit does not require a provider-specific pricing branch in core.
-A missing measurement is unknown; it must not be replaced with zero or a different unit.
-
-The rate numbers are **abstract cost units**: Busbar does pure integer math and never knows what
-currency they represent. Currency, symbols, and FX are display concerns owned by your dashboard.
-Routing's `cheapest` strategy derives its per-member scalar from the card as
-`(input_utok + output_utok) / 2`; pool members carry no cost fields.
-
-A configured rate the card cannot hold is a BOOT refusal, not a silent unpriced cell: a `*_utok`
-tier below half a nano-unit (e.g. `0.0004`) or past ~1.8e16 fails validation naming the model, the
-tier and the rate —
-
-```text
-rate_card['<model>'].<tier> = <rate> micro-units per token is a rate the card cannot hold
-(non-zero rates run from 0.0005 to about 1.8e16), so the class would bill as unpriced;
-configure 0 to make it free, or a rate in range
-```
-
-— rather than booting and refusing on the first hit. Configure an explicit `0`, or a rate inside
-the representable range.
+Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card and its legacy `*_utok` spelling are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
 
 <!-- docs-truth: `plugin_rate_cards` is not a configuration key: the config file and `PUT /config/settings` refuse it as an unknown field (`DeployCfg` and `RootSettings` deny unknown fields and have no such member). Plugin measurement rates are set only by a signed rate-history amendment of a measurement lane (`POST /ledger/amend-rate-history`), and the stored card keeps what it set. -->
 
@@ -712,13 +749,13 @@ the representable range.
 
 The reserved `rate_card` key is also accepted, core-owned, under every non-LLM plane's own section —
 `tools:`, `agents:`, `streams:`, `decisions:` — one card per plane, resolved independently of the
-flat/`pools` card above and of every other plane's card. Each entry is the same `{ *_utok fields,
+`pools.rate_card` card and of every other plane's card (there is no root `rate_card:` in 1.6.0). Each entry is the same `{ *_utok fields,
 units: {...} }` shape (a non-LLM plane's classes are all OPEN, so only `units:` is meaningful for
 it); the field-by-field grammar for each is documented in
-[MCP](mcp.md) (`tools.rate_card`, keyed by tool name — prices `tool_calls` and `bytes`),
-[A2A](a2a.md) (`agents.rate_card`, keyed `agent:<id>` — prices `bytes`, the request + response
+[MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) (`tools.rate_card`, keyed by tool name — prices `tool_calls` and `bytes`),
+[A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (`agents.rate_card`, keyed `agent:<id>` — prices `bytes`, the request + response
 body bytes an A2A hop relayed both ways), and
-[voice.md](voice.md) (`streams.rate_card`). The same rule applies to every plane:
+[voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md) (`streams.rate_card`). The same rule applies to every plane:
 its plugin declares the units it measures, and the host checks its configured lanes against
 those declarations. A present card must carry an entry for every configured
 lane (for example every agent under `agents:`); one silent about a lane fails boot and every apply
@@ -733,11 +770,14 @@ internal`; no figure moves, only the status and code the caller sees change.
 
 > **Upgrading from 1.5.5.** A 1.5.5 `rate_card:` that names every configured model still boots, but
 > each class its plane declares and the card does not price is left unpriced, with a warning naming
-> the lane and classes. To keep 1.5.5's billing, add the `units:` map above (every LLM open class
-> at `0`) to any one entry of the flat/`pools` card, and price the ones you bill. The
-> declared classes per plane are: `pools` (LLM) = `input`, `output`, `cache_read`, `cache_write`,
-> `search_units`, `classifications`, `web_fetch_requests`, `unitemized_tokens`, `images`, `audio_ms`, `guardrail_automated_reasoning_policies`, `guardrail_automated_reasoning_policy_units`, `guardrail_content_policy_image_units`, `guardrail_content_policy_units`, `guardrail_contextual_grounding_policy_units`, `guardrail_sensitive_information_policy_free_units`, `guardrail_sensitive_information_policy_units`, `guardrail_topic_policy_units`, `guardrail_word_policy_units`; `tools`
-> (MCP) = `tool_calls`, `bytes`; `agents` (A2A) = `bytes`; `decisions` = `decision`, `input_tokens`,
+> the lane and classes. To keep 1.5.5's billing, add a `units:` map (every LLM open class
+> at `0`) to any one entry of `pools.rate_card` (the upgrade moves a root `rate_card:` there), and
+> price the ones you bill. The declared classes per plane are: `pools` (LLM) = `input`, `output`,
+> `cache_read`, `cache_write` and the plane's open classes (40 in 1.6.0: `search_units`,
+> `classifications`, `web_fetch_requests`, the Bedrock `guardrail_*` units, the cache-write TTL,
+> Responses tool and Interactions tier classes, and others), listed in
+> [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee); `tools`
+> (MCP) = `tool_calls`, `bytes`; `agents` (A2A) = `bytes`; `decisions` = `decision`, `request`, `input_tokens`,
 > `output_tokens`; `streams` (voice) = `audio_tokens_in`, `audio_tokens_out`, `text_tokens_in`,
 > `text_tokens_out`, `audio_seconds_in`, `tool_calls`, `image_tokens_in`, `video_tokens_in`. (`cached_tokens` is reported by both duplex dialects but is
 > a SUBSET of the input token classes above, not a class beside them — pricing it too would
@@ -759,7 +799,7 @@ store:
 
 | `module` | Source | `settings` |
 |---|---|---|
-| `memory` | compiled in, no plugin | none |
+| `memory` | a plugin, compiled in | none |
 | a `kind: store` plugin alias | signed plugin tarball in `plugins.dir` | the plugin's own keys; see the plugin's documentation |
 
 `settings` is the store module's OWN opaque configuration, passed through verbatim. A non-`memory` store requires `plugins.enabled: true` and the store's tarball in `plugins.dir`, or Busbar refuses to boot naming the flag/plugin. Which durable stores exist, what each one's `settings` take, and whether a store is single-node or cluster-shared are the store plugin's own documentation, not core's.
@@ -797,16 +837,18 @@ Declares which catalog providers this deployment uses and supplies the env var h
 |---|---|---|---|---|
 | `api_key` | secret reference | **yes** | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. `none` is rejected with `auth: jwt-bearer` and `auth: oauth-client-credentials`, which mint their token FROM the credential. Omitting `api_key` is still an error. |
 | `protocol` | string | no | Catalog value | Override the catalog protocol. Rarely needed. An omitted value takes the catalog entry's `protocol`, which is required there. |
-| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#advanced). <!-- docs-truth: whether a configured provider host on a private address is dialed depends on the unbuilt guard change described under the destination guard (owner ruling 23:15Z) --> Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
+| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host also needs `allow_private: true` on the entry. Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
 | `error_map` | map<string, string> | no | `{}` merged onto catalog | Merged with the catalog's `error_map`; deployment entries win per code. |
 | `path` | string | no | Catalog value | Override the upstream path. Must begin with `/`. |
 | `path_base` | string | no | Catalog value | Override the URL-model base segment (Gemini or Anthropic), keeping the per-request verb suffix. Must begin with `/`. For Gemini-on-Vertex and Claude-on-Vertex. |
 | *provider options* | per name | no | none | Any value the provider's own API accepts in a request header or query parameter, written under the provider's own name directly in the entry (see [Provider options](#provider-options)). |
 | `auth` | string | no | Catalog value | The egress auth style: a word declared by an admitted `kind: auth` plugin, or a `module:` instance name (see the catalog `auth` field above). |
 | `token_url` | string | no | Catalog value | OAuth token endpoint for `oauth-client-credentials`. |
+| `insecure_transport` | object | no | none | `{ accept: plaintext, reason: "..." }`: accepts plaintext for the provider's own token endpoint (`token_url`) when it is served on loopback. It is the acceptance of the outbound auth binding Busbar opens for the provider's `auth` style (no config block names that binding). **Loopback only**: refused (BUSBAR-3163) unless the effective `token_url` is on a loopback host (127.0.0.0/8, `::1`, `localhost`), and refused when the provider's `auth` names an `identity-providers:` instance (write `insecure_transport` on that instance instead). Never in `providers.yaml`. The credential crosses in clear to loopback alone (see [the plaintext rule](#advancedtls)). The first-boot upgrade writes it for a 1.5.5 provider whose `token_url` is `http://` on loopback, and reports a `token_url` that is `http://` on any other host (BUSBAR-3160). |
 | `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
 | `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
 | `health` | object | no | Catalog value | Override the catalog's health probe config. |
+| `allow_private` | bool | no | `false` | Lets this provider's own configured origin be a private or loopback address (the destination guard refuses one otherwise). Operator consent: refused in `providers.yaml`. Cloud metadata stays refused. |
 | `allow_metadata_hosts` | list<string> | no | — | **Retired in 1.6.0 and refused** (BUSBAR-3136): cloud metadata is refused for every outbound connection and no configuration admits it. the first-boot migration removes it (BUSBAR-3411). |
 
 **Credential format by protocol** (the VALUE the `api_key` reference resolves to):
@@ -840,70 +882,7 @@ providers:
 
 ### `models`
 
-A model is a **lane**: one model at one provider, with its own concurrency semaphore, lifetime budget, and breaker cell. Models must be defined here before they can be used as pool members or targeted directly.
-
-| Field | Type | Required | Default | Notes |
-|---|---|---|---|---|
-| `provider` | string | **yes** | n/a | Must name a key in this file's `providers` map. |
-| `max_concurrent` | integer | no | unset (unbounded) | Optional per-lane concurrency limiter: the max simultaneous in-flight requests for this lane (semaphore size). **Omit it for no cap** (unbounded): a limiter you opt into, mirroring `max_requests`. Set a positive integer to cap. Must be ≥ 1 when set (`0` = a lane that never admits a request = startup error). |
-| `max_requests` | integer | no | `-1` | Lifetime request budget. `-1` (default) = unlimited. When the counter reaches `0` the lane is unusable. Must not be `0` (zero budget = permanently unusable = startup error). |
-| `default_max_tokens` | integer | no | `4096` | Injected **only** on a cross-protocol hop to a backend that requires `max_tokens` (Anthropic protocol) when the caller omitted it. Has no effect on same-protocol passthrough. Must be > 0 when set. |
-| `upstream_model` | string | no | the config key | The model id sent to the provider on the wire (request body for body-model protocols; URL path for path-model protocols like Bedrock/Gemini; and health probes). Defaults to the config key. Set it when the key can't be the wire id: most commonly to run the **same model behind two providers** (the keys must differ, but each needs its own provider-specific model string). Must be non-empty when set. Metrics, breaker cells, and logs still key off the config key, not this. |
-| `attempt_timeout_ms` | integer | no | unset (no cap) | Per-attempt cap, in milliseconds, on time to **response headers** (the hang detector). If the provider has not started answering within the cap, the attempt is treated exactly like a transport timeout: the breaker records a transient failure and the request fails over to the next pool member within the same request. Because the cap covers only connect + headers, a healthy long **stream body** is never cut off by it. A pool member's own `attempt_timeout_ms` overrides this per pool. Must be ≥ 1 when set (0 is a startup error); always floored by the request's remaining `failover.timeout_secs` budget. |
-| `reasoning` | bool | no | `false` | Operator declaration that this model accepts reasoning/thinking request parameters (Anthropic `thinking`, Gemini `thinkingConfig`, OpenAI `reasoning_effort`). Gates the [cross-protocol reasoning carry](#cross-protocol-reasoning-reasoning): without the flag, a translated reasoning ask is dropped at the seam (warned) and never sent, so a non-reasoning model can never 400 from translation. Capability is per-model, not per-provider (Sonnet takes `thinking`; Haiku rejects it). You declare what you deployed, like `context_max`. A pool member's `reasoning` overrides this per pool. Same-protocol passthrough ignores it. |
-| `prompt_caching` | bool | no | `false` | Operator declaration that this model accepts prompt-cache markers on dialects where the marker is **model-gated**: Bedrock Converse's `cachePoint`, which Claude accepts but Amazon Nova hard-rejects with a 400 ("extraneous key"). The cache twin of `reasoning`: without the flag, cross-protocol `cache_control` breakpoints headed to such a dialect are dropped at the seam (warned) and the request proceeds uncached, fail-safe, never a translation-induced 400. Set it on Claude-on-Bedrock models to keep their prompt caching across the Anthropic→Bedrock translation. Dialects whose cache form is universally accepted (the Anthropic API's `cache_control`) ignore the flag, as does same-protocol passthrough (byte-exact). |
-
-```yaml
-models:
-  claude-sonnet-4-5:
-    provider: anthropic
-    max_concurrent: 20
-    max_requests: -1
-    default_max_tokens: 8192
-
-  gpt-4o:
-    provider: openai
-    max_concurrent: 20
-
-  gemini-1.5-pro:
-    provider: gemini
-    max_concurrent: 15
-
-  nova-pro:
-    provider: bedrock-us-east-1
-    max_concurrent: 10
-```
-
-**Direct routing:** a model named `my-model` is reachable at `POST /my-model/v1/messages` (Anthropic ingress). The ad-hoc route `POST /{provider}/{model}/v1/messages` bypasses the model map entirely: it routes to the named provider with the named model string, using no pool.
-
-**Reserved name:** a model named `admin` is a startup error.
-
-#### Same model, two providers (`upstream_model`)
-
-To run one real model: say Claude 3.5 Sonnet, behind **both** Anthropic and Bedrock in a single failover pool, the two model keys must differ (keys are unique), but each provider expects its own model string. `upstream_model` carries the provider-specific wire id while the key stays a stable operator alias:
-
-```yaml
-models:
-  sonnet-anthropic:
-    provider: anthropic
-    max_concurrent: 20
-    upstream_model: claude-3-5-sonnet-20241022             # what Anthropic expects on the wire
-  sonnet-bedrock:
-    provider: bedrock-us-east-1
-    max_concurrent: 10
-    upstream_model: anthropic.claude-3-5-sonnet-20241022-v2:0   # Bedrock's modelId
-
-pools:
-  sonnet:                                  # clients call ONE name: POST /sonnet/v1/messages
-    members:
-      - model: sonnet-anthropic
-        weight: 3                          # primary
-      - model: sonnet-bedrock
-        weight: 1                          # cross-provider failover lane
-```
-
-Clients always address `sonnet`; when Anthropic rate-limits or trips its breaker, Busbar fails over in-flight to the **same model** on Bedrock. Health probes use `upstream_model` too, so a lane can't report healthy on the alias while real traffic fails on the wrong upstream id. Models without a collision (e.g. `gpt-4o`) need no `upstream_model`: the key already is the wire id.
-
+Plane-owned: `models` is a reserved key inside the model plane's `pools:` block (a legacy root `models:` is moved there by the migration). Its fields, the upstream model id and the rest are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#models). Core only checks that a `provider` a member names exists in the [provider library](#providers).
 ---
 
 ### `pools`
@@ -944,76 +923,19 @@ Selection uses Nginx-style smooth weighted round-robin (SWRR) across the healthy
 
 **Empty `members` list is a startup error.**
 
-A pool spanning members that use different underlying protocols produces a startup **warning** (not an error). Cross-protocol requests are translated via the IR (intermediate representation), which carries every field it models into the target's native shape. Source-only fields (e.g. OpenAI `logit_bias`) are dropped before reaching a foreign backend, and so are the few standard ones with no representation on the target at all; the list is in [Fields the target protocol cannot express](https://getbusbar.com/docs/protocols/#fields-the-target-protocol-cannot-express), and every drop emits a `warn!` naming the field. Attachments (documents, audio, video) cross. Same-protocol members are unaffected: those requests are forwarded byte-for-byte.
+A pool spanning members that use different underlying protocols produces a startup **warning** (not an error). Cross-protocol requests are translated via the IR (intermediate representation), which carries every field it models into the target's native shape. Source-only fields (e.g. OpenAI `logit_bias`) are dropped before reaching a foreign backend, and so are the few standard ones with no representation on the target at all; the list is in [Fields the target protocol cannot express](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md#fields-the-target-protocol-cannot-express), and every drop emits a `warn!` naming the field. Attachments (documents, audio, video) cross. Same-protocol members are unaffected: those requests are forwarded byte-for-byte.
 
 ---
 
 #### Per-attempt timeouts (`attempt_timeout_ms`)
 
-Some providers fail by **hanging**: the connection opens, then nothing comes back for minutes. The ordinary transport timeout is sized for a full response and is far too long to catch this. `attempt_timeout_ms` caps how long a single attempt may wait for **response headers**; when it expires, the attempt is recorded as a transient failure on that member's breaker cell and the request fails over to the next member, all within the same request.
-
-Two layers, member wins over model:
-
-```yaml
-models:
-  gemini-pro:
-    provider: gemini
-    max_concurrent: 20
-    attempt_timeout_ms: 10000     # model-level default: give it 10s anywhere
-
-pools:
-  batch:
-    members:
-      - model: gemini-pro         # inherits the model's 10000ms
-      - model: gpt-4o
-  realtime:
-    members:
-      - model: gemini-pro
-        attempt_timeout_ms: 50    # THIS pool can't wait: hop after 50ms
-      - model: gpt-4o
-```
-
-Details:
-
-- The cap covers **connect + time to response headers only**. A healthy stream that has started answering is never cut off mid-body by it.
-- Expiry is classified like a network timeout: it counts toward the breaker's transient streak (repeated hangs trip the lane) and shows up in metrics as `disposition="attempt_timeout"` on `busbar_upstream_failures_total` and `reason="attempt_timeout"` on `busbar_failovers_total`.
-- The cap is always floored by the request's remaining [`failover.timeout_secs`](#failover) budget; it can never extend a request past that.
-- Unset means no per-attempt cap (the transport timeout still applies). `0` is a startup error; disable by omitting the field.
+The per-attempt time-to-first-header cap is a generic member setting that a plane accepts in its block; see [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#per-attempt-timeouts-attempt_timeout_ms) for the model plane's grammar. The cap is always floored by the request's remaining [`failover`](#failover) budget.
 
 ---
 
 #### Cross-protocol reasoning (`reasoning`)
 
-The reasoning/thinking ask translates between the three protocols that model it: OpenAI `reasoning_effort` and Responses `reasoning.effort` (words), Anthropic `thinking.budget_tokens` and Gemini `thinkingConfig.thinkingBudget` (token budgets). Number to number is a straight copy; words and numbers convert through the effort table below. The response-side thinking content (thinking blocks, thought parts) already translates losslessly and needs no configuration.
-
-The ask is **gated per lane** because thinking support is per-model, not per-protocol, and Busbar keeps no model database. `reasoning: true` on a model (or a pool member, which wins) declares "this backend accepts thinking params":
-
-```yaml
-models:
-  claude-sonnet:
-    provider: anthropic
-    max_concurrent: 20
-    reasoning: true       # this model accepts thinking params
-  claude-haiku:
-    provider: anthropic
-    max_concurrent: 40    # no flag: a translated reasoning ask is dropped (warned), never sent
-```
-
-With the flag set, an OpenAI client's `reasoning_effort: "high"` reaches this Claude lane as `thinking: {type: enabled, budget_tokens: 16384}`; a Gemini client's `thinkingBudget: 6000` reaches it as `budget_tokens: 6000`. Without the flag the request still succeeds, thinking at the backend's default level.
-
-The effort table (word ↔ number conversion, both directions) is operator-tunable:
-
-```yaml
-limits:
-  reasoning_effort_budgets:   # defaults shown; must be ascending, all > 0
-    minimal: 1024
-    low: 4096
-    medium: 8192
-    high: 16384
-```
-
-Guard rails, applied automatically: the budget is clamped to leave at least 1024 answer tokens under `max_tokens` (Anthropic requires `budget_tokens < max_tokens`), and when `max_tokens` is too small to fit any thinking the ask is dropped with a warn. Anthropic rejects `temperature`/`top_k` alongside thinking, so those knobs are omitted (warned) when a thinking ask is emitted to an Anthropic backend. Gemini's dynamic `-1` round-trips to Gemini verbatim and projects elsewhere as `medium`.
-
+Plane-owned: the model plane's reasoning/thinking translation and its per-effort budgets are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#cross-protocol-reasoning-reasoning).
 ---
 
 #### Pool `hooks`: ordering and gates
@@ -1093,7 +1015,7 @@ with a pool's own value differently, by TYPE:
 
 **Semantics:**
 
-- The `cheapest` strategy derives each member's cost scalar from the top-level `rate_card`
+- The `cheapest` strategy derives each member's cost scalar from `pools.rate_card`
   (members carry no cost fields).
 - All decision gates (the pool's own and every all-pools attach) fire **concurrently** per request
   and reconcile deterministically: any `reject` wins (the lowest-`priority` gate's status/message
@@ -1117,7 +1039,7 @@ with a pool's own value differently, by TYPE:
 | `prompt` | `no` \| `ro` \| `rw` | `no` | Prompt-content grant: `ro` sends the prompt read-only; `rw` additionally allows a `rewrite` reply. `rw` on a tap is a startup error. |
 | `user` | `no` \| `ro` | `no` | Caller-identity grant: governance key id/name (never the secret) + the body's end-user field. |
 | `priority` | integer | `0` | Chain ordering key: orders the rewrite transform chain and tie-breaks the reconcile. |
-| `signals` | list<string> | `[]` | Typed signals this hook requests from the signal catalog (names are the catalog's; an unknown name fails parse). Omission grants no additional signal. Declaring a signal here is what makes the engine compute and project it. <!-- docs-truth: owner KEEP 23:15Z; CONFIG-DELTA lists `hooks.<h>.signals` as DC-7 (kept, W2g !2688 left it). -->|
+| `signals` | list<string> | `[]` | Typed signals this hook requests from the signal catalog (names are the catalog's; an unknown name fails parse). Omission grants no additional signal. Declaring a signal here is what makes the engine compute and project it. |
 
 The per-member `tier` and `tags` fields documented in [Members and weights](#members-and-weights)
 feed the ordering strategies and gate candidates. The deciding policy and the answering member
@@ -1130,7 +1052,7 @@ no response header names them.
 
 Circuit-breaker tuning for one target. On the LLM plane a target is a `(pool, lane)` cell, and the state is independent per pool: a lane open in pool A can be closed in pool B. Lane-global state (hard-down, lifetime budget, concurrency semaphore) is shared across all pools.
 
-**This block is accepted on a pool, and only on a pool.** On the LLM plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (bare registration names from the same section; a member from another section, or one the section does not define, fails boot), `repeatable:` (the operations that may be performed twice; default none) and the same `breaker:` block with the same keys, validation and defaults as below. A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; the first-boot migration moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](mcp.md) and [A2A](a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](voice.md). The same is true of `tools.<server>.sampling_bounds`, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](mcp.md).
+**This block is accepted on a pool, and only on a pool.** On the LLM plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (at least two bare registration names from the same section; a member from another section, or one the section does not define, fails boot), `on_exhausted:` only as `{ fallback_pool: <name> }`, a boolean `member_granted:`, and the same `breaker:` block with the same keys, validation and defaults as below; any other field (`repeatable`, `hooks`, `failover`, `affinity`, `weights`, `tier`, ...) is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; the first-boot migration moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). The same is true of `tools.<server>.sampling_bounds`, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md).
 
 ```yaml
 tools:
@@ -1244,10 +1166,10 @@ A keyword stays bare; a reference is structured (the `on_X` convention):
 
 | Value | Behavior |
 |---|---|
-| `reject` | Return `503 Service Unavailable` with a `Retry-After` header. When a member is in breaker cooldown, `Retry-After` is the soonest genuine cooldown expiry; when exhaustion is pure saturation (every member at its `max_concurrent` limit, breakers closed), it is a small saturation floor instead of `1`. This is the default when `on_exhausted` is omitted. No alias spellings. |
+| `reject` | Return `503 Service Unavailable` with a `Retry-After` header ([how it is computed](failover.md#pool-exhaustion)). This is the default when `on_exhausted` is omitted. No alias spellings. |
 | `least_bad` | Route to the member whose cooldown expires soonest **that still has a free concurrency permit**, even though it is Open. A soonest member that is itself at capacity is skipped in favour of a servable sibling (rather than a hard 503); only when no admissible member has a free permit does it fall through to `reject`. The request is likely to fail, but degraded service is preferred over a hard 503. This is logged as a degraded dispatch. No alias spellings. |
 | `{ fallback_pool: <name> }` | Route the request to another named pool and run its full selection logic. Cycles (`primary` to `overflow` back to `primary`) and self-references are detected at startup and are errors. |
-| `{ queue: { max_ms: <ms> } }` | Wait a **bounded** time for a concurrency permit to free on an at-capacity member, then dispatch on the freed lane. The waiter acquires directly on the candidate lanes' own FIFO semaphores, so a freed permit wakes **exactly one** waiter (no lost wakeup, no thundering herd). The wait is bounded by `min(max_ms, remaining failover budget)` and can never block past `failover.timeout_secs`; on winning a permit the lane's breaker is **re-checked** (a lane that tripped Open while queued is dropped and the wait continues on the rest). On deadline, a closed semaphore, or no remaining candidates it falls through to `reject`. Queueing only helps **saturation** (at-capacity) exhaustion. If every excluded member is dead / budget-exhausted / breaker-open it sheds immediately without waiting. `max_ms` is a required inner key. No alias spellings. Live park depth: `busbar_pool_queued{pool}`. |
+| `{ queue: { max_ms: <ms> } }` | Wait up to `max_ms` (never past the failover budget) for a permit on an at-capacity member, then dispatch; otherwise fall through to `reject`. It only helps saturation, never a dead or tripped pool. The waiting rules are in [pool exhaustion](failover.md#pool-exhaustion). `max_ms` is a required inner key. No alias spellings. Live park depth: `busbar_pool_queued{pool}`. |
 
 `reject` and `least_bad` are matched as exact bare strings with no alias spellings (a typo or any other spelling is an unknown-keyword boot error). `fallback_pool` and `queue` are structured mappings with no alias spellings either, and take exactly one of `fallback_pool` / `queue` (both present is an error). **Unknown keywords or a malformed structure are a fatal startup error** (not a runtime 503).
 
@@ -1281,65 +1203,12 @@ Affinity is a **preference, not a hard pin**. If the sticky member is tripped, d
 
 #### Context-length failover
 
-Declare each member's `context_max` so an oversized request fails over to a larger-context member instead of returning an error: and without penalizing the smaller lane, since a context-length overflow is not an upstream fault.
-
-```yaml
-pools:
-  long-context:
-    members:
-      - model: claude-sonnet-4-5
-        context_max: 200000
-      - model: gemini-1.5-pro
-        context_max: 1000000
-```
-
-When a member returns a context-length error, Busbar:
-1. Excludes from the **current request** any candidate whose known `context_max` is ≤ the failed lane's.
-2. Fails over to a member with a larger (or unknown) `context_max`.
-3. Records no breaker penalty against the smaller lane.
-
-Members without `context_max` set are always eligible for context-length failover (their capacity is unknown; Busbar treats unknown as potentially unlimited).
-
+Plane-owned: how a plane declares a member's context ceiling and how an oversized request fails over is documented by that plane; for the model plane see [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#context-length-failover). Core supplies only the generic failover walk ([failover](failover.md)).
 ---
 
 ### `limits`
 
-Optional. Exposes the operational limits below (plus `reasoning_effort_budgets`, see [Cross-protocol reasoning](#cross-protocol-reasoning-reasoning)) so operators can tune them without rebuilding. All fields default to their historical values, so omitting this block is a no-op.
-
-```yaml
-limits:
-  max_inbound_concurrent: 8192    # 0 = unlimited; > 0 caps in-flight inbound and sheds excess (503)
-  request_body_max_bytes: 33554432  # 32 MiB
-  upstream_request_timeout_secs: 300
-  tls_handshake_timeout_secs: 10
-  request_body_read_timeout_secs: 30  # max gap between inbound body frames (slow-loris body defense)
-  pool_max_idle_per_host: 8192   # = max_inbound_concurrent's default, by design
-  pool_idle_timeout_secs: 300     # 5 min
-  hard_down_cooldown_secs: 1800   # 30 min
-  upstream_error_body_max_bytes: 262144  # 256 KiB
-  max_honored_retry_after_secs: 86400 # 24 h
-  default_max_tokens: 4096
-  max_keys_per_principal: 0       # 0 = unlimited; >0 caps LIVE keys bound to one group (per-user anti-sprawl)
-  max_auto_provisioned_groups: 0  # 0 = unlimited; >0 caps how many groups a mint may auto-provision
-```
-
-| Field | Type | Default | Notes |
-|---|---|---|---|
-| `max_inbound_concurrent` | integer | `8192` | Global inbound concurrency cap, applied outermost (before request bodies are buffered), so it is the global bound on peak request memory: worst case is this limit times `request_body_max_bytes`. A request that arrives while the cap is full is **shed**, returned a `503` with `Retry-After` immediately, rather than queued behind the cap (the layer is a `tower::limit::GlobalConcurrencyLimitLayer` wrapped in `tower::load_shed`). `0` = unlimited (no cap layer installed). **Restart-to-apply**: it is captured once in `main()` and baked into the router at process start; a config apply swaps only the `App`, never the router, so the semaphore's permit count cannot change live. `reload_to_apply` flags `limits.max_inbound_concurrent` when set. |
-| `request_body_max_bytes` | integer | `33554432` | Maximum inbound request body size (bytes). Exceeding this returns a protocol-native 413. **Partially restart-to-apply, not flagged by `reload_to_apply` (a known limitation):** the inbound 413 threshold (`axum::extract::DefaultBodyLimit`) is boot-frozen the same way as `max_inbound_concurrent` above, but the coupled egress translate/buffer cap (`limits::translate_body_max_bytes()`) reads a live snapshot re-installed on every apply. A live `PUT` therefore only half-applies: **lowering** this value moves the egress cap down immediately while the inbound 413 threshold stays at the boot value, so a request body can land in the gap between the two: accepted inbound, but no longer buffer-translatable on a cross-protocol hop, breaking the "accepted implies translatable" invariant. `reload_to_apply` does not flag this field: flagging it dotted would mis-state that the whole field is stored-not-live when three of its four consumers are in fact live. The fix (make the inbound limit read the live snapshot, or otherwise pin the coupling) is not made because it touches the request path and the router layer stack. |
-| `upstream_request_timeout_secs` | integer | `300` | Per-upstream-request wall-clock timeout. Applies to both the connect and the full response. **Restart-to-apply**: the upstream `reqwest::Client` is built once at boot and reused across config applies (warm connection pools are kept deliberately), so a live `PUT` changes the stored value but not the running client. `reload_to_apply` flags `limits.upstream_request_timeout_secs` when set. |
-| `tls_handshake_timeout_secs` | integer | `10` | Wall-clock cap on each inbound TLS handshake; prevents slowloris / handshake-flood. Ignored when `tls:` is absent. |
-| `request_body_read_timeout_secs` | integer | `30` | Maximum time allowed between inbound request-body frames before the connection is dropped. Closes the slow-loris body gap the header-read timeout does not cover. |
-| `pool_max_idle_per_host` | integer | `8192` | HTTP connection pool idle connection limit per upstream host. The default equals `max_inbound_concurrent`'s default by design (each in-flight request holds at most one upstream connection); lower it if you front many distinct upstream hosts. **Restart-to-apply** (same boot-scoped `UpstreamClients` reuse as above; `reload_to_apply` flags `limits.pool_max_idle_per_host`). |
-| `pool_idle_timeout_secs` | integer | `300` | How long an idle keep-alive connection stays in the upstream pool before being closed. The 300s default keeps the warm working set alive across inter-burst gaps (TCP keepalive validates idle sockets in the meantime); lower it to shed idle sockets sooner. **Restart-to-apply** (same boot-scoped `UpstreamClients` reuse; `reload_to_apply` flags `limits.pool_idle_timeout_secs`). The connect timeout (10s) and TCP keepalive (60s) baked into the same client builder are not configurable at all. |
-| `hard_down_cooldown_secs` | integer | `1800` | Sticky cooldown for `auth`/`billing` breaker dispositions (hard-down). Recovering these lanes requires a successful health probe. |
-| `upstream_error_body_max_bytes` | integer | `262144` | Maximum bytes buffered from a non-2xx upstream response body for error classification. |
-| `max_honored_retry_after_secs` | integer | `86400` | Maximum value honored from an upstream `Retry-After` header (to prevent overflow). |
-| `default_max_tokens` | integer | `4096` | Gateway-wide default injected on cross-protocol hops to Anthropic when the caller omitted `max_tokens`. Overridden by a per-model `default_max_tokens` when set. |
-| `max_keys_per_principal` | integer | `0` | Anti-sprawl cap: the maximum number of **live** keys (enabled and not revoked) that may be bound to one group, the unbound bucket included. `0` = unlimited. Enforced on `POST /keys` **and** on a `PATCH /keys/{id}` rebind; over cap is a terminal `409 conflict`. |
-| `max_auto_provisioned_groups` | integer | `0` | Anti-sprawl cap on the SHAPE of the limit tree: the maximum size of the runtime group set that `POST /keys` may grow by auto-provisioning (`parent:`). `0` = unlimited. Over ceiling is a terminal `409 conflict`; binding to an existing group is unaffected. |
-
-<!-- docs-truth: `limits.datagram_line_memory_bytes` is deleted by !2658 (unmerged; the limit becomes unlimited, its former default); its row and the datagram LINE memory-credit paragraphs are removed. Dev still accepts the key until that MR lands. -->
+Plane-owned: the model plane's operational limits (`default_max_tokens`, `reasoning_effort_budgets`, `request_body_max_bytes`) live inside its own root block and are documented in [plane-llm configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#limits). Core's own limits are under [`advanced`](#advanced) and [`outbound`](#outbound).
 
 ---
 
@@ -1381,7 +1250,7 @@ a fully live deletion returns `204`. Route mounting has its separate restart req
 absent at boot remains unavailable until restart. Export definitions are not part of the single-value
 `PUT /config/settings` overlay.
 
-**Response headers moved.** `Server-Timing: busbar;dur=<ms>` (formerly `observability.emit_server_timing`) is now a `telemetry.response_headers` toggle, default `false` (1.6 development builds read it under `advanced.response_headers`; that key is carried there with one warning line). The 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers and their `route_policy` toggle are removed (see [migration-1.6.md](migration-1.6.md)). See [`telemetry.response_headers`](#telemetryresponse_headers) below and [observability.md#response-headers](observability.md#response-headers) for the full catalogue. the first-boot migration moves an old `observability.emit_server_timing` key for you; the old key is otherwise an `unknown field` boot error.
+**Response headers moved.** `Server-Timing: busbar;dur=<ms>` (formerly `observability.emit_server_timing`) is now a `telemetry.response_headers` toggle, default `false` (an old `advanced.response_headers` key is carried there with one warning line). The 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers are kept as the opt-in `telemetry.response_headers.route_policy` toggle, default `false` (the 1.5.5 `advanced.response_headers.route_policy` is carried as written; see [migration-1.6.md](migration-1.6.md)). See [`telemetry.response_headers`](#telemetryresponse_headers) below and [observability.md#response-headers](observability.md#response-headers) for the full catalogue. the first-boot migration moves an old `observability.emit_server_timing` key for you; the old key is otherwise an `unknown field` boot error.
 
 ---
 
@@ -1406,11 +1275,12 @@ unlimited (access only).
 ```
 
 - `group` must name a configured `groups:` entry (`400` otherwise). Omitted = unlimited key. **Auto-provision**: when `group` names a leaf that does NOT yet exist and `parent` names an existing group, the leaf is created automatically (limits stamped from the nearest-ancestor `child_default`; inherit-only when none), bound to the key, and live in the enforcement chain immediately. If the group already exists, `parent` must match its actual parent (`409` otherwise: a mint never re-homes). Requires `full` scope.
-- `allowed_pools` omitted = ALL pools; an explicit `[]` = NO pools (C6: an empty list is the
+- `allowed_pools` absent or `[]` = NO pools, `["*"]` = ALL pools (an empty list is the
   empty set). The intent is stored exactly as given.
 - `expires_in` / `expires_at` are mutually exclusive; the default lifetime is 90 days.
-- `"issue_aws_credential": true` additionally returns `aws_access_key_id` +
-  `aws_secret_access_key` for Bedrock-SDK (SigV4) clients: both shown once.
+- `"issue": ["sigv4"]` additionally returns, under `issued`, an AWS access key id (`public_id`) and
+  secret access key (`secret`) for Bedrock-SDK (SigV4) clients: shown once. (The 1.5.5
+  `issue_aws_credential` field is refused as unknown.)
 - The signed token is returned ONCE and never stored (the store holds the binding, ledger, and
   denylist, not the token).
 - `limits.max_keys_per_principal`: when set to a positive integer, caps how many keys may be
@@ -1428,7 +1298,7 @@ group exists, and boot re-checks every stored key.
 
 | Route | Method | Description |
 |---|---|---|
-| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue_aws_credential": true` adds the AWS pair, also shown once). |
+| `/api/v1/admin/keys` | `POST` | Mint a key. Returns the signed token once (`"issue": ["sigv4"]` adds the AWS pair under `issued`, also shown once). |
 | `/api/v1/admin/keys` | `GET` | List key metadata: `{id, name, allowed_pools, group, enabled, created_at, labels}` (never a secret). |
 | `/api/v1/admin/keys/{id}` | `PATCH` | `{enabled?, group??}`: freeze/unfreeze the binding, or rebind/unbind the group (three-state: absent = unchanged, `null` = unbind, value = rebind to an existing group). `enabled: true` on a revoked key is refused `409` with `BUSBAR-4044`: revoked is permanent. |
 | `/api/v1/admin/keys/{id}/usage` | `GET` | The key's all-time attribution counters (derived spend, tokens, requests) plus chain-derived `rate_headroom`. |
@@ -1477,6 +1347,76 @@ plugins:
 
 Module-level `open()` configuration for `kind: secret` plugins, keyed by module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
 
+### `trust`
+
+Core's approvals of plane counterparties: the operator's out-of-band authenticity root and approved
+digests of each upstream a plane section configures. Public material only, never a secret reference.
+Keyed by the plane's section key (its root term, e.g. `agents`), never by its instance name, then by
+the upstream as that section names it:
+
+```yaml
+agents:
+  format: 2
+  agents:
+    billing:
+      url: https://billing.vendor.example/a2a
+      pin: jws_issuer_key                 # the mechanism word; the key lives under trust
+
+trust:
+  agents:                                 # the plane section key
+    billing:                              # the upstream the section configures
+      root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEA..." }   # Ed25519 SubjectPublicKeyInfo, standard base64
+      # fingerprint: <64 lowercase hex>   # optional: an approved document digest
+      # items: ...                        # optional: approved item digests (below)
+```
+
+Each entry is `{root?: {mechanism, key}, fingerprint?, items?}`; every key is optional and any other
+key is refused. `items` maps each item the upstream offers, named as the plane names it (an MCP tool by
+the name its server spells it, not its published `<server>_<tool>` name), to the one digest the
+operator approved it at, `sha256:` and 64 hex digits. An item with no digest here is not approved and
+is refused; an item offered at another digest than the one approved is refused until the operator
+approves it again. How the plane computes an item's digest is the plane's documentation. This is the
+only place an MCP tool is approved:
+
+```yaml
+tools:
+  format: 2
+  servers:
+    acme:
+      url: https://tools.acme.example/mcp
+      tls: { pin_spki: ["sha256:<64 lowercase hex>"] }
+      core_upstream: true
+      pin: { mechanism: cert_spki }
+      tools_allow:
+        search_code: { description: Search the code index. }   # allowed; approved under trust
+        send_email: {}                                         # allowed, never approved: refused
+
+trust:
+  tools:                                  # the MCP plane's section key
+    acme:                                 # the server the section configures
+      items:
+        search_code: "sha256:<64 lowercase hex>"
+```
+
+A 1.5.5 configuration that approved a tool at `tools.<server>.tools_allow.<tool>.schema_hash` is
+moved here by the upgrade (`trust.tools.<server>.items.<tool>`); an approval already written here is
+the operator's and is kept, and a 1.5.5 value that is not a `sha256:` digest approved nothing and is
+removed, leaving the tool allowed and refused until it is approved. A current configuration's
+`schema_hash` approves nothing.
+
+A key that is not an admitted plane's
+section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
+so is an upstream the section does not configure. `items` needs an authenticity root: the entry's own
+`root`, or a key pin (`tls.pin_spki`), operator CA (`tls.trust`) or program pin (`command.pin`) on the
+upstream. An unpinned upstream approves nothing, so `items` written for one is refused at `--validate`
+and at boot, naming `trust.<section key>.<upstream>.items`. A 1.5.5 configuration that carried an inline
+`pin: {mechanism, key}` is moved here by the upgrade, and so is a stamped configuration whose
+section still carries it (no `format`): that boot serves with the key approved here and writes the
+section back in the documented form (an approval you already hold for that upstream with another
+key refuses the boot, never overwritten). A current configuration states the pin mechanism in the
+section and the key here. The plane reads the approval through core's trust book
+at admit; core alone approves (see the plane's own documentation for its approval route).
+
 ### `security`
 
 Optional. Extends the hardcoded cloud-metadata SSRF denylist. When absent, only the built-in denylist applies. Cloud metadata is refused for every outbound connection, in every egress class, and no configuration admits it. See [Security: Provider upstreams & SSRF](https://getbusbar.com/docs/security/) for the full threat model, the complete denylist, and worked examples.
@@ -1493,7 +1433,7 @@ security:
 | `allow_metadata_hosts` | list<string> | — | **Retired in 1.6.0 and refused** (BUSBAR-3136). the first-boot migration removes it, naming each removed entry (BUSBAR-3411). |
 | `allow_all_metadata` | bool | — | **Retired in 1.6.0 and refused** when `true` (BUSBAR-3136). the first-boot migration removes it. |
 
-A workload that needs cloud credentials uses workload-identity federation (IRSA, AKS workload identity, GKE workload identity federation) through a projected token file, never the instance metadata endpoint.
+Cloud credentials come from workload identity (IRSA on EKS, workload identity on AKS and GKE) read from a projected token file, never the instance metadata endpoint.
 
 ---
 
@@ -1516,6 +1456,8 @@ Rename the registration; any other name works.
 | `hooks` | The all-section hook attach list: hooks listed here run for every registration in the section, in addition to each registration's own `hooks:`. |
 | `upstream_credentials` | The all-section default credential mode (`own` or `passthrough`) for upstream calls; a registration may override it. |
 | `usage_observations` | Durable usage accounting policy keyed by configured member (accounting namespace, usage classes, reservation). Host-owned; never a registration. |
+| `routes` | Core's per-route settings, by route id: `routes.<id>.auth_instances` binds a route to the auth instances that judge it (see [Binding a route to its auth instances](#binding-a-route-to-its-auth-instances-planeroutesidauth_instances)). Never part of the plane's settings. |
+| `insecure_transport` | The block's audited plaintext acceptance (`{ accept: plaintext, reason: "..." }`, BUSBAR-3160): core's, read by core before the plane sees the block, never part of the plane's settings. |
 
 ### Reserved settings Busbar owns
 
@@ -1540,22 +1482,31 @@ of these names and its body is shaped like a registration instead of the setting
 
 ## Minimal working example
 
-The smallest config that parses and resolves. `providers`, `models` and `store` are the only required top-level sections.
+The smallest config that parses and resolves. `store` and `auth` are required; a model plane needs its `providers` and `pools.models`.
 
 **`config.yaml`:**
 
 <!-- doc-check: config -->
 ```yaml
+config_version: 1
+listen: "127.0.0.1:8080"          # loopback: serves this host in the clear, with one boot warning
 store: { module: memory }
+
+auth:
+  chain: [anonymous]              # an explicit open relay (development only)
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: [claude] }
 
 providers:
   anthropic:
     api_key: { env: ANTHROPIC_KEY }
 
-models:
-  claude:
-    provider: anthropic
-    max_concurrent: 10
+pools:
+  models:
+    claude:
+      provider: anthropic
+      max_concurrent: 10
 ```
 
 **Required environment variable:** `ANTHROPIC_KEY` must be set.
@@ -1566,31 +1517,33 @@ models:
 
 No `/metrics`: Prometheus is opt-in through an `export:` instance (see [`export`](#export)).
 
-`listen` defaults to `0.0.0.0:8080`. No auth gate. No pools.
+`listen` defaults to `0.0.0.0:8080`, which needs `tls:` or a `listen_insecure_transport` acceptance (see [Listeners without TLS](#listeners-without-tls)). Callers present no credential and reach only the `claude` model. No pools.
 
 ---
 
 ## Full annotated example
 
-This example requires: `BUSBAR_ADMIN_TOKEN`, `ANTHROPIC_KEY`, `OPENAI_KEY`, `GEMINI_KEY`, a signing key at `/run/secrets/busbar-signing.key` (`busbar --generate-signing-key`), and a signed `kind: store` plugin tarball in `/etc/busbar/plugins`.
+This example requires: `BUSBAR_ADMIN_TOKEN_SHA256` (the SHA-256 of your admin token, 64 lower-case hex), `ANTHROPIC_KEY`, `OPENAI_KEY`, `GEMINI_KEY`, a signing key at `/run/secrets/busbar-signing.key` (`busbar --generate-signing-key`), and a signed `kind: store` plugin tarball in `/etc/busbar/plugins`.
 
 ```yaml
+config_version: 1
 listen: "0.0.0.0:8080"
-admin_listen: "127.0.0.1:8081"      # the admin API always runs on its own listener
+listen_insecure_transport: { accept: [plaintext], reason: "TLS terminates at the load balancer" }
+admin_listen: "127.0.0.1:8081"      # the admin API always runs on its own listener (loopback: no acceptance)
 
 # ---------------------------------------------------------------------------
 # Auth: data-plane callers present minted signed keys (the built-in `keys`
 # verifier); the admin API is gated by the operator credential provider.
 # ---------------------------------------------------------------------------
 identity-providers:
-  <operator-auth>: { module: <operator-auth-module>, token: { env: BUSBAR_ADMIN_TOKEN } }
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }
 
 auth:
   signing_key: { file: /run/secrets/busbar-signing.key }  # REQUIRED with `keys`; no auto-gen
   #                                                        # (`busbar --generate-signing-key`)
   chain:
     - keys
-  admin_auth: [<operator-auth>]           # a bare PROVIDER NAME (defined above)
+  admin_auth: [admin-tokens]              # a bare PROVIDER NAME (defined above)
 
 # ---------------------------------------------------------------------------
 # Groups: the ONE limit tree. Keys bind to a group at mint; enforcement walks
@@ -1602,27 +1555,6 @@ groups:
       - { requests: 600, per: minute }
       - { budget: 2000000, per: month }
       - { concurrent: 64 }
-
-# ---------------------------------------------------------------------------
-# Pricing: the ONE cost source (abstract micro-units per token, per model).
-# ---------------------------------------------------------------------------
-rate_card:
-  claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75,
-                   # a present card configures EVERY class the LLM plane declares, on some entry;
-                   # the open classes ride `units:` (0 = free)
-                   units: { search_units: 0, classifications: 0, web_fetch_requests: 0,
-                            unitemized_tokens: 0, images: 0, audio_ms: 0,
-                            guardrail_automated_reasoning_policies: 0,
-                            guardrail_automated_reasoning_policy_units: 0,
-                            guardrail_content_policy_image_units: 0, guardrail_content_policy_units: 0,
-                            guardrail_contextual_grounding_policy_units: 0,
-                            guardrail_sensitive_information_policy_free_units: 0,
-                            guardrail_sensitive_information_policy_units: 0,
-                            guardrail_topic_policy_units: 0, guardrail_word_policy_units: 0 } }
-  gpt-4o:        { input_utok: 2.5, output_utok: 10.0 }
-  gpt-4o-mini:   { input_utok: 0.15, output_utok: 0.6 }
-  gemini-1.5-pro: { input_utok: 1.25, output_utok: 5.0 }
-per_request_fee: 1
 
 # ---------------------------------------------------------------------------
 # Store: keys/usage/audit/denylist (a plugin; REQUIRED in 1.6.0, no default; `module: memory`
@@ -1656,31 +1588,36 @@ providers:
     api_key: { env: GEMINI_KEY }
 
 # ---------------------------------------------------------------------------
-# Models: one lane per model. Each lane has its own semaphore and breaker.
-# ---------------------------------------------------------------------------
-models:
-  claude-sonnet:
-    provider: anthropic
-    max_concurrent: 20
-    max_requests: -1          # unlimited lifetime budget
-    default_max_tokens: 4096  # injected on cross-protocol hops to Anthropic only
-
-  gpt-4o:
-    provider: openai
-    max_concurrent: 20
-
-  gemini-1.5-pro:
-    provider: gemini
-    max_concurrent: 15
-
-  gpt-4o-mini:
-    provider: openai
-    max_concurrent: 30        # high capacity overflow lane
-
-# ---------------------------------------------------------------------------
-# Pools: named groups of weighted lanes with failover and breaker config.
+# The model plane's section: its models (one lane each, with its own
+# semaphore and breaker), its rate card and fees, and its named pools.
 # ---------------------------------------------------------------------------
 pools:
+  models:
+    claude-sonnet:
+      provider: anthropic
+      max_concurrent: 20
+      max_requests: -1          # unlimited lifetime budget
+      default_max_tokens: 4096  # injected on cross-protocol hops to Anthropic only
+    gpt-4o:
+      provider: openai
+      max_concurrent: 20
+    gemini-1.5-pro:
+      provider: gemini
+      max_concurrent: 15
+    gpt-4o-mini:
+      provider: openai
+      max_concurrent: 30        # high capacity overflow lane
+
+  # Pricing: the ONE cost source (abstract micro-units per token, per model). An
+  # open class the card does not price is left unpriced, with one warning naming it;
+  # `units:` prices open classes (0 = free). Full class list: plane-llm configuration.
+  rate_card:
+    claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75,
+                     units: { search_units: 0, web_fetch_requests: 0, unitemized_tokens: 0 } }
+    gpt-4o:         { input_utok: 2.5, output_utok: 10.0 }
+    gpt-4o-mini:    { input_utok: 0.15, output_utok: 0.6 }
+    gemini-1.5-pro: { input_utok: 1.25, output_utok: 5.0 }
+  fees: { per_request: 1 }
   # Primary pool, weighted SWRR with session affinity and a tight breaker.
   smart:
     members:
@@ -1748,17 +1685,17 @@ export:
 # Response headers: every busbar-injected header is opt-in, default OFF (see
 # observability.md#response-headers). This example opts into it.
 # ---------------------------------------------------------------------------
-advanced:
+telemetry:
   response_headers:
     server_timing: true
 ```
 
-Then mint a key for each caller (shown once; bind it to a group):
+Then mint a key for each caller (shown once; bind it to a group and grant its pools):
 
 ```bash
 curl -s -X POST http://127.0.0.1:8081/api/v1/admin/keys \
   -H "authorization: Bearer $BUSBAR_ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d '{"name":"team-growth","group":"growth","expires_in":"30d"}'
+  -d '{"name":"team-growth","group":"growth","allowed_pools":["smart"],"expires_in":"30d"}'
 ```
 
 ---
@@ -1772,7 +1709,7 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 | Rule | Condition |
 |---|---|
 | Provider name reserved | Any provider named `admin` or beginning with `admin/` |
-| Protocol unknown | `protocol` not in `{anthropic, openai, gemini, bedrock, responses, cohere}` |
+| Protocol unknown | `protocol` is a word no loaded plane declares (BUSBAR-3126) |
 | `base_url` SSRF | `base_url` resolves to a cloud-metadata/IMDS host (e.g. `169.254.169.254`, `metadata.google.internal`) or uses an alternate IP encoding (decimal-int, hex, octal, IPv4-mapped IPv6) that decodes to a metadata address |
 | `base_url` plaintext | `base_url` uses `http://` with a public (non-private, non-loopback) host: plain HTTP to a public host would expose the API key on the wire |
 | `error_map` value unknown | A value in `error_map` is not one of the nine canonical disposition classes |
@@ -1819,9 +1756,10 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 | Breaker `max_cooldown < base_cooldown` | Cooldown ceiling below the base |
 | Rate card incomplete | rate_card (or a plane's rate_card) present but missing an entry for a configured model or lane (a paste-ready zeroed stub of the missing entries is printed) |
 | Rate card names an unknown model or class | A `rate_card` key that is not a configured model, or a `units:` key the plane does not declare |
-| `auth.chain` names an unknown module | Every chain entry must be the built-in `keys` or a loaded `kind: auth` plugin |
+| No `auth:` block, or `auth.chain: []` | Refused: an open relay is written as `auth: { chain: [anonymous] }` |
+| `auth.chain` names an unknown provider | Every chain entry must be a built-in (`keys`, `anonymous`) or an `identity-providers:` name backed by a loaded `kind: auth` plugin |
 | `role_bindings` faults | A binding under a module not in any chain, or a bound `group` that does not exist in `groups:` |
-| Admin token blank | The `admin-tokens` `token` secret reference resolves to a blank/whitespace-only value |
+| Operator `token:` | A 1.5 `token:` on an `identity-providers:` definition: the operator credential is `settings: { sha256: ... }` |
 | Exposed admin without mTLS | A non-loopback `admin_listen` without `admin_tls.client_ca`, unless `admin_require_mtls: false` is set deliberately |
 | `${VAR}` unset in config | Unresolvable interpolation reference |
 | `${}` or unclosed `${` | Malformed interpolation syntax |
@@ -1830,7 +1768,7 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 
 | Condition |
 |---|
-| `chain: []` (open front door): no client authentication, development only |
+| `chain` admits `anonymous` and `role_bindings.anonymous` names no group: an open relay with no rate, concurrency or budget limit |
 | `pools.upstream_credentials: passthrough` (or a pool override) with a provider whose credential reference resolves non-empty (credential-leak risk) |
 | Heterogeneous pool (members span more than one backend protocol, cross-protocol translation applies) |
 | `allowed_pools` on a virtual key (admin API) names a pool not currently configured |
@@ -1842,11 +1780,14 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 
 Hosted credential sign-in (`POST /auth/token` from the login form: any `Credential` login plugin) is
 limited before the plugin is called, so busbar never forwards more guesses to the directory than it
-allows. The limits are fixed engine constants and are not configurable:
+allows. The limiter is always on; its defaults are below. `auth.login_limits` tunes them:
+`per_account`, `per_source` and `admin` take `max_failures` and `window` (a duration, 1m..=24h),
+`per_source` also `max_submissions_per_minute`, and `global` takes `max_failures_per_minute`;
+`per_source.enabled: false` and `global.enabled: false` turn those two off (logged at every boot).
+A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that
+provider. An out-of-range value is refused (BUSBAR-3133).
 
-<!-- docs-truth: depends on !2696 (unmerged): deletes `auth.login_limits.*` and `browser_login.failure_window`; the owner ruling fixes `browser_login.max_failures` at 3 (no MR yet). Until it merges, dev still accepts the `auth.login_limits` block. -->
-
-| Limiter | Fixed value |
+| Limiter | Default |
 |---|---|
 | Per account, across every credential method | 3 failures per 15 minutes |
 | Per source | 20 failures per 15 minutes, and 30 submissions per minute |
@@ -1879,7 +1820,7 @@ advanced:
   wait_for_commit: false            # arriving with the audit change: answer before or after the records commit
 ```
 
-Nothing else is chosen here. The other keys 1.5.5 and 1.6 development builds wrote under
+Nothing else is chosen here. The other keys older configurations wrote under
 `advanced` either stopped being settings (the engine does the one right thing) or moved to the
 section they belong to. An old configuration that still carries one loads and applies: a removed
 key is ignored, a moved key's value is carried to its new home (unless the new home is also
@@ -1938,10 +1879,10 @@ values are refused, never clamped. Safety shutdowns skip the interval.
 
 The value is captured at boot. Edit it through the configuration document; a stored change is
 reported under `/shutdown/deregister_delay` as pending restart and leaves the running process's
-allowance unchanged. `PUT /config/settings` does not expose this field. 1.6 development builds read
-it as `advanced.shutdown.deregister_delay` and assumed `5s` when it was left out; an old key is
-carried here with one warning line, and a 1.6 (stamped) configuration that states no interval gets
-one warning line at boot saying the default is now none and how to set it.
+allowance unchanged. `PUT /config/settings` does not expose this field. An old
+`advanced.shutdown.deregister_delay` key is carried here with one warning line, and a stamped
+configuration that states no interval gets one warning line at boot saying the default is none and
+how to set it.
 
 An operator signal or released admin restart first marks `/readyz` unready while listeners and
 credential refresh continue through the allowance, then begins the full fixed 20-second drain.
@@ -1958,7 +1899,13 @@ Opt-in busbar-injected response headers, all off by default.
 telemetry:
   response_headers:
     server_timing: true   # `Server-Timing: busbar;dur=<ms>`
+    route_policy: true    # `x-busbar-route-policy` / `x-busbar-route-target`
 ```
+
+`route_policy` adds `x-busbar-route-policy: <route id>` and `x-busbar-route-target: <member>` to a
+data-plane answer core routed (the 1.5.5 transparency headers).
+The member is the name you wrote, never a URL, host, credential or key id. Off by default for the
+same fingerprinting reason as `server_timing`, and restart-to-apply like it.
 
 `server_timing` adds `Server-Timing: busbar;dur=<ms>` to every response: the engine's own added
 latency in milliseconds (request time minus the upstream round trip). When to change it: to measure
@@ -2002,10 +1949,9 @@ launcher are applied over these keys, as 1.5.5 applied them, with one `BUSBAR-30
 **`block_private_addresses`** (default `true`): the destination guard refuses outbound connections
 to a destination that is, or resolves to, a private, loopback, link-local or similar address (see
 below). It is a **global** switch: with `false`, a request that can name a destination can make the
-engine connect to services inside your network. It stays until per-registration private reach
-(each registration's own `allow_private`) replaces it; prefer that where your plane supports it.
-Self-hosted providers on private addresses keep reach to their own configured origins either way.
-Cloud-metadata addresses stay refused whatever this says.
+engine connect to services inside your network. Prefer per-registration private reach (a
+registration's or provider entry's own `allow_private: true`), which opens only that entry's
+configured origin. Cloud-metadata addresses stay refused whatever this says.
 
 **`proxy_resolution`**: when outbound connections go through `HTTPS_PROXY` / `HTTP_PROXY` /
 `ALL_PROXY`, `local` (default) has the engine resolve the name, judge every address, and tell the
@@ -2019,7 +1965,7 @@ upstreams, token endpoints, health probes, export sinks, plugin fetches, plane a
 applies the default private-address refusal to a destination that comes from request data or the network (a
 target a caller or a plane names) is refused when it is, or resolves to, a private (RFC 1918),
 loopback, link-local, CGNAT, IPv6 unique-local (`fc00::/7`) or IPv6 site-local (`fec0::/10`)
-address. A core-selected provider route may reach its own configured base/token origins.
+address. A provider entry with `allow_private: true` may reach its own configured origin.
 Declared operator-infrastructure Needs, such as a database, secret service or directory, retain
 their declared-target policy. Neither grants arbitrary requests permission to the same hostname.
 A cloud-metadata address is refused for every destination, configured ones included (a configured
@@ -2043,8 +1989,8 @@ open only the address it checked. So the guard governs an export sink, a hook's 
 identity provider fetch, a plane's upstream (an MCP server, an A2A agent) and every other plugin
 dial alike. There is no global hostname allowlist: a plane registration that must reach a
 private target carries its own core-owned `allow_private` on its declared registration. The
-connector restricts this grant to that selected route's origin. Configured providers retain
-private reach only on their own base/token origins; other requests, strict JUDGE/OPEN_WEB checks,
+connector restricts this grant to that selected route's origin (a provider's to its configured
+origin); other requests, strict JUDGE/OPEN_WEB checks,
 redirects to other origins and callbacks cannot borrow it. `advanced.allow_destinations` is
 removed: a configuration that still carries it loads, the key is ignored (it grants nothing and is
 never written back) and one warning line says so. The scheme a
@@ -2064,6 +2010,7 @@ apply (the next published configuration generation) is enough.
 |---|---|---|---|---|---|
 | `advanced.wait_for_commit` | boolean | `false` | `true` / `false` | Whether a metered response's last byte waits until its audit line is committed. Administrative changes always wait. | on apply (next generation) |
 | `advanced.usage_flush_interval_ms` | integer, milliseconds | `100` | 1 to 946,080,000,000 (30 years); `0` is raised to 1 with one warning | How often in-memory usage and budget counters are written out. | on apply |
+| `advanced.worker_threads` | positive integer, data-plane workers | one per CPU core the process may use (its CPU affinity and, on Linux, its container CPU limit) | 1 to 65,535 (a larger count runs 65,535); `0`, a negative number or a non-number is refused, naming the key | How many data-plane workers the engine runs. `BUSBAR_WORKER_THREADS`, when set to a positive integer, wins over it; it wins over `TOKIO_WORKER_THREADS`, as in 1.5.5. Not in `PUT /config/settings`. | on restart |
 
 Old keys under `advanced`, accepted from an old configuration (file, `PUT /config/settings` body,
 stored overlay or document edit), never written back, one warning line each:
@@ -2071,7 +2018,6 @@ stored overlay or document edit), never written back, one warning line each:
 | Old key | 1.6.0 |
 |---|---|
 | `advanced.rate_sweep_interval` | Removed: the usage writer's tick sweeps the budget tables. |
-| `advanced.worker_threads` | Removed: one data worker per CPU core the process may use. |
 | `advanced.allow_destinations` | Removed: a registration's own `allow_private`. |
 | `advanced.shutdown.deregister_delay` | Moved to [`shutdown.deregister_delay`](#shutdown) (default now none). |
 | `advanced.trusted_proxies` | Moved to [`client_address.trusted_proxies`](#client_address). |
@@ -2170,18 +2116,34 @@ ignored, never written back, and one warning line says so at boot and on every a
 `advanced.rate_sweep_interval is no longer a setting and is ignored: ...`. Delete the line when
 convenient.
 
-#### Removed: `advanced.worker_threads`
+#### `advanced.worker_threads`
 
-No longer a setting. The engine runs one data worker per CPU core the process may use: the
-operating system's answer (`std::thread::available_parallelism`), which counts the process's CPU
-affinity and, on Linux, the container's CPU limit (cgroup v1 or v2 quota). Never more than 65,535,
-the most the Tokio scheduler can run. To run fewer workers, give the container a lower CPU limit
-or the process a narrower CPU affinity; that is also what keeps a small sidecar small.
+The number of data-plane workers, read once at start. In order, the first that is set decides,
+as in 1.5.5:
 
-A configuration that still carries the key (in `config.yaml`, a `PUT /config/settings` body or an
-admin document edit) loads and applies: the value is ignored, never written back, and one warning
-line says so at boot and on every apply. `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` set in
-a launcher are ignored with one `BUSBAR-3029` line each.
+1. `BUSBAR_WORKER_THREADS`, when it is a positive integer;
+2. `advanced.worker_threads`;
+3. `TOKIO_WORKER_THREADS`, when it is a positive integer;
+4. one worker per CPU core the process may use: the operating system's answer
+   (`std::thread::available_parallelism`), which counts the process's CPU affinity and, on Linux,
+   the container's CPU limit (cgroup v1 or v2 quota), so a pod with a 2-CPU limit on a 64-core node
+   runs 2 workers.
+
+Never more than 65,535, the most the Tokio scheduler can run. The key must be a positive integer:
+`0`, a negative number or a non-number is refused when the configuration is read, naming the key.
+A launch variable that is set but is not a positive integer is said once (never echoing its value)
+and the next source decides. The `busbar starting` line states the count (`data_workers`) and what
+chose it (`data_workers_from`). Footprint-sensitive sidecars set 1 or 2.
+
+```yaml
+advanced:
+  worker_threads: 2
+```
+
+The count cannot change on a running engine: `PUT /config/settings` refuses the key as an unknown
+field, as 1.5.5 did, and a document edit takes effect at the next restart. On upgrade, a 1.5.5
+value is carried unchanged; a 1.5.5 `worker_threads: 0`, which 1.5.5 ignored, is removed with one
+report line, so the default count runs as before.
 
 <a id="advancedtls"></a>
 
@@ -2206,7 +2168,7 @@ outbound:
         trust_anchors: [ { env: LDAP_CA_PEM } ]
         include_roots: false        # default: these anchors REPLACE roots + trust_anchors for this host
       - match: ccp.corp.example.com
-        pin_spki_sha256: sha256/4Bm1...=        # held on top of verification, never instead of it
+        pin_spki_sha256: sha256/4Bm1...=        # checked on top of verification (`verify: pin` trusts the pin alone)
         client_identity: { cert: { file: /etc/busbar/ccp.crt }, key: { file: /etc/busbar/ccp.key } }
 ```
 
@@ -2247,17 +2209,16 @@ restart again.
 
 **The plaintext rule** (every transport, carriers that upgrade later included: postgres,
 valkey/redis, mysql, ldap, vault over `http://`): a connection without TLS is admitted only to an
-instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3141). No loopback address or name is exempt (SEC-2): a local server without TLS needs the same acceptance. There is no `plaintext` entry under `advanced.tls.destinations`. A
+instance whose own block carries `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3160). A provider's token endpoint is dialled by the outbound auth binding Busbar opens for it, which no block names: its acceptance is `providers.<name>.insecure_transport`, admitted for a loopback `token_url` only. Every acceptance, of any instance kind, is logged at every boot and every kept reload (BUSBAR-3162) and writes a `config.insecure_transport_accepted` audit row whose resource is `<kind>:<instance>:accept=<words>`, the kind one of `store`, `secret`, `identity-provider`, `hook`, `export`, `provider` or `plane` (for example `secret:vault:accept=plaintext,unverified_tls`). No loopback address or name is exempt: a local server without TLS needs the same acceptance. A credential sent in clear to a loopback address is admitted only under that acceptance (`accept: plaintext`); loopback is judged on the resolved addresses, never on the name, the dial never goes through the egress proxy, and every such dial writes one `egress.credential_in_clear_admitted` audit record. `plaintext: true` on an `outbound.tls.destinations` entry is refused, naming this acceptance. A
 carrier that negotiates TLS in-protocol (a postgres SSLRequest, LDAP StartTLS, a MySQL SSLRequest)
 may make one cleartext write of at most 64 bytes before its upgrade; anything else in clear to a
 non-admitted host is refused. Credentials are never sent in clear to a host that is not loopback,
-whatever an entry says (BUSBAR-3146). Postgres `sslmode=prefer`, `sslmode=allow` and a missing
-sslmode are refused (BUSBAR-3142, owner sign-off 2026-11-13: encryption required); valkey
-`#insecure` is refused (BUSBAR-3143). The upgrade rewrites none of this: it refuses with the line to add (see
+whatever an entry says. Postgres `sslmode=prefer`, `sslmode=allow` and a missing
+sslmode are refused (encryption required); valkey
+`#insecure` is refused. The upgrade rewrites none of this: it refuses with the line to add (see
 [transport security](migration-1.6.md#transport-security)).
-<!-- docs-truth: depends on !2676 (unmerged), which deletes `advanced.tls.destinations[].plaintext` -->
 
-Every refused dial writes one rate-limited BUSBAR-5046 line and one `egress.dial_refused` audit
+Every refused dial writes one rate-limited BUSBAR-5051 line and one `egress.dial_refused` audit
 record; every TLS verification failure writes one BUSBAR-5047 line and one
 `egress.tls_verification_failed` record naming the host, the matching entries and the anchor
 fingerprints in force (never certificate bodies).
@@ -2273,23 +2234,28 @@ references.
 providers_file: providers.yaml
 ```
 
+### `log`
+
+Top-level console log filter (1.6.0); logs always go to stderr. A filter is one level (`error`,
+`warn`, `info`, `debug`, `trace`, or `off`) or comma-separated `target=level` directives with at
+most one bare level, which covers every target no directive names, e.g. `busbar=debug,hyper=warn`
+or `info,busbar::request=debug` (the per-request `request finished` summary alone). Absent ⇒
+`info`.
+
+The key is reloadable: an admin apply or `POST /config/reload` that changes it takes effect without
+a restart. The `--log <filter>` flag overrides it for one run, and a reload does not replace the
+flag. A value that is not a filter never refuses the configuration or the boot: it is one warning
+naming the key, the value, why and the accepted grammar, and the filter in force stays (`info` at
+boot, the previous filter on a reload). The admin configuration read shows the `log` section:
+`configured`, `in_force`, `source` (`default`, `config` or `flag`) and `flag_overrides`.
+`RUST_LOG` is not read. See [Observability](observability.md).
+
+```yaml
+log: info,busbar::request=debug
+```
+
 ---
 
-## Migrating a 1.4.x config
-
-The config format is an operator artifact outside the SemVer freeze; it changed shape in 1.5.0
-WITH tooling:
-
-1. Upgrade to 1.5.5 first, then start 1.6.0 on the result: the first boot mechanically converts every
-   deterministic change and reports where a human must decide. The loudest warning: every `allowed_pools: []` occurrence, whose meaning FLIPPED
-   (it used to mean all pools, it now means NO pools).
-2. Review the TODO/WARNING items, then `busbar --validate` the result.
-3. Re-mint every virtual key (`POST /api/v1/admin/keys`): 1.4.x bearer secrets and static
-   `client_tokens` no longer authenticate. Keys are signed tokens that expire (default 90
-   days).
-
-Booting a 1.x config directly REFUSES with a named error that says to go through 1.5.5 first; nothing from
-1.x can boot-and-silently-flip semantics.
 ## Fixed engine resource budgets
 
 These limits are engine constants, not configuration keys. All framed listeners

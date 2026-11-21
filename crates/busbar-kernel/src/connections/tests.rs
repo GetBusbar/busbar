@@ -37,6 +37,7 @@ struct Seen {
     verifier: Option<String>,
     complete_nonce: Option<String>,
     complete_state: Option<Vec<u8>>,
+    begin_mono_ns: Option<u64>,
 }
 
 /// An `oauth-connection`-style auth instance: BEGIN redirects, COMPLETE answers a GRANT, or SECURITY_CHECK when
@@ -77,7 +78,7 @@ impl AuthPort for FakeOauth {
 
     fn login<'a>(
         &'a self,
-        _cx: CallCx,
+        cx: CallCx,
         step: LoginIn<'a>,
     ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
         let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -90,6 +91,7 @@ impl AuthPort for FakeOauth {
                 connect,
                 ..
             } => {
+                seen.begin_mono_ns = Some(cx.mono_ns);
                 seen.challenge = Some(code_challenge.to_owned());
                 seen.begin_nonce = Some(nonce.to_owned());
                 seen.state_key = Some(state_key.to_owned());
@@ -147,14 +149,6 @@ impl AuthPort for FakeOauth {
     }
 }
 
-struct Logins(BTreeMap<&'static str, Arc<dyn AuthPort>>);
-
-impl ConnectLogins for Logins {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
-        self.0.get(instance).cloned()
-    }
-}
-
 struct Table(BTreeMap<&'static str, Arc<UpstreamDef>>);
 
 impl Upstreams for Table {
@@ -201,6 +195,7 @@ fn plane() -> Caller<'static> {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -208,7 +203,7 @@ fn plane() -> Caller<'static> {
 struct Rig {
     store: Arc<crate::persistence::facade::CoreStore>,
     upstreams: Arc<dyn Upstreams>,
-    logins: Arc<dyn ConnectLogins>,
+    logins: Arc<ConnectLogins>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -243,7 +238,7 @@ impl Rig {
         Self {
             store: crate::real_store::core().await,
             upstreams: Arc::new(Table(table)),
-            logins: Arc::new(Logins(ports)),
+            logins: Arc::new(ConnectLogins::new(ports)),
             seen,
         }
     }
@@ -549,5 +544,45 @@ fn pkce_challenge_is_s256_of_the_verifier() {
     assert_eq!(
         pkce::code_challenge_s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+}
+
+#[path = "connect_url_tests.rs"]
+mod connect_url_tests;
+
+#[tokio::test]
+async fn caller_reading_is_the_one_clock_reading_begin_hands_the_auth_plugin() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let who = Caller {
+        mono_ns: 777_000_111,
+        ..plane()
+    };
+    conns
+        .begin(&who, "alice", "github", None)
+        .await
+        .expect("BEGIN answers the authorization URL");
+    let seen = rig.seen.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(
+        seen.begin_mono_ns,
+        Some(777_000_111),
+        "BEGIN reuses the caller's reading, no second one"
+    );
+}
+
+#[tokio::test]
+async fn caller_reading_absent_takes_one_fresh_nonzero_reading() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let who = plane();
+    assert_eq!(who.mono_ns, 0);
+    conns
+        .begin(&who, "alice", "github", None)
+        .await
+        .expect("BEGIN answers the authorization URL");
+    let seen = rig.seen.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(
+        seen.begin_mono_ns.is_some_and(|ns| ns != 0),
+        "no caller reading: core takes one, never hands 0 as a time"
     );
 }

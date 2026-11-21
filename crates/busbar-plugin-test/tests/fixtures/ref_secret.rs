@@ -23,7 +23,7 @@ use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
 use busbar_plugin_abi::{secret, Secret};
 
 /// The reserved config name that states the lease.
-pub const LEASE_NAME: &str = "lease_s";
+const LEASE_NAME: &str = "lease_s";
 
 type Entries = HashMap<String, String>;
 

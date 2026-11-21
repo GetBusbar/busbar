@@ -12,9 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "inbound_single_path.rs"]
 mod single_path;
 
-#[path = "inbound_caller_secret.rs"]
-mod caller_secret;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
     name: &'static str,
@@ -242,7 +239,7 @@ fn mixed_bound(
         admin_chain: Default::default(),
         admin_modules,
         public_url: Default::default(),
-        oauth_as: Default::default(),
+        issuer: Default::default(),
         demotion_record: Default::default(),
         amendments: Default::default(),
         planes: Default::default(),

@@ -195,6 +195,7 @@ pub(super) fn row(
                 key_group_at_use: cols.text(4)?.to_owned(),
                 pricing_version: cols.text(5)?.to_owned(),
                 units: cols.six(6, &at)?,
+                classes: Vec::new(),
             })))
         }
         table::AUDIT => Ok(plain(Native::Audit(AuditRow {
@@ -363,6 +364,7 @@ fn usage(cols: &Cols<'_>) -> Result<Row, Refusal> {
         models.push((model.to_owned(), units));
     }
     let fold = u64::from(!headless) + models.len() as u64;
+    let classes = vec![Vec::new(); models.len()];
     Ok(Row {
         native: Native::Usage(UsageCell {
             bucket: bucket.to_owned(),
@@ -370,6 +372,7 @@ fn usage(cols: &Cols<'_>) -> Result<Row, Refusal> {
             headless,
             head,
             models,
+            classes,
         }),
         fold,
         plain: false,

@@ -35,7 +35,7 @@ async fn an_unmounted_plane_claims_no_path_by_url_shape() {
         let app = if let Some(app) = &deployed {
             Arc::clone(app)
         } else {
-            let yaml = "providers: {}\nmodels: {}\n";
+            let yaml = "providers: {}\n";
             crate::dist_root_install::install();
             let library_path = crate::root::test_plugins::application_store_library();
             let module = crate::root::test_plugins::native_image(&library_path).name;

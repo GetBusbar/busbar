@@ -7,7 +7,7 @@
 //! made later from the configuration alone saw no plane and refused every provider
 //! ("unknown protocol 'openai' (supported: )").
 
-use crate::config::{self, providers, Grammar};
+use crate::config::{self, providers};
 use crate::plane_driver::provider_catalog::ProviderPlane;
 
 /// The one admitted provider plane (`llm`), stating `dialects` in its description.
@@ -17,19 +17,21 @@ fn plane_declaring(dialects: &[&str]) -> ProviderPlane {
         image: "busbar-plane-llm".into(),
         dialects: dialects.iter().map(|d| (*d).to_owned()).collect(),
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+        member_paths: vec!["/models/*".into()],
+        group_paths: vec!["/*".into()],
     }
 }
 
 /// Resolve one provider `mock` naming `protocol`, reached by one model, under `planes`.
 fn resolve(protocol: &str, planes: &[ProviderPlane]) -> Result<(), Vec<String>> {
-    let grammar = Grammar::empty();
+    let grammar = crate::tests::pools_grammar(crate::tests::LLM);
     let catalog = providers::catalog_from_str(
         &format!("mock:\n  protocol: {protocol}\n  base_url: https://upstream.example\n"),
         &grammar,
     )
     .expect("the catalog parses");
     let deploy = config::deploy_from_yaml_str(
-        "providers:\n  mock: {api_key: none}\nmodels:\n  m: {provider: mock}\n",
+        "providers:\n  mock: {api_key: none}\npools:\n  models:\n    m: {provider: mock}\n",
         &grammar,
     )
     .expect("the deployment parses");
@@ -50,11 +52,12 @@ fn a_protocol_an_admitted_plane_declares_resolves() {
 /// A protocol no admitted plane declares is refused at resolve, naming the supported ones.
 #[test]
 fn a_protocol_no_admitted_plane_declares_is_refused_naming_the_supported_ones() {
-    let planes = [plane_declaring(&["anthropic", "openai"])];
+    // docs/errors/1.6/BUSBAR-3126.md states the line: the words sorted.
+    let planes = [plane_declaring(&["openai", "anthropic"])];
     let errors = resolve("nope", &planes).expect_err("an undeclared protocol is refused");
     assert!(
         errors.iter().any(|e| e.contains(
-            "provider 'mock' uses unknown protocol 'nope' (supported: anthropic, openai)"
+            "provider 'mock' has unknown protocol 'nope': must be one of: anthropic, openai"
         )),
         "{errors:?}"
     );

@@ -271,3 +271,51 @@ fn a_label_outside_the_bound_falls_back_and_counts_its_refusal() {
         "words within the bound refuse nothing"
     );
 }
+
+/// OWED-095 G:27 (cut-root/TESTS.tsv:482, v1.5.5 `queue_depth_counts_waiters_from_overlapping_egress_generations`):
+/// an apply while waiters are parked leaves two egress generations, each with its own copy of the pool
+/// (whose own depth starts empty), each reporting through its own `WalkTelemetry`. The node's one depth
+/// for the pool (what `/stats` and the scrape read, `ConfigTables::queued_depth`, and the
+/// `busbar_pool_queued` gauge) counts the waiters of both, follows each one out, and returns to zero.
+#[test]
+fn queue_depth_counts_waiters_from_overlapping_egress_generations() {
+    use busbar_kernel::plane_driver::route_tables::{ConfigTables, EngineTablesView};
+    busbar_kernel::snapshot::init_for_test(Duration::from_secs(60));
+    let gauge = busbar_kernel::snapshot::POOL_QUEUED;
+    let pool = "egress-generations-overlapping-queue";
+    let previous = WalkTelemetry::new([(A, "m".to_string())]);
+    let current = WalkTelemetry::new([(A, "m".to_string())]);
+    let tables = ConfigTables::default();
+
+    // Each generation's walk reports its own pool copy's depth after the change (`Telemetry::queued`).
+    previous.queued(pool, 1, 1);
+    current.queued(pool, 1, 1);
+    assert_eq!(
+        tables.queued_depth(pool),
+        2,
+        "the old and the new egress each still have a waiter"
+    );
+    assert_eq!(scraped(gauge, &[("pool", pool)]), 2.0);
+
+    previous.queued(pool, -1, 0);
+    assert_eq!(
+        tables.queued_depth(pool),
+        1,
+        "the old generation's waiter leaving keeps the new one's"
+    );
+    assert_eq!(scraped(gauge, &[("pool", pool)]), 1.0);
+
+    current.queued(pool, -1, 0);
+    assert_eq!(
+        tables.queued_depth(pool),
+        0,
+        "balanced completion removes every waiter"
+    );
+    assert_eq!(scraped(gauge, &[("pool", pool)]), 0.0);
+    drop((previous, current));
+    assert_eq!(
+        tables.queued_depth(pool),
+        0,
+        "dropping drained generations changes nothing"
+    );
+}

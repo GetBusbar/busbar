@@ -150,14 +150,17 @@ struct Stated {
     signals: Vec<Signal>,
 }
 
-/// RED before the two retired signals were dropped at load: `candidate_error_rate` and
-/// `response_tokens_out` were accepted in a hook's `signals:` and did nothing (hook 3.0 sends
-/// neither to any hook).
+/// RED before the retired signal was dropped at load: `response_tokens_out` was accepted in a
+/// hook's `signals:` and did nothing (hook 3.0 sends it to no hook).
 ///
-/// An old config that still names them loads: each is dropped, a warning names the setting
-/// and the signal, and the signals that still mean something are kept in their order.
+/// An old config that still names it loads: it is dropped, a warning names the setting and the
+/// signal, and the signals that still mean something are kept in their order.
+///
+/// Rewritten by the owner's UD-07 ("restore core hook signal candidate_error_rate
+/// (plane-neutral); response_tokens_out stays out of core"): `candidate_error_rate` was dropped
+/// here too; it is a live signal again, so a 1.5.5 config that names it keeps it.
 #[test]
-fn the_two_retired_signals_load_with_a_warning_and_are_gone() {
+fn the_retired_signal_loads_with_a_warning_and_is_gone() {
     let mut warned = Vec::new();
     let kept = keep_live(
         vec![
@@ -170,11 +173,15 @@ fn the_two_retired_signals_load_with_a_warning_and_are_gone() {
     );
     assert_eq!(
         kept,
-        [Signal::CandidateBreakerState, Signal::CandidateLatencyP95Ms]
+        [
+            Signal::CandidateBreakerState,
+            Signal::CandidateErrorRate,
+            Signal::CandidateLatencyP95Ms
+        ]
     );
     assert_eq!(
         warned,
-        [Signal::CandidateErrorRate, Signal::ResponseTokensOut],
+        [Signal::ResponseTokensOut],
         "one warning for each retired signal that was stated"
     );
     for signal in warned {
@@ -184,40 +191,43 @@ fn the_two_retired_signals_load_with_a_warning_and_are_gone() {
         assert!(line.contains("dropped"), "and says what was done: {line}");
     }
 
-    // The same through a config document: it loads, and the two are not in what was loaded.
-    let stated: Stated = serde_json::from_str(
+    // The same through a config document: it loads, the retired one is not in what was loaded,
+    // and the restored `candidate_error_rate` is, where the config named it.
+    let stated: Stated = crate::json::parse_str(
         r#"{"signals": ["candidate_error_rate", "candidate_breaker_state", "response_tokens_out"]}"#,
     )
     .expect("an old config that names a retired signal still loads");
-    assert_eq!(stated.signals, [Signal::CandidateBreakerState]);
+    assert_eq!(
+        stated.signals,
+        [Signal::CandidateErrorRate, Signal::CandidateBreakerState]
+    );
     let only_retired: Stated =
-        serde_json::from_str(r#"{"signals": ["response_tokens_out"]}"#).unwrap();
+        crate::json::parse_str(r#"{"signals": ["response_tokens_out"]}"#).unwrap();
     assert!(only_retired.signals.is_empty());
 }
 
-/// The two are the only retired entries, and retiring one moves no other signal's bit: the
-/// catalog stays append-only.
+/// `response_tokens_out` is the only retired entry (a plane's usage, not core vocabulary;
+/// `candidate_error_rate` is core's own breaker fact and was restored by the owner's UD-07), and
+/// retiring or restoring one moves no signal's bit: the catalog stays append-only.
 #[test]
-fn only_the_two_signals_hook_3_0_stopped_sending_are_retired() {
+fn only_response_tokens_out_is_retired_and_candidate_error_rate_is_live() {
     let retired: Vec<Signal> = Signal::ALL
         .iter()
         .copied()
         .filter(|signal| signal.retired())
         .collect();
-    assert_eq!(
-        retired,
-        [Signal::CandidateErrorRate, Signal::ResponseTokensOut]
-    );
+    assert_eq!(retired, [Signal::ResponseTokensOut]);
+    assert!(!Signal::CandidateErrorRate.retired());
     assert_eq!(Signal::CandidateErrorRate.bit(), 6);
     assert_eq!(Signal::ResponseTokensOut.bit(), 9);
 }
 
-/// A name that is no signal at all is still refused at load: dropping the retired two does not
+/// A name that is no signal at all is still refused at load: dropping the retired one does not
 /// make `signals:` accept a misspelling.
 #[test]
 fn a_signal_that_never_existed_is_still_refused_at_load() {
-    assert!(serde_json::from_str::<Stated>(r#"{"signals": ["candidate_eror_rate"]}"#).is_err());
-    let none: Stated = serde_json::from_str("{}").unwrap();
+    assert!(crate::json::parse_str::<Stated>(r#"{"signals": ["candidate_eror_rate"]}"#).is_err());
+    let none: Stated = crate::json::parse_str("{}").unwrap();
     assert!(none.signals.is_empty());
 }
 

@@ -78,7 +78,7 @@ fn a_word_only_the_live_axis_declares_is_refused_by_a_read_that_does_not_admit_i
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
-        format!("providers: {{}}\nmodels: {{}}\nauth:\n  signing_key: {{{WORD}: signing}}\n"),
+        format!("providers: {{}}\nauth:\n  signing_key: {{{WORD}: signing}}\n"),
     )
     .expect("config");
     let refused = busbar_kernel::load_config_from_disk(&config, None, false, EnvSubst::Lenient)

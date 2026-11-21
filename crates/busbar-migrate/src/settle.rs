@@ -8,11 +8,15 @@
 //! reload it is the seam's patch-writer edit of the same answer.
 //!
 //! UPSTREAM fragments are retired by UPSTREAMS-DECLARED r3. LIMITS (empty name, once) is validated and filed nowhere (the plugin's answer is applied in
-//! memory at its open); TRUST_APPROVAL and ROUTE_MEDIA are filed nowhere either (no key in the grammar). LIFT (empty name, one JSON pointer, once per
+//! memory at its open); TRUST_APPROVAL (a plane instance's only) is filed at core's `trust.<instance>.<name>`;
+//! ROUTE_MEDIA is filed nowhere (no key in the grammar). LIFT (empty name, one JSON pointer, once per
 //! pointer) moves a literal secret out of the settings bag into a planned 0600 secret file under the
 //! config directory and leaves a `{file: <path>}` reference; the value never enters a report. Any
-//! other section, and any fragment at all on a stamped boot (a current config moves nothing), refuses
-//! CONFIG naming the instance index. Each fragment's own schema is the boot's strict parse of the
+//! other section refuses CONFIG naming the instance index. On a stamped boot (a current config moves
+//! nothing) every fragment refuses too, but one: a plane's TRUST_APPROVAL beside the conversion of its
+//! own older section (a stamped document whose section still holds the operator's root inline, RULES
+//! "old settings are migrated, never refused"); one handed back for a section it did not convert
+//! refuses. Each fragment's own schema is the boot's strict parse of the
 //! result (`Check`), which runs on the planned document before anything is written.
 
 use std::fmt;
@@ -71,6 +75,11 @@ pub enum BagPlacement {
     Block,
     /// An auth binding's `config:` object `{style, credential, settings}` (LEGACY-KEYFILE-MARKER r2 §6).
     Config,
+    /// The settled `credential` of core's implicit binding for one provider, filed as that provider's
+    /// `api_key` (`path` = `["providers", "<p>"]`): the documented 1.6 shape
+    /// `providers.<p>: {auth: <style>, api_key: <reference>}` (docs/migration-1.6.md, docs/providers.md).
+    /// Only a secret reference is filed, never a value; nothing else of the binding is written.
+    ProviderCredential,
 }
 
 /// A planned 0600 secret file: a lifted literal. The bytes are wiped on drop and never printed.
@@ -245,13 +254,32 @@ fn settle_block(
                 "a whole-block CONFIG must be an object",
             ));
         };
-        // Core's own words in a plane section (its card, fees, transport acceptance, routes and
-        // audience) are lifted off the section before the plane reads it, so the plane's bag never
-        // carries them: they stay as the operator wrote them. A bag that states one otherwise is a
-        // plane writing core's configuration: refused, nothing written.
+        // Core's own words in a plane section (its card, fees, transport acceptance and routes)
+        // are lifted off the section before the plane reads it, so the plane's bag never carries
+        // them: they stay as the operator wrote them. A bag that states one otherwise is a plane
+        // writing core's configuration: refused, nothing written. The one exception is a route
+        // audience the plane's migrate adds ([`settle_routes`]). The reserved section keys core
+        // consumes (the all-section `hooks:` attach list, `upstream_credentials`,
+        // `usage_observations`) are core's the same way: a plane's bag that leaves one out never
+        // drops the operator's (an all-pools gate would otherwise vanish on the upgrade).
         let mut settled = bag.clone();
-        for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS {
+        for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS
+            .into_iter()
+            .chain(
+                busbar_contract::section::RESERVED_SECTION_KEYS
+                    .iter()
+                    .copied(),
+            )
+        {
             let written = block.get_key(key);
+            if key == busbar_kernel::config::prepass::PLANE_ROUTES_KEY {
+                if let Some(routes) =
+                    settle_routes(answer.index, written, settled.get_key(key), report)?
+                {
+                    settled.insert_key(key, routes);
+                }
+                continue;
+            }
             if settled
                 .get_key(key)
                 .is_some_and(|stated| Some(stated) != written)
@@ -276,6 +304,9 @@ fn settle_block(
     }
     let index = answer.index;
     let shown = answer.path.join(".");
+    if answer.placement == BagPlacement::ProviderCredential {
+        return settle_provider_credential(block, answer, &shown, report);
+    }
     // Core authors the bag's key: a binding's `config:` object, else the instance's `settings:`.
     let bag_key = if answer.placement == BagPlacement::Config {
         "config"
@@ -420,6 +451,185 @@ fn settle_block(
     Ok(())
 }
 
+/// A route id as either YAML form writes it (`2` or `"2"`): a route number.
+fn route_number(key: &Value) -> Option<u32> {
+    match key {
+        Value::Text(text)
+            if !text.is_empty()
+                && text.bytes().all(|b| b.is_ascii_digit())
+                && (text.len() == 1 || !text.starts_with('0')) =>
+        {
+            text.parse().ok()
+        }
+        Value::Integer(number) => u32::try_from(i128::from(*number)).ok(),
+        _ => None,
+    }
+}
+
+/// A plane block's `routes` after its settled answer (DESIGN-REFINE §17, D6). `written` is the
+/// operator's, `stated` the plane's. A plane's migrate may add an audience to a route the operator
+/// bound none on (stricter: the route then admits only tokens for that resource), as an absolute
+/// http(s) URI without a fragment (RFC 8707 §2); an equal one is a restatement. It never changes or
+/// removes an audience (a route it omits keeps what the operator wrote) and never writes any other
+/// route key (`auth_instances` above all: which credentials a route admits is the operator's).
+/// `None`: no `routes` key in the block.
+fn settle_routes(
+    index: u32,
+    written: Option<&Value>,
+    stated: Option<&Value>,
+    report: &mut Vec<String>,
+) -> Result<Option<Value>, Refusal> {
+    use busbar_kernel::config::prepass::{is_resource_indicator, PLANE_ROUTE_AUDIENCE_KEY};
+    let Some(stated) = stated else {
+        return Ok(written.cloned());
+    };
+    if Some(stated) == written {
+        return Ok(written.cloned());
+    }
+    let Value::Map(stated) = stated else {
+        return Err(refuse(
+            index,
+            "the settled settings state `routes` that is not a mapping; a plane states only a route's audience",
+        ));
+    };
+    let mut routes = match written {
+        None => Vec::new(),
+        Some(Value::Map(routes)) => routes.clone(),
+        Some(_) => {
+            return Err(refuse(
+                index,
+                "`routes` as written is not a mapping, so no audience can be added to it",
+            ))
+        }
+    };
+    for (key, entry) in stated {
+        let Some(id) = route_number(key) else {
+            return Err(refuse(
+                index,
+                "the settled settings state a route that is not a route number",
+            ));
+        };
+        let Value::Map(entry) = entry else {
+            return Err(refuse(
+                index,
+                &format!("the settled settings state `routes.{id}` that is not a mapping"),
+            ));
+        };
+        let at = routes
+            .iter()
+            .position(|(written, _)| route_number(written) == Some(id));
+        for (member, value) in entry {
+            let member = member.as_text().unwrap_or_default();
+            let held = at.and_then(|at| match &routes[at].1 {
+                Value::Map(route) => route.get_key(member),
+                _ => None,
+            });
+            if member != PLANE_ROUTE_AUDIENCE_KEY {
+                if held == Some(value) {
+                    continue;
+                }
+                return Err(refuse(
+                    index,
+                    &format!(
+                        "the settled settings state `routes.{id}.{member}`, which is core's; a plane \
+                         never writes it"
+                    ),
+                ));
+            }
+            let Some(audience) = value.as_text().filter(|uri| is_resource_indicator(uri)) else {
+                return Err(refuse(
+                    index,
+                    &format!(
+                        "the settled settings state `routes.{id}.{member}` that is not an absolute \
+                         http(s) URI naming a host with no fragment (RFC 8707 section 2)"
+                    ),
+                ));
+            };
+            match held {
+                Some(held) if held == value => {}
+                Some(_) => {
+                    return Err(refuse(
+                        index,
+                        &format!(
+                        "the settled settings change `routes.{id}.{member}`, which the operator \
+                             wrote; a plane never changes or removes an audience"
+                    ),
+                    ))
+                }
+                None => {
+                    let route = match at {
+                        Some(at) => &mut routes[at].1,
+                        None => {
+                            routes.push((key.clone(), Value::Map(Vec::new())));
+                            let last = routes.len() - 1;
+                            &mut routes[last].1
+                        }
+                    };
+                    let Value::Map(route) = route else {
+                        return Err(refuse(
+                            index,
+                            &format!("`routes.{id}` as written is not a mapping"),
+                        ));
+                    };
+                    route.insert_key(member, Value::from(audience));
+                    report.push(format!(
+                        "instance {index}: route {id} is bound to the audience its older settings named \
+                         (`routes.{id}.{member}`)"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(Some(Value::Map(routes)))
+}
+
+/// [`BagPlacement::ProviderCredential`]: the provider's `api_key` becomes the settled binding's
+/// `credential`, a secret reference (a mapping), never a literal. The binding answers no core config.
+fn settle_provider_credential(
+    block: &mut Pairs,
+    answer: &Settled,
+    shown: &str,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let index = answer.index;
+    if !answer.core_cfg.is_empty() {
+        return Err(refuse(
+            index,
+            "a provider's credential binding answered core config, which has no place in the \
+             provider; nothing was written",
+        ));
+    }
+    let Some(settings) = &answer.settings else {
+        return Ok(());
+    };
+    let bag: Value = yaml::from_str(settings.as_str()).map_err(|_| {
+        refuse(
+            index,
+            "the settled settings are not a YAML value; nothing was written",
+        )
+    })?;
+    let credential = match &bag {
+        Value::Map(pairs) => pairs.get_key("credential").cloned(),
+        _ => None,
+    };
+    let Some(credential @ Value::Map(_)) = credential else {
+        return Err(refuse(
+            index,
+            &format!(
+                "`{shown}.api_key`: the settled credential is not a secret reference; nothing was \
+                 written"
+            ),
+        ));
+    };
+    if block.get_key("api_key") != Some(&credential) {
+        block.insert_key("api_key", credential);
+        report.push(format!(
+            "{shown}.api_key: its 1.5.5 credential is now an explicit secret reference"
+        ));
+    }
+    Ok(())
+}
+
 /// Whether a known secret is distinctive enough to refuse on: at least 8 bytes and not a bare
 /// boolean or number. A short or generic value (`true`, `admin`, `1234`) legitimately recurs as an
 /// ordinary setting, so matching it would refuse correct migrations (#441).
@@ -462,7 +672,9 @@ fn find_known(value: &Value, at: &str, known: &[SecureString], found: &mut Optio
 
 /// Apply `settled` to `text` (config.yaml, after the chain): each instance's bag replaced, its
 /// CORE_CFG filed, its LIFT pointers lifted. `stamped` is a stamped boot or a reload: no fragment is
-/// then accepted. Nothing is written; the secret files are the caller's to write ([`write_secrets`]).
+/// then accepted but a plane's TRUST_APPROVAL handed back with the conversion of its own older
+/// section (the block the answer settles changes). Nothing is written; the secret files are the
+/// caller's to write ([`write_secrets`]).
 ///
 /// # Errors
 /// CONFIG naming the instance index for any rule above, or when the patch writer cannot keep the
@@ -502,7 +714,12 @@ pub fn apply_settled(
     };
     for answer in settled {
         let index = answer.index;
-        if stamped && !answer.core_cfg.is_empty() {
+        if stamped
+            && answer
+                .core_cfg
+                .iter()
+                .any(|frag| frag.section != section::TRUST_APPROVAL)
+        {
             return Err(refuse(
                 index,
                 "answered core config for a current config, which moves nothing; the instance \
@@ -522,11 +739,28 @@ pub fn apply_settled(
                 &format!("`{shown}` is not an instance block of this document"),
             )
         })?;
+        let before = (stamped && !answer.core_cfg.is_empty()).then(|| block.clone());
         settle_block(block, answer, &dir, &mut report, &mut secrets)?;
+        if let Some(before) = before {
+            // On a stamped document an approval stands only beside the conversion it came from:
+            // the instance's own section, written in an older shape that held the operator's root
+            // inline, is converted in the same answer. A section already canonical moves nothing.
+            if yaml::same_tree(&Value::Map(before), &Value::Map(block.clone())) {
+                return Err(refuse(
+                    index,
+                    "answered a trust approval for a current config whose section it did not \
+                     convert, which moves nothing; an approval is handed back only with the \
+                     conversion of the older section that held it",
+                ));
+            }
+        }
         for frag in &answer.core_cfg {
             match frag.section {
                 section::LIMITS | section::LIFT => {}
-                section::TRUST_APPROVAL | section::ROUTE_MEDIA => {
+                section::TRUST_APPROVAL => {
+                    file_trust_approval(root, answer, frag, &mut report)?;
+                }
+                section::ROUTE_MEDIA => {
                     report.push(format!(
                         "{shown}: instance {index}'s core config section {} is not filed: \
                          the grammar has no key for it",
@@ -551,6 +785,71 @@ pub fn apply_settled(
         report,
         secrets,
     })
+}
+
+/// TRUST_APPROVAL (IF §12.10, §12.14): file one approval of a plane instance at `trust.<instance>.<name>`,
+/// core's top-level `trust` key (`name` = the instance's configured upstream). Only a plane instance has
+/// counterparties, so any other instance's answer refuses. The value is filed verbatim; its grammar, and
+/// whether `name` is an upstream the instance has, are the boot's strict parse of the planned document
+/// (`Check`), which runs before anything is written. An approval already held there with another value is
+/// the operator's and is never overwritten. The report names the place, never the value.
+fn file_trust_approval(
+    root: &mut Pairs,
+    answer: &Settled,
+    frag: &CoreCfg,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    const KEY: &str = "trust";
+    let index = answer.index;
+    let (BagPlacement::Block, [instance]) = (answer.placement, answer.path.as_slice()) else {
+        return Err(refuse(
+            index,
+            "answered a trust approval (core config section 2), which only a plane instance has: \
+             no other kind has counterparties",
+        ));
+    };
+    let name = frag.name.as_str();
+    if name.trim().is_empty() {
+        return Err(refuse(
+            index,
+            "answered a trust approval that names no upstream",
+        ));
+    }
+    if root.get_key(KEY).is_none() {
+        schema_insert(root, KEY, Value::Map(Vec::new()));
+    }
+    let Some(Value::Map(trust)) = root.get_key_mut(KEY) else {
+        return Err(refuse(index, "`trust` is not a mapping of this document"));
+    };
+    if trust.get_key(instance.as_str()).is_none() {
+        trust.push((Value::from(instance.as_str()), Value::Map(Vec::new())));
+    }
+    let Some(Value::Map(approvals)) = trust.get_key_mut(instance.as_str()) else {
+        return Err(refuse(
+            index,
+            &format!("`trust.{instance}` is not a mapping of this document"),
+        ));
+    };
+    match approvals.get_key(name) {
+        Some(held) if yaml::same_tree(held, &frag.value) => {}
+        Some(_) => {
+            return Err(refuse(
+                index,
+                &format!(
+                    "`trust.{instance}.{name}` already holds another approval; the operator's \
+                     approval is never overwritten"
+                ),
+            ));
+        }
+        None => {
+            approvals.push((Value::from(name), frag.value.clone()));
+            report.push(format!(
+                "{instance}: instance {index}'s trust approval for upstream `{name}` is filed at \
+                 `trust.{instance}.{name}`"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 5a: write each planned secret file (`O_EXCL`, 0600, fsynced). A file already there with the same

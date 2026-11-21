@@ -2,9 +2,9 @@
 
 Busbar keeps serving through provider failures. That reliability is not one feature but a stack of them, spread across a few guides. This page is the map, and the worked example at the end shows them working together.
 
-**Structure**: how you describe your backends ([Core concepts](/docs/pools/)):
+**Structure**: how you describe your backends ([Core concepts](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/pools.md)):
 
-- **[Pools](/docs/pools/)** - group backends into one named target with weighting and automatic failover.
+- **[Pools](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/pools.md)** - group backends into one named target with weighting and automatic failover.
 - **[Routing hooks](/docs/hooks/)** - choose which member serves each request: cheapest, fastest, least busy, or your own logic.
 
 **Resilience**: what happens when a backend misbehaves (the guides in this section):

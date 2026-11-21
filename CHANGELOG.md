@@ -4,7 +4,18 @@ All notable changes to Busbar are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+
 ## [1.6.0], unreleased
+
+- **An admin hook write reopens the hook before it answers.**
+  1.6.0 Changed: `POST /hooks`, `PUT` and `DELETE /hooks/{name}` and `PATCH /hooks/{name}/settings` build a new configuration generation as a reload does, opening every hook it leaves with its settings, persisting the overlay, then publishing; the next call runs on the reopened hook and a deleted hook is closed. The edited hook's own refused open answers `400` `hook_no_ack`; any other refusal of the candidate answers the new reason `config_candidate_refused` (`details: {cause, detail}`, admin API revision 12). Nothing commits on a refusal and the running generation keeps serving; a refused write leaves the hooks' metric series as they were.
+
+- **Every node writes the durable admin audit log, each to its own chain (HA).**
+  1.6.0 Changed: 1.5.5 took one durable audit writer and a second node detached its durable sink. Now each node appends to its own hash chain in the shared store (`chain` = its node id; `seq` and `prev_hash` count within it), every chain is verified on its own at boot, and a 1.5.5 store's single chain stays readable as the closed chain `admin`. `GET /audit` reads the store: without `chain=` it merges every chain by time, with `chain=<id>` it is one chain in `seq` order, and each page lists every chain (`chains`). Disclosure change: the exported `events` stream gains `node_id` (the chain) in its default and pinned fields.
+
+- **Key access is deny by default (security).**
+  1.6.0 Changed: a key or role binding reaches only the kinds it is granted: per plane `allowed_<root term>` (`allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`; never pluralised, any other spelling refused) is a list (those items), `["*"]` (every item of that kind) or `[]`/absent (none), so a key with no `allowed_*` reaches nothing and a newly installed plane is reachable by no existing key until granted. The upgrade keeps 1.5.5 reach: every key and binding keeps `allowed_pools` as it had it, and one with none gets `allowed_pools: ["*"]`.
+
 
 - **busbar-crypto-backend API 3: VALIDATION (Option, None until a certificate reference), the checked operations; contract frozen by ci/crypto-api.pin.**
   1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 3` and `VALIDATION` (validated mode derives from it alone), and its `Error` and `rsa::Scheme` variants are frozen; any other API fails to compile with "busbar-crypto-backend API must be 3". The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
@@ -13,11 +24,18 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **A plane member's upstream credential rides out a source outage until its lease ends.**
   1.6.0 Changed: a renewal that cannot read the source (unavailable, internal fault, an empty or non-text value) keeps the held credential until `lease_ttl_ms` runs out and retries with a jittered backoff, reported as `BUSBAR-8026`; a source that answers not-found or permission-denied twice, one second apart, drops it at once (`BUSBAR-8027`, cause `revoked-at-source`), and a lease that ends unrenewed reports `BUSBAR-8027` when it ends. Renewal runs at half the lease, at most every five minutes, on a bounded pool so one hung source never delays another member (owner-signed 2026-11-12).
-- **A secret or auth plugin's own rotating credential is re-lent without a reload.**
-  1.6.0 Changed: every 30 seconds busbar re-reads the secret references a secret or auth plugin instance was opened with (a workload-identity token file, for example); a changed value is handed to the plugin's `refresh`, or, for a plugin with no `refresh`, to a new instance of the same artifact that is swapped in. A refusal keeps the running instance (`BUSBAR-8028`). Secret plugins may open in two steps (PENDING), and their `tick` is driven; a failed tick is retried rather than ending the schedule (`BUSBAR-8029`).
+- **A secret or auth plugin's own rotating credential is not re-lent in place.**
+  1.6.0 Changed: busbar does not poll the secret references a secret or auth plugin instance was opened with and drives no `tick` for it; a plugin that refreshes its own credential reports its failures under its own `BUSBAR-<plugin>-NNNN` codes. `BUSBAR-8028` and `BUSBAR-8029` are retired (nothing emits them). Secret plugins may open in two steps (PENDING).
 
 - **`GET /stats` lanes drop the `limit` alias.**
   1.6.0 Removed: `limit` is gone from each lane record (owner CLEAN-1.6, no aliases); read `max_concurrent`, which carries the same value.
+
+- **A hook rewrite the plane cannot apply fails closed (security).**
+  1.6.0 Fixed: when a plane answers a `prompt: rw` hook's rewrite with "does not fit this request"
+  (`R_INVALID`), the rewriting hook has failed and its `on_error` applies: `reject` refuses the
+  request with the 503 instead of sending the original, unredacted content upstream. A `prompt: rw`
+  hook that names no `on_error` now defaults to `reject` (config and admin API alike; other grants
+  keep `nothing`), and a rewrite is audited `modify` only once the plane has applied it.
 
 - **Hook API change:** configuration and admin writes require `module` and `phase`; use
   `phase: [response]` for a single stage. Hook responses omit `at`; clients read `fires_at`.
@@ -874,9 +892,9 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   `advanced.allow_destinations` entry that names a cloud-metadata host, address, or /32 or /128 equal
   to one refuses startup (BUSBAR-3134). `security.blocked_metadata_hosts` still extends the
   denylist. BUSBAR-5045 is retired. Signed by the owner on 2026-11-13.
-- 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); `dest.judge` refuses the operator-infrastructure class and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
-  `UPGRADE_VERIFY_OFF` and a CA PEM through `trust_from` stay honoured in 1.6.x, deprecated and
-  refused from 1.7.0; a used `UPGRADE_VERIFY_OFF` is flagged once per instance (BUSBAR-6015).
+- 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); `dest.judge` refuses the operator-infrastructure class or any egress class outside the defined set and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
+  The 1.6.0 ABI has no `UPGRADE_VERIFY_OFF` flag (BUSBAR-6015 is retired: nothing emits it); a CA
+  PEM through `trust_from` stays honoured in 1.6.x, deprecated and refused from 1.7.0.
 - 1.6.0 Breaking: `POST /api/v1/admin/ledger/amend-rate-history` is served on every node and needs only a `full` admin grant, with no operator key or signature.
   1.5.5 had no such route, and its router answered the path `404 not_found`; a 1.6.0 node answers
   with the verb's own result, so a malformed correction is `400 invalid_request`. No admin verb
@@ -1009,7 +1027,7 @@ runs the other way: Anthropic's published stream-event union has no `ping` membe
 docs say `ping` events occur and real Anthropic streams carry them. Busbar keeps emitting
 `event: ping` in cross-protocol Anthropic streams — a client that cannot take it is not an
 Anthropic client — and the gate judges the stream against both of Anthropic's documents: the
-published union plus the `ping` and in-stream `error` events the streaming guide documents. See [Protocols and translation](docs/protocols.md#spec-fidelity) and
+published union plus the `ping` and in-stream `error` events the streaming guide documents. See [Protocols and translation](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md#spec-fidelity) and
 `testing/llm-conformance/README.md`.
 
 Three request fields now cross between dialects that 1.5.5 dropped on every crossing: Gemini's
@@ -1086,6 +1104,13 @@ each dialect translates, field by field, is listed in the generated
   holds at most `max_conns` connections at once, default 1024 (new in 1.6.0); the one past the cap is
   accepted and closed without a byte. A TLS handshake is bounded as 1.5.5's was (10 s). Two listeners
   on one address, or one on the root `listen` or `admin_listen`, are refused at `--validate`.
+- **The root `listen` and `admin_listen` hold at most 1024 connections per listener.**
+  1.6.0 Changed: 1.5.5 capped no connections on its root listeners (only requests, through
+  `limits.max_inbound_concurrent`). 1.6.0 serves `listen` with one listener per data worker and caps
+  each at 1024 connections held at once (`admin_listen`: one listener, the same cap); the cap is not a
+  setting. At the cap later arrivals wait in the accept backlog; a connection accepted past it is
+  closed without a byte, logged as a warning, and the listener backs off (5 ms doubling to 250 ms)
+  before accepting again. See [the configuration reference](docs/configuration.md#listen).
 - **`POST /api/v1/admin/adjust` names the pool it corrects.** A count correction now carries a required
   `pool` (a configured pool, else 400 `invalid_request`), sealed on the record, so a pool-scoped group
   budget takes the correction and its `/groups` usage and `/metrics` bucket gauges agree with
@@ -1154,13 +1179,21 @@ each dialect translates, field by field, is listed in the generated
   bills nothing; a body that is not a Responses event is a 400. The block is read at boot.
   **Migration:** none. The build-time `webhook-receiver` feature and its `BUSBAR_LLM_WEBHOOK_SECRET`
   variable are gone.
-- 1.6.0 Added: an `agent_push: { ca: <PEM> }` block names the CA the A2A plane's push deliveries trust on top of the public roots.
-  A caller's webhook whose certificate chains to that CA is delivered to; one chaining to any other
-  private CA is refused, as before. The block is the A2A plane's own, beside `agents:`, and is off
-  when absent: without it a delivery trusts the public roots alone, exactly as it did. A `ca` that is
-  not a usable PEM certificate refuses the boot, naming `agent_push.ca`, and a config apply carrying
-  one is refused with the same words while the running configuration stays in force. It is read at
-  boot and at every config apply. **Migration:** none.
+- 1.6.0 Added: `agents.push.ca` (PEM text) names the one CA the A2A plane's push deliveries trust.
+  With it, a caller's webhook must chain to that CA; the public roots are not trusted beside it, so a
+  publicly-trusted certificate that does not chain to the CA is refused. Without it a delivery trusts
+  the public roots alone. The key is the A2A plane's own (a reserved section-level key of `agents:`,
+  holding exactly `ca:`); core reads the PEM where it reads every operator CA, at boot and at every
+  config apply, and a `ca` that is not a usable PEM certificate is refused. The destination guard
+  judges the webhook the same way with or without it. **Migration:** none (the pre-release
+  `agent_push:` block was never in a release).
+- 1.6.0 Changed: a push delivery is tried at most three times in all, 250 ms then 500 ms apart with up
+  to 20% jitter added (never under the receiver's `Retry-After`), and only after a transport error, a
+  `5xx` or a `429`; any other answer or a refused destination ends it at once. Each delivery's outcome
+  is audited (`plane_push_delivered`, `plane_push_refused`, `plane_push_failed`,
+  `plane_push_expired`, resource `<instance>/<reference>`, never the callback URL or a credential)
+  and handed back to the plane that stated it. **Migration:** none; a push queued by an earlier build
+  is still delivered.
 - 1.6.0 Added: `GET /api/v1/admin/usage` names the rate-card version that priced it, `rate_card_version`.
   It is the seq of the newest dated rate-card history entry that priced a row of the response, so
   asking `GET /api/v1/admin/usage?as_of=<rate_card_version>` re-derives the same figures, and an
@@ -2080,7 +2113,7 @@ freeze a 1.0 contract. Same-protocol traffic stays byte-exact and just as fast.
 
 - **Every wire protocol is now first-class ingress.** Previously clients could speak only Anthropic or
   OpenAI; now Responses, Cohere, Gemini and Bedrock clients can point their SDK's base URL at Busbar
-  unmodified, with errors in the caller's native shape. See [the protocols guide](docs/protocols.md).
+  unmodified, with errors in the caller's native shape. See [the protocols guide](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md).
 
 ### Changed
 

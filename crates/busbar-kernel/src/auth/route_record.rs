@@ -82,7 +82,7 @@ impl Who {
         | AUTH_OPERATOR;
 
     /// The set a route's auth mask states; `None` for an empty mask or a bit that names no caller.
-    pub const fn from_mask(mask: u32) -> Option<Self> {
+    pub(crate) const fn from_mask(mask: u32) -> Option<Self> {
         if mask == 0 || mask & !Self::ALL != 0 {
             None
         } else {
@@ -109,12 +109,12 @@ impl Who {
     /// Every member yields a principal a unit can be opened for: a verified principal, or a ticket
     /// core minted for one. A public, optional or signed caller has none; an operator's is the
     /// admin chain's, which opens no unit.
-    pub const fn yields_principal(self) -> bool {
+    const fn yields_principal(self) -> bool {
         self.0 & !(AUTH_PRINCIPAL | AUTH_TICKET) == 0
     }
 
     /// A request on this route can be answered "not verified", so a challenge can apply to it.
-    pub const fn can_challenge(self) -> bool {
+    const fn can_challenge(self) -> bool {
         self.0 & (AUTH_PRINCIPAL | AUTH_OPTIONAL | AUTH_TICKET | AUTH_OPERATOR) != 0
     }
 }
@@ -142,12 +142,9 @@ impl std::fmt::Debug for Who {
     }
 }
 
-/// The scope kind core owns: a key's `allowed_pools`, walked by core.
-pub const KIND_POOL: &str = "pool";
-
 /// Field 2: what the key is judged against. `walk`: the name the plane hands core's walk is judged
-/// under this kind (llm `pool`, MCP `mcp_server`, A2A `agent`). `selected`: the plane picks finer
-/// resources from the request and core judges each under its kind (MCP `mcp_tool`). Both empty is
+/// under this kind, the plane's walk kind. `selected`: the plane picks finer resources from the
+/// request and core judges each under its kind, the plane's selected kinds. Both empty is
 /// "none", which the record must say outright ([`RouteRecord::scope_stated`]).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Scope {
@@ -158,27 +155,6 @@ pub struct Scope {
 impl Scope {
     pub fn none() -> Self {
         Self::default()
-    }
-
-    pub fn walk(kind: &str) -> Self {
-        Self {
-            walk: Some(kind.into()),
-            selected: Arc::from(Vec::new()),
-        }
-    }
-
-    pub fn selected(kinds: &[&str]) -> Self {
-        Self {
-            walk: None,
-            selected: kinds.iter().map(|kind| Box::<str>::from(*kind)).collect(),
-        }
-    }
-
-    pub fn walk_and_selected(kind: &str, kinds: &[&str]) -> Self {
-        Self {
-            walk: Some(kind.into()),
-            selected: kinds.iter().map(|kind| Box::<str>::from(*kind)).collect(),
-        }
     }
 
     pub fn is_none(&self) -> bool {
@@ -338,7 +314,7 @@ fn plain_kind(kind: &str) -> bool {
 }
 
 /// A header value core may send: visible ASCII and spaces, no control byte (so no line break).
-fn header_value(text: &str) -> bool {
+pub(crate) fn header_value(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| (0x20..0x7f).contains(&byte))
 }
 
@@ -398,7 +374,7 @@ fn states_a_check(challenge: &str) -> bool {
 /// Whether `url` can stand inside the quoted `resource_metadata` value as a URL: not empty, and
 /// none of the bytes RFC 3986 §2 leaves out of a URL that would end or escape a quoted string
 /// (`"`, `\`) or split the value (whitespace).
-fn quotable_url(url: &str) -> bool {
+pub(crate) fn quotable_url(url: &str) -> bool {
     !url.is_empty()
         && !url
             .bytes()
@@ -503,31 +479,6 @@ impl RouteRecord {
         Ok(())
     }
 
-    /// The challenge core sends on this route's 401, with the plane instance's public URL written
-    /// in. `Err` when the text asks for a public URL the operator did not configure: that route
-    /// is not mounted (the operator's configuration does not meet its need).
-    pub fn mounted_challenge(
-        &self,
-        public_url: Option<&str>,
-    ) -> Result<Option<Box<str>>, NoPublicUrl> {
-        let Some(challenge) = &self.challenge else {
-            return Ok(None);
-        };
-        if !challenge.contains(CHALLENGE_PUBLIC_URL) {
-            return Ok(Some(challenge.clone()));
-        }
-        let url = public_url.ok_or(NoPublicUrl)?.trim_end_matches('/');
-        if !quotable_url(url) {
-            return Err(NoPublicUrl);
-        }
-        let text = challenge.replacen(CHALLENGE_PUBLIC_URL, url, 1);
-        if header_value(&text) {
-            Ok(Some(text.into_boxed_str()))
-        } else {
-            Err(NoPublicUrl)
-        }
-    }
-
     /// A record whose four fields are stated outright, with shared callers, the chain's own
     /// credential header and no challenge: what an engine-side route (core's own, the reference
     /// plane's) and a test's mount table write. Nothing is inferred: the caller states the class,
@@ -546,15 +497,14 @@ impl RouteRecord {
     }
 }
 
-/// One plane image's claim on scope kinds, for the rule that a kind other than `pool` belongs to
-/// the one image that declares it.
+/// One plane image's claim on scope kinds, for the rule that every kind belongs to the one image
+/// that declares it.
 pub struct KindClaim<'a> {
     pub image: &'a str,
     pub kinds: &'a [Box<str>],
 }
 
-/// The first kind two images both declare, with the two images. `pool` is core's and any image
-/// may walk it.
+/// The first kind two images both declare, with the two images. No kind is exempt: core owns none.
 pub fn contested_kind<'a>(claims: &[KindClaim<'a>]) -> Option<(&'a str, &'a str, &'a str)> {
     for (index, first) in claims.iter().enumerate() {
         for second in &claims[index + 1..] {
@@ -562,7 +512,7 @@ pub fn contested_kind<'a>(claims: &[KindClaim<'a>]) -> Option<(&'a str, &'a str,
                 continue;
             }
             for kind in first.kinds {
-                if &**kind != KIND_POOL && second.kinds.iter().any(|other| other == kind) {
+                if second.kinds.iter().any(|other| other == kind) {
                     return Some((&**kind, first.image, second.image));
                 }
             }
@@ -587,7 +537,7 @@ pub mod wire {
     };
 
     /// The fixed part of a `D_ROUTE_ADMISSION` body.
-    pub const ADMISSION_FIXED: usize = 16;
+    const ADMISSION_FIXED: usize = 16;
 
     /// A decoded `D_ROUTE_ADMISSION` body.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -623,62 +573,6 @@ pub mod wire {
         }
         body.extend_from_slice(item.walk_kind.as_bytes());
         body
-    }
-}
-
-impl RouteRecord {
-    /// The record of a route whose image declares its admission item. Every field is read from
-    /// what the image stated; a word outside its vocabulary, a walk kind without the walk bit or
-    /// the bit without a kind, and selected without kinds are `None` (the loader refuses the
-    /// image, naming the route). The result still passes through [`RouteRecord::validate`].
-    pub fn from_wire(
-        flags: u32,
-        auth: u32,
-        cred_header: Option<&str>,
-        resource_kinds: &[Box<str>],
-        admission: &wire::AdmissionItem<'_>,
-        challenge: Option<&str>,
-    ) -> Option<Self> {
-        let class = RouteClass::from_flags(flags)?;
-        let who = Who::from_mask(auth)?;
-        let walks = admission.scope & wire::SCOPE_WALK != 0;
-        let selects = admission.scope & wire::SCOPE_SELECTED != 0;
-        let none = admission.scope == wire::SCOPE_NONE;
-        if admission.scope == 0
-            || admission.scope & !(wire::SCOPE_NONE | wire::SCOPE_WALK | wire::SCOPE_SELECTED) != 0
-            || (admission.scope & wire::SCOPE_NONE != 0 && !none)
-            || walks == admission.walk_kind.is_empty()
-            || selects == resource_kinds.is_empty()
-        {
-            return None;
-        }
-        let money = match admission.money {
-            wire::MONEY_NONE => Money::None,
-            wire::MONEY_UNIT => Money::Unit,
-            _ => return None,
-        };
-        let caller_state = match admission.callers {
-            wire::CALLERS_SHARED => CallerState::Shared,
-            wire::CALLERS_DISTINCT => CallerState::Distinct,
-            _ => return None,
-        };
-        Some(Self {
-            class,
-            who,
-            cred_header: cred_header.map(|header| header.to_ascii_lowercase().into_boxed_str()),
-            challenge: challenge.map(Box::from),
-            scope: Scope {
-                walk: walks.then(|| Box::from(admission.walk_kind)),
-                selected: if selects {
-                    resource_kinds.iter().cloned().collect()
-                } else {
-                    Arc::from(Vec::new())
-                },
-            },
-            scope_stated: true,
-            money,
-            caller_state,
-        })
     }
 }
 
@@ -719,7 +613,7 @@ impl RouteRecord {
 /// route of the seat walks, and the walk judges nothing by kind (only an unrestricted key passes
 /// a walk such a seat should never start).
 ///
-/// This replaces root's inference of `pool` from a seat carrying a catalog: the plane says it.
+/// This replaces root's inference of a walk kind from a seat carrying a catalog: the plane says it.
 pub fn seat_walk_kind<'a>(
     records: impl IntoIterator<Item = &'a RouteRecord>,
 ) -> Result<Option<&'a str>, (&'a str, &'a str)> {
@@ -736,3 +630,7 @@ pub fn seat_walk_kind<'a>(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+#[path = "tests/no_privileged_kind.rs"]
+mod no_privileged_kind;

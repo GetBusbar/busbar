@@ -29,13 +29,12 @@ async fn admin_plugin_full_binding_allows_mutation() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -145,13 +144,12 @@ async fn admin_max_admin_scope_caps_binding() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "read-only", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -256,13 +254,12 @@ async fn admin_plugin_readonly_binding_get_ok_post_403() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "read-only", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -403,13 +400,12 @@ async fn roleless_external_admin_principal_denied() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "ext-admin", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "ext-admin": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -507,13 +503,12 @@ async fn forbidden_admin_requests_audit_once_per_window() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -634,13 +629,12 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -822,7 +816,6 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
                 .expect("write the actual configured signing key");
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
-                "models": {},
                 "identity-providers": {
                     (operator): { "module": operator, "token": { "file": credential } }
                 },
@@ -926,7 +919,7 @@ fn a_slow_admin_door_does_not_stall_healthz() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let mut oidc_settings = common::credentials::settings("api://auth-admin-pending");
     // READY sees an empty (valid) key set. Only VERIFY's missing-key rotation
     // needs the second fetch, so a background refresh cannot satisfy this gate.
@@ -1067,7 +1060,6 @@ fn a_slow_admin_door_does_not_stall_healthz() {
             .expect("write the actual configured signing key");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {
                 "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": oidc_settings }
             },
@@ -1244,13 +1236,12 @@ async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -1345,7 +1336,7 @@ async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
 async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict() {
     use busbar_contract::auth::{BeginLogin, LoginKind};
     use busbar_contract::auth_calls::{
-        AuthCalls, IssuedShape, LoginCall, LoginCallback, VerifyAnswer, VerifyRequest, Verifying,
+        AuthCalls, IssuedShape, LoginCallback, LoginSettled, VerifyAnswer, VerifyRequest, Verifying,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct CountActualCalls {
@@ -1386,10 +1377,10 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
         fn login_kind(&self) -> Option<LoginKind> {
             self.actual.login_kind()
         }
-        fn begin_login(&self, request: BeginLogin) -> Box<dyn LoginCall> {
+        fn begin_login(&self, request: BeginLogin) -> LoginSettled {
             self.actual.begin_login(request)
         }
-        fn complete_login(&self, request: LoginCallback) -> Box<dyn LoginCall> {
+        fn complete_login(&self, request: LoginCallback) -> LoginSettled {
             self.actual.complete_login(request)
         }
     }
@@ -1414,13 +1405,12 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "test-scope-module", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
         },

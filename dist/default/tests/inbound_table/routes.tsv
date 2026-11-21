@@ -6,9 +6,9 @@ R05	GET	/auth/token	core	public	-	200	200	200	200	RIGHT	the sign-in page
 R06	POST	/auth/token	core	principal-free	form	401	401	200	200	RIGHT	refusal bytes equal the one 401
 R07	GET	/v1/models	llm	catalog	-	401	401	200	200	RIGHT	restricted key lists only its pools' names
 R08	GET	/v1beta/models	llm	catalog	-	401	401	200	200	RIGHT	Gemini list shape
-N01	GET	/v1/models/gpt-test	llm	catalog	-	401	401	200	404	NEW	a name the key may not see is not found
+N01	GET	/v1/models/test-model	llm	catalog	-	401	401	200	404	NEW	a name the key may not see is not found
 R09	POST	/pool-a/v1/messages	llm	walk:pool	anthropic-chat	401	401	200	403	RIGHT	named pool path
-R10	POST	/prov/model-a/v1/messages	llm	walk:pool	anthropic-chat	401	401	200	403	RIGHT	ad-hoc provider and model path
+R10	POST	/mock/test-model/v1/messages	llm	walk:pool	anthropic-chat	401	401	200	403	RIGHT	ad-hoc provider and model path
 R11	POST	/v1/chat/completions	llm	walk:pool	openai-chat	401	401	200	403	RIGHT	
 R12	POST	/v1/embeddings	llm	walk:pool	openai-embeddings	401	401	200	403	RIGHT	gap G5
 R13	POST	/v1/moderations	llm	walk:pool	openai-moderation	401	401	200	403	RIGHT	gap G5
@@ -22,14 +22,14 @@ R19x	POST	/anything/v1/messages	-	none	anthropic-chat	401	401	404	404	BETTER	suf
 R20	POST	/v2/chat	llm	walk:pool	cohere-chat	401	401	200	403	RIGHT	
 R21	POST	/v2/embed	llm	walk:pool	cohere-embed	401	401	200	403	RIGHT	gap G5
 R22	POST	/v2/rerank	llm	walk:pool	cohere-rerank	401	401	200	403	RIGHT	gap G5
-R23	POST	/v1beta/models/m:generateContent	llm	walk:pool	gemini-chat	401	401	200	403	BETTER	no credential was 400 in the Gemini dialect (decision 12)
-R24	POST	/v1beta/models/m:streamGenerateContent	llm	walk:pool	gemini-chat	401	401	200	403	BETTER	streamed to the last byte, settled once
-R25	POST	/v1beta/models/m:embedContent	llm	walk:pool	gemini-embed	401	401	200	403	BETTER	
-R26	POST	/v1beta/models/m:batchEmbedContents	llm	walk:pool	gemini-embed	401	401	200	403	BETTER	
-R27	POST	/v1beta/models/m:predict	llm	walk:pool	gemini-image	401	401	200	403	BETTER	
-R28	POST	/model/m/converse	llm	walk:pool	bedrock-chat	401	401	200	403	BETTER	no credential was 403 AccessDeniedException; needs a SigV4 instance opened
-R29	POST	/model/m/converse-stream	llm	walk:pool	bedrock-chat	401	401	200	403	BETTER	
-R30	POST	/model/m/invoke	llm	walk:pool	bedrock-invoke	401	401	200	403	BETTER	
+R23	POST	/v1beta/models/gem-model:generateContent	llm	walk:pool	gemini-chat	401	401	200	403	BETTER	no credential was 400 in the Gemini dialect (decision 12)
+R24	POST	/v1beta/models/gem-model:streamGenerateContent	llm	walk:pool	gemini-chat	401	401	200	403	BETTER	streamed to the last byte, settled once
+R25	POST	/v1beta/models/gem-model:embedContent	llm	walk:pool	gemini-embed	401	401	200	403	BETTER	
+R26	POST	/v1beta/models/gem-model:batchEmbedContents	llm	walk:pool	gemini-embed	401	401	200	403	BETTER	
+R27	POST	/v1beta/models/gem-model:predict	llm	walk:pool	gemini-image	401	401	200	403	BETTER	
+R28	POST	/model/test-model/converse	llm	walk:pool	bedrock-chat	401	401	200	403	BETTER	no credential was 403 AccessDeniedException; needs a SigV4 instance opened
+R29	POST	/model/test-model/converse-stream	llm	walk:pool	bedrock-chat	401	401	200	403	BETTER	
+R30	POST	/model/test-model/invoke	llm	walk:pool	bedrock-invoke	401	401	200	403	BETTER	
 N03	POST	/v1beta/interactions	llm	walk:pool	gemini-interaction	401	401	200	403	NEW	
 N05a	GET	/.well-known/oauth-protected-resource/mcp	mcp	public	-	200	200	200	200	NEW	RFC 9728 metadata
 N05b	POST	/mcp	mcp	walk:mcp_server	mcp-initialize	401+challenge	401+challenge	200	403	NEW	WWW-Authenticate: Bearer resource_metadata=...; not served to anonymous
@@ -42,6 +42,7 @@ N07b	POST	/v1/systemone	decisions	walk:decisions	jev	401	401	200	403	NEW
 N07c	POST	/busbar/decisions/v1/classify	decisions	walk:decisions	classify	401	401	200	403	NEW	
 N08a	POST	/v1/realtime/client_secrets	streaming	principal-free	realtime-mint	401	401	200	200	NEW	mints a ticket; no unit
 N08b	GET	/v1/realtime	streaming	upgrade:streaming	-	401	401	101	403	NEW	400 when not an upgrade request; 501 with no websocket transport
+N09	POST	/v1/messages/count_tokens	llm	walk:pool	anthropic-count	401	401	200	403	NEW	not a v1.5.5 route (v1.5.5 answered its fallback 404); plane-llm declares it beside Messages, the same walk, no usage stated
 X01	GET	/nope	-	none	-	401	401	404	404	BETTER	gap G4: a good key on an unknown path is told 404
 X02	DELETE	/v1/chat/completions	-	wrong-method	-	401	401	405+Allow	405+Allow	BETTER	
 X03	POST	/v1/chat/completions	llm	walk:pool	oversized	401	401	413	413	RIGHT	answered, connection kept (gap G10)
@@ -98,7 +99,7 @@ V47	PATCH /api/v1/admin/keys/{id}	admin	PATCH /api/v1/admin/keys/x	json-empty	an
 V48	POST /api/v1/admin/keys/{id}/revoke	admin	POST /api/v1/admin/keys/x/revoke	json-empty	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V49	POST /api/v1/admin/keys/{id}/rotate	admin	POST /api/v1/admin/keys/x/rotate	json-empty	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V50	GET /api/v1/admin/keys/{id}/usage	admin	GET /api/v1/admin/keys/x/usage	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
-V51	GET /api/v1/admin/models	admin	GET /api/v1/admin/models	-	refused	`/models`, `/providers`
+V51	GET /api/v1/admin/models	admin	GET /api/v1/admin/models	-	answers	served by the llm plane's admin view of its pools: block (plane-llm describe.rs id::ADMIN_MODELS, route /models; pin ada0133f45)
 V52	GET /api/v1/admin/openapi.json	admin	GET /api/v1/admin/openapi.json	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V53	DELETE /api/v1/admin/overlay/{section}	admin	DELETE /api/v1/admin/overlay/groups	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V54	GET /api/v1/admin/plugins	admin	GET /api/v1/admin/plugins	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
@@ -108,7 +109,7 @@ V57	POST /api/v1/admin/plugins/reload	admin	POST /api/v1/admin/plugins/reload	js
 V58	POST /api/v1/admin/plugins/rollback	admin	POST /api/v1/admin/plugins/rollback	json-empty	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V59	DELETE /api/v1/admin/plugins/{file}	admin	DELETE /api/v1/admin/plugins/x.so	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V60	GET /api/v1/admin/plugins/{file}/schema	admin	GET /api/v1/admin/plugins/x.so/schema	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
-V61	GET /api/v1/admin/pools	admin	GET /api/v1/admin/pools	-	refused	`/pools`, `/pools/{name}`
+V61	GET /api/v1/admin/pools	admin	GET /api/v1/admin/pools	-	answers	served by the llm plane's admin view of its pools: block (plane-llm describe.rs id::ADMIN_POOLS, route /pools; pin ada0133f45)
 V62	GET /api/v1/admin/pools/{name}	admin	GET /api/v1/admin/pools/x	-	refused	`/pools`, `/pools/{name}`
 V63	GET /api/v1/admin/providers	admin	GET /api/v1/admin/providers	-	refused	`/models`, `/providers`
 V64	POST /api/v1/admin/restart	admin	POST /api/v1/admin/restart	json-empty	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
@@ -124,5 +125,25 @@ V73	GET /v1/models	data	GET /v1/models	-	answers	data-plane route
 V74	GET /v1beta/models	data	GET /v1beta/models	-	answers	data-plane route
 V75	POST /{name}/v1/messages	data	POST /pool-a/v1/messages	anthropic-chat	answers	named pool path
 V76	POST /{provider}/{model}/v1/messages	data	POST /mock/test-model/v1/messages	anthropic-chat	answers	ad-hoc path
-V77	ANY catch-all	data	POST /v1/chat/completions	openai-chat	answers	the protocol dispatch fallback serves every protocol path
+V77	POST /v1/chat/completions	data	POST /v1/chat/completions	openai-chat	answers	OpenAI chat (v1.5.5 catch-all; plane-llm id::CHAT)
 V78	PLUGIN-DECLARED routes	data	GET /metrics	-	answers	the exporter plugin route
+V79	POST /v1/responses	data	POST /v1/responses	openai-responses	answers	OpenAI Responses (v1.5.5 catch-all; plane-llm id::RESPONSES)
+V80	POST /v1/messages	data	POST /v1/messages	anthropic-chat	answers	Anthropic Messages at the root (v1.5.5 catch-all; plane-llm id::MESSAGES)
+V81	POST /v1/embeddings	data	POST /v1/embeddings	openai-embeddings	answers	OpenAI embeddings (v1.5.5 catch-all; plane-llm id::EMBEDDINGS)
+V82	POST /v1/moderations	data	POST /v1/moderations	openai-moderation	answers	OpenAI moderations (v1.5.5 catch-all; plane-llm id::MODERATIONS)
+V83	POST /v1/images/generations	data	POST /v1/images/generations	openai-image	answers	OpenAI image generation (v1.5.5 catch-all; plane-llm id::IMAGES)
+V84	POST /v1/audio/transcriptions	data	POST /v1/audio/transcriptions	multipart-audio	answers	OpenAI transcription (v1.5.5 catch-all; plane-llm id::TRANSCRIPTIONS)
+V85	POST /v1/audio/translations	data	POST /v1/audio/translations	multipart-audio	answers	OpenAI translation (v1.5.5 catch-all; plane-llm id::TRANSLATIONS)
+V86	POST /v1/audio/speech	data	POST /v1/audio/speech	openai-speech	answers	OpenAI speech (v1.5.5 catch-all; plane-llm id::SPEECH)
+V87	POST /v2/chat	data	POST /v2/chat	cohere-chat	answers	Cohere v2 chat (v1.5.5 catch-all; plane-llm id::COHERE)
+V88	POST /v2/embed	data	POST /v2/embed	cohere-embed	answers	Cohere v2 embed (v1.5.5 catch-all; plane-llm id::COHERE_EMBED)
+V89	POST /v2/rerank	data	POST /v2/rerank	cohere-rerank	answers	Cohere v2 rerank (v1.5.5 catch-all; plane-llm id::COHERE_RERANK)
+V90	POST /v1beta/models/{model}:generateContent	data	POST /v1beta/models/gem-model:generateContent	gemini-chat	answers	Gemini generateContent (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V91	POST /v1beta/models/{model}:streamGenerateContent	data	POST /v1beta/models/gem-model:streamGenerateContent	gemini-chat	answers	Gemini streamGenerateContent (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V92	POST /v1beta/models/{model}:embedContent	data	POST /v1beta/models/gem-model:embedContent	gemini-embed	answers	Gemini embedContent (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V93	POST /v1beta/models/{model}:batchEmbedContents	data	POST /v1beta/models/gem-model:batchEmbedContents	gemini-batch-embed	answers	Gemini batchEmbedContents (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V94	POST /v1beta/models/{model}:predict	data	POST /v1beta/models/gem-model:predict	gemini-predict	answers	Gemini Imagen predict (v1.5.5 catch-all; plane-llm id::GEMINI_BETA)
+V95	POST /v1/models/{model}:generateContent	data	POST /v1/models/gem-model:generateContent	gemini-chat	answers	Gemini stable v1 generateContent (v1.5.5 catch-all; plane-llm id::GEMINI_STABLE)
+V96	POST /model/{model}/converse	data	POST /model/test-model/converse	bedrock-converse	answers	Bedrock Converse (v1.5.5 catch-all; plane-llm id::BEDROCK)
+V97	POST /model/{model}/converse-stream	data	POST /model/test-model/converse-stream	bedrock-converse	answers	Bedrock ConverseStream (v1.5.5 catch-all; plane-llm id::BEDROCK)
+V98	POST /model/{model}/invoke	data	POST /model/test-model/invoke	bedrock-invoke	answers	Bedrock InvokeModel (v1.5.5 catch-all; plane-llm id::BEDROCK)

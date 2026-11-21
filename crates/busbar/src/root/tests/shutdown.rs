@@ -84,7 +84,7 @@ async fn retained_cut_at_shutdown_returns_75_and_keeps_the_writer_admitted() {
     let (fixture, gate) = fixture_with_running_cut(clock.clone()).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
-    let drain = ShutdownDrain::new(clock.clone());
+    let drain = seen.drain(clock.clone());
     clock.arm(tokio::time::Instant::now() + clock.budget());
     let code = tokio::time::timeout(WAIT, finish(post, &drain))
         .await
@@ -103,8 +103,8 @@ async fn a_cut_settled_during_shutdown_allows_exit_zero() {
     let clock = DrainClock::new(ROOMY);
     let (fixture, gate) = fixture_with_running_cut(clock.clone()).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (post, _) = fixture.post(false, None, &shutdown_tx, None);
-    let drain = ShutdownDrain::new(clock.clone());
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    let drain = seen.drain(clock.clone());
     clock.arm(tokio::time::Instant::now() + clock.budget());
     let mut finishing = std::pin::pin!(finish(post, &drain));
     still_running(finishing.as_mut()).await;
@@ -151,6 +151,14 @@ async fn governed_checkpoint_and_usage_originals_survive_retention_pressure() {
     assert!(tokio::time::timeout(WAIT, flushing).await.unwrap().unwrap() > 0);
     assert_eq!(fixture.seen.requests().await, 1);
     assert!(fixture.seen.gov.finish_unit_checkpoint(unit));
+    assert!(
+        fixture.seen.gov.flush_unit_checkpoints().await.is_err(),
+        "terminal custody waits for its sealed audit line"
+    );
+    let sink = fixture.checkpoint_sink();
+    let terminal = sink.replay().await.unwrap().pop().unwrap();
+    assert!(terminal.ended);
+    sink.recover_audit(&terminal).await.unwrap();
     fixture.seen.gov.flush_unit_checkpoints().await.unwrap();
     assert_eq!(
         journal.locate_truncated(),
@@ -301,8 +309,14 @@ pub(super) struct Observed {
     pub(super) key: VirtualKey,
     pub(super) day: u64,
     pub(super) budget: BufferBudget,
+    /// This fixture's own node: the process node is shared by every test of the binary.
+    pub(super) node: Arc<crate::root::plane_node::Node>,
 }
 impl Observed {
+    /// The drain of this fixture's node, as `run` builds the process drain.
+    pub(super) fn drain(&self, clock: Arc<DrainClock>) -> ShutdownDrain {
+        ShutdownDrain::on_node(clock, Arc::clone(&self.node))
+    }
     pub(super) async fn requests(&self) -> u64 {
         self.core
             .ledger()
@@ -341,6 +355,9 @@ impl Fixture {
         Self::with_ephemeral(capacity, false).await
     }
     async fn with_ephemeral(capacity: usize, ephemeral: bool) -> Self {
+        // Boot installs the native admin audit owner before serving (`hydrate_all`); without it the
+        // drain's own `node.drain` row could never resolve and no fixture could retire its writer.
+        busbar_kernel::audit::auditlog::ensure_global_audit_stream_registered().await;
         let backend = Arc::new(FlushBackend {
             inner: crate::root::real_store::native_backend().await,
             ephemeral,
@@ -413,6 +430,7 @@ impl Fixture {
                 key,
                 day,
                 budget,
+                node: Arc::new(crate::root::plane_node::Node::new()),
             },
             startup,
             book,
@@ -614,7 +632,7 @@ async fn the_drain_flushes_the_journal_lane_before_it_retires() {
     *fixture.seen.backend.journal.lock().unwrap() = Some(gate.clone());
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
-    let drain = ShutdownDrain::new(DrainClock::new(ROOMY));
+    let drain = seen.drain(DrainClock::new(ROOMY));
     coordinate_test(&drain, &shutdown_tx);
     let mut finishing = std::pin::pin!(finish(post, &drain));
     until_entered(finishing.as_mut(), &gate).await;
@@ -644,7 +662,7 @@ async fn the_drain_flushes_the_journal_lane_before_it_retires() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_line_handed_to_a_core_just_before_shutdown_is_committed() {
     let fixture = Fixture::new(16).await;
-    let node = crate::root::plane_node::node();
+    let node = Arc::clone(&fixture.seen.node);
     node.bind_book(Arc::clone(&fixture.book.durability));
     let core = node.core_audit();
     let ticket = core
@@ -652,7 +670,7 @@ async fn a_line_handed_to_a_core_just_before_shutdown_is_committed() {
         .append(crate::root::durability::tests::audit_inputs(1));
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
-    let drain = ShutdownDrain::new(DrainClock::new(ROOMY));
+    let drain = seen.drain(DrainClock::new(ROOMY));
     coordinate_test(&drain, &shutdown_tx);
     let code = tokio::time::timeout(WAIT, finish(post, &drain))
         .await
@@ -684,7 +702,7 @@ async fn the_drain_hands_the_store_every_accepted_original_at_capacity() {
     // originals accepted by the native owner must reach their selected head.
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
-    let drain = ShutdownDrain::new(DrainClock::new(ROOMY));
+    let drain = seen.drain(DrainClock::new(ROOMY));
     coordinate_test(&drain, &shutdown_tx);
     let code = tokio::time::timeout(WAIT, finish(post, &drain))
         .await
@@ -709,7 +727,7 @@ async fn the_money_driver_lets_the_runtime_progress_and_waits_for_each_store_wri
     let clock = DrainClock::new(ROOMY);
     let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
     let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-    let drain = ShutdownDrain::new(clock);
+    let drain = seen.drain(clock);
     coordinate_test(&drain, &shutdown_tx);
     let mut finishing = std::pin::pin!(finish(post, &drain));
     until_entered(finishing.as_mut(), &budget).await;
@@ -762,7 +780,7 @@ async fn the_drain_reports_uncertain_budget_and_metering_writes_and_does_not_ret
     let clock = DrainClock::new(Duration::from_secs(2));
     let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
     let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-    let drain = ShutdownDrain::new(clock);
+    let drain = seen.drain(clock);
     coordinate_test(&drain, &shutdown_tx);
     let code = tokio::time::timeout(WAIT, finish(post, &drain))
         .await
@@ -793,7 +811,7 @@ async fn a_panicking_money_driver_is_reported_and_metering_and_journal_still_dra
     let clock = DrainClock::new(Duration::from_secs(4));
     let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
     let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-    let drain = ShutdownDrain::new(clock);
+    let drain = seen.drain(clock);
     coordinate_test(&drain, &shutdown_tx);
     let code = tokio::time::timeout(Duration::from_secs(10), finish(post, &drain))
         .await
@@ -834,7 +852,7 @@ async fn the_money_driver_finishes_before_journal_retirement(signal_first: bool)
         shutdown_tx.send(()).unwrap();
         gate.entered().await;
     }
-    let drain = ShutdownDrain::new(clock);
+    let drain = seen.drain(clock);
     coordinate_test(&drain, &shutdown_tx);
     let mut finishing = std::pin::pin!(finish(post, &drain));
     if !signal_first {

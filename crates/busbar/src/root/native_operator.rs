@@ -6,8 +6,8 @@
 //! A door-era auth row stated the operator credential in its Statement (`operator_principal`); a MIN-3 auth image
 //! states it in its describe answer (`auth::FB_OPERATOR`). The start stage's image prepare publishes one claim per
 //! admitted auth image that sets the bit, and every judgement of the operator (process start, `--validate`, the
-//! restart check) reads them beside the door rows' claims. Without this the linked `admin-tokens` image, once it
-//! moved to MIN-3 (bd0105a0e9), was no operator, so `admin_auth: [admin-tokens]` had none (D-OPERATOR).
+//! restart check) reads them beside the door rows' claims. Without this a linked operator auth image, once it
+//! moved to MIN-3 (bd0105a0e9), was no operator, so an `admin_auth` chain naming it had none (D-OPERATOR).
 //!
 //! The MIN-3 auth describe carries no principal item, so a native operator claim carries core's operator principal,
 //! [`NATIVE_OPERATOR_PRINCIPAL`]: the id the first-party operator image answers as its `ID_SUBJECT` and the one
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use busbar_contract::auth_calls::{OperatorClaim, OperatorClaims};
 
-/// The principal a native operator claim carries (the door-era admin-tokens row's stated `operator_principal`).
+/// The principal a native operator claim carries (the door-era operator auth row's stated `operator_principal`).
 pub(crate) const NATIVE_OPERATOR_PRINCIPAL: &str = "admin";
 
 /// The published native operator claims: one per process ([`NATIVE`]).
@@ -26,12 +26,15 @@ pub(crate) struct NativeOperator {
     claims: ArcSwapOption<Vec<OperatorClaim>>,
     /// Every name an admitted native auth image answers to (identity, alias, former names).
     auth_names: ArcSwapOption<std::collections::BTreeSet<String>>,
+    /// The issued shapes the admitted native auth images declare (`D_ISSUED_KIND` / `D_ISSUED_SHAPE`).
+    issued: ArcSwapOption<busbar_kernel::issued::IssuedShapes>,
 }
 
 /// The process's native operator claims, published by the start stage's image prepare.
 pub(crate) static NATIVE: NativeOperator = NativeOperator {
     claims: ArcSwapOption::const_empty(),
     auth_names: ArcSwapOption::const_empty(),
+    issued: ArcSwapOption::const_empty(),
 };
 
 impl NativeOperator {
@@ -43,6 +46,11 @@ impl NativeOperator {
     /// Publish the names the admitted native auth images answer to (the kernel's `RootInstall::native_auth`).
     pub(crate) fn publish_auth_names(&self, names: std::collections::BTreeSet<String>) {
         self.auth_names.store(Some(Arc::new(names)));
+    }
+
+    /// Publish the issued shapes the admitted native auth images declare (the kernel's `RootInstall::native_issued`).
+    pub(crate) fn publish_issued(&self, shapes: busbar_kernel::issued::IssuedShapes) {
+        self.issued.store(Some(Arc::new(shapes)));
     }
 
     /// The published native claims. One canonical plugin is one claim: a native claim whose canonical name is
@@ -122,4 +130,10 @@ pub(crate) fn answers_auth(module: &str) -> bool {
         .load()
         .as_ref()
         .is_some_and(|names| names.contains(module))
+}
+
+/// The kernel's `RootInstall::native_issued`: the issued shapes the admitted native auth images declare, empty before
+/// the start stage publishes them.
+pub(crate) fn issued_shapes() -> busbar_kernel::issued::IssuedShapes {
+    NATIVE.issued.load().as_deref().cloned().unwrap_or_default()
 }

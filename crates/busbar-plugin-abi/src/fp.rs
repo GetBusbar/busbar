@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The wire fingerprints (interface revision C.4, C.7): FNV-1a over a contract's tokens, whitespace-blind,
-//! **comment-blind** and blind to a trailing comma before `}` or `]`. A fingerprint covers names, numbers, field types and order. A wording fix in a
+//! The wire fingerprints (interface revision C.4, C.7): FNV-1a over a contract's tokens, whitespace-blind
+//! and **comment-blind**. A fingerprint covers names, numbers, field types and order. A wording fix in a
 //! doc comment moves no fingerprint, refuses no plugin and moves no pin (the lock file's separate `text`
 //! hash is what makes a change of meaning visible).
 
@@ -124,38 +124,17 @@ const fn skip_doc(bytes: &[u8], i: usize) -> usize {
     }
 }
 
-/// Whether the comma at `i` is a trailing one: only whitespace and doc attributes stand between it and a
-/// closing `}` or `]`. Formatting adds and drops those freely (`{ a: u32, }` is `{ a: u32 }`), so they are
-/// not wire. A comma before `)` stays wire: `(T,)` is a one-element tuple and `(T)` is `T`.
-const fn is_trailing_comma(bytes: &[u8], i: usize) -> bool {
-    let mut at = i + 1;
-    loop {
-        at = skip_space(bytes, at);
-        let after = skip_doc(bytes, at);
-        if after == at {
-            break;
-        }
-        at = after;
-    }
-    at < bytes.len() && (bytes[at] == b'}' || bytes[at] == b']')
-}
-
 const fn fold(mut hash: u64, bytes: &[u8]) -> u64 {
     let mut i = 0;
     while i < bytes.len() {
         let byte = bytes[i];
-        // Only a `#` can open a doc attribute and only a `,` can be a trailing comma: every other byte
-        // costs nothing extra here.
+        // Only a `#` can open a doc attribute: every other byte costs nothing extra here.
         if byte == b'#' {
             let after = skip_doc(bytes, i);
             if after != i {
                 i = after;
                 continue;
             }
-        }
-        if byte == b',' && is_trailing_comma(bytes, i) {
-            i += 1;
-            continue;
         }
         if !is_space(byte) {
             hash = (hash ^ byte as u64).wrapping_mul(PRIME);
@@ -210,6 +189,8 @@ mod tests {
             fp(br#"# [doc = " an escaped \" quote ] here"] pub const A: u32 = 1; pub struct S { pub a: u32 }"#),
             bare
         );
+        // rustfmt keeps the trailing comma of a vertical field list here; a comma is wire (see
+        // `a_trailing_comma_is_wire`), so the comment-free text carries it too.
         assert_eq!(
             fp(stringify!(
                 /// A doc comment as the compiler spells it.
@@ -220,12 +201,41 @@ mod tests {
                 }
             )
             .as_bytes()),
-            bare
+            fp(b"pub const A: u32 = 1; pub struct S { pub a: u32, }")
         );
         // Any other attribute is wire.
         assert_ne!(
             fp(b"#[repr(C)] pub struct S { pub a: u32 }"),
             fp(b"pub struct S { pub a: u32 }")
         );
+    }
+
+    /// Every comma is wire, a trailing one included: the built plugins carry CORE_FP over the blocks'
+    /// exact token stream (FP-COMPAT). rustfmt never rewrites a `mechanism!` body (a brace-delimited macro
+    /// call), so only a hand edit adds or drops one, and the pin in `ci/abi.pin` refuses it in that MR.
+    #[test]
+    fn a_trailing_comma_is_wire() {
+        assert_ne!(
+            fp(b"pub struct S { pub a: u32, }"),
+            fp(b"pub struct S { pub a: u32 }")
+        );
+        assert_ne!(fp(b"[1, 2,]"), fp(b"[1, 2]"));
+        assert_ne!(fp(b"(u32,)"), fp(b"(u32)"));
+    }
+
+    #[test]
+    fn an_interface_change_moves_a_fingerprint() {
+        let base = fp(b"pub struct S { pub a: u32, pub b: u64 } pub const N: u32 = 1;");
+        for changed in [
+            &b"pub struct S { pub a: u64, pub b: u64 } pub const N: u32 = 1;"[..], // a field's type
+            b"pub struct S { pub b: u64, pub a: u32 } pub const N: u32 = 1;",      // field order
+            b"pub struct S { pub x: u32, pub b: u64 } pub const N: u32 = 1;",      // a field's name
+            b"pub struct S { pub a: u32, pub b: u64, pub c: u8 } pub const N: u32 = 1;", // a field added
+            b"pub struct S { pub a: u32 } pub const N: u32 = 1;", // a field removed
+            b"pub struct S { pub a: u32, pub b: u64 } pub const N: u32 = 2;", // a number
+            b"#[repr(C)] pub struct S { pub a: u32, pub b: u64 } pub const N: u32 = 1;", // an attribute
+        ] {
+            assert_ne!(fp(changed), base);
+        }
     }
 }

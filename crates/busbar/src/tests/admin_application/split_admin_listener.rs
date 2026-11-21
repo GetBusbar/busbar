@@ -23,10 +23,9 @@ async fn split_admin_listener_no_double_exposure() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -37,7 +36,7 @@ async fn split_admin_listener_no_double_exposure() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual distribution declares its linked OpenAI provider dialect");
@@ -52,8 +51,7 @@ async fn split_admin_listener_no_double_exposure() {
     document["providers"] = json::json!({
         "test-provider": { "api_key": { "file": upstream_key } },
     });
-    document["models"] = json::json!({ "test-model": { "provider": "test-provider" } });
-    document["pools"] = json::json!({ "pa": { "members": [{ "model": "test-model" }] } });
+    document["pools"] = json::json!({"models": { "test-model": { "provider": "test-provider" } }, "pa": { "members": [{ "model": "test-model" }] }});
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &document,
         &crate::root::boot::axis_test_grammar(),

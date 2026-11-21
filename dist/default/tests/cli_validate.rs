@@ -62,6 +62,126 @@ fn the_production_pgo_trainer_configuration_validates() {
     std::fs::remove_dir_all(dir).expect("remove the trainer fixture");
 }
 
+/// The public benchmark's busbar deployment, byte for byte as the benchmarking repository ships it
+/// (`gateways/busbar/{config,providers}.gen.yaml.tmpl` at 725ded1e0d; it may not be changed): a catalog
+/// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
+/// and `auth` are optional), and the keys come from `config.yaml` `providers.<name>.api_key {env}`.
+#[cfg(all(unix, linked_section_pools))]
+#[test]
+fn the_published_benchmark_configuration_validates() {
+    let dir = fixture_dir("benchmark-busbar");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/benchmark-busbar");
+    let read =
+        |name: &str| std::fs::read_to_string(fixture.join(name)).expect("benchmark template");
+    std::fs::write(
+        dir.join("config.yaml"),
+        read("config.gen.yaml.tmpl").replace("{GW_PORT}", "0"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("providers.yaml"),
+        read("providers.gen.yaml.tmpl").replace("{MOCK_PORT}", "9"),
+    )
+    .unwrap();
+    let validated = Command::new(common::boot::exe())
+        .arg("--validate")
+        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+        .env_remove("BUSBAR_PROVIDERS")
+        .env("BENCH_MOCK_KEY", "dummy")
+        .env(
+            "BENCH_BEDROCK_KEY",
+            "AKIAMOCKACCESSKEY:mock-secret-access-key",
+        )
+        .output()
+        .expect("validate the benchmark's deployment");
+    let stdout = String::from_utf8_lossy(&validated.stdout);
+    let stderr = String::from_utf8_lossy(&validated.stderr);
+    assert!(
+        validated.status.success(),
+        "stdout={stdout} stderr={stderr}"
+    );
+    assert!(!stderr.contains("schema /required"), "{stderr}");
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Old settings are migrated, never refused: `--validate` judges an unstamped 1.5.5 config.yaml as
+/// boot runs it, the document boot's migration plans in memory (here `store: {module: memory}` is
+/// named for the store-less 1.5.5 golden config, docs/migration-1.6.md "Every configuration names its
+/// Store"), says the plan, and writes nothing: no stamp, no backup.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
+    let dir = fixture_dir("validate-migrates-1-5-5");
+    let golden =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no_store_1_5_5.yaml");
+    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config");
+    std::fs::write(dir.join("config.yaml"), &authored).unwrap();
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 config boot migrates validates: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(
+        stdout.contains("migration: ") && stdout.contains("predates 1.6.0"),
+        "the plan is said: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--validate writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --validate"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// UD-66 (UD-22): a 1.5.5 config whose data listener 1.5.5 served to the network in plaintext is
+/// judged as boot upgrades it, with the reasoned plaintext acceptance the upgrade writes for that
+/// listener, so `--validate` does not refuse BUSBAR-3172 a config that boots. Nothing is written.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
+    let dir = fixture_dir("validate-migrates-1-5-5-listener");
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    let authored = "listen: \"0.0.0.0:0\"\nproviders:\n  mock:\n    api_key: { env: MOCK_KEY }\n\
+                    models:\n  test-model:\n    provider: mock\n";
+    std::fs::write(dir.join("config.yaml"), authored).unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 network listener boot carries validates: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(
+        stdout.contains("migration: ") && stdout.contains("listen_insecure_transport"),
+        "the carried acceptance is said: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--validate writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --validate"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 use common::plugins;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -184,31 +304,39 @@ fn version_names_the_crypto_backend_and_its_module() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// docs/migration-1.6.md:174: "`--safe-mode` and the 1.6 interim `--ignore-overlay` are removed; each
+/// returns a usage error naming `--config-only`." First on the line, it is refused before any
+/// configuration is read.
 #[test]
-fn ignore_overlay_as_the_first_flag_proceeds_to_the_requested_configuration() {
+fn ignore_overlay_as_the_first_flag_is_a_usage_error_naming_config_only() {
     let dir = fixture_dir("ignore-first-missing");
     let (code, _, error) = run_busbar(&dir, &["--ignore-overlay"]);
-    assert_eq!(
-        code, 1,
-        "must reach missing configuration, not usage refusal: {error}"
+    assert_eq!(code, 2, "a removed flag is a usage error: {error}");
+    assert!(
+        error.contains("'--ignore-overlay' is removed") && error.contains("--config-only"),
+        "{error}"
     );
-    assert!(!error.contains("unrecognized argument"), "{error}");
-    assert!(error.contains("config.yaml"), "{error}");
+    assert!(
+        !error.contains("config.yaml"),
+        "refused before any configuration is read: {error}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// docs/migration-1.6.md:174 (and migration-overlay-1.6.md:69): a usage error naming `--config-only`,
+/// wherever the flag stands.
 #[test]
 fn safe_mode_is_refused_as_usage_in_any_position() {
     let dir = fixture_dir("safe-mode-removed");
     for args in [
         vec!["--safe-mode"],
         vec!["--validate", "--safe-mode"],
-        vec!["--ignore-overlay", "--safe-mode"],
+        vec!["--config-only", "--safe-mode"],
     ] {
         let (code, _, error) = run_busbar(&dir, &args);
         assert_eq!(code, 2, "{args:?}: {error}");
         assert!(
-            error.contains("unrecognized argument '--safe-mode'"),
+            error.contains("'--safe-mode' is removed") && error.contains("--config-only"),
             "{args:?}: {error}"
         );
     }
@@ -223,7 +351,7 @@ fn a_missing_config_or_provider_flag_value_is_a_usage_error_before_boot() {
         vec!["-c"],
         vec!["--providers"],
         vec!["--validate", "--config"],
-        vec!["--ignore-overlay", "--providers"],
+        vec!["--config-only", "--providers"],
     ] {
         let (code, _, error) = run_busbar(&dir, &args);
         assert_eq!(code, 2, "{args:?}: {error}");
@@ -250,17 +378,21 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
     };
     std::fs::write(
         &config,
-        format!("listen: '127.0.0.1:0'\nstore: {{module: memory}}\n{catalog}"),
+        format!(
+            "listen: '127.0.0.1:0'\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\n{catalog}"
+        ),
     )
     .unwrap();
     std::fs::write(&providers, "").unwrap();
+    // `--validate` honors `--config-only` exactly as boot does (docs/operations.md:165); the interim
+    // `--ignore-overlay` is a usage error (docs/migration-1.6.md:174).
     for options in [
         vec!["-c".to_owned(), config.display().to_string()],
-        vec!["--ignore-overlay".to_owned()],
+        vec!["--config-only".to_owned()],
         vec![
             "--providers".to_owned(),
             providers.display().to_string(),
-            "--ignore-overlay".to_owned(),
+            "--config-only".to_owned(),
         ],
         vec![
             format!("--config={}", config.display()),
@@ -367,14 +499,16 @@ fn print_metadata_blocklist_prints_builtin_plus_blocked() {
 }
 
 /// WP3 hook step: a pool's ranking strategy is a declared word (D_WORD) of an admitted native hook image; config
-/// validation reads it from the native images, never from a hook door.
+/// validation reads it from the native images, never from a hook door. A pool names its strategy in its
+/// `hooks:` list (docs/configuration.md:940 and :1584 `hooks: [cheapest]`; `policy:` was never a pool key,
+/// 1.5.5 included).
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_accepts_a_pool_ranked_by_a_native_hook_images_declared_word() {
     let dir = fixture_dir("pools-native-ranking");
     write_configs(
         &dir,
-        "pools:\n  ranked:\n    policy: cheapest\n    members: [{model: test-model}]\n",
+        "pools:\n  ranked:\n    hooks: [cheapest]\n    members: [{model: test-model}]\n",
     );
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
@@ -401,6 +535,53 @@ fn validate_accepts_root_pools_named_after_a_reserved_sub_key_as_1_5_5_did() {
         "got {stdout}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One `context_max` per model across pools (BUSBAR-3102) is the llm plane's check over its own block
+/// (plane-llm `pools_block::the_plane_refuses_what_core_refused`); core's group grammar no longer
+/// states it (E08). `--validate` runs the plane's check, so the operator still gets the refusal, and an
+/// identical or an absent window is no conflict (NEEDS 925: no plane-llm case holds those two).
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_conflicting_context_max_through_the_plane() {
+    let run = |tag: &str, a: &str, b: &str| {
+        let dir = fixture_dir(tag);
+        write_configs(
+            &dir,
+            &format!(
+                "pools:\n  pool-a:\n    members: [{{model: test-model{a}}}]\n  pool-b:\n    \
+                 members: [{{model: test-model{b}}}]\n"
+            ),
+        );
+        let out = run_busbar(&dir, &["--validate"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    };
+    let (code, stdout, stderr) = run(
+        "context-max-conflict",
+        ", context_max: 128000",
+        ", context_max: 200000",
+    );
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stderr.contains("model 'test-model' has conflicting context_max across pools"),
+        "the plane's refusal names the model: {stderr}"
+    );
+    for (tag, a, b) in [
+        (
+            "context-max-identical",
+            ", context_max: 128000",
+            ", context_max: 128000",
+        ),
+        ("context-max-absent", ", context_max: 128000", ""),
+    ] {
+        let (code, stdout, stderr) = run(tag, a, b);
+        assert_eq!(code, 0, "{tag}: stdout={stdout} stderr={stderr}");
+        assert!(
+            !stderr.contains("conflicting context_max"),
+            "{tag}: {stderr}"
+        );
+    }
 }
 
 #[cfg(linked_section_pools)]
@@ -702,6 +883,51 @@ fn list_plugins_reports_statuses_without_loading() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// UD-66: old settings are migrated, never refused. `--list-plugins` inventories an unstamped 1.5.5
+/// config.yaml as boot runs it, the document boot's migration plans in memory: 1.5.5's
+/// `plugins.trust.allow_unsigned` / `allow_third_party` (both true) is `allow_untrusted: true` there,
+/// so the unsigned store archive the config selects is ready and LOADS. Nothing is written: no stamp,
+/// no backup.
+#[test]
+fn list_plugins_inventories_an_unstamped_1_5_5_config_as_boot_migrates_it() {
+    let dir = fixture_dir("list-migrates-1-5-5");
+    write_tarball(
+        &dir,
+        "docstore.tar.gz",
+        "busbar-store-docstore",
+        "docstore",
+        b"d",
+    );
+    write_configs(
+        &dir,
+        &format!(
+            "plugins:\n  enabled: true\n  dir: '{}'\n  trust:\n    allow_unsigned: true\n    \
+             allow_third_party: true\nstore:\n  module: docstore\n",
+            dir.join("plugins").display()
+        ),
+    );
+    let authored = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(
+        code, 0,
+        "a 1.5.5 config boot migrates is inventoried: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("LOADS (store.module: docstore)"),
+        "the selected store row, under the migrated trust policy: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
+        authored,
+        "--list-plugins writes nothing"
+    );
+    assert!(
+        !dir.join("config.yaml.1.5.5").exists(),
+        "no backup is kept by --list-plugins"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `--list-plugins`'s "selected" row is `plugins.enabled && row.status == "ready" && (name ==
 /// store_ref || alias == store_ref)` — every conjunct actually gates selection, not just the
 /// alias-match branch the sibling test above happens to exercise (there, alias == store_ref but
@@ -991,7 +1217,7 @@ fn validate_refuses_retired_overlay_selectors_without_file_effects() {
         r#"{"version":1,"root":{"limits":{"reasoning_effort_budgets":{"minimal":16384,"low":8192,"medium":4096,"high":1024}}}}"#,
     ).unwrap();
     write_legacy_overlay_selector(&dir, &overlay);
-    for args in [vec!["--validate"], vec!["--validate", "--ignore-overlay"]] {
+    for args in [vec!["--validate"], vec!["--validate", "--config-only"]] {
         let before = overlay_validation_tree(&dir);
         let (code, _, stderr) = run_busbar_with_overlay(&dir, &overlay, &args);
         assert_eq!(
@@ -1014,7 +1240,7 @@ fn validate_refuses_retired_overlay_selectors_without_file_effects() {
         &dir,
         "limits:\n  reasoning_effort_budgets: {minimal: 16384, low: 8192, medium: 4096, high: 1024}\n",
     );
-    for args in [vec!["--validate"], vec!["--validate", "--ignore-overlay"]] {
+    for args in [vec!["--validate"], vec!["--validate", "--config-only"]] {
         let before = overlay_validation_tree(&dir);
         let (code, _, stderr) = run_busbar(&dir, &args);
         assert_eq!(
@@ -1132,7 +1358,6 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
              \x20   module: admin-tokens\n\
              \x20   token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
              \x20   browser_login:\n\
-             \x20     client_id: busbar-web\n\
              \x20     client_secret: {{ env: {UNSET_VAR} }}\n\
              auth:\n\
              \x20 admin_auth:\n\
@@ -1153,7 +1378,8 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert_eq!(
         code, 1,
-        "an unset browser_login client_secret must FAIL --validate, not be silently skipped: \
+        "a client_secret under browser_login must FAIL --validate, never be silently skipped \
+         (KR-I9: it is the auth instance's settings secret, not a core key): \
          stdout={stdout} stderr={stderr}"
     );
     assert!(
@@ -1161,8 +1387,8 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
         "--validate must not report the config valid: {stdout}"
     );
     assert!(
-        stderr.contains("browser_login.client_secret") && stderr.contains(UNSET_VAR),
-        "the error must NAME the config path and the unset variable so it is actionable: {stderr}"
+        stderr.contains("client_secret"),
+        "the error must NAME the key so it is actionable: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1236,11 +1462,31 @@ fn the_operator_visible_protocol_order_is_exactly_the_shipped_one() {
     let (code, out, err) = run_busbar(&d, &["--validate"]);
     let all = format!("{out}{err}");
     assert_ne!(code, 0, "an unknown protocol must fail validation: {all}");
-    assert!(
-        all.contains("must be one of: anthropic, openai, gemini, bedrock, responses, cohere"),
-        "the operator-visible protocol order changed. It is a metric-family index as well as a \
-         config-error string, so this is not cosmetic — see this test's doc. Got: {all}"
+    // 1.6 keeps no protocol list of core's own: the line names the words the loaded planes declare, in
+    // the one stable order docs/errors/1.6/BUSBAR-3126.md shows ("must be one of: anthropic, bedrock,
+    // cohere, gemini, openai, responses"), whatever order the planes were admitted in.
+    let listed = all
+        .split("provider 'mock' has unknown protocol 'definitely-not-a-protocol': must be one of: ")
+        .nth(1)
+        .and_then(|rest| rest.split(". ").next())
+        .unwrap_or_else(|| panic!("BUSBAR-3126's line names the supported words: {all}"));
+    let words: Vec<&str> = listed.split(',').map(str::trim).collect();
+    let mut sorted = words.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        words, sorted,
+        "the operator-visible order is the documented one: {all}"
     );
+    for word in [
+        "anthropic",
+        "bedrock",
+        "cohere",
+        "gemini",
+        "openai",
+        "responses",
+    ] {
+        assert!(words.contains(&word), "`{word}` is named: {all}");
+    }
 }
 
 #[cfg(linked_section_pools)]
@@ -1355,43 +1601,67 @@ fn providers_flag_overrides_providers_file_and_default() {
 
 #[cfg(linked_section_pools)]
 #[test]
-fn retired_busbar_providers_env_refuses_before_selecting_a_catalog() {
+/// docs/migration-1.6.md:192-199 and docs/configuration.md:89-91: a 1.5.5 launcher still starts;
+/// `BUSBAR_PROVIDERS` is said once (BUSBAR-3029, never echoing its value) and "read as the catalog
+/// path, as 1.5.5 did, unless `--providers` names one".
+#[cfg(linked_section_pools)]
+#[test]
+fn retired_busbar_providers_env_is_read_as_the_catalog_path_as_1_5_5_read_it() {
     let dir = fixture_dir("provenvdep");
     write_configs(&dir, "");
     let config = dir.join("config.yaml");
+    let said_once = |stderr: &str| {
+        stderr
+            .lines()
+            .filter(|line| {
+                line.contains(&retired_notice("BUSBAR_PROVIDERS"))
+                    && line.contains("providers_file")
+            })
+            .count()
+            == 1
+    };
+
+    // The variable selects the catalog: a path that does not exist is the catalog that fails to read.
     let bogus = dir.join("bogus-providers.yaml");
     let (code, stdout, stderr) = run_cli(
         Some(&config),
         &["--validate"],
         &[("BUSBAR_PROVIDERS", bogus.to_str().unwrap())],
     );
-    assert_eq!(code, 1, "the retired selector must refuse: {stderr}");
+    assert_eq!(code, 1, "the selected catalog does not exist: {stderr}");
     assert!(!stdout.contains("ok: config valid"), "{stdout}");
-    assert!(!stdout.contains(bogus.to_str().unwrap()), "{stdout}");
-    assert_eq!(
+    assert!(
+        stderr.contains(bogus.to_str().unwrap()),
+        "the read names the catalog the variable selected: {stderr}"
+    );
+    assert!(said_once(&stderr), "one BUSBAR-3029 line: {stderr}");
+    assert!(
         stderr
             .lines()
-            .filter(|line| line.contains(&refusal_notice("BUSBAR_PROVIDERS"))
-                && line.contains("providers_file"))
-            .count(),
-        1,
-        "retired runtime input refuses with replacement guidance: {stderr}"
-    );
-    assert!(
-        !stderr.contains(bogus.to_str().unwrap()),
+            .filter(|line| line.contains(&retired_notice("BUSBAR_PROVIDERS")))
+            .all(|line| !line.contains(bogus.to_str().unwrap())),
         "the notice never echoes the value: {stderr}"
     );
-    assert!(!stderr.contains("DEPRECATED"), "{stderr}");
-    assert!(!stderr.contains("honored"), "{stderr}");
+
+    // A real catalog through the variable validates, and the notice is still said.
+    let catalog = dir.join("providers.yaml");
+    let (code, stdout, stderr) = run_cli(
+        Some(&config),
+        &["--validate"],
+        &[("BUSBAR_PROVIDERS", catalog.to_str().unwrap())],
+    );
+    assert_eq!(code, 0, "the launcher still starts: {stdout}{stderr}");
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(said_once(&stderr), "one BUSBAR-3029 line: {stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The leading text of the BUSBAR-3029 notice for one retired launch variable. The code comes
-/// from the catalog, never a literal.
+/// The leading text of the BUSBAR-3029 line for one retired launch variable. The code comes from the
+/// catalog, never a literal.
 #[cfg(linked_section_pools)]
-fn refusal_notice(name: &str) -> String {
+fn retired_notice(name: &str) -> String {
     format!(
-        "{}: startup refused because {name} is set",
+        "{}: {name} is set; busbar 1.6 ",
         busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED.banner()
     )
 }
@@ -1414,9 +1684,12 @@ fn line_has_in_order(line: &str, needles: &[&str]) -> bool {
     })
 }
 
+/// docs/migration-1.6.md:192-200: boot says one BUSBAR-3029 line for a set retired variable "before
+/// configuration migration or validation"; `BUSBAR_WORKER_THREADS` is "ignored: one data worker per CPU
+/// core the process may use". The bad key still refuses the boot, and nothing is migrated first.
 #[cfg(linked_section_pools)]
 #[test]
-fn boot_refuses_a_set_retired_worker_threads_variable_before_config_migration() {
+fn boot_says_a_set_retired_worker_threads_variable_before_config_migration() {
     let dir = fixture_dir("retired-workers-boot");
     write_configs(&dir, "goovernance: {}\n");
     let out = command(&dir)
@@ -1429,12 +1702,14 @@ fn boot_refuses_a_set_retired_worker_threads_variable_before_config_migration() 
         Some(1),
         "boot refuses the bad key: {stderr}"
     );
+    let lines: Vec<&str> = stderr.lines().collect();
+    let said = lines.iter().position(|line| {
+        line.contains(&retired_notice("BUSBAR_WORKER_THREADS")) && line.contains("ignored")
+    });
+    let refused = lines.iter().position(|line| line.contains("goovernance"));
     assert!(
-        stderr.lines().any(|line| {
-            line.contains(&refusal_notice("BUSBAR_WORKER_THREADS"))
-                && line.contains("advanced.worker_threads")
-        }),
-        "the retired setting must explain the refusal: {stderr}"
+        matches!((said, refused), (Some(said), Some(refused)) if said < refused),
+        "the retired variable is said once, before the configuration is judged: {stderr}"
     );
     assert!(std::fs::read_to_string(dir.join("config.yaml"))
         .unwrap()
@@ -1448,30 +1723,27 @@ fn boot_refuses_a_set_retired_worker_threads_variable_before_config_migration() 
 
 #[cfg(linked_section_pools)]
 #[test]
-fn validate_refuses_each_retired_launch_variable_with_replacement_guidance() {
-    const RETIRED: [(&str, &str, &str); 4] = [
-        (
-            "BUSBAR_PROVIDERS",
-            "/nonexistent/old.yaml",
-            "providers_file",
-        ),
-        ("BUSBAR_WORKER_THREADS", "4", "advanced.worker_threads"),
-        (
-            "BUSBAR_UPSTREAM_HTTP1_ONLY",
-            "",
-            "advanced.upstream_http1_only",
-        ),
+/// docs/migration-1.6.md:192-202 (and docs/configuration.md:89-95): `--validate` says one BUSBAR-3029
+/// line for each retired variable that is set, in the table's order, never echoing its value, naming
+/// what 1.6 does with it and its current configuration, and goes on.
+fn validate_says_each_retired_launch_variable_once_and_goes_on() {
+    let dir = fixture_dir("retired-env-validate");
+    write_configs(&dir, "");
+    let catalog = dir.join("providers.yaml");
+    let catalog = catalog.to_str().unwrap();
+    let retired: [(&str, &str, &str); 4] = [
+        ("BUSBAR_PROVIDERS", catalog, "providers_file"),
+        ("BUSBAR_WORKER_THREADS", "4", "ignored"),
+        ("BUSBAR_UPSTREAM_HTTP1_ONLY", "", "outbound.http1_only"),
         (
             "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
             "1",
-            "advanced.upstream_h2_prior_knowledge",
+            "outbound.h2_prior_knowledge",
         ),
     ];
-    let dir = fixture_dir("retired-env-validate");
-    write_configs(&dir, "");
     let run = |set: &[(&str, &str)]| {
         let mut c = command(&dir);
-        for (name, _, _) in RETIRED {
+        for (name, _, _) in retired {
             c.env_remove(name);
         }
         for (name, value) in set {
@@ -1484,22 +1756,26 @@ fn validate_refuses_each_retired_launch_variable_with_replacement_guidance() {
         )
     };
 
-    let all: Vec<(&str, &str)> = RETIRED.iter().map(|(n, v, _)| (*n, *v)).collect();
+    let all: Vec<(&str, &str)> = retired.iter().map(|(n, v, _)| (*n, *v)).collect();
     let (code, stderr) = run(&all);
-    assert_eq!(code, 1, "retired variables must refuse: {stderr}");
+    assert_eq!(code, 0, "a 1.5.5 launcher still starts: {stderr}");
     let banner = busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED
         .banner()
         .to_string();
     let notices: Vec<&str> = stderr.lines().filter(|l| l.contains(&banner)).collect();
     assert_eq!(
         notices.len(),
-        RETIRED.len(),
+        retired.len(),
         "one notice per variable: {stderr}"
     );
-    for (line, (name, _, key)) in notices.iter().zip(RETIRED) {
+    for (line, (name, value, key)) in notices.iter().zip(retired) {
         assert!(
-            line.contains(&refusal_notice(name)) && line.contains(key),
-            "table order, each naming its config key; expected {name} -> {key}, got: {line}"
+            line.contains(&retired_notice(name)) && line.contains(key),
+            "table order, each naming what 1.6 does; expected {name} -> {key}, got: {line}"
+        );
+        assert!(
+            value.len() < 2 || !line.contains(value),
+            "the notice never echoes the value: {line}"
         );
     }
     assert!(
@@ -1633,6 +1909,8 @@ fn write_decisions_configs(dir: &Path, protocol: &str, decisions_yaml: &str) {
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
+            // No `error_map`: a decisions entry writes none (docs/providers.md:214, the LLM plane owns
+            // that key), and an unreached LLM entry needs none (it is optional, docs/providers.md:13).
             r#"mock:
   protocol: {protocol}
   base_url: "http://127.0.0.1:9"
@@ -1649,6 +1927,8 @@ providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
 models: {{}}
+auth:
+  chain: [anonymous]
 {decisions_yaml}"#
         ),
     )
@@ -1669,14 +1949,21 @@ fn door_dialect() -> String {
         code, 1,
         "a foreign dialect on the plane is refused: {stderr}"
     );
+    // BUSBAR-3128 lists the valid choices (docs/errors/1.6/BUSBAR-3128.md); the decisions plane declares
+    // `jev`, `nanojev`, `gemini-decisions` and `openai-decisions` (docs/providers.md:11).
     let spoken = stderr
         .split("this plane speaks only: ")
         .nth(1)
-        .and_then(|rest| rest.split('.').next())
+        .and_then(|rest| rest.split(". ").next())
         .unwrap_or_else(|| panic!("the refusal names the dialects the plane speaks: {stderr}"));
-    let dialects: Vec<&str> = spoken.split(',').map(str::trim).collect();
-    assert_eq!(dialects.len(), 2, "the plane speaks two dialects: {stderr}");
-    dialects[0].to_string()
+    let mut dialects: Vec<&str> = spoken.split(',').map(str::trim).collect();
+    dialects.sort_unstable();
+    assert_eq!(
+        dialects,
+        ["gemini-decisions", "jev", "nanojev", "openai-decisions"],
+        "the plane's four dialects: {stderr}"
+    );
+    "jev".to_owned()
 }
 
 #[cfg(linked_section_decisions)]
@@ -1827,43 +2114,69 @@ fn validate_refuses_a_decisions_block_its_door_does_not_accept() {
     }
 }
 
+/// The words the loaded planes declare (docs/providers.md:11): the LLM plane's and the decisions
+/// plane's, each of which a refusal must name.
 #[cfg(all(linked_section_decisions, linked_section_pools))]
-const PROTOCOLS_1_5_5: &str =
-    "must be one of: anthropic, openai, gemini, bedrock, responses, cohere\n";
+const DECLARED_WORDS: [&str; 11] = [
+    "anthropic",
+    "openai",
+    "gemini",
+    "bedrock",
+    "responses",
+    "cohere",
+    "bedrock-invoke",
+    "jev",
+    "nanojev",
+    "gemini-decisions",
+    "openai-decisions",
+];
 
+/// docs/providers.md:11: "A word no loaded plane declares is refused when a model reaches the entry,
+/// and the refusal names the supported words"; the line is BUSBAR-3126's
+/// (docs/errors/1.6/BUSBAR-3126.md: "has unknown protocol '<p>': must be one of: <words>").
 #[cfg(all(linked_section_decisions, linked_section_pools))]
 #[test]
-fn validate_unknown_protocol_lists_only_the_configured_planes_dialects() {
+fn validate_unknown_protocol_names_the_words_the_loaded_planes_declare() {
     let dir = fixture_dir("bogus-protocol-no-decisions");
     write_decisions_configs(&dir, "bogus", "");
+    let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    std::fs::write(
+        dir.join("config.yaml"),
+        config.replace(
+            "models: {}\n",
+            "models:\n  test-model:\n    provider: mock\n",
+        ),
+    )
+    .unwrap();
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1, "an unknown protocol fails validate: {stderr}");
-    assert!(
-        stderr.contains(&format!(
-            "provider 'mock' has unknown protocol 'bogus': {PROTOCOLS_1_5_5}"
-        )),
-        "with no decisions: section the list is 1.5.5's, with no plane dialect appended: {stderr}"
-    );
+    let listed = stderr
+        .split("provider 'mock' has unknown protocol 'bogus': must be one of: ")
+        .nth(1)
+        .and_then(|rest| rest.split(". ").next())
+        .unwrap_or_else(|| panic!("BUSBAR-3126's line names the supported words: {stderr}"));
+    let words: Vec<&str> = listed.split(',').map(str::trim).collect();
+    for word in DECLARED_WORDS {
+        assert!(words.contains(&word), "`{word}` is named: {stderr}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// docs/providers.md:211-212: "the plane that declares the word judges the entry", and even an entry whose
+/// word no loaded plane declares "does nothing until a decisions model names it". An entry in the decisions
+/// plane's own word, reached by no model and with no decisions section, validates.
 #[cfg(all(linked_section_decisions, linked_section_pools))]
 #[test]
-fn validate_refuses_the_planes_protocol_when_its_section_is_not_configured() {
+fn validate_accepts_an_unreached_entry_in_a_loaded_planes_word() {
     let dir = fixture_dir("plane-protocol-no-section");
     let dialect = door_dialect();
     write_decisions_configs(&dir, &dialect, "");
-    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(
-        code, 1,
-        "the plane's protocol with the plane's section unconfigured fails validate: {stderr}"
+        code, 0,
+        "an unreached entry in a declared word validates: {stdout}{stderr}"
     );
-    assert!(
-        stderr.contains(&format!(
-            "provider 'mock' has unknown protocol '{dialect}': {PROTOCOLS_1_5_5}"
-        )),
-        "the refusal is 1.5.5's unknown-protocol line: {stderr}"
-    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1947,57 +2260,123 @@ fn validate_refuses_a_selected_plugin_built_for_another_host() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One `--validate` of provider `entra` (`auth: oauth-client-credentials`, a well-formed `client_id:client_secret`
+/// pair from a file) whose `token_url` is `token_url`. `stamped`: a 1.6 document (`config_version: 1`, nothing
+/// is converted); else a 1.5.5 document the upgrade converts first. `acceptance`: the entry carries
+/// `insecure_transport: { accept: plaintext, reason }`. Answers the exit code and stdout+stderr, with no
+/// credential value in it.
+#[cfg(linked_section_pools)]
+fn validate_token_url(token_url: &str, stamped: bool, acceptance: bool) -> (i32, String) {
+    let dir = fixture_dir("token-url");
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "entra:\n  protocol: openai\n  base_url: \"https://res.example.com\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pair.txt"),
+        format!("client-id:{LANE_PAIR_SECRET}"),
+    )
+    .unwrap();
+    let accepted = if acceptance {
+        "    insecure_transport: { accept: plaintext, reason: \"token sidecar on this host\" }\n"
+    } else {
+        ""
+    };
+    let (head, models) = if stamped {
+        (
+            "config_version: 1\nauth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \
+             \"*\": { allowed_pools: [test-model] }\n",
+            "pools:\n  models:\n    test-model:\n      provider: entra\n",
+        )
+    } else {
+        (
+            // 1.5.5 had no deny-by-default chain; an empty one is what validate_lane writes too.
+            "auth: { chain: [] }\n",
+            "models:\n  test-model:\n    provider: entra\n",
+        )
+    };
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!(
+            "{head}listen: \"127.0.0.1:0\"\nstore: {{module: memory}}\nproviders:\n  entra:\n    \
+             api_key: {{ file: \"{}\" }}\n    auth: oauth-client-credentials\n    token_url: \
+             \"{token_url}\"\n    scope: \"api://x/.default\"\n{accepted}{models}",
+            dir.join("pair.txt").display()
+        ),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = format!("stdout={stdout} stderr={stderr}");
+    assert_no_lane_credential(&out);
+    (code, out)
+}
+
+/// No address is exempt (SEC-2): a plaintext `token_url` without an acceptance is refused (BUSBAR-3160), on a
+/// public host and on loopback. The one carried case is a 1.5.5 document's loopback `token_url`, for which the
+/// upgrade writes the audited acceptance (UD-60, UPG-FIX-5); a public one gets none and stays refused.
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_refuses_an_http_token_url_on_any_host() {
-    let run = |token_url: &str| {
-        let dir = fixture_dir("mint-scheme");
-        std::fs::write(
-            dir.join("providers.yaml"),
-            r#"entra:
-  protocol: openai
-  base_url: "https://res.example.com"
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("config.yaml"),
-            format!(
-                r#"listen: "127.0.0.1:0"
-store: {{module: memory}}
-providers:
-  entra:
-    api_key: {{ env: MOCK_KEY }}
-    auth: oauth-client-credentials
-    token_url: "{token_url}"
-    scope: "api://x/.default"
-models:
-  test-model:
-    provider: entra
-"#
-            ),
-        )
-        .unwrap();
-        let out = run_busbar(&dir, &["--validate"]);
-        let _ = std::fs::remove_dir_all(&dir);
-        out
-    };
-    let refused = |stdout: &str, stderr: &str| {
-        format!("{stdout}{stderr}").contains("token_url must use https")
-    };
-    let (code, stdout, stderr) = run("http://token.example.com/oauth2/token");
-    assert_ne!(code, 0, "stdout={stdout} stderr={stderr}");
+    for stamped in [true, false] {
+        let (code, out) =
+            validate_token_url("http://token.example.com/oauth2/token", stamped, false);
+        assert_ne!(code, 0, "stamped={stamped}: {out}");
+        assert!(
+            out.contains("BUSBAR-3160"),
+            "an http token_url on a public host is refused at --validate: {out}"
+        );
+    }
+    let (code, out) = validate_token_url("http://127.0.0.1:9/oauth2/token", true, false);
+    assert_ne!(code, 0, "{out}");
     assert!(
-        refused(&stdout, &stderr),
-        "an http token_url on a public host is refused at --validate: stdout={stdout} stderr={stderr}"
+        out.contains("BUSBAR-3160"),
+        "loopback is not exempt without an acceptance: {out}"
     );
-    // SEC-2 (#297 model A): loopback is not exempt.
-    let (code, stdout, stderr) = run("http://127.0.0.1:9/oauth2/token");
-    assert_ne!(code, 0, "stdout={stdout} stderr={stderr}");
-    assert!(
-        refused(&stdout, &stderr),
-        "an http token_url on loopback is refused at --validate: stdout={stdout} stderr={stderr}"
-    );
+}
+
+/// OAUTH-LOOPBACK-KEY: `providers.<p>.insecure_transport` is the acceptance of the outbound binding core opens
+/// for the provider, so its loopback plaintext token endpoint validates; a 1.5.5 document gets it written by
+/// the upgrade.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_accepts_a_loopback_http_token_url_under_the_providers_acceptance() {
+    for url in [
+        "http://127.0.0.1:9/oauth2/token",
+        "http://localhost:9/oauth2/token",
+    ] {
+        let (code, out) = validate_token_url(url, true, true);
+        assert_eq!(code, 0, "{url}: the provider's acceptance admits it: {out}");
+        let (code, out) = validate_token_url(url, false, false);
+        assert_eq!(
+            code, 0,
+            "{url}: the upgrade carries 1.5.5's loopback token_url: {out}"
+        );
+    }
+}
+
+/// Plaintext toward a host that is not loopback is never accepted for a token endpoint, whatever the entry
+/// says: the acceptance itself is refused (BUSBAR-3163), on a private and on a public host.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_a_providers_acceptance_toward_a_host_that_is_not_loopback() {
+    for url in [
+        "http://10.0.0.5/oauth2/token",
+        "http://token.example.com/oauth2/token",
+    ] {
+        for stamped in [true, false] {
+            let (code, out) = validate_token_url(url, stamped, true);
+            assert_ne!(code, 0, "{url} stamped={stamped}: {out}");
+            assert!(
+                out.contains(
+                    "BUSBAR-3163: providers.entra.insecure_transport is set, but the provider's \
+                     token_url is not on a loopback host"
+                ),
+                "{url} stamped={stamped}: the acceptance is refused: {out}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2188,4 +2567,217 @@ fn validate_and_boot_refuse_an_off_curve_publisher_key() {
     assert!(!out.status.success(), "boot must refuse: {all}");
     assert!(refused(&all), "boot's sentence: {all}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P095-16 (SECURITY-OWED row 39): `--validate` judges a provider credential's shape for its auth
+/// style as boot does, through the linked oauth auth image. One provider `mock` bound under `style`
+/// with `api_key` (`{dir}` is the fixture directory); `sa.json` is a service account whose
+/// `private_key` is not a key and `pair.txt` a well-formed `client_id:client_secret` pair.
+#[cfg(linked_section_pools)]
+fn validate_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> (i32, String) {
+    let dir = lane_fixture(tag, api_key, style, extra, "");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = format!("stdout={stdout} stderr={stderr}");
+    assert_no_lane_credential(&out);
+    (code, out)
+}
+
+/// The lane's fixture directory: `stamp` is written first (`config_version: 1\n` makes a stamped 1.6 boot, which
+/// converts nothing; empty = a 1.5.5 document).
+#[cfg(linked_section_pools)]
+fn lane_fixture(tag: &str, api_key: &str, style: &str, extra: &str, stamp: &str) -> PathBuf {
+    let dir = fixture_dir(tag);
+    // `error_map` is optional (docs/providers.md:13); the LLM plane reaches this entry, so it may carry one.
+    std::fs::write(
+        dir.join("providers.yaml"),
+        "mock:\n  protocol: openai\n  base_url: \"https://127.0.0.1:9\"\n  error_map: {}\n",
+    )
+    .unwrap();
+    let api_key = api_key.replace("{dir}", &dir.display().to_string());
+    std::fs::write(
+        dir.join("sa.json"),
+        format!(r#"{{"client_email":"a@b","private_key":"{LANE_PRIVATE_KEY}"}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("pair.txt"),
+        format!("client-id:{LANE_PAIR_SECRET}"),
+    )
+    .unwrap();
+    // A 1.5.5 document writes its models at the root (the upgrade moves them); a stamped 1.6 one
+    // writes them in the llm plane's `pools:` block.
+    let models = if stamp.is_empty() {
+        "models:\n  test-model:\n    provider: mock\n"
+    } else {
+        "pools:\n  models:\n    test-model:\n      provider: mock\n"
+    };
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!(
+            "{stamp}listen: \"127.0.0.1:0\"\nadmin_listen: \"127.0.0.1:0\"\n\
+             listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
+             admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
+             auth: {{ chain: [] }}\nstore: {{module: memory}}\nproviders:\n  mock:\n    \
+             api_key: {api_key}\n    auth: {style}\n{extra}{models}"
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+/// No credential value of the lane (the env value, the private-key text, the client secret) appears in `out`.
+#[cfg(linked_section_pools)]
+fn assert_no_lane_credential(out: &str) {
+    for value in ["test-key-value", LANE_PRIVATE_KEY, LANE_PAIR_SECRET] {
+        assert!(
+            !out.contains(value),
+            "a credential value never appears in the output: {out}"
+        );
+    }
+}
+
+/// S-R38 (P077): boot refuses the lane's credential as 1.5.5's boot did (`egress_auth::*::build`), through
+/// the linked oauth auth image's `open`. A stamped 1.6 document (nothing is converted), booted for real: it
+/// must exit non-zero within the deadline, and its output (stdout and stderr) is returned, with no
+/// credential value in it.
+#[cfg(linked_section_pools)]
+fn boot_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> String {
+    let dir = lane_fixture(tag, api_key, style, extra, "config_version: 1\n");
+    let mut child = command(&dir)
+        .current_dir(&dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn busbar");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while child.try_wait().expect("poll").is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = std::fs::remove_dir_all(&dir);
+            panic!("boot did not refuse the {style} credential: it is still running");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().expect("boot output");
+    let _ = std::fs::remove_dir_all(&dir);
+    let all = format!(
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "boot must refuse: {all}");
+    assert_no_lane_credential(&all);
+    all
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn boot_refuses_a_malformed_oauth_client_credential() {
+    let out = boot_lane(
+        "boot-cred-shape",
+        "{ env: MOCK_KEY }",
+        "oauth-client-credentials",
+        "    token_url: \"https://127.0.0.1/token\"\n    scope: oracle\n",
+    );
+    assert!(
+        out.contains("client_id:client_secret"),
+        "boot names the credential's shape: {out}"
+    );
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn boot_refuses_a_malformed_jwt_bearer_service_account() {
+    let out = boot_lane(
+        "boot-bad-key",
+        "{ file: \"{dir}/sa.json\" }",
+        "jwt-bearer",
+        "",
+    );
+    assert!(
+        out.contains("private_key does not base64-decode"),
+        "boot names what is wrong with the key, never the key: {out}"
+    );
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn boot_refuses_an_unmigrated_jwt_bearer_filename_credential() {
+    let out = boot_lane(
+        "boot-unreadable-key",
+        "{ file: \"{dir}/pair.txt\" }",
+        "jwt-bearer",
+        "",
+    );
+    assert!(
+        out.contains("not a service-account key") && out.contains("api_key: {file: <path>}"),
+        "boot asks for an explicit JSON file reference: {out}"
+    );
+}
+
+/// The private-key text of the lane's malformed service account (never echoed).
+#[cfg(linked_section_pools)]
+const LANE_PRIVATE_KEY: &str = "witness-not-a-key-51d2";
+/// The secret half of the lane's client-credentials pair (never echoed).
+#[cfg(linked_section_pools)]
+const LANE_PAIR_SECRET: &str = "witness-client-secret-9e04";
+
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_a_malformed_oauth_client_credential_as_boot_does() {
+    let (code, out) = validate_lane(
+        "cred-shape",
+        "{ env: MOCK_KEY }",
+        "oauth-client-credentials",
+        "    token_url: \"https://127.0.0.1/token\"\n    scope: oracle\n",
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("oauth-client-credentials credential")
+            && out.contains("client_id:client_secret"),
+        "the credential refusal is named: {out}"
+    );
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_accepts_a_well_formed_oauth_client_credential() {
+    let (code, out) = validate_lane(
+        "cred-pair",
+        "{ file: \"{dir}/pair.txt\" }",
+        "oauth-client-credentials",
+        "    token_url: \"https://127.0.0.1/token\"\n    scope: oracle\n",
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("credential"), "no credential refusal: {out}");
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_a_malformed_jwt_bearer_service_account_as_boot_does() {
+    let (code, out) = validate_lane("bad-key", "{ file: \"{dir}/sa.json\" }", "jwt-bearer", "");
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("jwt-bearer credential (from ") && out.contains(") is invalid: "),
+        "the credential refusal is named: {out}"
+    );
+}
+
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_an_unmigrated_jwt_bearer_filename_credential() {
+    let (code, out) = validate_lane(
+        "unreadable-key",
+        "{ file: \"{dir}/pair.txt\" }",
+        "jwt-bearer",
+        "",
+    );
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("provider 'mock' jwt-bearer credential (from file:")
+            && out.contains(") is invalid: service-account JSON is invalid:")
+            && out.contains("api_key: {file: <path>}"),
+        "the historical filename credential requires an explicit JSON file reference: {out}"
+    );
 }

@@ -54,14 +54,24 @@ fn audience_matrix_is_fail_closed() {
     let v = verifier(&s);
     let aud = "https://busbar.example.com/ingress";
     let plain = s.mint("vk_abc", 2000, None);
-    let bound = s.mint_for_audience("vk_abc", 2000, None, aud, Some("client-1"));
+    let via = MintedViaRef {
+        issuer: "issuer-a",
+        client: "client-1",
+    };
+    let bound = s.mint_for_audience("vk_abc", 2000, None, aud, Some(via));
 
     assert!(v.verify(&plain, 1000, None).is_ok(), "plain on plain");
     let claims = v
         .verify(&bound, 1000, Some(aud))
         .expect("matching audience on the audience-checked plane");
     assert_eq!(claims.aud.as_deref(), Some(aud));
-    assert_eq!(claims.cid.as_deref(), Some("client-1"));
+    assert_eq!(
+        claims.minted_via,
+        Some(MintedVia {
+            issuer: "issuer-a".into(),
+            client: "client-1".into(),
+        })
+    );
 
     assert_eq!(
         v.verify(&bound, 1000, None),
@@ -99,7 +109,29 @@ fn legacy_token_without_audience_still_verifies_on_the_data_plane() {
     );
     let claims = v.verify(&token, 1000, None).expect("legacy token verifies");
     assert_eq!(claims.aud, None);
-    assert_eq!(claims.cid, None);
+    assert_eq!(claims.minted_via, None);
+}
+
+/// A token signed with the retired `cid` claim still verifies, and core reads no client out of it.
+#[test]
+fn a_retired_cid_claim_is_carried_by_no_field() {
+    let s = signer();
+    let v = verifier(&s);
+    let payload = json::to_vec(&json::json!({
+        "sub": "vk_old",
+        "exp": 2000u64,
+        "kid": DEFAULT_KID,
+        "cid": "client-1"
+    }))
+    .unwrap();
+    let sig = s.key.sign(&payload);
+    let token = format!(
+        "{TOKEN_PREFIX}{}.{}",
+        URL_SAFE_NO_PAD.encode(&payload),
+        URL_SAFE_NO_PAD.encode(sig)
+    );
+    let claims = v.verify(&token, 1000, None).expect("the token verifies");
+    assert_eq!(claims.minted_via, None);
 }
 
 #[test]
@@ -173,6 +205,41 @@ fn generated_key_persists_and_reloads() {
 
     let v = TokenVerifier::single(DEFAULT_KID, reloaded.verifying_key());
     assert!(v.verify(&tok, 1000, None).is_ok());
+}
+
+/// ENGINE-IDENTITY-PROOF: the engine identity key is a function of the signing secret alone, is
+/// neither the token key nor any plane subkey (not even one named like its label), and signs the
+/// statement it is given under the public half it answers.
+#[test]
+fn engine_identity_key_derives_from_the_signing_secret_alone() {
+    let s = signer();
+    let (public, signature) = s.sign_engine_identity(b"statement");
+    let again = TokenSigner::from_secret_bytes(&[7u8; 32], "another-kid");
+    assert_eq!(
+        again.sign_engine_identity(b"other").0,
+        public,
+        "the identity depends on the secret, not the kid or the statement"
+    );
+    let expected = SigningKey::from_seed(&engine_identity_seed(&[7u8; 32]))
+        .unwrap()
+        .verifying_key();
+    assert_eq!(expected.to_bytes(), public);
+    assert!(expected.verify_strict(b"statement", &signature).is_ok());
+    assert!(expected.verify_strict(b"statemenT", &signature).is_err());
+    assert_ne!(s.verifying_key().to_bytes(), public, "not the token key");
+    for domain in ["busbar/engine-identity/v1", "busbar-engine-identity/v1", ""] {
+        let subkey = SigningKey::from_seed(&s.derived_subkey_seed(domain))
+            .unwrap()
+            .verifying_key();
+        assert_ne!(subkey.to_bytes(), public, "plane domain {domain:?}");
+    }
+    assert_ne!(
+        TokenSigner::from_secret_bytes(&[8u8; 32], DEFAULT_KID)
+            .sign_engine_identity(b"statement")
+            .0,
+        public,
+        "rotating the signing key changes the identity"
+    );
 }
 
 #[test]

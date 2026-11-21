@@ -21,7 +21,7 @@ pub struct SessionInput {
 }
 
 /// The operator's name of a member: the part of its lane key after the plane's separator.
-pub(super) fn operator_name(key: &[u8]) -> &[u8] {
+pub(crate) fn operator_name(key: &[u8]) -> &[u8] {
     let sep = crate::governance::PLANE_LANE_SEP as u8;
     key.iter()
         .position(|b| *b == sep)
@@ -233,6 +233,13 @@ pub trait FarEnd: Sync {
         let _ = (token, constraint);
     }
 
+    /// The needs (W_NEEDS) the walk's next picks are made under: from now on only a member whose
+    /// capacity meets every one is taken, and the hooks are shown only those. A far end that walks no
+    /// capacities (the default) takes none.
+    fn need(&self, token: &Pass<Route>, needs: &[super::port_upstream::Need]) {
+        let _ = (token, needs);
+    }
+
     fn attempt_span(&self, token: &Pass<Route>) -> tracing::Span {
         let _ = token;
         super::timing::attempt_span()
@@ -299,49 +306,5 @@ pub trait FarEnd: Sync {
     fn close<'a>(&'a self, token: &'a Pass<Route>) -> impl Future<Output = bool> + Send + 'a {
         let _ = token;
         async { false }
-    }
-}
-
-pub trait CallerEnd: Sync {
-    /// A terminal caller transport failure, including an expired accepted-stream deadline.
-    fn stopped(&self) -> impl Future<Output = ReasonCode> + Send {
-        std::future::pending()
-    }
-
-    fn head(&self, status: u32, fields: HeadFields);
-
-    /// Head of a WHOLE answer: exactly `len` body bytes follow in this call's writes and nothing
-    /// after. Transports that state framing (HTTP) override; every other caller is unchanged.
-    fn head_whole(&self, status: u32, fields: HeadFields, len: usize) {
-        let _ = len;
-        self.head(status, fields);
-    }
-
-    fn write<'a>(&'a self, bytes: &'a [u8]) -> impl Future<Output = bool> + Send + 'a;
-
-    fn write_text<'a>(&'a self, bytes: &'a [u8]) -> impl Future<Output = bool> + Send + 'a {
-        self.write(bytes)
-    }
-
-    fn write_piece<'a>(
-        &'a self,
-        bytes: &'a [u8],
-        text: bool,
-        message_end: bool,
-    ) -> impl Future<Output = bool> + Send + 'a {
-        let _ = message_end;
-        async move {
-            if bytes.is_empty() {
-                true
-            } else if text {
-                self.write_text(bytes).await
-            } else {
-                self.write(bytes).await
-            }
-        }
-    }
-
-    fn final_status(&self, status: u32, message: &[u8], details: &[u8]) {
-        let _ = (status, message, details);
     }
 }

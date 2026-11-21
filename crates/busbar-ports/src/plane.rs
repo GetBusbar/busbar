@@ -37,6 +37,9 @@ pub enum PlaneOut<'o> {
         carrier: u32,
         outbound: u32,
     },
+    /// 1.6 growth, T_PROTOCOL: the protocol word of the exchange the UpCarrier or UpNew right before it opened
+    /// (that exchange's carrier is CARRIER_DEFAULT). Core picks the client transport whose D_PROTOCOL is the word.
+    UpProtocol(&'o str),
     /// Factual echo of the host-selected descriptor; never an execution admission.
     ResourceEcho(busbar_plugin_abi::resource_admission::DescriptorEcho<'o>),
     UpMethod(&'o str),
@@ -63,6 +66,15 @@ pub enum PlaneOut<'o> {
     },
     Fact(u32, FactRef<'o>),
     Conversation(&'o [u8]),
+    /// 1.6 growth, PROJECT_FIELD (`request` answer under RQ_PROJECT): one hook projection field, named by a key
+    /// the plane declared (D_PROJECT_KEY), its text value.
+    ProjectField(&'o str, &'o str),
+    /// 1.6 growth, CONTENT (`request` answer under RQ_PROJECT): the plane's content document, of the type it
+    /// declared (D_CONTENT_TYPE, `content_type`).
+    Content {
+        content_type: &'o str,
+        bytes: &'o [u8],
+    },
     /// Selected exchange-zero correlation; host authority is retained separately.
     SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
     PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),
@@ -154,6 +166,17 @@ pub enum PlaneOut<'o> {
         scope: Option<&'o str>,
         audience: Option<&'o str>,
         prefix: Option<&'o str>,
+        record: Option<&'o [u8]>,
+    },
+    /// 1.6 growth, I_ISSUE_FOR_RESOURCE (BA-E8): core issues, seals and stores a credential for the verified
+    /// caller, good only for `resource` (IR_RESOURCE `<kind>:<value>`); `flags` = ISSUE_ONCE?, `ttl_s` is clamped
+    /// by core, `record` = IR_RECORD (≤ MAX_ISSUED_RECORD). Answered by I_ISSUED in `piece(FROM_CORE, 0,
+    /// P_ISSUED)`.
+    IssueForResource {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        resource: &'o str,
         record: Option<&'o [u8]>,
     },
     Sign {
@@ -346,10 +369,29 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         None
     }
+    /// The caller class `route` states (D_ROUTE_CALLER: CALLER_HOLDER / CALLER_ANYONE / CALLER_SIGNED), if it
+    /// states one. Core serves a CALLER_SIGNED route only once config binds it to its auth instances.
+    fn route_caller(&self, route: u32) -> Option<u32> {
+        let _ = route;
+        None
+    }
     /// The `WWW-Authenticate` text `route` states for its refusal (D_ROUTE_CHALLENGE), if any.
     fn route_challenge(&self, route: u32) -> Option<&str> {
         let _ = route;
         None
+    }
+    /// The entry-span name `route` states (D_ROUTE_SPAN), if it states one: core builds one
+    /// callsite for it when it binds the route and reads no word of it. Additive: a port that
+    /// predates the item states none, and its routes open core's `forward` span alone.
+    fn route_span(&self, route: u32) -> Option<&str> {
+        let _ = route;
+        None
+    }
+    /// The fact keys the plane declares (D_FACT_KEY), in describe order: (key, FK_* flags, name).
+    /// Core copies an FK_LABEL fact, opaque, under its declared name. Additive: a port that
+    /// predates the item declares none.
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &[]
     }
     /// Declared kinds for this route; empty means no native resource-admission producer.
     fn resource_kinds(&self, route: u32) -> &[Box<str>] {
@@ -397,11 +439,24 @@ pub trait PlanePort: Send + Sync + 'static {
     fn session_ceiling_s(&self) -> Option<u64> {
         None
     }
+    /// D_RETAIN_MAX: how many records stored with LK_RETAIN core keeps for one instance of this
+    /// plane, across every caller scope, the oldest-written out first (the number the plane's own
+    /// documentation states). `None`: it states none, and an LK_RETAIN STORE fails. Additive: a
+    /// port that predates the item states none.
+    fn retain_max(&self) -> Option<u64> {
+        None
+    }
     /// D_CHECKED_KIND: the scope kinds the plane checks a caller's grant under that no route's
     /// admission states. Core declares them with the route-stated kinds when the plane mounts.
     /// Additive: a port that predates the item states none.
     fn checked_kinds(&self) -> &[Box<str>] {
         &[]
+    }
+    /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its dialect, those
+    /// core decides before any caller is verified included. Additive: a port that predates the item
+    /// renders none of them, and core writes its own envelope there.
+    fn refusal_envelope(&self, _route: u32) -> bool {
+        false
     }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.
     fn admin_openapi(&self) -> Option<&str>;

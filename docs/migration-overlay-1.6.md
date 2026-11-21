@@ -4,9 +4,6 @@
 `config.yaml` migrates it in place. Follow the stop, backup and artifact prerequisites in the
 [upgrade guide](migration-1.6.md#upgrade), including the additional full-stop requirements for
 [shared core record-format changes](migration-1.6.md#shared-datasets-with-a-changing-core-record-format).
-The development upgrade procedure still requires release-candidate qualification. The
-[source notes](migration-1.6.md#source-notes) pin the migration implementation inspected here;
-they do not qualify a Store backend or a release artifact.
 
 ```sh
 busbar --config /deployment/config.yaml
@@ -16,7 +13,8 @@ Keep the old secret sources and working directory available. Mount the configura
 writable for migration's file replacements and sibling backups; a single-file mount does not
 support those replacements. Keep `BUSBAR_PROVIDERS`, if used by 1.5.5, through this first boot
 so migration captures the same catalog; do not pass `--providers` on an unstamped boot.
-`--validate` does not perform this conversion. A later startup refusal can follow Store changes
+`--validate` plans this conversion in memory and prints its report as `migration:` lines, but
+writes nothing. A later startup refusal can follow Store changes
 or created secret/catalog files, so it does not prove that returning to 1.5.5 is safe.
 
 ## Selection and folding
@@ -43,7 +41,7 @@ cannot load on the new ABI.
 
 Invalid JSON, duplicate JSON keys, unsupported versions, an oversized file (over 64 MiB) or
 an unreadable selected file refuses migration. Resolve the refusal or deliberately preserve
-and move aside the unwanted file before retrying. Do not use `--ignore-overlay` to bypass
+and move aside the unwanted file before retrying. Do not use `--config-only` to bypass
 settings that still need folding; it refuses an upgrade with such an overlay.
 
 ## Handoff and recovery
@@ -66,7 +64,7 @@ a folding copy exist, stop all writers and reconcile the snapshots; do not delet
 force progress. Preserve recovery files until the deployment and any rollback are verified.
 
 A stamped boot reads current YAML and the Store overlay, never the old file or its selector.
-`--safe-mode` is removed. After migration, `--ignore-overlay` reads the base configuration
+`--safe-mode` and `--ignore-overlay` are removed (usage errors naming `--config-only`). After migration, `--config-only` reads the base configuration
 alone and leaves the Store overlay intact; omit it to apply the stored configuration again.
 
 Preserve the existing signing-key reference and material, revocations, expiry, limits and

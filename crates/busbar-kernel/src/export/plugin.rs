@@ -30,7 +30,9 @@ pub use crate::off_path::export::{open_prepared, requires_restart, start};
 #[cfg(test)]
 use busbar_contract::route::Route;
 
-pub(crate) const MAX_INFLIGHT_PLUGIN_DELIVERIES: usize = 64;
+/// Default per-instance admission: the pump's own queue bound, so a healthy instance is never shed below it.
+pub(crate) const MAX_INFLIGHT_PLUGIN_DELIVERIES: usize =
+    busbar_contract::export_calls::MAX_QUEUED_LINES;
 
 pub(crate) fn axis() -> Option<&'static dyn ExportAxis> {
     crate::preflight::root_rows().export_axis
@@ -485,6 +487,8 @@ pub fn assemble_routes(
     seats: Vec<crate::plane_driver::port::PortSeat>,
     exports: Exports,
 ) -> Result<crate::state::App, String> {
+    // Two seated planes stating one admin route: neither is published.
+    crate::plane_driver::port_admin::admin_conflict(&seats)?;
     let routes = crate::off_path::export::project_routes(cfg, &exports.sinks);
     let routes = app.plugin_routes.with_export_routes(routes)?;
     app.boot_route_paths = Arc::new(routes.paths());

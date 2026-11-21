@@ -20,18 +20,18 @@ fn card(input: f64, fee: i64) -> CardFields {
 
 #[test]
 fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
-    use crate::root::kernel::{card_from_raw, CardApplied, CardForm};
+    use crate::root::kernel::{card_from_raw, PriceTableApplied, PriceTableForm};
     let applied = |card: &CardFields, from: u64, at: u64| {
         let rates = card.rates();
         let built = card_from_raw(&rates.raw());
-        CardApplied {
+        PriceTableApplied {
             effective_from: from,
             appended_at: at,
             policy_epoch: 0,
-            form: CardForm::of(&rates.raw(), &built),
+            form: PriceTableForm::of(&rates.raw(), &built),
         }
     };
-    let record = |node: u64, seq: u64, a: &CardApplied| busbar_kernel_wal::JournalRecord {
+    let record = |node: u64, seq: u64, a: &PriceTableApplied| busbar_kernel_wal::JournalRecord {
         class: busbar_kernel_wal::RecordClass::Policy,
         node,
         node_seq: seq,
@@ -98,17 +98,17 @@ fn the_journals_cards_migrate_under_time_keys_and_collapse_duplicates() {
 fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correction() {
     for keyed in [false, true] {
         use crate::root::kernel::{
-            card_from_raw, CardApplied, CardForm, CorrectionBase, RootHistory,
+            card_from_raw, CorrectionBase, PriceTableApplied, PriceTableForm, RootHistory,
         };
         use crate::root::units_admin::{amendment_body, AmendmentRecord};
         let applied = |card: &CardFields, from: u64, at: u64| {
             let rates = card.rates();
             let built = card_from_raw(&rates.raw());
-            CardApplied {
+            PriceTableApplied {
                 effective_from: from,
                 appended_at: at,
                 policy_epoch: 0,
-                form: CardForm::of(&rates.raw(), &built),
+                form: PriceTableForm::of(&rates.raw(), &built),
             }
         };
         let record = |seq: u64, body: Vec<u8>| busbar_kernel_wal::JournalRecord {
@@ -205,18 +205,18 @@ fn the_migration_prices_every_instant_as_devs_rebuild_did_with_a_refused_correct
 }
 
 fn same_timestamp_chain(sequences: &[u64]) -> Chain {
-    use crate::root::kernel::{card_from_raw, CardApplied, CardForm};
+    use crate::root::kernel::{card_from_raw, PriceTableApplied, PriceTableForm};
     let records = sequences
         .iter()
         .enumerate()
         .map(|(index, &node_seq)| {
             let fields = card(1.0, i64::try_from(index).unwrap());
             let rates = fields.rates();
-            let applied = CardApplied {
+            let applied = PriceTableApplied {
                 effective_from: u64::try_from(index).unwrap() * 100,
                 appended_at: 1_000,
                 policy_epoch: 0,
-                form: CardForm::of(&rates.raw(), &card_from_raw(&rates.raw())),
+                form: PriceTableForm::of(&rates.raw(), &card_from_raw(&rates.raw())),
             };
             busbar_kernel_wal::JournalRecord {
                 class: busbar_kernel_wal::RecordClass::Policy,
