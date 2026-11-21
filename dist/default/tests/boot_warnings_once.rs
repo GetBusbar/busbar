@@ -176,7 +176,7 @@ pools:
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
             .env_remove("BUSBAR_PROVIDERS")
             .env("BOOT_WARNINGS_ONCE_KEY", "x")
-        .env("BUSBAR_ADMIN_TOKEN", "boot-warnings-once-admin-token")
+            .env("BUSBAR_ADMIN_TOKEN", "boot-warnings-once-admin-token")
             .env("RUST_LOG", "info")
             .stdin(Stdio::null());
         command
