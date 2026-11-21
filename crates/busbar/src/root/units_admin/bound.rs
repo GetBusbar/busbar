@@ -482,14 +482,31 @@ fn trust_key_answer(row: &KeyRow) -> Result<AdminAnswer, GovernanceError> {
 }
 
 /// `GET /trust` (r3 §3.1): served from the serving kernel's trust book through the one
-/// projection; 503 when no native trust custody is installed, never an empty success (§6).
-pub(crate) fn trust_list_effect(
+/// projection, one keyset page per read (`cursor`, `limit` as every admin list takes them, refused
+/// first); 503 when no native trust custody is installed, never an empty success (§6).
+pub(crate) async fn trust_list_effect(
     kernel: Option<&Arc<KernelServices>>,
+    target: &str,
 ) -> Result<AdminAnswer, GovernanceError> {
+    use busbar_core_admin::trust_inventory::TRUST_LIST_OP;
+    use busbar_core_admin::v1::contract::LIST_LIMIT_DEFAULT;
+    let uri = target.parse().map_err(|_| GovernanceError::Validation)?;
+    let axum::extract::Query(query) =
+        axum::extract::Query::<HashMap<String, String>>::try_from_uri(&uri)
+            .map_err(|_| GovernanceError::Validation)?;
+    let window = match busbar_core_admin::v1::json::cursor::window(
+        &query,
+        TRUST_LIST_OP,
+        "",
+        LIST_LIMIT_DEFAULT,
+    ) {
+        Ok(window) => window,
+        Err(response) => return super::refusal_answer(*response).await,
+    };
     let readout = kernel
         .cloned()
         .map(busbar_kernel::trust::TrustReadout::over);
-    match busbar_core_admin::trust_inventory::trust_list_body(readout.as_ref()) {
+    match busbar_core_admin::trust_inventory::trust_list_body(readout.as_ref(), &window) {
         Ok(body) => Ok(super::json_answer(body)),
         Err(why) => Ok(refused_reason("service_unavailable", &why.0, &no_details())),
     }

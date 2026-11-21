@@ -1809,21 +1809,16 @@ pub(crate) async fn list_keys(
 
     let group = q.get("group").cloned();
 
-    let limit = match q.get("limit") {
-        None => crate::v1::contract::LIST_LIMIT_DEFAULT,
-        Some(v) => match v.parse::<usize>() {
-            Ok(n) => n.clamp(1, crate::v1::contract::LIST_LIMIT_MAX),
-            Err(_) => {
-                return key_err(
-                    KeyAudit::Read,
-                    &AdminError::Validation(format!(
-                        "invalid `limit`: expected an integer (max {})",
-                        crate::v1::contract::LIST_LIMIT_MAX
-                    )),
-                    Cond::InvalidQueryValue,
-                )
-            }
-        },
+    // The one `limit` rule of every list, refused here (before the cursor) so the read is audited.
+    let limit = match crate::v1::json::cursor::limit(&q, crate::v1::contract::LIST_LIMIT_DEFAULT) {
+        Ok(limit) => limit,
+        Err(why) => {
+            return key_err(
+                KeyAudit::Read,
+                &AdminError::Validation(why),
+                Cond::InvalidQueryValue,
+            )
+        }
     };
     let digest = crate::v1::json::cursor::filter_digest_of_pairs(&pairs);
     let window = match crate::v1::json::cursor::window(&q, "keys", &digest, limit) {

@@ -434,10 +434,15 @@ async fn trust_digest_guard_rejects_stale_and_malformed_reviews_at_the_admin_bou
         }
         assert_eq!(kernel.trust_rows(), before);
     }
-    let listed: json::Value =
-        json::parse_value(&trust_list_effect(Some(&kernel)).unwrap().body).unwrap();
-    assert_eq!(listed["keys"][0]["approved"], "reviewed");
-    assert_eq!(listed["keys"][0]["seen"], "changed");
+    let listed: json::Value = json::parse_value(
+        &trust_list_effect(Some(&kernel), TRUST_TARGET)
+            .await
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(listed["items"][0]["approved"], "reviewed");
+    assert_eq!(listed["items"][0]["seen"], "changed");
     let revoked = decide(
         Ruling::Revoke,
         json::json!({"key":"inst/cp","expected_digest":"changed"}),
@@ -526,10 +531,104 @@ async fn trust_verbs_refuse_unavailable_without_native_custody() {
     );
 }
 
+/// The `GET /trust` target, as the admin request carries it (query appended per read).
+const TRUST_TARGET: &str = "/api/v1/admin/trust";
+
+/// ADMIN-CURSOR-BOUND: `GET /trust` pages like every admin list: `{items, next_cursor}` in
+/// instance, counterparty, item order (each counterparty directly before its own items, even
+/// beside a counterparty whose name extends it), a cursor bound to this list, one `limit` rule.
+#[tokio::test]
+async fn get_trust_pages_with_a_bound_cursor_and_a_strict_limit() {
+    use busbar_kernel::host_services::InstanceFacts;
+    use busbar_kernel::trust::reverify::Policy;
+    use busbar_kernel::trust::section::TrustEntry;
+    let entry = || TrustEntry {
+        pin: None,
+        policy: Policy {
+            ttl_ms: 0,
+            recovery_backoff_ms: 0,
+        },
+        approved: std::collections::BTreeMap::from([("tool".to_string(), "d1".to_string())]),
+    };
+    let kernel = Arc::new(bound_kernel().await);
+    kernel
+        .admit(
+            &"inst".into(),
+            InstanceFacts {
+                trust: vec![("cp".into(), entry()), ("cp-2".into(), entry())],
+                ..InstanceFacts::default()
+            },
+        )
+        .await
+        .unwrap();
+    let read = async |query: &str| {
+        super::trust_list_effect(Some(&kernel), &format!("{TRUST_TARGET}{query}"))
+            .await
+            .unwrap()
+    };
+    let keys = |page: &json::Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .expect("a page of items")
+            .iter()
+            .map(|row| row["key"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let want = ["inst/cp", "inst/cp/tool", "inst/cp-2", "inst/cp-2/tool"];
+
+    let whole = read("").await;
+    assert_eq!(whole.status, 200);
+    let whole = json::parse_value(&whole.body).unwrap();
+    assert_eq!(
+        keys(&whole),
+        want,
+        "one default page holds every key, in order"
+    );
+    assert!(whole["next_cursor"].is_null(), "{whole}");
+
+    let mut walked = Vec::new();
+    let mut query = "?limit=1".to_string();
+    loop {
+        let answer = read(&query).await;
+        assert_eq!(
+            answer.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&answer.body)
+        );
+        let page = json::parse_value(&answer.body).unwrap();
+        assert_eq!(keys(&page).len(), 1, "limit bounds the page: {page}");
+        walked.extend(keys(&page));
+        match page["next_cursor"].as_str() {
+            Some(cursor) => {
+                assert!(cursor.starts_with("k1.trust."), "a keyset cursor: {cursor}");
+                query = format!("?limit=1&cursor={cursor}");
+            }
+            None => break,
+        }
+        assert!(walked.len() <= want.len(), "the walk ends: {walked:?}");
+    }
+    assert_eq!(walked, want, "pages cover every key once, in order");
+
+    for (query, reason) in [
+        ("?limit=abc", "invalid_query_value"),
+        ("?limit=-1", "invalid_query_value"),
+        ("?limit=", "invalid_query_value"),
+        ("?cursor=%21%21", "malformed_cursor"),
+        // A `/groups` cursor (key `a`): well formed, issued for another list.
+        ("?cursor=k1.groups..61", "cursor_mismatch"),
+    ] {
+        let answer = read(query).await;
+        assert_eq!(answer.status, 400, "{query}");
+        assert_eq!(error_of(&answer)["code"], "invalid_request", "{query}");
+        assert_eq!(error_of(&answer)["reason"], reason, "{query}");
+    }
+}
+
 /// R2: `GET /trust` without custody is 503, never an empty success.
-#[test]
-fn get_trust_without_custody_is_unavailable() {
-    let answer = super::trust_list_effect(None).unwrap();
+#[tokio::test]
+async fn get_trust_without_custody_is_unavailable() {
+    let answer = super::trust_list_effect(None, TRUST_TARGET).await.unwrap();
     assert_eq!(answer.status, 503);
     assert_eq!(error_of(&answer)["reason"], "service_unavailable");
 }
@@ -870,7 +969,9 @@ async fn no_pin_material_anywhere() {
         &audited,
     )
     .await;
-    let listed = super::trust_list_effect(Some(&kernel)).expect("listed");
+    let listed = super::trust_list_effect(Some(&kernel), TRUST_TARGET)
+        .await
+        .expect("listed");
     let kept = busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
         .kept_rulings()
         .await

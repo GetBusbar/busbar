@@ -112,13 +112,6 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
                     response["headers"]["Retry-After"] = json!({"description":"Delay in seconds when supplied by the listener's rate/backpressure refusal; absence makes no retry promise.","schema":{"type":"integer","minimum":0}});
                 }
             }
-            if path == &format!("{prefix}/groups") && method == "get" {
-                responses.entry("400").or_insert_with(|| json!({"description":"Malformed continuation cursor (invalid_request)","content":error}));
-                op["parameters"] = json!([
-                    {"name":"limit","in":"query","required":false,"schema":{"type":"integer","default":200,"minimum":1,"maximum":1000},"description":"Effective page size clamps numeric values to 1..1000; omitted or malformed legacy values use 200."},
-                    {"name":"cursor","in":"query","required":false,"schema":{"type":"string"},"description":"Opaque live-list offset continuation, ordered by group name. Collections may change between pages; this is not a snapshot or operation-bound token."}
-                ]);
-            }
             if method == "post"
                 && [
                     "/keys",
