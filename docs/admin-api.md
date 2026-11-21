@@ -283,6 +283,7 @@ What a client does with it:
 | 9 | `provider_protocols` on the describe of a plane instance (`GET /kinds/{kind}/instances/{id}`): the words a provider entry's `protocol` names that plane by |
 | 11 | `engine_identity` on `GET /info` (`{identity, public_key, observed_at_ms, signature}`): proof of the identity the engine holds across restarts, under a key derived from `auth.signing_key`; see `GET /info` below |
 | 12 | The reason `config_candidate_refused` (400 `invalid_request`, `details: {cause, detail}`): a hook write (`POST /hooks`, `PUT` and `DELETE /hooks/{name}`, `PATCH /hooks/{name}/settings`) whose configuration candidate was refused other than by the edited hook's own open; `hook_no_ack` is declared on `POST /hooks` and `PUT /hooks/{name}` |
+| 13 | `GET /records` items name no `model` or `pool` member (RULES D.6: the core admin wire names no plane fact): a record's plane facts are its `attributes`, as its kind's `/kinds` `record_attributes` declare them (the llm plane: `model`, `pool`), and `attr.<name>=<value>` replaces the `model` filter (pre-release removal, like revisions 1 to 8) |
 
 ### Configuration form schemas
 
