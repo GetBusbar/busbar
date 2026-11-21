@@ -55,7 +55,7 @@ pub type HookRead = Arc<
             &'a [&'a str],
             Option<&'a str>,
             &'a str,
-            bool,
+            crate::audit::amend::HookAccess,
         ) -> crate::audit::amend::ReadConfirmation<'a>
         + Send
         + Sync,
