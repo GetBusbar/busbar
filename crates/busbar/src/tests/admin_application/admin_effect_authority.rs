@@ -32,6 +32,10 @@ async fn recorded(store: &ScopedStore, id: &str) -> Option<Vec<u8>> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_committed_receipt() {
+    const CHILD: &str = "BUSBAR_ADMIN_EFFECT_AUTHORITY_ROOT_CHILD";
+    const WITNESS: &str =
+        "actual root case actual_store_queued_effect_rechecks_revoked_provider completed";
+    isolated!(CHILD, WITNESS);
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -406,6 +410,7 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     drop(original);
     drop(store);
     let _ = std::fs::remove_dir_all(directory);
+    println!("{WITNESS}");
 }
 
 #[test]
