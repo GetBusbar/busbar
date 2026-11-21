@@ -1168,8 +1168,14 @@ fn test_validate_rejects_admin_token_without_module() {
     cfg.auth = Some(auth.clone());
 
     validate(&cfg).expect("the distribution includes the configured operator module");
+    // No archive is staged: the operator module is linked, so no publisher is trusted (a publisher
+    // naming no plugin is a refused trust policy).
     let directory = crate::root::test_plugins::scratch("missing-admin-auth-module");
-    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let plugins = config::PluginsCfg {
+        enabled: true,
+        dir: directory.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
     let registry = busbar_kernel::plugins_preflight(
         None,
         None,
