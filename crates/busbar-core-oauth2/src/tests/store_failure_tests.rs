@@ -16,7 +16,7 @@ async fn issuer_over(backend: &Arc<MemoryBackend>) -> crate::issuer::Issuer {
         identity,
         Some(crate::testkit::ADMIN_ORIGIN.to_string()),
         None,
-        Some(&custody as &dyn crate::issuer::KeyCustody),
+        Some(&custody),
         vec![crate::testkit::RESOURCE.to_string()],
         crate::cimd::unconnected(),
         Arc::new(crate::issuer::Carried::over(store).expect("the store opens")),
@@ -51,14 +51,16 @@ async fn a_consent_answer_the_store_refused_is_an_error_and_not_staked() {
     backend.refuse_commits.store(true, Ordering::SeqCst);
     assert!(
         issuer
-            .stake(&session, "request-1".to_string(), true)
+            .stake(&session, crate::consent::Key::of("request-1"), true)
             .await
             .is_err(),
         "an answer the store refused must not read as kept"
     );
     backend.refuse_commits.store(false, Ordering::SeqCst);
     assert!(
-        !issuer.is_staked(&session, "request-1").await,
+        !issuer
+            .is_staked(&session, &crate::consent::Key::of("request-1"))
+            .await,
         "the refused answer is not staked"
     );
 }

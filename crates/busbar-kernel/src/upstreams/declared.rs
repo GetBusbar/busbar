@@ -287,20 +287,26 @@ pub fn declared(
     pointers: &[&str],
     anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
 ) -> Result<Declared, Vec<String>> {
-    declared_with_library(instance, authored, pointers, &Map::new(), None, anchor)
+    let empty = Map::new();
+    let library = crate::config::providers::Library {
+        shipped: &empty,
+        deployed: &empty,
+    };
+    declared_with_library(instance, authored, pointers, &library, None, anchor)
 }
 
 /// [`declared`] over the `providers:` connection library (ARCH-PLAN D2, D2a): a registration writing
-/// `provider: <name>` takes its connection from `library[<name>]`, inline core fields are an unnamed entry, and
-/// both go through the one resolver (`crate::config::providers::resolve_connection`). The entry's plane-owned keys
-/// are judged by `schema` (the plane's D_PROVIDER_SCHEMA) and lent to the registration's visible copy where it
-/// does not write them itself.
+/// `provider: <name>` takes its connection from the entry the operator's `providers:` states, inline core fields are
+/// an unnamed entry, and both go through the one resolver (`crate::config::providers::resolve_connection`). With a
+/// `referrer` (this plane among the admitted ones) the entry belongs to the plane declaring its `protocol`, a
+/// reference may not restate it, and the entry's plane-owned keys are judged by the owning plane's
+/// D_PROVIDER_SCHEMA and lent to the registration's visible copy where it does not write them itself.
 pub fn declared_with_library(
     instance: &str,
     authored: &Value,
     pointers: &[&str],
-    library: &Map,
-    schema: Option<&busbar_contract::provider_keys::ProviderKeys>,
+    library: &crate::config::providers::Library<'_>,
+    referrer: Option<&crate::config::providers::Referrer<'_>>,
     anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
 ) -> Result<Declared, Vec<String>> {
     let members = registrations(authored, pointers)?;
@@ -320,11 +326,20 @@ pub fn declared_with_library(
                 core.insert(*key, value.clone());
             }
         }
+        // With the admitted planes known, the registration's `protocol` is the connection's too: judged against
+        // who owns the entry, and refused on a reference. It stays in the plane's copy, the plane's own word.
+        let mut written = core.clone();
+        if referrer.is_some() {
+            let protocol = crate::config::providers::LIBRARY_PROTOCOL_KEY;
+            if let Some(value) = value.get(protocol) {
+                written.insert(protocol, value.clone());
+            }
+        }
         let connection = match crate::config::providers::resolve_connection(
             library,
             &at,
-            &Value::from(core.clone()),
-            schema,
+            &Value::from(written),
+            referrer,
             &[],
         ) {
             Ok(connection) => connection,
@@ -339,14 +354,6 @@ pub fn declared_with_library(
             refused.push(format!(
                 "{at}: its `providers:` entry carries `api_key`, which a registration's connection does not \
                  present; bind the credential with `auth:` on the entry"
-            ));
-            continue;
-        }
-        if !connection.allow_metadata_hosts.is_empty() {
-            // Fail closed and say so: a registration's destination keeps core's metadata block.
-            refused.push(format!(
-                "{at}: its `providers:` entry sets `allow_metadata_hosts`, which a registration's connection does \
-                 not take; the metadata block stays in force"
             ));
             continue;
         }

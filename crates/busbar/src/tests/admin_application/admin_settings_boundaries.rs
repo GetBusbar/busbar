@@ -26,6 +26,7 @@ async fn test_admin_v1_config_settings_boot_scoped_limits_flagged_reload_to_appl
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -112,6 +113,7 @@ async fn test_admin_v1_config_settings_max_inbound_concurrent_flagged_reload_to_
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -196,6 +198,7 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -269,8 +272,10 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
         "the DELETED observability section must be rejected, never silently ignored"
     );
 
-    // `advanced.response_headers.route_policy` was removed in 1.6.0 (DES-NATIVE-HOOKS-PARITY r3 §C):
-    // an admin write naming it is refused as an unknown field, never stored.
+    // `advanced.response_headers.route_policy` is the opt-in `x-busbar-route-policy` /
+    // `x-busbar-route-target` toggle 1.6.0 keeps (UD-34, docs/configuration.md "Response headers
+    // moved"): it is a known key, applied at boot like `server_timing`, so it is accepted and
+    // flagged reload-to-apply.
     let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
         .body(
@@ -283,8 +288,12 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
     let status = put.status().as_u16();
     let text = put.text().await.unwrap();
     assert_eq!(
-        status, 400,
-        "the removed route_policy key is refused: {text}"
+        status, 200,
+        "the route_policy toggle is a known key: {text}"
+    );
+    assert!(
+        text.contains("advanced.response_headers"),
+        "the boot-scoped toggle is flagged reload-to-apply: {text}"
     );
 
     handle.abort();
@@ -314,6 +323,7 @@ async fn test_admin_v1_config_settings_stale_if_match_conflicts() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -395,6 +405,7 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -440,7 +451,8 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
     assert_eq!(body["error"]["code"], "invalid_request");
 
     // The root card and fee are no root settings: the LLM plane's block owns them
-    // (`pools.rate_card`, `pools.fees`), so a settings PUT naming either is an unknown field.
+    // (`pools.rate_card`, `pools.fees`), so a settings PUT naming either is refused, the remedy
+    // naming where they are edited now; nothing reaches the overlay.
     for retired in [
         json::json!({ "per_request_fee": 1 }),
         json::json!({ "rate_card": { "m0": { "units": { "input": 1 } } } }),
@@ -460,6 +472,10 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
         assert_eq!(
             body["error"]["code"], "invalid_request",
             "{retired}: {body}"
+        );
+        assert!(
+            body.to_string().contains("pools.rate_card"),
+            "the refusal names where the card is edited now: {body}"
         );
     }
 

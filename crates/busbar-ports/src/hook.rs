@@ -10,8 +10,9 @@ use crate::{CallCx, FactRef, PortError};
 
 /// What core puts in a hook view (encoded once per decision point by `hook::encode_view`, §8.8).
 /// Round 17: K8 puts S_STAGE (FACT, `abi::hook::STAGE_*`) in `signals` for every stage tap (from today's
-/// `HookStage::{Candidate, Routing, Response}`, kernel config/hooks.rs:190-195) and S_STAGE_MODEL (FACT_TEXT) when
-/// the attempt has a model; neither on a request-stage call. No field is added: both ride `signals`.
+/// `HookStage::{Candidate, Routing, Response}`, kernel config/hooks.rs:190-195) and, on a routing tap, the
+/// attempt's member as S_STAGE_MEMBER (FACT_TEXT; S_STAGE_MODEL carries the same name until E01 phase 2);
+/// neither on a request-stage call. No field is added: they ride `signals`.
 pub struct HookView<'a> {
     pub signals: &'a [(u32, FactRef<'a>)],
     /// The request projection's fields (P_FIELD*, pair shape), name → value, in this order; a number
@@ -33,6 +34,7 @@ pub struct HookView<'a> {
 /// `rec.flags` carries the C_HAS_* bits; K8 sets a bit exactly when today's projection would include the field.
 pub struct CandidateIn<'a> {
     pub rec: CandidateRec,
+    /// The member's name: written as C_MEMBER, and as C_MODEL until E01 phase 2 retires it.
     pub model: &'a str,
     pub provider: &'a str,
     pub tier: Option<&'a str>,
