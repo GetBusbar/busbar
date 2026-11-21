@@ -4148,7 +4148,7 @@
         "type": "object"
       },
       "EffectiveConfigView": {
-        "description": "The EFFECTIVE config snapshot (`GET /api/v1/admin/config`): the running configuration as busbar\nresolved it, for drift detection (compare against your desired config) and one-shot inspection.\nComposed from the same REDACTED reads as the individual endpoints (auth chain names, pool/model/\nprovider topology, hook definitions, global-hook wiring), so it carries NO secret: no client\ntokens, no provider keys, no hook payloads. Additive-only; the source-layer annotation (base vs\noverlay) lands with the config overlay substrate.",
+        "description": "The EFFECTIVE config snapshot (`GET /api/v1/admin/config`): the running configuration as busbar\nresolved it, for drift detection (compare against your desired config) and one-shot inspection.\nComposed from the same REDACTED reads as the individual endpoints (auth chain names, provider\nlibrary, hook definitions, global-hook wiring, each plane's own section), so it carries NO\nsecret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:\nwhat a plane configures (an LLM plane's pools and models, say) rides opaque under `planes`.\nAdditive-only; the source-layer annotation (base vs overlay) lands with the config overlay\nsubstrate.",
         "properties": {
           "auth": {
             "$ref": "#/components/schemas/AuthView"
@@ -4177,17 +4177,10 @@
             },
             "type": "array"
           },
-          "models": {
-            "items": {
-              "$ref": "#/components/schemas/ModelView"
-            },
-            "type": "array"
-          },
-          "pools": {
-            "items": {
-              "$ref": "#/components/schemas/PoolView"
-            },
-            "type": "array"
+          "planes": {
+            "additionalProperties": true,
+            "description": "Each configured plane's own configuration, keyed by its instance id: exactly the `config`\n`GET /kinds/{kind}/instances/{id}` serves for that plane (its declared root section and the\nsections it owns, under the secret rule). Core does not read inside it.",
+            "type": "object"
           },
           "providers": {
             "items": {
@@ -4218,8 +4211,7 @@
           "version",
           "config_generation",
           "auth",
-          "pools",
-          "models",
+          "planes",
           "providers",
           "hooks",
           "global_hooks"
@@ -6673,22 +6665,6 @@
         ],
         "type": "object"
       },
-      "ModelView": {
-        "description": "A model lane in the topology read (`GET /api/v1/admin/models`): the config key + its upstream\nprovider. No credentials, ever.",
-        "properties": {
-          "model": {
-            "type": "string"
-          },
-          "provider": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "model",
-          "provider"
-        ],
-        "type": "object"
-      },
       "MutationAppliedError": {
         "description": "The key mutation is known committed; a later cache/readback step failed. This is not a rejected/no-effect mutation. Reconcile the named resource. Rotation's new secret is not recoverable from this response; never repeat the old action to rotate again.",
         "properties": {
@@ -7580,43 +7556,6 @@
           "active",
           "target",
           "has_schema"
-        ],
-        "type": "object"
-      },
-      "PoolMemberView": {
-        "description": "One member of a pool: the model it targets and its SWRR weight.",
-        "properties": {
-          "model": {
-            "type": "string"
-          },
-          "weight": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "model",
-          "weight"
-        ],
-        "type": "object"
-      },
-      "PoolView": {
-        "description": "A pool in the topology read (`GET /api/v1/admin/pools`). Summary shape today: name + the member\nmodels and their weights. LIVE per-member status (breaker state, available concurrency, latency\nEWMA, budget/rate headroom) is an additive follow-up; the field set\nonly grows.",
-        "properties": {
-          "members": {
-            "items": {
-              "$ref": "#/components/schemas/PoolMemberView"
-            },
-            "type": "array"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "members"
         ],
         "type": "object"
       },

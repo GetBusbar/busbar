@@ -16,9 +16,8 @@ use busbar_kernel::state::App;
 use crate::v1::contract::{
     AdminAuthView, AdminError, AuthView, BuildInfo, ClassUsage, ConfigValidateView,
     EffectiveConfigView, GroupView, HookHealthView, HookTransportView, HookView, InfoCrypto,
-    InfoView, InfoWarning, KeyUsageView, MemberUsageView, ModelView, NamedDefView, Page,
-    PluginView, PoolDetailView, PoolMemberStatusView, PoolMemberView, PoolView, ProviderView,
-    UsageBreakdown, UsageView, UsageWindow,
+    InfoView, InfoWarning, KeyUsageView, MemberUsageView, NamedDefView, Page, PluginView,
+    PoolDetailView, PoolMemberStatusView, ProviderView, UsageBreakdown, UsageView, UsageWindow,
 };
 use busbar_kernel::config::named_map::NamedMapSection;
 use busbar_kernel::config::{HookCfg, HookKind, HookStage, PromptAccess, UserAccess};
@@ -788,15 +787,6 @@ pub(crate) fn validate_hook_settings_size(
         }
     }
     Ok(())
-}
-
-fn lane_model(
-    view: &dyn busbar_kernel::plane_driver::route_tables::EngineTablesView,
-    idx: usize,
-) -> String {
-    view.lane_view(idx)
-        .map(|l| l.model.to_string())
-        .unwrap_or_default()
 }
 
 pub fn build_with_hook(current: &App, name: &str, cfg: HookCfg) -> Result<App, AdminError> {
