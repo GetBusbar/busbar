@@ -815,7 +815,7 @@ mod tests {
 
     use super::*;
     use busbar_ffi::Bytes;
-    use core::cell::Cell;
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
