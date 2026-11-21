@@ -344,20 +344,28 @@ impl PortMoney {
         usage: &SessionUsage,
         principal: Option<&str>,
     ) {
-        if let (UsageInvalid::Class, Some(class)) = (why, usage.undeclared()) {
-            let lane = self.seam.lane(ctx).unwrap_or_default();
-            let plane = busbar_kernel_ledger::cost::split_plane_lane(&lane).0;
-            let resource =
-                crate::cold::money::undeclared_class_resource(ctx.key.get(), plane, class);
-            let anonymous = PrincipalId::anonymous();
-            self.audit.record(
-                ACTION_USAGE_CLASS_UNDECLARED,
-                &resource,
-                OUTCOME_REJECTED,
-                principal.unwrap_or_else(|| anonymous.as_str()),
-            );
+        if why == UsageInvalid::Class {
+            self.undeclared(ctx, usage, principal);
         }
         self.unread(ctx, Unread::Refused(why), principal);
+    }
+
+    /// The `usage_class_undeclared` row of a session that refused a class the plane did not declare
+    /// (none when the session noted none). It touches no unit seam, so a selected unit writes it too.
+    pub fn undeclared(&self, ctx: &UnitCtx, usage: &SessionUsage, principal: Option<&str>) {
+        let Some(class) = usage.undeclared() else {
+            return;
+        };
+        let lane = self.seam.lane(ctx).unwrap_or_default();
+        let plane = busbar_kernel_ledger::cost::split_plane_lane(&lane).0;
+        let resource = crate::cold::money::undeclared_class_resource(ctx.key.get(), plane, class);
+        let anonymous = PrincipalId::anonymous();
+        self.audit.record(
+            ACTION_USAGE_CLASS_UNDECLARED,
+            &resource,
+            OUTCOME_REJECTED,
+            principal.unwrap_or_else(|| anonymous.as_str()),
+        );
     }
 
     /// `BUSBAR-5046`: the provider's final stated usage was not accepted. The unit is told (once: its terminal
