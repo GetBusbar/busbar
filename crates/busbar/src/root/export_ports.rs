@@ -38,18 +38,11 @@ impl DestAppend for BoundDisk {
             .binder
             .dest(self.instance, handle)
             .ok_or(AppendDenied::Foreign)?;
-        // The disk lane takes its destination owned (it crosses to the lane's thread): its key and
-        // path are written once each into buffers sized for them, never formatted.
-        let mut key = String::with_capacity(10);
-        {
-            use std::fmt::Write as _;
-            let _ = write!(key, "{handle}");
-        }
-        let mut path = String::with_capacity(bound.path.len());
-        path.push_str(&bound.path);
+        // The disk lane takes its destination across to its own thread: the key and path the binding
+        // made once are shared with it (two reference counts), never copied per append.
         let dest = DiskDest {
-            key,
-            path,
+            key: Arc::clone(&bound.key),
+            path: Arc::clone(&bound.path),
             rotate_at: Some(bound.rotate_mb.saturating_mul(1024 * 1024)),
             rotate: DiskRotate::declared(Some(bound.keep)),
         };

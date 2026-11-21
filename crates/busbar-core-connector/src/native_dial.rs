@@ -141,11 +141,90 @@ impl std::fmt::Debug for NativeCarrier {
     }
 }
 
+/// The longest host a destination may name: a DNS name's 253 bytes (RFC 1035 2.3.4) with its
+/// trailing dot and a byte to spare, which also holds any bracketed IPv6 literal. A longer host
+/// names nothing a resolver can find, and is refused at [`locate`].
+pub const HOST_MAX: usize = 255;
+
+/// `host:port` with a port of at most five digits.
+const AUTHORITY_MAX: usize = HOST_MAX + 1 + 5;
+
+/// `host:port` held inline, in the located place itself: locating a destination allocates nothing.
+#[derive(Clone)]
+pub struct Authority {
+    len: u16,
+    bytes: [u8; AUTHORITY_MAX],
+}
+
+impl Authority {
+    /// `host:port`, or `None` when the host is longer than [`HOST_MAX`].
+    fn of(host: &str, port: u16) -> Option<Self> {
+        use std::io::Write as _;
+        if host.len() > HOST_MAX {
+            return None;
+        }
+        let mut bytes = [0_u8; AUTHORITY_MAX];
+        let free = {
+            let mut at = &mut bytes[..];
+            at.write_all(host.as_bytes()).ok()?;
+            write!(at, ":{port}").ok()?;
+            at.len()
+        };
+        let len = u16::try_from(AUTHORITY_MAX - free).ok()?;
+        Some(Self { len, bytes })
+    }
+
+    /// `host:port` already written out, or `None` when it is longer than any located authority.
+    pub(crate) fn of_text(text: &str) -> Option<Self> {
+        let mut bytes = [0_u8; AUTHORITY_MAX];
+        bytes
+            .get_mut(..text.len())?
+            .copy_from_slice(text.as_bytes());
+        let len = u16::try_from(text.len()).ok()?;
+        Some(Self { len, bytes })
+    }
+
+    /// The text, `host:port`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        // Written from a `&str` and ASCII digits only: always UTF-8.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl std::ops::Deref for Authority {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq for Authority {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Authority {}
+
+impl std::fmt::Debug for Authority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl std::fmt::Display for Authority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Where a destination URL dials, by core's scheme table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located {
     /// `host:port` as the judge reads it (an IPv6 literal keeps its brackets).
-    pub authority: String,
+    pub authority: Authority,
     /// The dial runs connection security from its first byte.
     pub secure: bool,
     /// The carrier the scheme means when the plane says `CARRIER_DEFAULT`.
@@ -218,15 +297,10 @@ pub fn locate(target: &str) -> Result<Located, LocateRefused> {
         return Err(LocateRefused::Target("the destination names no host"));
     }
     let port = explicit.unwrap_or(port);
-    // The one buffer the located place owns, sized once: `host:port` (a port is at most 5 digits).
-    // The SNI name is read back from it ([`Located::name`]), never copied.
-    let mut authority = String::with_capacity(host.len() + 6);
-    authority.push_str(host);
-    authority.push(':');
-    {
-        use std::fmt::Write as _;
-        let _ = write!(authority, "{port}");
-    }
+    // Held inline in the located place; the SNI name is read back from it ([`Located::name`]).
+    let authority = Authority::of(host, port).ok_or(LocateRefused::Target(
+        "the destination's host is longer than any DNS name",
+    ))?;
     Ok(Located {
         authority,
         secure,
@@ -1692,7 +1766,7 @@ impl NativeConnection {
             .located
             .authority
             .strip_suffix(if self.located.secure { ":443" } else { ":80" })
-            .unwrap_or(&self.located.authority);
+            .unwrap_or(self.located.authority.as_str());
         let scheme = if self.located.secure { "https" } else { "http" };
         let defaults = self.carrier.port.defaults(wire::ROLE_CLIENT);
         let lacking = |name: &str| {
