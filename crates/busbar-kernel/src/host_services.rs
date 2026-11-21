@@ -25,7 +25,6 @@ mod recovery_runtime;
 pub(crate) use recovery_runtime::recovery_binding_of;
 pub(crate) use recovery_runtime::ActiveSet;
 pub use recovery_runtime::RecoveryWork;
-pub(crate) use recovery_runtime::CALLERS;
 
 pub const QUEUE_FULL: &str = "the record write queue is full";
 
@@ -821,7 +820,7 @@ impl NativeWorkWriter {
             [WORK_SCHEMA.as_str()],
         )
     }
-    fn put(&self, key: Vec<u8>, value: RecordBytes, acked: Acked) {
+    fn put(&self, key: crate::host_records::WriteKey, value: RecordBytes, acked: Acked) {
         let instance = Arc::clone(&self.instance);
         let owed = WriteOwed::new(acked);
         let batcher = Arc::clone(&self.batcher);
@@ -2111,7 +2110,7 @@ impl KernelServices {
                     (seq, crate::host_records::WriteBytes::Shared(shared))
                 }
             };
-            let key = key.to_vec();
+            let key = crate::host_records::WriteKey::Bytes(key.to_vec());
             Write {
                 instance: Arc::clone(caller.namespace()),
                 schema,
@@ -2284,7 +2283,7 @@ impl KernelServices {
             let schema = schema_at(predicate.kind, false)?;
             request.predicates.reserve(1);
             request.predicates.push(Predicate {
-                schema: schema.as_str().to_string(),
+                schema: std::borrow::Cow::Borrowed(schema.as_str()),
                 key: record_key(caller.namespace(), &predicate.key),
                 expected: predicate.expected.clone(),
             });
@@ -2295,7 +2294,7 @@ impl KernelServices {
                 RecordMutation::Put { kind, key, value } => {
                     let schema = schema_at(*kind, false)?;
                     Mutation::Put {
-                        schema: schema.as_str().to_string(),
+                        schema: std::borrow::Cow::Borrowed(schema.as_str()),
                         key: record_key(caller.namespace(), key),
                         value: value.clone(),
                     }
@@ -2303,7 +2302,7 @@ impl KernelServices {
                 RecordMutation::Delete { kind, key } => {
                     let schema = schema_at(*kind, false)?;
                     Mutation::Delete {
-                        schema: schema.as_str().to_string(),
+                        schema: std::borrow::Cow::Borrowed(schema.as_str()),
                         key: record_key(caller.namespace(), key),
                     }
                 }
@@ -3759,8 +3758,11 @@ impl KernelServices {
                     let now_ms = wall_ms();
                     for gone in book.sweep(&writer.instance, now_ms, bounds.retain_ms) {
                         if let Ok(empty) = RecordBytes::new(Vec::new()) {
-                            let gone = gone.to_vec();
-                            writer.put(gone, empty, Box::new(|_| {}));
+                            writer.put(
+                                crate::host_records::WriteKey::Reference(gone),
+                                empty,
+                                Box::new(|_| {}),
+                            );
                         }
                     }
                     let mut reference = [0; 16];
@@ -3795,7 +3797,7 @@ impl KernelServices {
                         reference,
                         owed: Some(owed),
                     };
-                    let key = reference.to_vec();
+                    let key = crate::host_records::WriteKey::Reference(reference);
                     writer.put(key, row, Box::new(move |result| opening.answer(result)));
                 }));
                 return Ran::Later;
@@ -3932,7 +3934,7 @@ impl KernelServices {
                     self.work.cancel_settle(handle);
                     return Ran::Now(Stored::refused(work_refusal::TOO_LONG));
                 };
-                let key = settled.reference.to_vec();
+                let key = crate::host_records::WriteKey::Reference(settled.reference);
                 let unwritten = Unwritten {
                     book: Arc::clone(&self.work),
                     handle,

@@ -1200,7 +1200,7 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
             policy_epoch: policy_in_force(open.history.as_ref(), open.arrived.ms()),
             hooks: HookFacts(&open.sealing.ran.hooks),
         };
-        busbar_kernel::json::to_vec(&captured).ok()
+        busbar_contract::json::to_vec(&captured).ok()
     }
 
     fn post(&self, ctx: &UnitCtx, ended: Ended) {
@@ -1552,10 +1552,10 @@ fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
                     .map(|(name, value)| (name.to_string(), value.clone()))
                     .collect(),
             };
-            let written = busbar_kernel::json::to_vec(&borrowed).expect("it serializes");
+            let written = busbar_contract::json::to_vec(&borrowed).expect("it serializes");
             assert_eq!(
                 Some(&written),
-                busbar_kernel::json::to_vec(&owned).ok().as_ref()
+                busbar_contract::json::to_vec(&owned).ok().as_ref()
             );
         }
     }
