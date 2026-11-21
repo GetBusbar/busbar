@@ -16,7 +16,10 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 /// grant: plugin-loader host_services.rs:3209 and its test `disk_append_writes_only_to_a_granted_bound_destination`),
 /// and `keep` ≤ host_disk.rs `MAX_KEEP` (64), else BindError::BadDest. The plugin sees only `{"$dest": n}`.
 pub struct DestDef {
-    pub path: Box<str>,
+    /// The key a disk append names this destination by (its handle, as text), made once at bind.
+    pub key: std::sync::Arc<str>,
+    /// Shared with every append to it: an append moves a reference, never a copy.
+    pub path: std::sync::Arc<str>,
     pub rotate_mb: u64,
     pub keep: u32,
 }
