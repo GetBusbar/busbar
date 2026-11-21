@@ -1176,6 +1176,10 @@ pub(super) async fn prepare_for(
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         crate::root::port_mount::retry_header(&mut response, wait);
+                        super::answer::declare_scope_challenge(
+                            &mut response,
+                            data_route.challenge(),
+                        );
                         let status = response.status().as_u16();
                         let physical = retirement.refuse().map_err(|_| InputError::Invalid)?;
                         output_authority = Some(DataAuthority::Refused(physical));
