@@ -5,8 +5,11 @@ use busbar_contract::yaml;
 use busbar_kernel::config;
 use busbar_kernel::config_validate::validate;
 
+/// UD-09 (owner; RULES D12, G): config is literal. A config with no `store:` block has no store and is
+/// not refused for its absence; only a feature that keeps records needs one
+/// (`config_validate::storeless_refusals`).
 #[test]
-fn a_config_without_a_store_block_is_refused() {
+fn a_config_without_a_store_block_is_not_refused_for_its_absence() {
     crate::dist_root_install::install();
     // Bind the linked operator: the config takes the closed default admin chain.
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
@@ -21,14 +24,12 @@ fn a_config_without_a_store_block_is_refused() {
         "the fixture validates with its store"
     );
     cfg.store = None;
-    let errs = validate(&cfg).expect_err("a config with no store: block must be refused");
-    assert_eq!(
-        errs,
-        vec![config::store_required()],
-        "the absent store is the one refusal"
+    assert!(
+        validate(&cfg).is_ok(),
+        "the same config with no store: block validates: no store named is no store"
     );
-    let line = config::store_required();
-    for part in ["store is required", "configured Store module"] {
-        assert!(line.contains(part), "the refusal names `{part}`: {line}");
-    }
+    assert!(
+        busbar_kernel::config_validate::storeless_refusals(&cfg).is_empty(),
+        "nothing in it keeps records"
+    );
 }
