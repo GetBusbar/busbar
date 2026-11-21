@@ -43,11 +43,10 @@ providers:
   anthropic:
     api_key: { env: ANTHROPIC_KEY }
 
-models:
-  claude:
-    provider: anthropic
-
 pools:
+  models:
+    claude:
+      provider: anthropic
   default:
     members:
       - model: claude
