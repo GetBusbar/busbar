@@ -165,7 +165,12 @@ impl AuditServices {
             );
             return false;
         }
+        // No boot original and no delegated key: there is nothing for live signing to wait on, so
+        // no preparation runs. One that did would lose to an early shutdown and halt the notary
+        // ("shutdown before audit boot originals confirmed") with no original outstanding, and the
+        // final page would never be judged against the seal cut.
         let boot = boot
+            .filter(|_| needs_boot)
             .map(|handle| super::boot_jobs::BootPreparation::new(handle, book, pending, delegated));
         let task = notary::spawn_with_boot(
             NotaryConfig {
