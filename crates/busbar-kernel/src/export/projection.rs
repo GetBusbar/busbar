@@ -73,6 +73,7 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
             F::Actor,
             F::Resource,
             F::Outcome,
+            F::NodeId,
         ],
 
         ExportStream::Costs
