@@ -771,7 +771,7 @@ async fn test_admin_v1_base_hook_is_read_only_via_api() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
     document["hooks"] = json::json!({"pii-guard": {
-        "module":"webrequest","kind":"gate","prompt":"no",
+        "module":"webrequest","insecure_transport":{"accept":"plaintext","reason":"test fixture webrequest hook on loopback"},"kind":"gate","prompt":"no",
         "settings":{"url":"http://127.0.0.1:1/"}
     }});
     document["pools"]["hooks"] = json::json!(["pii-guard"]);
@@ -954,7 +954,7 @@ async fn base_hook_delete_conflict_outranks_a_stale_if_match() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
     document["hooks"] = json::json!({"pii-guard": {
-        "module":"webrequest","kind":"gate","prompt":"no",
+        "module":"webrequest","insecure_transport":{"accept":"plaintext","reason":"test fixture webrequest hook on loopback"},"kind":"gate","prompt":"no",
         "settings":{"url":"http://127.0.0.1:1/"}
     }});
     document["pools"]["hooks"] = json::json!(["pii-guard"]);
