@@ -1216,8 +1216,6 @@ async fn a_replayed_verified_identity_inside_its_ttl_is_denied() {
 
 #[test]
 fn named_credential_stripping_preserves_both_request_targets_and_other_headers() {
-    use busbar_contract::auth_calls::Strip;
-
     let mut request = Request::builder()
         .uri("/echo?x=1&api_key=s3cret&y=a%20b&api%5Fkey=t")
         .header("authorization", "Bearer signed")

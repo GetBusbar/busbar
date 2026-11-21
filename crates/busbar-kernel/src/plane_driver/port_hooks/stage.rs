@@ -696,7 +696,7 @@ fn unpriced(policy: &super::Call, verb: u32, stage: &Stage) {
     match verb {
         abi::VERB_ABSTAIN => {
             let priced = stage.candidates.iter().any(|candidate| {
-                stage.quantities.iter().any(|(class, _)| {
+                stage.quantities.0.iter().any(|(class, _)| {
                     stage
                         .selected
                         .cost
