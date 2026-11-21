@@ -191,6 +191,7 @@ impl Invocation<'_> {
             deadline: self.cx.deadline,
             stack: self.cx.stack,
             out_of_process: self.mount.out_of_process,
+            mono_ns: self.cx.mono_ns,
             limits: self.mount.limits,
         };
         let services = AuthServices {
