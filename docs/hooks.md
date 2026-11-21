@@ -2,7 +2,6 @@
 
 Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check.
 
-HEAD
 When a rewrite fails and `on_error` names a fallback hook, core sends the fallback
 the original request projection, subject to that hook's content grants. Partial or
 malformed rewrite output is never forwarded. The fallback's read must be recorded
@@ -142,12 +141,12 @@ with a magic flag.
 | `phase:` member | Observes | Extra payload |
 |---|---|---|
 | `request` | the effective (post-rewrite) request | prompt text per the `prompt: ro` grant |
-| `candidate` | the routing decision (was `route`) | surviving candidate count |
-| `routing` | every dispatch attempt (was `attempt`) | `attempt_number`, `model` (the dispatched member), `remaining_candidates`, `previous_failure` |
-| `response` | the outcome (was `completion`) | `outcome` + `status`, including the **synthetic rejected completion**, so an audit tap sees denials, not just served traffic |
+| `candidate` | the routing decision | surviving candidate count |
+| `routing` | every dispatch attempt | `attempt_number`, `model` (the dispatched member), `remaining_candidates`, `previous_failure` |
+| `response` | the outcome | `outcome` + `status`, including the **synthetic rejected completion**, so an audit tap sees denials, not just served traffic |
 
-The three renamed stage words are a HARD rename: an old `route`/`attempt`/`completion` value is
-rejected at boot with the new spelling named in the error (the 1.6.0 upgrade rewrites it).
+A stage word outside these four (for example an older `route`, `attempt` or `completion`) is
+rejected at boot; the error lists the accepted words.
 
 Stage payloads ride a top-level `stage` object on the (shape-only) per-request projection, with
 only the stage's own fields present:
@@ -330,7 +329,7 @@ A `tap`, being fire-and-forget, has no `on_error` to speak of: its reply is disc
 The transport is the **memory ABI**: the plugin exports one symbol, `busbar_plugin_door`, which
 answers a table of typed slots, one per operation: `decide`, `transform`, `notify`, `configure`,
 `status`, `describe`, `serve`. `abi_version` in the manifest is the hook kind's version
-(`abi::hook::ABI_VERSION`, 2); the host accepts exactly that version and refuses an older or newer
+(`abi::hook::ABI_VERSION`, 3); the host accepts exactly that version and refuses an older or newer
 plugin at boot. A hook plugin built against an earlier SDK no longer loads; see
 [Rebuilding a plugin against the 1.6.0 SDK](plugin-sdk-migration-1.6.md). Every slot is
 called off the request's own worker thread, so a hook that sleeps or spins loses only its own call.
@@ -411,8 +410,7 @@ hook's decision logic is the same on either path.
   `instance`). A native hook echoes no running settings, so `reported` and `drift` are `null` and
   `drift_keys` is empty.
 - **Reserved:** the reply field name **`report`** is reserved on per-request replies for per-request
-  hook data (attached to the completion-stage tap payload in a future release); do not use it for
-  anything else.
+  hook data; do not use it for anything else.
 
 `D_SCHEMA` and `D_METRIC` are optional: a hook that declares neither keeps working. Reading a
 hook's schema, status or metrics never calls the hook, so it cannot delay or fail request traffic.
