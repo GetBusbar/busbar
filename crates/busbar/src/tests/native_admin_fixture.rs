@@ -251,10 +251,6 @@ impl Kept {
                         ))
                         .await
                         .map_err(TxnError::Validation)?;
-                    assert!(
-                        rotation.is_none(),
-                        "a variant of the served documents prepares no credential rotation"
-                    );
                     edit(&mut next);
                     let next = Arc::new(next);
                     let value = Arc::clone(&next);
@@ -263,7 +259,15 @@ impl Kept {
                         async { Ok(()) },
                         limits,
                         "served admin fixture variant".to_owned(),
-                        async move { Ok(Outcome::Value(value)) },
+                        // A document with a signing key yields the governance credential rotation
+                        // on every build over a prior generation; it runs once the generation is
+                        // published, as every production apply runs it (keys.rs group.provision).
+                        async move {
+                            if let Some(rotation) = rotation {
+                                rotation.await;
+                            }
+                            Ok(Outcome::Value(value))
+                        },
                     ))
                 }))
             })
