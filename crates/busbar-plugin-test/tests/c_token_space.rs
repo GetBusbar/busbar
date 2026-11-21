@@ -6,14 +6,14 @@
 //! The token layout arm is W1-A1's (merged) and runs here; the slot arm is the shim's.
 //!
 //! The shim arm runs in busbar-ffi. Its safe host API takes no raw token (a `Session` and a `Chain` carry their
-//! own), so a token of the other space can only be forged inside busbar-ffi `src/host.rs`, over a session-kind
-//! fixture image there (GetBusbar/busbar#266 part 2; WBS rule 10: the owner's crate):
+//! own), so a token of the other space can only be forged inside busbar-ffi `src/host.rs`, over the call-shape
+//! fixture image there (one entry of each role) (GetBusbar/busbar#266 part 2; WBS rule 10: the owner's crate):
 //!
 //! - TEST-VALUE `a_token_of_the_other_space_never_cross_drops`:
-//!   `busbar_ffi::host::tests::a_token_of_the_other_space_never_cross_drops` (crates/busbar-ffi/src/host.rs). A
+//!   `busbar_ffi::host::call_tests::a_token_of_the_other_space_never_cross_drops` (crates/busbar-ffi/src/host.rs). A
 //!   live plane session and a live chain sit at the same index (tokens differing in bit 63 only). The session
-//!   token passed to `resume` is FAULT and the chain is not polled; the chain token passed to `piece` and to
-//!   `end` is FAULT; the chain token passed to `cancel` drops only its own chain and is a no-op once stale; a
+//!   token passed to `resume` is FAULT and the chain is not polled; the chain token passed to a session
+//!   method and to `end` is FAULT; the chain token passed to `cancel` drops only its own chain and is a no-op once stale; a
 //!   session-space token at a live chain's slot is a no-op. Drop counters show the session and the chain are
 //!   never dropped by the other space's token.
 
