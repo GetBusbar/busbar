@@ -169,7 +169,7 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 
 **Mint labels.** Key labels attached at mint (`labels: {"team": "growth"}`) are echoed verbatim onto that key's gauge series, so Grafana can `sum by (team)` and Alertmanager can fire per team without Busbar knowing what a team is. Label keys are operator-chosen at mint (admin-plane bounded), never request bytes.
 
-**Spend is derived, and the hard cap is per node.** Every spend gauge above is recomputed on each scrape from ledger quantities and dated rates ([how spend is derived](admin-api.md#keys)), so a rate correction shows on the next scrape. When N Busbar nodes share a durable store, each node scrapes its own in-memory window counters and enforces the budget hard cap per node (fleet-wide the effective ceiling is up to ~N times a configured cap between flushes; see [operations.md](operations.md)).
+**Spend is derived; the hard cap holds fleet-wide.** Every spend gauge above is recomputed on each scrape from ledger quantities and dated rates ([how spend is derived](admin-api.md#keys)), so a rate correction shows on the next scrape. When N Busbar nodes share a durable store, each node scrapes its own in-memory window counters, while the budget hard cap is enforced against credit each node reserved from the shared store, so the fleet never admits past it (see [operations.md](operations.md)).
 
 The `pool` label is always a configured pool name or the sentinel `unresolved` (for routes that did not resolve to a pool). It is never a raw client-supplied model string, which would create unbounded label cardinality.
 
