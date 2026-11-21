@@ -365,6 +365,7 @@ pub(crate) const fn neutral_sibling_decl(
             required_config_sections: &[],
             trust_keys: &[],
             served_op_classes: &[],
+            record_attributes: &[],
             caller_credential_refusal: None,
         },
         wire_format_names: |_| &[],
