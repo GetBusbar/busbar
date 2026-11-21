@@ -690,7 +690,7 @@ pub fn apply_named_maps_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                         "the config overlay's `{}.{name}` definition cannot be read under this \
                          configuration's plugins: block: {e}. Restore the module that declares the \
                          word, or edit or remove the definition (a boot recovers with \
-                         --ignore-overlay)",
+                         --config-only)",
                         section.key()
                     ));
                 }
