@@ -502,6 +502,27 @@ pub(crate) async fn validate_judged(
     providers_override: Option<&std::path::Path>,
     ignore_overlay: bool,
 ) -> Result<Validated, ValidateRefusal> {
+    if let Some(validated) = validate_read(config_path, providers_override, ignore_overlay).await? {
+        return Ok(validated);
+    }
+    // The held upgrade now carries step 5's admin token digest: judge that document, read again.
+    validate_read(config_path, providers_override, ignore_overlay)
+        .await?
+        .ok_or_else(|| {
+            ValidateRefusal::Load(
+                "the upgraded config.yaml changed twice while it was judged".to_owned(),
+            )
+        })
+}
+
+/// One read and judgement of [`validate_judged`]. `None` when the held 1.5.5 upgrade had its admin
+/// token digest applied once the secret instances opened ([`crate::root::migrate::digest_for_validate`]):
+/// what was read is not the document boot writes, so the caller reads again.
+async fn validate_read(
+    config_path: &std::path::Path,
+    providers_override: Option<&std::path::Path>,
+    ignore_overlay: bool,
+) -> Result<Option<Validated>, ValidateRefusal> {
     if let Some(refusal) = crate::root::boot::start_refusal() {
         return Err(ValidateRefusal::Load(refusal));
     }
@@ -542,6 +563,12 @@ pub(crate) async fn validate_judged(
     )
     .await
     .map_err(ValidateRefusal::Load)?;
+    // ADMIN-TOKEN-MIGRATE: boot's step 5 resolves a 1.5.5 operator `token:` through these instances
+    // and writes its digest before the stamped document is judged; `--validate` judges that document.
+    if crate::root::migrate::digest_for_validate().map_err(ValidateRefusal::Load)? {
+        drop(resolving);
+        return Ok(None);
+    }
 
     if let Some(doc) = loaded.overlay_doc.as_ref() {
         config::overlay::apply_root_to_deploy(&mut loaded.deploy, doc)
@@ -608,11 +635,11 @@ pub(crate) async fn validate_judged(
         )));
     }
     drop(opened);
-    Ok(Validated {
+    Ok(Some(Validated {
         cfg,
         loaded,
         registry,
-    })
+    }))
 }
 
 pub(crate) async fn validate_config_command() -> i32 {
@@ -645,6 +672,16 @@ pub(crate) async fn validate_config_command() -> i32 {
             );
             return EXIT_FAILURE;
         }
+    }
+    // As boot binds it (OPERATOR-FROM-ADMITTED-AUTH §3.4.1): a `plugins:` block in a pre-1.6 shape defers
+    // the operator credential at process start, and it is judged from the planned document's block, so a
+    // 1.5.5 `plugins:` block the upgrade converts is never refused as not yet converted.
+    if let Err(refusal) = crate::root::auth_bindings::bind_from_planned(&config_path) {
+        eprintln!(
+            "[error] {}",
+            diagnostics::CLI_VALIDATE_CONFIG_INVALID.coded(refusal)
+        );
+        return EXIT_FAILURE;
     }
 
     let Validated {
@@ -819,12 +856,17 @@ fn list_plugins_config(
         },
     )
     .and_then(|raw| {
-        let grammar = match crate::root::boot::start_grammar() {
-            Ok(grammar) => grammar.clone(),
-            Err(refusal) => {
-                println!("grammar: {refusal}");
-                crate::root::boot::linked_grammar()
-            }
+        // The boot reads under the image prepare's grammar (its native plane sections such as
+        // `pools`, secret words and items); the inventory reads the deployment under the same one.
+        let grammar = match crate::root::boot::images::start_images_grammar() {
+            Some(grammar) => grammar.clone(),
+            None => match crate::root::boot::start_grammar() {
+                Ok(grammar) => grammar.clone(),
+                Err(refusal) => {
+                    println!("grammar: {refusal}");
+                    crate::root::boot::linked_grammar()
+                }
+            },
         };
         raw.typed(&grammar)
     });

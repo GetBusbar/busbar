@@ -118,3 +118,13 @@ fn plane_upstream_surface_compiles() {
 
     let _exchange = exchange;
 }
+
+/// The spec helpers a plane repository's own tests call (its dialect table test finds the repository root and
+/// the line a document names): each is pinned with its signature.
+#[test]
+fn spec_helpers_keep_their_signatures() {
+    let _: fn(&str, &str, &str) -> Result<usize, busbar_plugin_test::spec::SpecError> =
+        busbar_plugin_test::spec::named_line;
+    let _: fn(&std::path::Path) -> Option<std::path::PathBuf> =
+        busbar_plugin_test::spec::plane_root;
+}

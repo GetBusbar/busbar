@@ -1,0 +1,10 @@
+# The launcher's environment on the host the golden was planned for; the real binary's run sets
+# its own ports and directory.
+operator_modules: [admin-tokens]
+env:
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+  CORPUS_DATA_PORT: "18080"
+  CORPUS_ADMIN_PORT: "18081"
+  CORPUS_UPSTREAM_PORT: "18090"
+  CORPUS_STATE: /var/lib/busbar
+  MOCK_KEY: corpus-mock-key

@@ -97,15 +97,15 @@ Deleting a group requires a full key scan to count how many keys are still bound
 **What to do:** Investigate the governance store's reachability — the key scan could not complete. Retry the delete once the store is healthy; a transient read error self-heals.
 
 <a id="usage-blocking-task-join-failed"></a>
-### BUSBAR-1009 — Admin /usage blocking task failed to join (cancelled or panicked)
+### BUSBAR-1009 — Admin /usage blocking task failed to join (cancelled or panicked) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `usage-blocking-task-join-failed`
 
-The admin /usage read ran on a `spawn_blocking` task that failed to join (cancelled or panicked), so busbar answers the request with a generic 500. Distinct from a store error returned by the read itself (BUSBAR-1006): here the blocking task did not complete at all.
+RETIRED. Nothing emits this code: the admin /usage read runs on the async path with no `spawn_blocking` task, so there is no task join that can fail. A store error returned by the read itself still reports as BUSBAR-1006.
 
-**What to do:** Investigate the logged context and store backend — a blocking-task panic is a bug or a resource failure. Capture the error and file a bug if it recurs; the request was safely failed.
+**What to do:** Nothing emits this code. See BUSBAR-1006.
 
 <a id="store-inflight-exhausted"></a>
 ### BUSBAR-1010 — Store in-flight queue exhausted: new store writes are refused until slots free up
@@ -193,7 +193,7 @@ RETIRED. Nothing emits this code: the engine keeps no plane task store.
 - **Since:** 1.6.0
 - **Slug:** `plane-calllog-chain-verify-failed`
 
-RETIRED. A principal's persisted plane per-call records were read at boot but do NOT verify against their own hash chain, which is tamper evidence. They are still restored and the chain resumes from the broken tail, because refusing here would convert a detection control into a deletion primitive — anyone able to write to the store could delete a caller's history by corrupting one record.
+RETIRED. Nothing emits this code. It reported a principal's persisted plane per-call records that did not verify against their own hash chain at boot (tamper evidence); they were restored and the chain resumed from the broken tail.
 
 **What to do:** Nothing emits this code. The per-call log is a plane's declared chained record kind, appended and resumed by the host's generic journal; a chain that does not verify from its stored tail is BUSBAR-2048.
 
@@ -226,7 +226,7 @@ The admin audit record could NOT be written through the durable journal seam, so
 - **Since:** 1.6.0
 - **Slug:** `plane-calllog-row-unreadable`
 
-RETIRED. A principal's persisted plane per-call record could not be decoded at boot — a body from a store format no released build wrote, or a corrupt row. It is COUNTED and SKIPPED per-record rather than allowed to abort the whole rehydrate (which would drop every OTHER principal's working set), but the skip is reported here so a silently lost evidence row is never invisible. Usually an engine-version mismatch or a corrupt store.
+RETIRED. Nothing emits this code. It reported a persisted plane per-call record that could not be decoded at boot and was counted and skipped rather than abort the whole restore.
 
 **What to do:** Nothing emits this code. The per-call log is a plane's declared chained record kind, appended and resumed by the host's generic journal; a chain that does not verify from its stored tail is BUSBAR-2048.
 
@@ -259,9 +259,9 @@ A persisted admin audit record could not be decoded at boot on the neutral `plan
 - **Since:** 1.6.0
 - **Slug:** `plane-journal-resume-chain-broken`
 
-A plane journal scope that had been evicted from the in-memory cache was read back from               the durable store to take its next record, and the persisted tail does NOT verify               against its own hash chain, which is tamper evidence surfaced at runtime rather than at               boot. The chain resumes from the broken tail and the write is not refused, because               refusing here would convert a detection control into a deletion primitive.
+A plane journal scope that had been evicted from the in-memory cache was read back from the durable store to take its next record, and the persisted tail does NOT verify against its own hash chain, which is tamper evidence surfaced at runtime rather than at boot. The chain resumes from the broken tail and the write is not refused, because refusing here would convert a detection control into a deletion primitive.
 
-**What to do:** Treat the durable governance store as compromised until explained: capture it for              forensic review before it is overwritten, then restore from a trusted backup once the              cause is understood.
+**What to do:** Treat the durable governance store as compromised until explained: capture it for forensic review before it is overwritten, then restore from a trusted backup once the cause is understood.
 
 <a id="audit-stamp-failed"></a>
 ### BUSBAR-2049 — The audit notary could not stamp a page (lines stay durable and linked)
@@ -395,7 +395,7 @@ The audit flusher commits what every core handed over once every advanced.usage_
 
 An admin apply tried to read-modify-write the config overlay but found the existing overlay present yet unreadable/corrupt, so busbar REFUSED to overwrite it — a blind overwrite would drop the hook AND group deletion tombstones every section carries and could resurrect a deleted item. This apply was NOT persisted.
 
-**What to do:** Fix or remove the corrupt overlay file to restore durability, then re-apply. Until then admin config mutations cannot be persisted (they are refused, not silently lost).
+**What to do:** Fix or remove the corrupt Store overlay (or restore it from backup) to restore durability, then re-apply. Until then admin config mutations cannot be persisted (they are refused, not silently lost).
 
 <a id="config-overlay-version-too-new-rmw"></a>
 ### BUSBAR-3004 — Config overlay written by a newer busbar on apply (refusing to overwrite)
@@ -409,15 +409,15 @@ An admin apply found the config overlay was written by a NEWER busbar than this 
 **What to do:** Apply config mutations from a busbar at least as new as the one that wrote the overlay, or roll the overlay back to a version this binary understands. This binary serves on the overlay it can read but cannot persist changes to it.
 
 <a id="config-overlay-corrupt-base-only"></a>
-### BUSBAR-3005 — Config overlay corrupt at boot (starting on base config.yaml alone)
+### BUSBAR-3005 — Config overlay corrupt at boot (starting on base config.yaml alone) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `config-overlay-corrupt-base-only`
 
-At boot the config overlay is present but unreadable/corrupt, so busbar fails soft and starts on the base config.yaml ALONE — API-applied hooks (INCLUDING security GATES that enforce admission control), groups, and plugin version pins are NOT restored. Any gate registered only via the admin API is now ABSENT until re-applied. busbar never bricks boot on a corrupt overlay, but it must not disarm those gates silently.
+RETIRED. Nothing emits this code: busbar no longer fails soft onto base config.yaml when the config overlay is unreadable. An unreadable Store overlay refuses the boot or reload (`config overlay in Store is unreadable`), so no API-applied gate is ever disarmed silently.
 
-**What to do:** Fix or remove the corrupt overlay file to restore durability, then restart so the API-applied hooks and gates are re-loaded. Until then, re-apply any admin-API gates the deployment depends on, or run on base config.yaml deliberately.
+**What to do:** Nothing emits this code. Fix, remove or restore the Store overlay, or boot once with `--config-only` to start on config.yaml without it.
 
 <a id="config-overlay-version-too-new"></a>
 ### BUSBAR-3006 — Config overlay written by a newer busbar (boot refuses to start)
@@ -426,9 +426,9 @@ At boot the config overlay is present but unreadable/corrupt, so busbar fails so
 - **Since:** 1.6.0
 - **Slug:** `config-overlay-version-too-new`
 
-At boot the config overlay is intact and meaningful but was written by a NEWER busbar than this one. Ignoring it would run without hooks and groups the operator believes are persisted — security gates included — so the boot caller REFUSES to start rather than silently disarm them.
+At boot the config overlay is intact and meaningful but was written by a NEWER busbar than this one. Ignoring it would run without hooks and groups the operator believes are persisted — security gates included — so the boot REFUSES to start rather than silently disarm them. A reload that meets it is refused the same way.
 
-**What to do:** Boot a busbar at least as new as the one that wrote the overlay, or roll the overlay back to a version this binary understands. This is a deliberate boot refusal, not a crash — resolve the version mismatch and restart.
+**What to do:** Boot a busbar at least as new as the one that wrote the overlay, or roll the overlay back to a version this binary understands; `--config-only` boots on config.yaml without it. This is a deliberate boot refusal, not a crash — resolve the version mismatch and restart.
 
 <a id="config-overlay-patch-unparsable"></a>
 ### BUSBAR-3007 — Config overlay patch does not parse (entry not applied)
@@ -563,15 +563,15 @@ A `GET /config/settings` read found the config overlay was written by a NEWER bu
 **What to do:** Read config settings from a busbar at least as new as the one that wrote the overlay, or roll the overlay back to a version this binary understands (see BUSBAR-3006 for the boot-time counterpart).
 
 <a id="config-settings-read-task-join-failed"></a>
-### BUSBAR-3019 — Config-settings overlay read task failed to join (500 rather than a fabricated 200)
+### BUSBAR-3019 — Config-settings overlay read task failed to join (500 rather than a fabricated 200) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `config-settings-read-task-join-failed`
 
-The blocking task that reads the config overlay for `GET /config/settings` failed to join — it panicked, or the runtime is shutting down — so busbar returns 500 rather than a fabricated empty-settings 200 that would misreport "no overrides set" when the read never completed. A panic here is a bug.
+RETIRED. Nothing emits this code: `GET /config/settings` reads the Store overlay on the async path with no `spawn_blocking` task, so there is no task join that can fail. An overlay that is unreadable or from a newer busbar when the settings are read reports as BUSBAR-3017 or BUSBAR-3018.
 
-**What to do:** Retry the request; a shutdown-race clears on its own. A repeatable failure is a panic in the overlay read path — capture the logged join error and file a bug.
+**What to do:** Nothing emits this code. See BUSBAR-3017.
 
 <a id="config-rate-card-all-zero"></a>
 ### BUSBAR-3020 — rate_card entry prices a model at ALL ZERO (metered as free, uncapped)
@@ -602,9 +602,9 @@ RETIRED. Serving no longer applies deprecated operational environment overrides.
 - **Since:** 1.6.0
 - **Slug:** `config-overlay-rejected`
 
-RETIRED. Nothing emits this code: an unreadable overlay reports as BUSBAR-3005 at boot and BUSBAR-3017 on the settings read.
+RETIRED. Nothing emits this code: an unreadable overlay refuses the boot or reload, and reports as BUSBAR-3017 on the settings read.
 
-**What to do:** Nothing emits this code. See BUSBAR-3005 and BUSBAR-3017.
+**What to do:** Nothing emits this code. See BUSBAR-3017.
 
 <a id="config-metadata-entry-names-no-host"></a>
 ### BUSBAR-3024 — A metadata host-list entry names no host (it matches nothing and is dropped) — RETIRED *(retired)*
@@ -646,7 +646,7 @@ A plugin declares billable classes for a configured lane, but that lane lacks on
 - **Since:** 1.6.0
 - **Slug:** `config-legacy-overlay-not-imported`
 
-RETIRED. Nothing emits this code: serving no longer checks for a 1.5.5 file overlay. The first boot of a 1.5.5 config folds the overlay 1.5.5 read into config.yaml, keeps both originals as `.1.5.5` backups, and a migrated config never reads it again. The number is kept so a log line from a pre-release build still resolves to this page.
+RETIRED. Nothing emits this code: serving no longer checks for a 1.5.5 file overlay. The first boot of a 1.5.5 config folds the overlay 1.5.5 read into config.yaml, keeps both originals as `.1.5.5` backups, and a migrated config never reads it again. The number is kept so an old log line still resolves to this page.
 
 **What to do:** Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot folds its overlay. See docs/migration-1.6.md.
 
@@ -657,7 +657,7 @@ RETIRED. Nothing emits this code: serving no longer checks for a 1.5.5 file over
 - **Since:** 1.6.0
 - **Slug:** `config-legacy-overlay-not-read`
 
-RETIRED. Nothing emits this code: serving no longer looks for 1.5.5 overlay inputs. The first boot of a 1.5.5 config handles them once, in the upgrade, and reports what it did. The number is kept so a log line from a pre-release build still resolves to this page.
+RETIRED. Nothing emits this code: serving no longer looks for 1.5.5 overlay inputs. The first boot of a 1.5.5 config handles them once, in the upgrade, and reports what it did. The number is kept so an old log line still resolves to this page.
 
 **What to do:** Nothing emits this code. See docs/migration-1.6.md.
 
@@ -695,15 +695,15 @@ Inside a section that registers named entries (`<kind>s:` — the root term each
 **What to do:** Rename the registration; any name not on the list works. Then run `busbar --validate`. The reserved names and what each is for are tabled in docs/configuration.md (Reserved names).
 
 <a id="config-model-invalid"></a>
-### BUSBAR-3102 — A model definition is invalid
+### BUSBAR-3102 — A model definition is invalid — RETIRED *(retired)*
 
 - **Severity:** fatal
 - **Since:** 1.6.0
 - **Slug:** `config-model-invalid`
 
-An entry under `models:` names a provider that is not defined, or sets a per-model value outside its range: `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` that two pools declare differently. The message names the model and the field.
+RETIRED. Core no longer emits this code: it does not judge a model's values. The llm plane refuses its own block (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.
 
-**What to do:** Fix the named field under `models.<name>:`: point `provider:` at a provider defined in providers.yaml or `providers:`, use a positive value, or omit the field to take its default. Then run `busbar --validate`.
+**What to do:** Fix the model field the llm plane's message names, then run `busbar --validate`.
 
 <a id="config-name-reserved-route"></a>
 ### BUSBAR-3103 — A model, pool or provider is named after a reserved route prefix
@@ -1124,26 +1124,26 @@ An operator trust anchor's notAfter is within 30 days. The warning is logged at 
 **What to do:** Install the distribution's ca-certificates package or set SSL_CERT_FILE for `roots: system`; with `roots: none`, list the CA under `outbound.tls.trust_anchors` or a matching `outbound.tls.destinations` entry; or use `roots: bundled` (the default).
 
 <a id="config-plaintext-not-admitted"></a>
-### BUSBAR-3141 — Plaintext is not admitted to this destination
+### BUSBAR-3141 — Plaintext is not admitted to this destination — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `config-plaintext-not-admitted`
 
-A plugin's connection to a destination wrote application bytes in cleartext, and the destination is neither loopback nor an exact `outbound.tls.destinations` entry with `plaintext: true`. busbar refuses the write and closes the connection: a connection that must be secured carries only a short negotiation request (at most 64 bytes) before it is. The refusal names the destination class, never the bytes.
+RETIRED. Nothing emits this code: plaintext is no longer admitted by a `plaintext: true` destination entry, and a cleartext dial to a destination that is neither loopback nor covered by the instance's `insecure_transport: { accept: plaintext }` is refused at the dial as BUSBAR-5051 (verdict `plaintext`). A declared endpoint that needs plaintext without that acceptance is refused at load as BUSBAR-3160.
 
-**What to do:** Secure the connection (turn on the plugin's TLS setting and make the server's certificate verifiable), or, if the destination must stay cleartext, add it as an exact host or IP under `outbound.tls.destinations` with `plaintext: true`.
+**What to do:** Nothing emits this code. See BUSBAR-5051 and BUSBAR-3160.
 
 <a id="config-plaintext-entry-not-exact"></a>
-### BUSBAR-3144 — A plaintext destination entry is not an exact host or IP
+### BUSBAR-3144 — A plaintext destination entry is not an exact host or IP — RETIRED *(retired)*
 
 - **Severity:** fatal
 - **Since:** 1.6.0
 - **Slug:** `config-plaintext-entry-not-exact`
 
-`plaintext: true` on an `outbound.tls.destinations` entry is accepted only on an exact host name or an exact IP. A wildcard or a CIDR would admit cleartext to destinations nobody named.
+RETIRED. Nothing emits this code: `plaintext: true` on an `outbound.tls.destinations` entry is refused on every entry, an exact host or IP included, naming its replacement: the instance's `insecure_transport: { accept: plaintext, reason: "..." }`.
 
-**What to do:** Write one entry per host or IP that must be reached in clear.
+**What to do:** Nothing emits this code. Remove `plaintext` from the destination entry and set `insecure_transport` on the instance that needs cleartext. See BUSBAR-3163.
 
 <a id="config-wildcard-over-public-suffix"></a>
 ### BUSBAR-3145 — A destination wildcard is too wide
@@ -1174,7 +1174,7 @@ With `outbound.tls.roots: system`, certificates in the operating system's CA bun
 - **Since:** 1.6.0
 - **Slug:** `config-tls-destination-invalid`
 
-An `outbound.tls.destinations` entry was refused at boot: its `match` is not a host, `*.domain`, IP or CIDR; a `pin_spki_sha256` is not `sha256/<base64>` of 32 bytes; its `client_identity` certificate or key cannot be read or do not belong together; or a `plaintext: true` entry also lists TLS settings. The line names the index and the key, never key material.
+An `outbound.tls.destinations` entry was refused at boot: its `match` is not a host, `*.domain`, IP or CIDR; a `pin_spki_sha256` is not `sha256/<base64>` of 32 bytes; its `client_identity` certificate or key cannot be read or do not belong together. The line names the index and the key, never key material.
 
 **What to do:** Correct the entry. Client identity keys are read by core from a file or environment variable and are never handed to a plugin.
 
@@ -1231,7 +1231,7 @@ An `insecure_transport` block was refused at load: it is not a map, its `accept`
 
 The configuration was read under the grammar its admitted modules declared at that moment. A secret shorthand word, a core grammar role, a plane section or an outbound auth style the configuration uses is declared differently by what admission now gives (plugins.dir changed after the read), or by the Store's plugin version pins at boot, or would be at the next start after a pin. Busbar refuses rather than read a value under one declaration and resolve it under another: a reload or apply is refused and the running generation keeps serving, a boot exits, and a pin is not written. The message names the item and both owners with their files. A module upgraded with an equal declaration never refuses, and an item the configuration does not use never refuses.
 
-**What to do:** Reload (or restart) to read the configuration again. At boot, make config.yaml's plugins: block admit the same module, write the canonical `{ module: ..., settings: ... }` reference, or start once with --ignore-overlay and remove the pin with POST /api/v1/admin/plugins/rollback.
+**What to do:** Reload (or restart) to read the configuration again. At boot, make config.yaml's plugins: block admit the same module, write the canonical `{ module: ..., settings: ... }` reference, or start once with --config-only and remove the pin with POST /api/v1/admin/plugins/rollback.
 
 <a id="config-reserved-key"></a>
 ### BUSBAR-3171 — A reserved configuration key was written
@@ -1262,7 +1262,7 @@ The data listener (`listen`) or the admin listener (`admin_listen`) is not bound
 - **Since:** 1.6.0
 - **Slug:** `migrate-path-missing`
 
-RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so a log line from a pre-release build still resolves to this page.
+RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.
 
 **What to do:** Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.
 
@@ -1273,7 +1273,7 @@ RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0
 - **Since:** 1.6.0
 - **Slug:** `migrate-source-unreadable`
 
-RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so a log line from a pre-release build still resolves to this page.
+RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.
 
 **What to do:** Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.
 
@@ -1284,7 +1284,7 @@ RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0
 - **Since:** 1.6.0
 - **Slug:** `migrate-launch-directory`
 
-RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so a log line from a pre-release build still resolves to this page.
+RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.
 
 **What to do:** Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.
 
@@ -1295,42 +1295,42 @@ RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0
 - **Since:** 1.6.0
 - **Slug:** `migrate-failed`
 
-RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so a log line from a pre-release build still resolves to this page.
+RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0; the first boot of a 1.5.5 config migrates it in place and keeps a `config.yaml.1.5.5` backup beside it. The number is kept so an old log line still resolves to this page.
 
 **What to do:** Nothing emits this code. Start busbar on the 1.5.5 config.yaml; the boot migrates it. See docs/migration-1.6.md.
 
 <a id="migrate-refresh-ttl-meaning-changed"></a>
-### BUSBAR-3405 — Migration carried refresh_ttl over to verify_ttl, whose meaning differs
+### BUSBAR-3405 — Migration carried refresh_ttl over to verify_ttl, whose meaning differs — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `migrate-refresh-ttl-meaning-changed`
 
-1.5's `refresh_ttl` was a background sweep cadence (default 6h). Its replacement `verify_ttl` is the longest a cached tool listing may be served before a `tools/call` re-verifies the upstream live (default 5s). The migration carried your value over unchanged, which can leave a long drift-serving window on the request path.
+RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite an MCP server's `refresh_ttl` into `verify_ttl`. MCP tool-listing settings belong to the MCP plane plugin, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.
 
-**What to do:** Review the migrated `verify_ttl`: a few seconds is the default, `0` is strict-live, and a large value is an explicit security downgrade.
+**What to do:** Nothing emits this code. Set the MCP plane's settings as its own documentation describes.
 
 <a id="migrate-admin-scope-widened"></a>
-### BUSBAR-3406 — Migration widened a retired delegated admin scope to full
+### BUSBAR-3406 — Migration widened a retired delegated admin scope to full — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `migrate-admin-scope-widened`
 
-1.5.2 retired the delegated admin scopes. An auth chain entry or role binding that granted one is migrated to `full`, the nearest scope that keeps every call it allowed working, which may be broader than intended.
+RETIRED. Nothing emits this code: the 1.6 migration does not widen a retired delegated admin scope to `full`. A `max_admin_scope` other than `read-only` or `full` is refused by the config parse, naming the identity source, so nothing is silently broadened.
 
-**What to do:** Review the named entry and tighten it to `read-only` if `full` is too broad.
+**What to do:** Nothing emits this code. Write `read-only` or `full` (or omit the key for the default) where the refusal names it.
 
-<a id="migrate-empty-allowed-pools-flipped"></a>
-### BUSBAR-3407 — An empty allowed_pools list now means no pools
+<a id="migrate-empty-grant-list-flipped"></a>
+### BUSBAR-3407 — An empty grant list on a role binding changed meaning — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
-- **Slug:** `migrate-empty-allowed-pools-flipped`
+- **Slug:** `migrate-empty-grant-list-flipped`
 
-Before 1.5.0 an empty `allowed_pools: []` on a role binding meant every pool; since 1.5.0 it means no pool. The migration keeps the list as written, so the role now reaches nothing.
+RETIRED. Nothing emits this code. Key access is deny by default: a key or role binding reaches only the kinds it is granted, and an empty or absent grant list grants nothing. The migration keeps each 1.5.5 grant list as written and writes `["*"]` where 1.5.5 had no list, so no binding changes reach.
 
-**What to do:** If the role should reach every pool, delete the `allowed_pools` line (omitted means all). If it should reach none, keep `[]`.
+**What to do:** Nothing emits this code. See docs/migration-1.6.md.
 
 <a id="migrate-ungoverned-binding-added"></a>
 ### BUSBAR-3408 — Migration added a binding that keeps 1.5.5's ungoverned access
@@ -1350,7 +1350,7 @@ Before 1.5.0 an empty `allowed_pools: []` on a role binding meant every pool; si
 - **Since:** 1.6.0
 - **Slug:** `migrate-worker-threads-ignored`
 
-RETIRED. Nothing emits this code. The worker count is no longer a setting, so the migration captures nothing from BUSBAR_WORKER_THREADS: the engine runs one worker per CPU core the process may use. A launcher that still sets the variable starts and says once that it is ignored (BUSBAR-3029).
+RETIRED. Nothing emits this code: the migration captures nothing from BUSBAR_WORKER_THREADS. It carries `advanced.worker_threads` unchanged, except a 0, which it removes and reports. A launcher that still sets the variable gets one BUSBAR-3029 line at start.
 
 **What to do:** Remove BUSBAR_WORKER_THREADS from the launcher when convenient.
 
@@ -1423,26 +1423,26 @@ The auth chain was built with no verifiers and no keys-in-chain, so every data-p
 **What to do:** Configure `auth.chain` (a `keys` verifier and/or an auth plugin) before exposing busbar to any untrusted network. An open relay in production forwards anyone's traffic on your upstream credentials.
 
 <a id="auth-offload-saturated"></a>
-### BUSBAR-4005 — Auth chain offload saturated (permit not acquired; request denied fail-closed)
+### BUSBAR-4005 — Auth chain offload saturated (permit not acquired; request denied fail-closed) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `auth-offload-saturated`
 
-The auth chain could not obtain a blocking-offload permit within the wait window because the offload budget is fully in flight — an auth plugin is wedged and not returning. The chain never ran, so the credential is unverified and busbar denies fail-closed. Warned once on entry to the saturated state; recurrence logs at debug.
+RETIRED. Nothing emits this code: it came from the kernel router auth chain, which waited for a blocking-offload permit before running the chain. That chain is deleted; the native data chain runs on the async path with no offload permit, so this state cannot occur. A login plugin that is not returning still reports as BUSBAR-4002.
 
-**What to do:** Investigate the auth plugin — it is blocking past its timeout and starving the offload budget. Restore or restart it; the saturation clears once chain calls return within budget.
+**What to do:** Nothing emits this code. See BUSBAR-4002.
 
 <a id="auth-chain-panicked"></a>
-### BUSBAR-4006 — Auth chain panicked (request denied fail-closed)
+### BUSBAR-4006 — Auth chain panicked (request denied fail-closed) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `auth-chain-panicked`
 
-The auth chain's blocking task panicked, so busbar denies the request fail-closed rather than admit an unverified credential. A panicking chain is a plugin bug. Warned once on entry to the panicking state; recurrence logs at debug.
+RETIRED. Nothing emits this code: it came from the join of the kernel router auth chain's blocking task, which is deleted. The native data chain runs on the async path with no such task to join. A panicking login plugin still reports as BUSBAR-4003.
 
-**What to do:** Fix the auth plugin — a panic in the chain is a bug in one of its modules. Capture the logged error and the plugin's own logs; requests are denied until it is corrected.
+**What to do:** Nothing emits this code. See BUSBAR-4003.
 
 <a id="admin-module-unresolved"></a>
 ### BUSBAR-4007 — admin_auth names a module with no resolved plugin
@@ -1511,48 +1511,48 @@ A token-exchange request presented a principal id that is unsafe as a self-serve
 **What to do:** None — self-heals; the client must present a valid subject id. If a legitimate identity is being rejected, its id needs to be reshaped to avoid the reserved prefixes and separators.
 
 <a id="egress-apikey-invalid-bytes"></a>
-### BUSBAR-4013 — Egress API key contains invalid header bytes (auth header omitted)
+### BUSBAR-4013 — Egress API key contains invalid header bytes (auth header omitted) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `egress-apikey-invalid-bytes`
 
-A configured static egress credential contains bytes that are invalid in a header value (an ASCII control character, such as a trailing newline), so the auth plugin omits the auth header and the upstream rejects the request with 401. It is raised on each request that would have carried the header.
+RETIRED. Nothing emits this code: a static egress credential is presented by the header auth plugin, which reports a credential with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code (the plugin raised this core number before 1.6.0).
 
-**What to do:** Fix the credential's configured value: strip the control character (often a trailing newline in the secret's source). Egress to that upstream 401s until it is fixed.
+**What to do:** Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.
 
 <a id="egress-credential-invalid-bytes"></a>
-### BUSBAR-4014 — Minted egress credential contains invalid header bytes (auth header omitted)
+### BUSBAR-4014 — Minted egress credential contains invalid header bytes (auth header omitted) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `egress-credential-invalid-bytes`
 
-A credential minted for egress contains bytes invalid in a header value, so the auth header is omitted and the upstream rejects the request with 401. It is raised when such a credential is minted.
+RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a minted token with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code.
 
-**What to do:** Investigate the credential source: a minted credential with a control character in it is malformed. Egress to that upstream 401s until a well-formed credential is minted.
+**What to do:** Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.
 
 <a id="egress-credential-empty"></a>
-### BUSBAR-4015 — Credential source returned a 200 with an empty credential
+### BUSBAR-4015 — Credential source returned a 200 with an empty credential — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `egress-credential-empty`
 
-The upstream credential source answered 200 but with an EMPTY credential. busbar treats it as a (retryable) mint failure rather than storing it, because an empty credential collides with the pre-first-mint sentinel and would wedge the lane permanently. It retries on the refresh cadence.
+RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a token endpoint answering 200 with an empty `access_token` under its own `BUSBAR-<plugin>-NNNN` code.
 
-**What to do:** Investigate the credential source configuration — a 200 with no credential usually means a misconfigured client, scope, or audience. Egress to that upstream 401s until a non-empty credential is minted.
+**What to do:** Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.
 
 <a id="egress-credential-mint-failed"></a>
-### BUSBAR-4016 — Credential mint (refresh) failed; retrying
+### BUSBAR-4016 — Credential mint (refresh) failed; retrying — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `egress-credential-mint-failed`
 
-The background credential refresh failed to mint a new credential. busbar keeps serving the current credential and retries soon; if retries keep failing past expiry, egress requests carry a stale/empty credential and the upstream 401s. Fires on the refresh cadence, not per request.
+RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a failed mint under its own `BUSBAR-<plugin>-NNNN` code.
 
-**What to do:** Investigate the credential source — a transient outage self-heals on the next retry; sustained failures mean a credential/endpoint/network problem that will 401 egress once the current credential expires.
+**What to do:** Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.
 
 <a id="trust-sweep-not-attempted"></a>
 ### BUSBAR-4017 — Scheduled trust sweep could not be attempted (registration not contacted) — RETIRED *(retired)*
@@ -1676,15 +1676,15 @@ A create_key request body did not parse as valid JSON, so busbar returns a gener
 **What to do:** None — self-heals; the client must send well-formed JSON. Persistent volume from one caller indicates a broken client worth fixing, but it is not a busbar fault.
 
 <a id="createkey-unknown-pool"></a>
-### BUSBAR-4028 — create_key allowed_pools names an unconfigured pool (key still created)
+### BUSBAR-4028 — create_key allowed_pools names an unconfigured pool (key still created) — RETIRED *(retired)*
 
 - **Severity:** benign_recurring
 - **Since:** 1.6.0
 - **Slug:** `createkey-unknown-pool`
 
-A create_key request listed an `allowed_pools` entry that names no configured pool — a likely typo. The key is still created (the entry activates if the pool is configured later), so this is a non-fatal advisory. It is a per-request, caller-side signal, so it is emitted at debug.
+RETIRED. Nothing emits this code: create_key stores each `allowed_pools` name as given and does not look it up among the configured pools, so a name that matches no pool is not reported. It grants nothing until a pool of that name exists.
 
-**What to do:** None required — the key was created. If the pool name was a typo, correct it or configure the named pool so the allowed_pools entry takes effect.
+**What to do:** Nothing emits this code. Check the key's `allowed_pools` against the pools a plane serves when a key is refused a pool it should reach.
 
 <a id="admin-updatekey-malformed-body"></a>
 ### BUSBAR-4029 — update_key request body failed to parse (client 400)
@@ -1772,7 +1772,7 @@ busbar could not tell who sent a request: the server has no socket peer (an embe
 
 A source presented `auth.login_limits.admin.max_failures` admin credentials that were refused inside the window. Further admin requests from it get 429 `rate_limited` (BUSBAR-8108) with the real Retry-After, before any credential is judged. Requests that present no credential are never counted. Logged at warn and audited (`admin.auth_throttled`) once per source and window.
 
-**What to do:** Check who is guessing the admin credential from that source. Use a long random operator token (see BUSBAR-4042).
+**What to do:** Check who is guessing the admin credential from that source. Use a long random operator token: at least 32 random bytes (for example `openssl rand -hex 32`).
 
 <a id="login-limiter-no-key"></a>
 ### BUSBAR-4039 — Credential sign-in refused: no signing key to key the login limiter
@@ -1808,15 +1808,15 @@ Someone keeps spending one account's failure budget, window after window. busbar
 **What to do:** Treat it as a security event: find the sources in the audit log and block them upstream. Tell the user; consider a trusted network path for them.
 
 <a id="admin-operator-token-short"></a>
-### BUSBAR-4042 — Operator token is shorter than 32 bytes
+### BUSBAR-4042 — Operator token is shorter than 32 bytes — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `admin-operator-token-short`
 
-The admin operator token is operator-chosen and compared by digest, so its entropy is the only thing between an online guesser and the admin API. A token shorter than 32 bytes is warned at every boot and reload in 1.6 and will be refused in 1.7.
+RETIRED. Nothing emits this code: in 1.6 config.yaml holds the operator token's SHA-256 (`settings: {sha256: ...}`), never the token, so busbar cannot see the token's length at boot or reload. Its entropy is still the only thing between an online guesser and the admin API.
 
-**What to do:** Replace it with at least 32 random bytes (for example `openssl rand -hex 32`).
+**What to do:** Nothing emits this code. Use at least 32 random bytes for the operator token (for example `openssl rand -hex 32`) and configure its SHA-256.
 
 <a id="self-mint-held"></a>
 ### BUSBAR-4043 — Self-serve sign-in or refresh refused: the subject's key is on hold
@@ -1860,7 +1860,7 @@ A hosted credential sign-in (`POST /auth/token` with a login cookie) named an ac
 - **Since:** 1.6.0
 - **Slug:** `routing-policy-failed-on-error-fallback`
 
-A routing-policy hook returned an ERROR while deciding a request, so busbar applied the pool's configured `on_error` fallback. A hook binary that is down, crashing, or returning garbage degrades every request in the pool to the fallback. Warned once per fault window; continued failures log at debug.
+A routing hook (a decision gate or the pool's routing policy) returned an ERROR while deciding a request, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A hook binary that is down, crashing, or returning garbage degrades every request in the pool to the fallback. Warned once per fault window (until the hook answers again); continued failures log at debug.
 
 **What to do:** Fix the routing-policy hook — check that its process is running, reachable, and returning a valid decision. The pool serves via `on_error` until it recovers.
 
@@ -1871,7 +1871,7 @@ A routing-policy hook returned an ERROR while deciding a request, so busbar appl
 - **Since:** 1.6.0
 - **Slug:** `routing-policy-deadline-exceeded`
 
-A routing-policy hook did not answer within the seam's hard wall-clock deadline, so busbar applied the pool's `on_error` fallback. A slow hook adds latency to every request in the pool. Warned once per fault window; continued timeouts log at debug.
+A routing hook (a decision gate or the pool's routing policy) did not answer within its configured timeout, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A slow hook adds latency to every request in the pool. Warned once per fault window (until the hook answers again); continued timeouts log at debug.
 
 **What to do:** Investigate why the routing-policy hook is slow (overload, blocking I/O, an undersized deadline). Tune the hook or raise its configured timeout if the latency is legitimate.
 
@@ -2069,7 +2069,7 @@ During a /metrics scrape, reading a group budget bucket's ledger from the store 
 - **Since:** 1.6.0
 - **Slug:** `plane-breaker-tripped`
 
-A plane target's circuit breaker transitioned Closed→Open because the upstream target is failing, so further dispatches fast-fail until the half-open probe recovers it. Names the specific target (every plane target shares one degenerate lane, so without this the operator would not learn WHICH server is down). Emitted once per logical trip, not per failure.
+A plane target's circuit breaker (a pool member: a model lane, an MCP server, an A2A agent) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
 
 **What to do:** Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
 
@@ -2080,7 +2080,7 @@ A plane target's circuit breaker transitioned Closed→Open because the upstream
 - **Since:** 1.6.0
 - **Slug:** `plane-breaker-hard-down`
 
-A plane target answered a DEFINITIVE failure (auth/billing), so busbar trips its breaker hard-down: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted per hard-down disposition for the named target.
+A plane target (a pool member: a model lane, an MCP server, an A2A agent) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.
 
 **What to do:** Fix the named target's credentials or billing/quota with its provider — a hard-down is a definitive rejection, not a transient blip. It recovers via the half-open probe once the underlying auth/billing fault is resolved.
 
@@ -2102,7 +2102,7 @@ A lane was recorded hard-down across ALL its per-pool cells at once (the all-cel
 - **Since:** 1.6.0
 - **Slug:** `breaker-unexpected-state-classify`
 
-RETIRED. The breaker classify path read a cell state that is not one of the three valid encodings (Closed/Open/HalfOpen). This is IMPOSSIBLE under the atomic-sentinel invariant, so reaching it means a real invariant break or memory corruption. busbar fails SAFE — treats the cell as never-elapsing Open so admission is denied — rather than panic the dispatching task. Warned once per process; recurrence logs at debug.
+RETIRED. Nothing emits this code. It reported a breaker classify path that read an invalid cell state and denied admission rather than panic.
 
 **What to do:** Nothing emits this code. The one breaker keeps its cell state behind a lock and answers an unreachable encoding silently, with the same fail-safe result.
 
@@ -2113,7 +2113,7 @@ RETIRED. The breaker classify path read a cell state that is not one of the thre
 - **Since:** 1.6.0
 - **Slug:** `breaker-unexpected-state-probe`
 
-RETIRED. The breaker probe-acquisition path read an unexpected cell state (not Closed/Open/HalfOpen). Impossible under the atomic-sentinel invariant; busbar refuses the probe acquisition (admits nobody) rather than panic the dispatching task. Same invariant-break family as BUSBAR-5041. Warned once per process; recurrence logs at debug.
+RETIRED. Nothing emits this code. It reported a breaker probe acquisition that read an invalid cell state and refused the probe rather than panic.
 
 **What to do:** Nothing emits this code. The one breaker keeps its cell state behind a lock and answers an unreachable encoding silently, with the same fail-safe result.
 
@@ -2124,7 +2124,7 @@ RETIRED. The breaker probe-acquisition path read an unexpected cell state (not C
 - **Since:** 1.6.0
 - **Slug:** `breaker-unexpected-state-read`
 
-RETIRED. A breaker cell state read (a total, side-effect-free projection) found an unexpected encoding. Impossible under the atomic-sentinel invariant; busbar reports the benign Closed default rather than panic, keeping the read total for any encoding. Same family as BUSBAR-5041. Warned once per process; recurrence logs at debug.
+RETIRED. Nothing emits this code. It reported a breaker state read that found an invalid encoding and reported Closed rather than panic.
 
 **What to do:** Nothing emits this code. The one breaker keeps its cell state behind a lock and answers an unreachable encoding silently, with the same fail-safe result.
 
@@ -2135,7 +2135,7 @@ RETIRED. A breaker cell state read (a total, side-effect-free projection) found 
 - **Since:** 1.6.0
 - **Slug:** `breaker-unexpected-state-record-failure`
 
-RETIRED. The breaker failure-recording path read an unexpected cell state (not Closed/Open/HalfOpen). Impossible under the atomic-sentinel invariant; busbar treats it as a no-op (like the already-Open case) rather than panic the task. Same family as BUSBAR-5041. Warned once per process; recurrence logs at debug.
+RETIRED. Nothing emits this code. It reported a breaker failure-recording path that read an invalid cell state and did nothing rather than panic.
 
 **What to do:** Nothing emits this code. The one breaker keeps its cell state behind a lock and answers an unreachable encoding silently, with the same fail-safe result.
 
@@ -2212,7 +2212,7 @@ The pool's ordering policy made no choice and no member has a known routing cost
 - **Since:** 1.6.0
 - **Slug:** `egress-dial-refused`
 
-busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (BUSBAR-3141), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; it is rate-limited per host and reason, and each refusal writes one `egress.dial_refused` audit record.
+busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: neither loopback nor covered by the instance's `insecure_transport: { accept: plaintext }`), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; it is rate-limited per host and reason, and each refusal writes one `egress.dial_refused` audit record.
 
 **What to do:** For a private registration target, set allow_private on that declared registration. Configured provider reach applies only to its own selected base/token origins. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.
 
@@ -2285,15 +2285,15 @@ A plugin catalog scan could not acquire the scan gate within its bounded wait, w
 **What to do:** Investigate the plugins_dir mount — a hung scan usually means the directory's filesystem is stalled (e.g. an unresponsive network mount). Resolve the mount; the gate frees once the prior scan returns or is unwedged.
 
 <a id="plugin-catalog-blocking-task-failed"></a>
-### BUSBAR-6006 — Plugin catalog blocking task failed to join (fail-soft to the compiled-in row)
+### BUSBAR-6006 — Plugin catalog blocking task failed to join (fail-soft to the compiled-in row) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plugin-catalog-blocking-task-failed`
 
-The plugin catalog store scan ran on a `spawn_blocking` task that failed to join (cancelled or panicked). busbar fails SOFT to the always-true compiled-in catalog row rather than a 500 — this is just a plugin CATALOG read — the same posture it takes on an unparseable plugins_cfg. Rare.
+RETIRED. Nothing emits this code: the admin plugin catalog no longer fails soft to a compiled-in row. Its scan runs on a blocking worker under the scan gate, and a worker that fails to join answers the read with a 500 and reports as BUSBAR-1007 (operation `plugins.list`).
 
-**What to do:** Investigate the logged context if it recurs — a blocking-task join failure on the catalog read is unusual. The catalog is served fail-soft in the meantime, so the admin read still returns.
+**What to do:** Nothing emits this code. See BUSBAR-1007.
 
 <a id="plugin-rollback-pin-persist-failed"></a>
 ### BUSBAR-6007 — Plugin rollback could not persist the version pin (nothing swapped, fail-closed)
@@ -2379,20 +2379,20 @@ A plugin or hook sent text longer than its documented cap: a hook reject message
 - **Since:** 1.6.0
 - **Slug:** `plugin-call-refused-abi-rule`
 
-A plugin asked for something the ABI does not allow: `dest.judge` under the operator-infrastructure egress class (content-named hosts are judged in the default or open-web class), or a mid-stream upgrade offering a name that is not the dialled host (only a dial to an IP literal may offer another name). The call is refused; the first refusal per instance is logged and audited.
+A plugin asked for `dest.judge` under the operator-infrastructure egress class, which the ABI does not allow (content-named hosts are judged in the default or open-web class), or under an egress class outside the defined set (refused before any lookup, with no address returned). The call is refused; the first refusal in the process is logged and audited.
 
 **What to do:** Upgrade the plugin to a release built against busbar 1.6.0, or report the plugin to its author.
 
 <a id="plugin-uses-deprecated-abi-value"></a>
-### BUSBAR-6015 — A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused)
+### BUSBAR-6015 — A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plugin-uses-deprecated-abi-value`
 
-A plugin requested `UPGRADE_VERIFY_OFF` on a connection upgrade. Busbar refuses this flag in 1.6.0: a plugin cannot turn off certificate verification through the upgrade call. The refusal is logged once per instance and audited.
+RETIRED. Nothing emits this code: the 1.6.0 plugin ABI has no `UPGRADE_VERIFY_OFF` flag, so a plugin cannot ask to turn off certificate verification on a connection upgrade at all. Transport security is core-held: verified TLS by default, with any deliberate exception in the instance's `insecure_transport` policy. A plugin that declares a retired ABI value is refused at load (BUSBAR-6017), and a call the ABI does not allow is refused (BUSBAR-6014).
 
-**What to do:** Upgrade the plugin to a version that uses the core-held transport policy on its declared need. Configure verified TLS; for a server with a private CA, configure `outbound.tls.trust_anchors` and `outbound.tls.destinations`. Any deliberate exception uses the instance's explicit `insecure_transport` policy, never `UPGRADE_VERIFY_OFF`.
+**What to do:** Nothing emits this code. See BUSBAR-6017 and BUSBAR-6014.
 
 <a id="plugin-declares-retired-abi-value"></a>
 ### BUSBAR-6017 — A plugin declares a retired ABI value
@@ -2401,9 +2401,9 @@ A plugin requested `UPGRADE_VERIFY_OFF` on a connection upgrade. Busbar refuses 
 - **Since:** 1.6.0
 - **Slug:** `plugin-declares-retired-abi-value`
 
-A plugin's Statement or need uses something the 1.6.0 ABI retired: the plane trust role `TRUST_PRIVATE_REACH` (4), or an operator-infrastructure need over a framed transport (`http`, `grpc`) that names no config-declared target (`target_from`). The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The plugin (for a trust role) or the need is refused, naming what it declared. A carrier need (`tcp`, `unix`) without a declared target is deprecated and refused from 1.7.0.
+A plugin declared an operator-infrastructure need over a framed transport (`http`, `grpc`) that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.
 
-**What to do:** Upgrade the plugin to a release built against busbar 1.6.0. A plugin author drops the retired role, and declares `target_from` on an operator-infrastructure need.
+**What to do:** Upgrade the plugin to a release built against busbar 1.6.0. A plugin author declares `target_from` on an operator-infrastructure need.
 
 <a id="plugin-error-codes-refused"></a>
 ### BUSBAR-6018 — A plugin's error-number declaration was refused; it runs without error codes — RETIRED *(retired)*
@@ -2441,15 +2441,15 @@ busbar resolved the in-memory (ephemeral) store while a STATEFUL plane is config
 **What to do:** Configure a durable store plugin so plane task state survives a restart. No action is needed if losing in-flight task state on restart is acceptable for this deployment.
 
 <a id="proto-auth-invalid-header-bytes"></a>
-### BUSBAR-7087 — Egress credential has invalid header bytes (auth header omitted)
+### BUSBAR-7087 — Egress credential has invalid header bytes (auth header omitted) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `proto-auth-invalid-header-bytes`
 
-An egress authorization credential contains bytes that are not valid in an HTTP header (e.g. an ASCII control character), so the Authorization header is omitted entirely rather than sent malformed — the upstream will reject the request with 401. The key itself is never logged, only the protocol name. It is raised on each request that would have carried the header.
+RETIRED. Nothing emits this code: an egress bearer credential is presented by the header auth plugin, which reports a credential with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code (the plugin raised this core number before 1.6.0).
 
-**What to do:** Fix the misconfigured lane's credential — the configured secret contains invalid header bytes. The protocol name in the log line locates the lane.
+**What to do:** Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.
 
 <a id="plane-task-row-unreadable"></a>
 ### BUSBAR-7089 — Persisted plane task row could not be read back (not resumable) — RETIRED *(retired)*
@@ -2480,7 +2480,7 @@ RETIRED. Nothing emits this code: the engine keeps no plane task store.
 - **Since:** 1.6.0
 - **Slug:** `approval-ledger-unreachable-refused`
 
-RETIRED. The shared spent-approval ledger could not be reached, so an approval redemption was REFUSED: a ledger that cannot say whether an approval was already spent must not be read as saying it was not (a double-spend on a money-moving tool is the defect the gate exists to stop).
+RETIRED. Nothing emits this code. It reported an approval redemption refused because the shared spent-approval ledger could not be reached.
 
 **What to do:** Nothing emits this code. A one-time approval is redeemed through the host's records.claim service.
 
@@ -2491,7 +2491,7 @@ RETIRED. The shared spent-approval ledger could not be reached, so an approval r
 - **Since:** 1.6.0
 - **Slug:** `plane-calllog-empty-chain`
 
-RETIRED. The durable plane call log named a principal and then produced no records for it, so its chain is reopened at seq 1 and the discrepancy is reported rather than skipped. The verifier alone cannot distinguish this from a caller's evidence being deleted wholesale.
+RETIRED. Nothing emits this code. It reported a durable plane call log that named a principal but produced no records for it.
 
 **What to do:** Nothing emits this code. The per-call log is a plane's declared chained record kind, appended and resumed by the host's generic journal; a chain that does not verify from its stored tail is BUSBAR-2048.
 
@@ -2502,31 +2502,31 @@ RETIRED. The durable plane call log named a principal and then produced no recor
 - **Since:** 1.6.0
 - **Slug:** `plane-calllog-write-failed`
 
-RETIRED. The durable plane per-call record could NOT be written, so this call is being served but its evidence is being lost. The chain position is unchanged, so the chain stays contiguous — what is missing is this one record, not the ones after it. This can recur per request during a store outage, so it warns on the transition into the failing state and holds subsequent occurrences at debug.
+RETIRED. Nothing emits this code. It reported a durable plane per-call record that could not be written while the call was still served.
 
 **What to do:** Nothing emits this code. The per-call log is a plane's declared chained record kind, appended and resumed by the host's generic journal; a chain that does not verify from its stored tail is BUSBAR-2048.
 
 <a id="plane-demotion-write-failed"></a>
-### BUSBAR-7094 — Durable plane demotion record could not be written
+### BUSBAR-7094 — Durable plane demotion record could not be written — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plane-demotion-write-failed`
 
-The durable plane demotion record could NOT be written, so this upstream is demoted only in the current process and a restart will re-open it until the next sweep looks again. Usually a durable store-write outage.
+RETIRED. Nothing emits this code: a plane's quarantine of a counterparty is written to the Store before it applies, and a write that fails refuses the decision to the plane, so nothing is ever demoted only in the current process.
 
-**What to do:** Restore the durable governance store's write path so demotions persist across restarts.
+**What to do:** Nothing emits this code. A refused decision names the Store failure to the plane; restore the Store's write path.
 
 <a id="plane-demotion-clear-failed"></a>
-### BUSBAR-7095 — Durable plane demotion record could not be cleared
+### BUSBAR-7095 — Durable plane demotion record could not be cleared — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plane-demotion-clear-failed`
 
-The durable plane demotion record for an upstream could NOT be cleared even though it is serving again in the current process, so a restart would re-establish a quarantine the operator has already worked. Usually a durable store-write outage.
+RETIRED. Nothing emits this code: clearing a plane's quarantine of a counterparty is written to the Store before it applies, and a write that fails refuses the decision to the plane, so a cleared quarantine never reappears after a restart.
 
-**What to do:** Restore the durable governance store's write path so a cleared demotion does not reappear after a restart.
+**What to do:** Nothing emits this code. A refused decision names the Store failure to the plane; restore the Store's write path.
 
 <a id="plane-demotions-unread"></a>
 ### BUSBAR-7096 — Durable plane demotion records could not be read at boot
@@ -2674,26 +2674,26 @@ A limit's window word was not recognized — it can only arise from a corrupt or
 **What to do:** Inspect the governance store row for the named window value — it was written by something other than a validated config load. Enforcement is safe (all-time) in the meantime; correct the row so the intended window applies.
 
 <a id="refresh-self-inconsistent-binding"></a>
-### BUSBAR-8005 — Self-serve refresh left an inconsistent binding (tombstone AND rollback both failed)
+### BUSBAR-8005 — Self-serve refresh left an inconsistent binding (tombstone AND rollback both failed) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `refresh-self-inconsistent-binding`
 
-During a self-serve key refresh, tombstoning the prior binding failed and the compensating rollback of the newly-minted binding ALSO failed, so the subject may now have TWO live bindings in the store for one identity. busbar exhausted its best-effort recovery and surfaces the inconsistent state for inspection. Rare.
+RETIRED. Nothing emits this code: a self-serve key refresh no longer tombstones the prior binding and rolls back on failure as two steps. It writes the new binding over the prior one under the subject's claim in one Store commit, so a failure leaves the prior binding as it was and the subject never holds two live bindings.
 
-**What to do:** Inspect the governance store for the named subject — it may hold two live bindings (old_id and new_id). Tombstone whichever is not intended so the subject has exactly one valid credential.
+**What to do:** Nothing emits this code. A failed refresh is answered to the caller as an error.
 
 <a id="refresh-self-cache-refresh-failed"></a>
-### BUSBAR-8006 — Self-serve refresh: cache reconcile failed after tombstoning the prior binding
+### BUSBAR-8006 — Self-serve refresh: cache reconcile failed after tombstoning the prior binding — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `refresh-self-cache-refresh-failed`
 
-During a self-serve key refresh, the store tombstone of the prior binding committed but the follow-up cache reconcile (a store round-trip) failed. busbar evicted the prior binding directly from the cache so its old token stops verifying immediately; the store is consistent, but the rest of the cache may be stale until the next successful refresh.
+RETIRED. Nothing emits this code: a self-serve key refresh publishes the identity commit it made to the in-memory caches directly; there is no follow-up cache reconcile round-trip that can fail.
 
-**What to do:** Investigate the governance store's reachability — the durable state is correct and the old credential no longer verifies. The cache self-heals on the next successful reconcile; sustained failures mean the store is unhealthy.
+**What to do:** Nothing emits this code.
 
 <a id="accrual-group-missing"></a>
 ### BUSBAR-8007 — Group missing at accrual (tokens ledgered to the key bucket only)
@@ -2718,26 +2718,26 @@ A metering flush tick could not persist one or more keys' usage deltas to the st
 **What to do:** Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Usage is retained and re-tried, so billing is not lost, only delayed.
 
 <a id="delete-key-cache-reconcile-failed"></a>
-### BUSBAR-8009 — delete_key: tombstone committed and key evicted, but cache reconcile failed
+### BUSBAR-8009 — delete_key: tombstone committed and key evicted, but cache reconcile failed — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `delete-key-cache-reconcile-failed`
 
-An admin key deletion committed the tombstone in the store and evicted the deleted key from the in-memory caches (it no longer authenticates), but the follow-up full cache reconcile failed. The deletion is durable and the key is dead; only OTHER cache entries may be stale until the next successful refresh. Rare admin path.
+RETIRED. Nothing emits this code: an admin key deletion publishes the identity commit it made and evicts the key from the in-memory caches directly; there is no follow-up full cache reconcile round-trip that can fail.
 
-**What to do:** Investigate the governance store's reachability — the deletion itself is complete and safe. The cache self-heals on the next successful refresh; sustained failures indicate an unhealthy store.
+**What to do:** Nothing emits this code.
 
 <a id="rotate-key-cache-reconcile-failed"></a>
-### BUSBAR-8010 — rotate_key: new generation committed, but cache reconcile failed (new secret not returned)
+### BUSBAR-8010 — rotate_key: new generation committed, but cache reconcile failed (new secret not returned) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `rotate-key-cache-reconcile-failed`
 
-An admin key rotation committed the new generation in the store — so the PREVIOUS credential is permanently dead — and evicted the key from the caches, but the follow-up cache reconcile failed, so the freshly-minted secret could not be returned to the admin. The rotation IS durable; the new secret is simply lost from this response. Rare admin path.
+RETIRED. Nothing emits this code: an admin key rotation publishes the identity commit it made and mints the new secret from that commit; there is no follow-up cache reconcile that can fail and lose the secret.
 
-**What to do:** Re-rotate the key to obtain a fresh secret — the previous credential is already dead and will not come back. Investigate the governance store's reachability, which is why the reconcile failed.
+**What to do:** Nothing emits this code.
 
 <a id="budget-flush-partial-failure"></a>
 ### BUSBAR-8011 — Budget flush: some buckets failed to persist this tick (re-marked dirty for retry)
@@ -2751,15 +2751,15 @@ A budget flush tick could not persist one or more group-budget buckets to the st
 **What to do:** Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Spend is retained and re-tried, so budgets are not lost, only delayed.
 
 <a id="safe-mode-overlay-quarantined"></a>
-### BUSBAR-8012 — IGNORE OVERLAY: config overlay not merged (running on base config alone)
+### BUSBAR-8012 — CONFIG ONLY: config overlay not merged (running on base config alone)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `safe-mode-overlay-quarantined`
 
-busbar was booted with `--ignore-overlay`, so the persisted config overlay (API-registered hooks) was NOT merged and busbar is running on the operator-owned base config.yaml/providers.yaml alone. This is the intentional escape hatch for an applied hook that harms traffic and re-applies itself every boot. The overlay in the Store is untouched, not deleted. `GET /api/v1/admin/info` reports `overlay_ignored: true`.
+busbar was booted with `--config-only`, so the persisted config overlay (API-registered hooks) was NOT merged and busbar is running on the operator-owned base config.yaml/providers.yaml alone. This is the intentional escape hatch for an applied hook that harms traffic and re-applies itself every boot. The overlay in the Store is untouched, not deleted. `GET /api/v1/admin/info` lists an `overlay_ignored` entry under `warnings`.
 
-**What to do:** Operator-requested state. Repair or remove the offending overlay entry, then boot WITHOUT `--ignore-overlay`. An admin reload, apply or config write in this process re-merges the Store overlay and persists to it.
+**What to do:** Operator-requested state. Repair or remove the offending overlay entry, then boot WITHOUT `--config-only`. An admin reload, apply or config write in this process re-merges the Store overlay and persists to it.
 
 <a id="provider-api-key-unresolved"></a>
 ### BUSBAR-8013 — Provider api_key did not resolve (degraded to an empty key) — RETIRED, see BUSBAR-8020 *(retired)*
@@ -2779,7 +2779,7 @@ RETIRED. A provider's `api_key` secret reference did not resolve at boot, so bus
 - **Since:** 1.6.0
 - **Slug:** `open-relay-no-auth`
 
-The auth chain admits callers that present no credential (`auth: { chain: [anonymous] }`, the operator's explicit open-relay acknowledgement), so every data-plane request is admitted unauthenticated — an OPEN RELAY forwarding anyone's traffic on your upstream credentials. Emitted at ERROR (not warn, which RUST_LOG=error would suppress) and unconditionally on stderr so the state cannot be masked by log configuration. A configuration with no `auth:` block is refused with this code instead of booting: busbar never runs an open relay by omission, and the 1.5.5 upgrade writes no `auth:` block for you (it reports the missing block as an action item with the same remedy). Acceptable only for local development.
+The auth chain admits callers that present no credential (`auth: { chain: [anonymous] }`, the operator's explicit open-relay acknowledgement), so every data-plane request is admitted unauthenticated — an OPEN RELAY forwarding anyone's traffic on your upstream credentials. Emitted at ERROR (not warn, which an error-only log filter would suppress) and unconditionally on stderr so the state cannot be masked by log configuration. A configuration with no `auth:` block is refused with this code instead of booting: busbar never runs an open relay by omission, and the 1.5.5 upgrade writes no `auth:` block for you (it reports the missing block as an action item with the same remedy). Acceptable only for local development.
 
 **What to do:** Add `auth: { chain: [anonymous] }` explicitly to run an open relay, naming under `auth.role_bindings.anonymous` what such a caller may reach (bannered at every boot and audited as `open_relay` in `node.boot`), or configure a chain (`auth: { chain: [keys] }` with virtual keys minted through the admin API, and/or an auth plugin) before exposing busbar to any untrusted network. This is the same open-relay condition as BUSBAR-4004, surfaced at boot.
 
@@ -2812,7 +2812,7 @@ busbar selected the in-memory (ephemeral) governance store, so virtual keys, gro
 - **Since:** 1.6.0
 - **Slug:** `durable-keys-inert`
 
-A durable governance store holds virtual keys, but the running auth chain does not include the `keys` verifier, so those keys enforce nothing — every request bypasses key-based governance. Emitted at ERROR (not warn, which RUST_LOG=error would suppress) and unconditionally on stderr, the same pattern as the open-relay banner, so the inert state cannot be masked by log configuration.
+A durable governance store holds virtual keys, but the running auth chain does not include the `keys` verifier, so those keys enforce nothing — every request bypasses key-based governance. Emitted at ERROR (not warn, which an error-only log filter would suppress) and unconditionally on stderr, the same pattern as the open-relay banner, so the inert state cannot be masked by log configuration.
 
 **What to do:** Add `keys` to `auth.chain` so the durable keys actually gate traffic, or remove the keys if key-based governance is not intended. Until then, minted keys are dead weight.
 
@@ -2861,15 +2861,15 @@ A plane asked whether the unit's principal is entitled to a target whose scope k
 **What to do:** Declare the scope kind in the plane's tail, or correct the target the plane asks about.
 
 <a id="meter-class-undeclared"></a>
-### BUSBAR-8022 — A unit reported a usage class its plane never declared (the line is refused, not billed)
+### BUSBAR-8022 — A unit reported a usage class its plane never declared (the line is refused, not billed) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `meter-class-undeclared`
 
-A unit's drained usage report named a class that no installed plane declares as billable, no configured `units:` entry names, and is not one of the reserved four. The unit's one line is still written with every count, but its money is REFUSED rather than priced: a class nobody declared is never billed at zero and never dropped. Every read of the balance the line sits on refuses until it is explained.
+RETIRED. Nothing emits this code: a plane's usage under a class its Statement does not declare never reaches the unit's line. It is dropped where the plane reports it, audited, and reported as BUSBAR-7110.
 
-**What to do:** The plane that served the unit reported a class outside its declaration, which is a plugin defect: upgrade or fix the plane so it declares every class it reports, or configure the class under the lane's `units:` if it is an operator-priced open class.
+**What to do:** Nothing emits this code. See BUSBAR-7110.
 
 <a id="credential-at-rest-unopenable"></a>
 ### BUSBAR-8023 — A stored recoverable credential opens under neither at-rest key (it does not authenticate)
@@ -2927,26 +2927,26 @@ A plane member's upstream credential is no longer presented, so every hop on the
 **What to do:** For revoked-at-source, this is expected after deleting the secret or removing busbar's access to it; restore it to resume. For lease-expired, see the BUSBAR-8026 lines for the member: they name the source and the error. A longer lease_ttl_ms rides out longer outages; a shorter one revokes faster.
 
 <a id="plugin-credential-rotation-failed"></a>
-### BUSBAR-8028 — A plugin's rotated credential could not be applied
+### BUSBAR-8028 — A plugin's rotated credential could not be applied — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plugin-credential-rotation-failed`
 
-busbar re-reads the secret references a secret or auth plugin instance was opened with every 30 seconds. When one changed (a rotated token file, for example a workload-identity token), busbar hands the new material to the plugin's refresh, or, for a plugin with no refresh, opens a new instance from the same plugin artifact and swaps it in. This failed: the reference could not be re-read (cause unresolvable), the plugin refused the new material (cause refused, at ERROR), or the new instance did not open (cause reopen-failed, at ERROR). The running instance and the credentials it holds are kept and the change is retried on the next poll. Reported at most once a minute per instance and audited as plugin.credential.rotate, degraded; a later success is audited as applied.
+RETIRED. Nothing emits this code: busbar does not poll the secret references a secret or auth plugin instance was opened with, so there is no in-place rotation that can fail. A changed reference takes effect when the configuration is reloaded or busbar restarts; a plugin that refreshes its own credential reports its failures under its own `BUSBAR-<plugin>-NNNN` codes.
 
-**What to do:** Check the reference and the error field. For refused or reopen-failed, the plugin rejected the rotated material: fix it at the source. If the old material expires first, the plugin's own calls fail until the new material is accepted.
+**What to do:** Nothing emits this code.
 
 <a id="plugin-tick-failed"></a>
-### BUSBAR-8029 — A plugin instance's scheduled tick failed
+### BUSBAR-8029 — A plugin instance's scheduled tick failed — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plugin-tick-failed`
 
-busbar drives the tick of each secret and auth plugin instance that asks for one (its own token refresh or version watch). A tick answered neither ready nor pending (it failed, faulted or timed out). The schedule does not stop: the tick is retried with a jittered backoff (1 second doubling to 60 seconds) until it succeeds or the instance closes. Reported on the first failure and then at most once a minute per instance.
+RETIRED. Nothing emits this code: busbar drives no scheduled tick for a secret or auth plugin instance, so there is no tick that can fail and be retried. A plugin that refreshes its own credential reports its failures in its own log lines, under its own `BUSBAR-<plugin>-NNNN` codes.
 
-**What to do:** Check the plugin's own log lines for the instance named. A tick that keeps failing usually means the plugin cannot reach the service it refreshes against.
+**What to do:** Nothing emits this code. Check the plugin's own log lines for the instance named.
 
 <a id="governed-admission-paused"></a>
 ### BUSBAR-8030 — Governed admission paused (draining, or finished requests await settlement)
@@ -3116,15 +3116,15 @@ The admin surface refused the request for a reason the `error.code` field names.
 ## 9xxx — Boot & lifecycle
 
 <a id="boot-audit-restore-read-failed"></a>
-### BUSBAR-9001 — Durable audit log could not be read at boot (starting with an empty ring)
+### BUSBAR-9001 — Durable audit log could not be read at boot (starting with an empty ring) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `boot-audit-restore-read-failed`
 
-busbar could not READ the durable audit log from the governance store at boot — a store hiccup, not a chain-verification failure — so it started with an empty in-memory audit ring. This is deliberately distinct from BUSBAR-2043 (chain verification failed): here the bytes could not be read at all, so there is no tamper signal, just a store that did not answer.
+RETIRED. Nothing emits this code: busbar never starts on an empty audit ring. The admin audit is restored from its native Store records at boot, and a Store read that fails there fails the boot with the error, rather than serve without its history. An unreadable record and a broken chain still report as BUSBAR-2047 and BUSBAR-2043.
 
-**What to do:** Investigate the governance store's reachability at boot. If the store recovers, restart so the durable history is restored into the ring; a transient hiccup needs no action beyond confirming the store is healthy.
+**What to do:** Nothing emits this code. See BUSBAR-2047 and BUSBAR-2043.
 
 <a id="tls-accept-persistent-failure"></a>
 ### BUSBAR-9002 — TLS accept loop failing persistently (backing off)
@@ -3166,9 +3166,9 @@ The binary hit a fatal startup condition — a misconfiguration or other boot-ti
 - **Since:** 1.6.0
 - **Slug:** `worker-threads-invalid`
 
-RETIRED. Nothing emits this code. The data-plane worker count is no longer a setting: the engine runs one worker per CPU core the process may use (its CPU affinity and container CPU limit). A configuration carrying `advanced.worker_threads`, or a launcher setting TOKIO_WORKER_THREADS, starts as before and says once that the value is ignored.
+RETIRED. Nothing emits this code. An `advanced.worker_threads` that is not a positive integer is refused when the configuration is read, naming the key. Without it, the engine runs one data worker per CPU core the process may use (its CPU affinity and container CPU limit).
 
-**What to do:** Nothing to do. To run fewer workers, lower the container's CPU limit or the process's CPU affinity.
+**What to do:** Nothing emits this code. Set `advanced.worker_threads` to a positive integer, or remove it to run one worker per available CPU core.
 
 <a id="shutdown-signal-handler-install-failed"></a>
 ### BUSBAR-9009 — Shutdown-signal handler not installed (that signal won't trigger graceful drain)
@@ -3182,15 +3182,15 @@ A graceful-shutdown signal handler (SIGINT/ctrl_c, SIGTERM on unix, or CTRL_CLOS
 **What to do:** Investigate the logged registration error (an unusual sandbox or signal-handling environment). Other shutdown signals still drain; if the affected signal is your deployment's stop path, restart in an environment where it can register.
 
 <a id="jemalloc-idle-purge-fallback-unavailable"></a>
-### BUSBAR-9010 — jemalloc idle-purge fallback unavailable (idle RSS may not return to the OS)
+### BUSBAR-9010 — jemalloc idle-purge fallback unavailable (idle RSS may not return to the OS) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `jemalloc-idle-purge-fallback-unavailable`
 
-The fallback idle-purge helper (for targets where jemalloc's background purge threads are compiled out, e.g. macOS) could not start — its worker thread failed to spawn, or it could not read `opt.dirty_decay_ms`. A fully IDLE process may therefore hold freed-but-unpurged dirty pages and its RSS can ratchet at the last burst's peak until traffic resumes. Request behavior is unaffected.
+RETIRED. Nothing emits this code: busbar starts no idle-purge helper thread on any target, so there is no helper that can fail to start. Freed memory is returned under jemalloc's own decay settings.
 
-**What to do:** Usually benign — RSS is reclaimed the moment traffic resumes, and under load the helper does nothing. If steady idle RSS on a macOS build matters, investigate the logged spawn/mallctl error; the gateway serves normally regardless.
+**What to do:** Nothing emits this code.
 
 <a id="signing-key-generation-failed"></a>
 ### BUSBAR-9011 — --generate-signing-key could not mint a key (OS entropy source unavailable)
@@ -3204,15 +3204,15 @@ The fallback idle-purge helper (for targets where jemalloc's background purge th
 **What to do:** Retry on a host with a working RNG (`/dev/urandom` / `getrandom`). A persistent failure points at a broken or blocked entropy source in the environment.
 
 <a id="boot-audit-migrate-failed"></a>
-### BUSBAR-9012 — Legacy audit table could not be migrated into the durable journal seam at boot
+### BUSBAR-9012 — Legacy audit table could not be migrated into the durable journal seam at boot — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `boot-audit-migrate-failed`
 
-busbar found audit history in the legacy durable table but could not copy it into the neutral `plane_records` the durable audit seam now reads at boot — a store read/write hiccup, not a chain-verification failure. The migration is IDEMPOTENT and is retried on the next boot, so the pre-existing history reappears once the store is healthy; until then the seam-backed audit read (`GET /audit`) reflects only records written since this boot.
+RETIRED. Nothing emits this code: serving boots do not copy a legacy audit table. A 1.5 deployment's records, audit history included, are converted once by the 1.6 upgrade, which refuses rather than continue on a partial copy.
 
-**What to do:** Investigate the governance store's write path at boot (the same store the audit log persists to). Once it accepts writes, restart so the one-time migration completes and the durable history is restored into the seam; a transient hiccup needs no action beyond confirming the store is healthy.
+**What to do:** Nothing emits this code. See docs/migration-1.6.md.
 
 <a id="first-start-waiting"></a>
 ### BUSBAR-9013 — Waiting on another writer's first start of this dataset (no listener bound yet)
@@ -3386,20 +3386,20 @@ busbar was started with an argument that is neither a flag it accepts nor the va
 - **Since:** 1.6.0
 - **Slug:** `cli-invalid-arguments`
 
-A command-line command (a principal transition) was given arguments it cannot act on: a missing companion flag, a conflicting pair, or a malformed value. The text after the code names which. Nothing ran; the process exited with the usage status (2).
+A command-line command (a principal transition) was given arguments it cannot act on: a missing companion flag, a conflicting pair, or a malformed value; or a flag that takes a value (`--config`, `-c`, `--providers`, `--log`, a principal transition flag) was given none, an empty one, or another flag in its place. The text after the code names which. Nothing ran; the process exited with the usage status (2).
 
 **What to do:** Fix the arguments the message names; `busbar --help` lists every command with its flags.
 
 <a id="cli-flag-requires-value"></a>
-### BUSBAR-9103 — A command-line flag is missing its value
+### BUSBAR-9103 — A command-line flag is missing its value — RETIRED *(retired)*
 
 - **Severity:** fatal
 - **Since:** 1.6.0
 - **Slug:** `cli-flag-requires-value`
 
-A flag that takes a value (such as `--config <path>` or `--providers <path>`) was the last argument, so it has nothing to read. Nothing ran; the process exited with the usage status (2).
+RETIRED. Nothing emits this code: a flag that takes a value and was given none (such as a trailing `--config`) is refused as BUSBAR-9102, whose text names the flags (`configuration path flags require explicit values`, `--log requires a filter value`).
 
-**What to do:** Give the flag its value, for example `busbar --config /etc/busbar/config.yaml --validate`.
+**What to do:** Nothing emits this code. See BUSBAR-9102.
 
 <a id="composition-transport-unprovided"></a>
 ### BUSBAR-9201 — A plane needs a transport protocol that no installed transport provides

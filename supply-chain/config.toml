@@ -22,14 +22,6 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
-[policy.aws-lc-sys]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
-[policy.dunce]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
 [policy.granit-parser]
 audit-as-crates-io = true
 notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
@@ -48,14 +40,6 @@ notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not 
 [policy.hyper-util]
 audit-as-crates-io = true
 notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
-
-[policy.jobserver]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
-[policy.olpc-cjson]
-audit-as-crates-io = true
-notes = "Exact-revision Git fork of the published 0.1.4; see its exemption."
 
 [policy.rustls]
 audit-as-crates-io = true
@@ -119,9 +103,9 @@ version = "1.5.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.aws-lc-sys]]
-version = "0.47.0@git:3469edb189e0cc2fab40e88f551713a828a5d867"
+version = "0.47.0"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/aws-lc-sys fork revision used by aws-lc-rs; AWS-LC is the house crypto through busbar-crypto-backend (ARC-6). Imported audits do not cover this Git revision. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the published crates.io aws-lc-sys release used by aws-lc-rs; AWS-LC is the house crypto through busbar-crypto-backend (ARC-6). Imported audits do not cover this release. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.axum]]
 version = "0.8.9"
@@ -253,11 +237,6 @@ criteria = "safe-to-deploy"
 [[exemptions.displaydoc]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
-
-[[exemptions.dunce]]
-version = "1.0.5@git:bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d"
-criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/dunce fork revision; build-time path handling for aws-lc-sys. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.dyn-clone]]
 version = "1.0.20"
@@ -421,9 +400,9 @@ version = "1.0.18"
 criteria = "safe-to-deploy"
 
 [[exemptions.jobserver]]
-version = "0.1.35@git:fbe3efc1acc11add04854cc093f97876e439e129"
+version = "0.1.35"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/jobserver-rs fork revision; build-time, via cc. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the published crates.io jobserver release; build-time, via cc. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.js-sys]]
 version = "0.3.107"
@@ -551,11 +530,6 @@ notes = "CryptoProvider release (decision 228), used with default-features = fal
 version = "0.37.3"
 criteria = "safe-to-deploy"
 notes = "Read-only object-file parser. Used by busbar-ffi (feature host) for the image bounds check, read feature only, and with default-features = false (read, std) by tools/ci-checks no-host-link to scan a release cdylib for host symbols. Exempted, not audited (DEP-5): no imported audit set covers 0.37.3."
-
-[[exemptions.olpc-cjson]]
-version = "0.1.4@git:0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e"
-criteria = "safe-to-deploy"
-notes = "MattJackson fork of olpc-cjson 0.1.4 (awslabs/tough): serde_json made optional and a sonic-rs Formatter added, offered upstream. No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases it or an imported audit covers it."
 
 [[exemptions.once_cell]]
 version = "1.21.4"
