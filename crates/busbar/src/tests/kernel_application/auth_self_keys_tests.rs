@@ -148,13 +148,9 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store bootstraps its config authority");
+    } = crate::root::test_plugins::bootstrap_fresh_marked(&config, &plugin_config, &directory)
+        .await
+        .expect("the actual Store bootstraps its config authority");
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional config records");
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
@@ -346,13 +342,9 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
         let crate::root::min3_boot::fixture::Admitted {
             core: anchor,
             rules,
-        } = crate::root::test_plugins::bootstrap_fresh_application_store(
-            &config,
-            &plugin_config,
-            &directory,
-        )
-        .await
-        .expect("the actual Store bootstraps its config authority");
+        } = crate::root::test_plugins::bootstrap_fresh_marked(&config, &plugin_config, &directory)
+            .await
+            .expect("the actual Store bootstraps its config authority");
         let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
             .expect("the actual Store supports conditional config records");
         let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
@@ -504,13 +496,9 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
-    )
-    .await
-    .expect("the actual Store bootstraps its config authority");
+    } = crate::root::test_plugins::bootstrap_fresh_marked(&config, &plugin_config, &directory)
+        .await
+        .expect("the actual Store bootstraps its config authority");
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
         crate::root::test_plugins::plaintext_listeners(config),
         plugin_config,
@@ -667,7 +655,7 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             core: anchor,
             rules,
         } = fresh
-            .initialize_unmarked(&config, &plugin_config)
+            .initialize_principal_format(&config, &plugin_config)
             .await
             .expect("the actual Store bootstraps its config authority");
         let observed = observed.expect("the primitive observer was installed");
@@ -910,7 +898,7 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                 core: anchor,
                 rules,
             } = fresh
-                .initialize_unmarked(&config, &plugin_config)
+                .initialize_principal_format(&config, &plugin_config)
                 .await
                 .expect("the actual Store bootstraps its config authority");
             let observed = observed.expect("the primitive observer was installed");

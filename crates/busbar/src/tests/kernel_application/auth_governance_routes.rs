@@ -490,7 +490,7 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
             rules,
         },
         serving,
-    ) = crate::root::test_plugins::bootstrap_fresh_application_store_serving(
+    ) = crate::root::test_plugins::bootstrap_fresh_marked_serving(
         &config,
         &plugin_config,
         &directory,
@@ -624,7 +624,7 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
             rules,
         },
         serving,
-    ) = crate::root::test_plugins::bootstrap_fresh_application_store_serving(
+    ) = crate::root::test_plugins::bootstrap_fresh_marked_serving(
         &config,
         &plugin_config,
         &directory,

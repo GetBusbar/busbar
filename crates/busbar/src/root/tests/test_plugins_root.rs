@@ -220,9 +220,24 @@ pub(crate) async fn bootstrap_fresh_application_store(
     bootstrap_fresh_unmarked(cfg, plugins, directory).await
 }
 
-/// `bootstrap_fresh_application_store`, also returning serving over the same admitted Store and
-/// open owners, for a fixture that opens its configured auth instances as serving opens them.
-pub(crate) async fn bootstrap_fresh_application_store_serving(
+/// Provision and initialize a genuinely new SQLite fixture for a deployment that admits a marked
+/// auth image (its admitted schema states `x-busbar-principal-format`, e.g. the OIDC product's
+/// live D_SCHEMA): the creation witness and the fresh-namespace continuity receipt, through
+/// `initialize_principal_format`. An unmarked deployment uses `bootstrap_fresh_application_store`.
+pub(crate) async fn bootstrap_fresh_marked(
+    cfg: &busbar_kernel::config::RootCfg,
+    plugins: &busbar_kernel::config::PluginsCfg,
+    directory: &Path,
+) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
+    provision_fresh_application_store(cfg, plugins, directory)
+        .await?
+        .initialize_principal_format(cfg, plugins)
+        .await
+}
+
+/// `bootstrap_fresh_marked`, also returning serving over the same admitted Store and open owners,
+/// for a fixture that opens its configured (marked) auth instances as serving opens them.
+pub(crate) async fn bootstrap_fresh_marked_serving(
     cfg: &busbar_kernel::config::RootCfg,
     plugins: &busbar_kernel::config::PluginsCfg,
     directory: &Path,
@@ -235,7 +250,10 @@ pub(crate) async fn bootstrap_fresh_application_store_serving(
 > {
     let fresh = provision_fresh_application_store(cfg, plugins, directory).await?;
     let serving = fresh.serving();
-    Ok((fresh.initialize_unmarked(cfg, plugins).await?, serving))
+    Ok((
+        fresh.initialize_principal_format(cfg, plugins).await?,
+        serving,
+    ))
 }
 
 /// DESIGN-REFINE R17 (option b): the new namespace of a deployment whose admitted auth images
