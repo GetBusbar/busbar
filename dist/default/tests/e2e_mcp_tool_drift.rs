@@ -294,7 +294,8 @@ trust:
 }
 
 /// One deployment whose `probe.ping` is approved at what the upstream serves now, connected by
-/// the operator, and one caller key minted for the plane's audience.
+/// the operator, and one caller key minted for the plane's audience and granted `probe` and its
+/// `ping` (grants are deny by default: a tool call needs both the server and the tool).
 fn boot(tag: &str, upstream: &Upstream) -> (Node, String) {
     let node = Deployment::new(tag)
         .section(&mcp_section(
@@ -312,6 +313,7 @@ fn boot(tag: &str, upstream: &Upstream) -> (Node, String) {
     );
     let key = node.mint(&json!({
         "name": format!("e2e-tool-drift-{tag}"),
+        "allowed_tools": [SERVER, format!("{SERVER}_{TOOL}")],
         "audience": format!("http://127.0.0.1:{}/mcp", node.data),
     }));
     (node, key.token)
