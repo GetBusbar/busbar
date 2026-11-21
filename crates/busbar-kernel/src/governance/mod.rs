@@ -18,6 +18,8 @@ pub mod drain;
 mod current_credential_tests;
 pub(crate) mod exact_debt;
 pub mod fee_debt;
+// Fleet-exact hard caps on a shared store (BUDGET-FLEET-CAP).
+pub(crate) mod fleet_cap;
 pub mod persistence;
 pub mod principal_transition;
 pub mod recovery;
@@ -707,9 +709,16 @@ impl FeeCharge {
 /// rides inside the request's `UsageSink` (dropped when the response stream completes / the request
 /// context unwinds on any error path). The Vec is EMPTY (no allocation) for the common chain with
 /// no concurrent caps.
+///
+/// THE SLOTS ARE FREE AT SETTLEMENT (SESSION-SLOT-ORDER): the admission's money owner frees them
+/// ([`Self::settled`]) in the step that settles the admission's last unit, so a unit that has
+/// settled no longer counts against its group while an owner of its answer (the delivery, a
+/// session's relay) still holds the grant. The drop frees whatever settlement did not.
 #[derive(Default)]
 pub struct AdmitGrant {
     gauges: Vec<Arc<std::sync::atomic::AtomicI64>>,
+    /// The gauges were given back: by settlement or by the drop, whichever came first.
+    freed: std::sync::atomic::AtomicBool,
     charge: FeeCharge,
     /// The governed admission gate's count (SHUTDOWN-HANG F4a), released when the grant drops,
     /// which is after its unit's terminal checkpoint is staged.
@@ -721,6 +730,18 @@ impl AdmitGrant {
         &self.charge
     }
 
+    /// THE ADMISSION SETTLED: its `concurrent` slots are free from now. Called only by the money
+    /// owner once the admission's last unit (the unit and every child sharing its grant) is
+    /// settled, never earlier: a slot freed before settlement would let the group run over its
+    /// cap. Once only: a second call, or the drop after it, gives nothing back.
+    pub(crate) fn settled(&self) {
+        if !self.freed.swap(true, Ordering::AcqRel) {
+            for g in &self.gauges {
+                g.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn held(&self) -> usize {
         self.gauges.len()
@@ -729,9 +750,7 @@ impl AdmitGrant {
 
 impl Drop for AdmitGrant {
     fn drop(&mut self) {
-        for g in &self.gauges {
-            g.fetch_sub(1, Ordering::Relaxed);
-        }
+        self.settled();
     }
 }
 
@@ -777,6 +796,9 @@ pub struct GovState {
     /// a fee capture name their bucket by sharing this key.
     pub(crate) budget: Sharded<BudgetCell, Text>,
 
+    /// This node's credit on the fleet's hard caps (BUDGET-FLEET-CAP); off unless enabled.
+    pub(crate) fleet: fleet_cap::FleetCaps,
+
     selected_rates: Arc<selected_resource::SelectedRates>,
 
     pub(crate) recovery_book: recovery::RecoveryBook,
@@ -799,6 +821,10 @@ pub struct GovState {
 
     /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
     fee_debt: fee_debt::FeeDebtProducer,
+
+    /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
+    /// would keep a record past the process answers its refusal naming `store:`.
+    storeless: bool,
 
     pub(crate) deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
 
@@ -936,8 +962,8 @@ pub use state::identity_runtime::{IdentityClaimKey, IdentityMutationGuard};
 pub(crate) use state::key_row_expired;
 pub(crate) use state::native_runtime::{model_lanes, KeyScrape};
 pub use state::{
-    metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyMutationError, MintError,
-    PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
+    metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyEdit, KeyMutationError,
+    MintError, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 pub(crate) use state::{money_refusal, money_view};
 
@@ -1308,8 +1334,11 @@ pub(crate) fn issue_credential(
     crate::off_path::governance::state::mod_issue_credential(shape)
 }
 
+/// Whether `key` reaches the pool `pool`, judged by the one Approve rule
+/// ([`crate::plane_grants::grant::Grants::permits`]): deny by default, `["*"]` alone is every
+/// pool, an admin credential holds no data-plane grant.
 pub fn pool_allowed(key: &VirtualKey, pool: &str) -> bool {
-    key.scope_allowed("pool", pool)
+    crate::plane_grants::grant::Grants::of(key).permits("pool", pool)
 }
 
 pub fn budget_window(period: &str, now: u64) -> u64 {
@@ -2046,6 +2075,7 @@ pub async fn run_budget_flusher(
                 }
                 gov.flush_budgets_final().await;
                 gov.flush_metering_final().await;
+                release_current_fleet_caps(&gov, app.as_ref()).await;
                 break;
             }
         }
@@ -2085,6 +2115,26 @@ async fn drain_money(
         resume_current_correction_verdicts(gov, app).await;
         gov.flush_budgets_final().await;
         gov.flush_metering_final().await;
+        release_current_fleet_caps(gov, app).await;
+    }
+}
+
+/// BUDGET-FLEET-CAP: at graceful shutdown, hand the fleet back the credit this node was granted
+/// and never spent, against the cost model of the generation this ledger serves.
+async fn release_current_fleet_caps(
+    gov: &Arc<GovState>,
+    app: Option<&Arc<crate::state::AppHandle>>,
+) {
+    let Some(app) = app else {
+        return;
+    };
+    let snapshot = app.load();
+    if snapshot
+        .governance
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, gov))
+    {
+        gov.release_fleet_caps(&snapshot.cost).await;
     }
 }
 

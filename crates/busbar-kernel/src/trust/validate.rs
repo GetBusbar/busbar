@@ -182,7 +182,9 @@ pub fn validate_visibility(
     for grant in grants {
         match grant {
             Grant::Scope { kind, name } => {
-                let held = principal.is_none_or(|p| p.scope_allowed(kind, name));
+                // The one Approve judgement ([`crate::plane_grants::grant::Grants::permits`]).
+                let held = principal
+                    .is_none_or(|p| crate::plane_grants::grant::Grants::of(p).permits(kind, name));
                 if !held {
                     return Err(Refusal::NotGranted {
                         kind: (*kind).to_string(),

@@ -327,6 +327,86 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     }
 }
 
+/// E:42, the rows that add a head field (OBS-HEADER-ENTRY). 1.5.5 chose the entry span by head
+/// fields first, then the path (v1.5.5 proto/detect.rs; docs/observability.md says the same of
+/// 1.6): a chat arrival carrying `x-goog-api-key` opens `gemini_ingress`, and a Gemini path carrying
+/// `anthropic-version` opens none. Counting spans over every row cannot tell those two apart (each
+/// moves one `gemini_ingress`), so each row is sent alone, followed by a marker that opens one
+/// `gemini_ingress` by its path (the fixture's first row naming that span by path alone): once
+/// the marker's span is heard, the row's own entry spans, closed before the marker was sent, are
+/// counted.
+#[test]
+fn the_entry_span_is_chosen_by_head_fields_first() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let (collector, seen) = common::otlp::collector();
+    let node = otlp_node("otlp-span-heads", &upstream, collector, "");
+    let token = key(&node, "otlp-span-heads");
+    let authorization = bearer(&token);
+    let rows = rows();
+    let mut entries: Vec<&str> = rows.iter().filter_map(|r| r.entry).collect();
+    entries.sort_unstable();
+    entries.dedup();
+    let marker = rows
+        .iter()
+        .find(|r| r.head.is_empty() && r.entry == Some("gemini_ingress"))
+        .expect("the fixture opens gemini_ingress by a path alone");
+    let headed: Vec<&Row> = rows.iter().filter(|r| !r.head.is_empty()).collect();
+    assert!(
+        !headed.is_empty(),
+        "the fixture has rows that add a head field"
+    );
+    let count = |spans: &[Span], name: &str| spans.iter().filter(|s| s.name == name).count();
+    for row in headed {
+        let before = heard(&seen);
+        let mut headers = vec![
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        headers.extend(row.head.iter().copied());
+        let answered = send(node.data, "POST", row.path, &headers, row.body.as_bytes());
+        let marked = send(
+            node.data,
+            "POST",
+            marker.path,
+            &[
+                ("Authorization", authorization.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            marker.body.as_bytes(),
+        );
+        let own = usize::from(row.entry == Some("gemini_ingress"));
+        let wanted = count(&before, "gemini_ingress") + 1 + own;
+        let what = format!(
+            "{} with {:?} (answered {}) then the marker (answered {}): {} `gemini_ingress` in all",
+            row.path, row.head, answered.status, marked.status, wanted
+        );
+        let spans = wait_heard(&seen, &node, &what, |spans| {
+            count(spans, "gemini_ingress") >= wanted
+        });
+        let opened: Vec<&str> = entries
+            .iter()
+            .copied()
+            .flat_map(|name| {
+                let new = count(&spans, name) - count(&before, name);
+                let new = if name == "gemini_ingress" {
+                    new - 1
+                } else {
+                    new
+                };
+                std::iter::repeat_n(name, new)
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            row.entry.into_iter().collect::<Vec<_>>(),
+            "{} with {:?} opens the entry span its head fields choose, once (answered {})",
+            row.path,
+            row.head,
+            answered.status
+        );
+    }
+}
+
 /// E:43. Real producer span records survive the native export: each served request's `forward`
 /// arrives as its full record (the kernel's typed record metadata: code location, thread, target,
 /// busy and idle time), carrying the unit's `request_id` and the pool its walk resolved, each
@@ -398,6 +478,96 @@ fn real_producer_span_records_survive_both_otlp_doors() {
         records.len(),
         "each unit's record carries its own request_id"
     );
+}
+
+/// GetBusbar/busbar#461 (DES-454 r3). On a node whose boot opened an export, every config change
+/// applies and the export keeps delivering: a reload of the unchanged file, then a hook created, its
+/// settings patched and the hook deleted through the admin API. After each, one served request's
+/// `forward` record reaches the collector through the boot's OTLP sink, and the unchanged sink never
+/// awaits a restart.
+#[test]
+fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_delivering() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let gate = Scripted::start(200, &e2e_support::abstain());
+    let (collector, seen) = common::otlp::collector();
+    image(e2e_support::WEBREQUEST_HOOK_IMAGE);
+    let node = otlp_on(
+        served("otlp-reload", &upstream, "")
+            .staged_image("hook", e2e_support::WEBREQUEST_HOOK_IMAGE),
+        collector,
+    );
+    let token = key(&node, "otlp-reload");
+    let mut served_so_far = 0;
+    let mut delivers = |after: &str| {
+        let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+        assert_eq!(answered.status, 200, "served {after}: {}", answered.text());
+        served_so_far += 1;
+        wait_heard(
+            &seen,
+            &node,
+            &format!("the `forward` record of the request served {after}"),
+            |spans| forwards(spans).len() >= served_so_far,
+        );
+    };
+    delivers("at boot");
+
+    let applied =
+        |what: &str, method: &str, path: &str, body: Option<&busbar_contract::json::Value>| {
+            let reply = node.operator(method, path, body);
+            assert!(
+                reply.status < 300,
+                "{what} on an export-bearing node applies: {method} {path} -> {} {}\n{}",
+                reply.status,
+                reply.text(),
+                node.log()
+            );
+            reply
+        };
+    let reloaded = applied(
+        "the reload of the unchanged file",
+        "POST",
+        "/api/v1/admin/config/reload",
+        None,
+    );
+    assert!(
+        !reloaded.text().contains("export.traces"),
+        "the unchanged export awaits no restart: {}",
+        reloaded.text()
+    );
+    delivers("after the reload");
+
+    applied(
+        "a hook create",
+        "POST",
+        "/api/v1/admin/hooks",
+        Some(&json!({
+            "name": "reload-gate",
+            "config": {
+                "module": "webrequest",
+                "kind": "gate",
+                "timeout_ms": 2000,
+                "on_error": "reject",
+                "settings": { "url": gate.url("/decide") }
+            }
+        })),
+    );
+    delivers("after the hook create");
+
+    applied(
+        "a hook settings patch",
+        "PATCH",
+        "/api/v1/admin/hooks/reload-gate/settings",
+        Some(&json!({ "settings": { "url": gate.url("/decide-again") } })),
+    );
+    delivers("after the hook settings patch");
+
+    applied(
+        "a hook delete",
+        "DELETE",
+        "/api/v1/admin/hooks/reload-gate",
+        None,
+    );
+    delivers("after the hook delete");
 }
 
 /// A scratch directory holding `plugins/`.
