@@ -262,7 +262,7 @@ mod tests {
             error_rate_ppm: 7,
             breaker: 0,
             rate_headroom_ppm: 9,
-            _r: 0,
+            latency_p95_ms: 0,
             weight: 2,
             available_concurrency: 4,
         }

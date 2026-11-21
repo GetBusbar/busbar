@@ -92,28 +92,34 @@ fn every_named_call_obeys_its_own_settled_instance_timeout() {
     assert_eq!(call.fallbacks[0].timeout.as_millis(), 19);
 }
 
+/// RED before §E (#459, DONE 4 upgrade break): a 1.5.5 hook declaring `candidate_breaker_state`
+/// and `candidate_latency_p95_ms` (both valid `hooks.*.signals[]` values; 1.5.5 accepted p95 and
+/// sent the breaker state) was refused at boot ("requests signal ... with no native encoding").
+/// It binds, and its call carries both requested signals.
 #[test]
-fn missing_native_signal_encodings_refuse_the_named_attachment() {
+fn a_hook_requesting_p95_and_breaker_signals_boots() {
+    let guard: HookCfg = busbar_contract::json::parse_str(
+        r#"{"kind":"gate","module":"image","timeout_ms":37,"on_error":"reject",
+            "signals":["candidate_breaker_state","candidate_latency_p95_ms","candidate_error_rate"]}"#,
+    )
+    .unwrap();
+    let hooks = [("guard".into(), guard)].into_iter().collect();
+    let ports = [("guard".into(), opened(1 << POINT_ROUTE, 0, &[]))]
+        .into_iter()
+        .collect();
+    let call = Calls {
+        hooks: &hooks,
+        opened: &ports,
+        words: &BTreeMap::new(),
+    }
+    .named("guard", POINT_ROUTE)
+    .expect("a 1.5.5 hook requesting the breaker state and the p95 binds");
     for signal in [
         crate::hooks::Signal::CandidateBreakerState,
         crate::hooks::Signal::CandidateLatencyP95Ms,
+        crate::hooks::Signal::CandidateErrorRate,
     ] {
-        let mut guard = definition();
-        guard.signals = vec![signal];
-        let hooks = [("guard".into(), guard)].into_iter().collect();
-        let ports = [("guard".into(), opened(1 << POINT_ROUTE, 0, &[]))]
-            .into_iter()
-            .collect();
-        let error = Calls {
-            hooks: &hooks,
-            opened: &ports,
-            words: &BTreeMap::new(),
-        }
-        .named("guard", POINT_ROUTE)
-        .err()
-        .expect("unsupported configured signal must refuse before publication");
-        assert!(error.contains("guard"), "{error}");
-        assert!(error.contains(signal.name()), "{error}");
+        assert!(call.signals.wants(signal), "{}", signal.name());
     }
 }
 
