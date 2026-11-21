@@ -820,7 +820,9 @@ impl RequestBinding {
     }
     pub fn check_live(&self) -> Result<(), ArrivalRefusal> {
         self.check_not_cancelled()?;
-        if self.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())
@@ -831,7 +833,7 @@ impl RequestBinding {
     /// never across an await, and never for a check that sits behind a lock or other work.
     pub fn check_live_now(&self) -> Result<Instant, ArrivalRefusal> {
         self.check_not_cancelled()?;
-        let now = Instant::now();
+        let now = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns());
         if self.deadline.is_some_and(|at| now >= at) {
             return Err(ArrivalRefusal::Deadline);
         }
@@ -847,7 +849,9 @@ impl RequestBinding {
         let Phase::Executing { deadline } = *phase else {
             return Err(ArrivalRefusal::Cancelled);
         };
-        if deadline.is_some_and(|at| Instant::now() >= at) {
+        if deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())
@@ -974,7 +978,9 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -1045,7 +1051,7 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if Instant::now() >= deadline {
+            if busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= deadline {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -1090,7 +1096,9 @@ impl CompletingPhysicalRequest {
             {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Admitted;
@@ -1380,7 +1388,9 @@ impl PhysicalExecutionOwner {
         if *phase != Phase::Admitted {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         *phase = Phase::Executing {

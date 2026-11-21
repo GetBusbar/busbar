@@ -62,20 +62,40 @@ fn key_replay_names_match_the_actual_http_controls() {
 fn a_mint_issues_only_the_kind_an_admitted_auth_plugin_declares() {
     let req =
         |body: serde_json::Value| -> super::CreateKeyReq { serde_json::from_value(body).unwrap() };
+    use busbar_kernel::issued::{IssuedShape, IssuedShapes};
+    let shape = IssuedShape {
+        id_prefix: "PK".into(),
+        id_len: 6,
+        id_alphabet: "ABC".into(),
+        secret_len: 8,
+        secret_alphabet: "xyz".into(),
+    };
+    let declared = |kind: &str| IssuedShapes::new(vec![(kind, shape.clone())]);
+    let none = IssuedShapes::default();
     let plain = req(serde_json::json!({"name": "plain"}));
-    assert_eq!(plain.issued_kind(Some("planted-kind")), Ok(None));
-    assert_eq!(plain.issued_kind(None), Ok(None));
+    assert_eq!(plain.issued_kind(&declared("planted-kind")), Ok(None));
+    assert_eq!(plain.issued_kind(&none), Ok(None));
 
     let named = req(serde_json::json!({"name": "n", "issue": ["planted-kind"]}));
     assert_eq!(
-        named.issued_kind(Some("planted-kind")),
-        Ok(Some("planted-kind"))
+        named.issued_kind(&declared("planted-kind")),
+        Ok(Some((
+            "planted-kind".to_owned(),
+            busbar_contract::auth_calls::IssuedShape {
+                id_prefix: "PK".into(),
+                id_len: 6,
+                id_alphabet: "ABC".into(),
+                secret_len: 8,
+                secret_alphabet: "xyz".into(),
+            }
+        ))),
+        "the mint carries the declaring plugin's shape"
     );
-    assert!(named.issued_kind(Some("other-kind")).is_err());
-    assert!(named.issued_kind(None).is_err());
+    assert!(named.issued_kind(&declared("other-kind")).is_err());
+    assert!(named.issued_kind(&none).is_err());
 
     let two = req(serde_json::json!({"name": "two", "issue": ["planted-kind", "planted-kind"]}));
-    assert!(two.issued_kind(Some("planted-kind")).is_err());
+    assert!(two.issued_kind(&declared("planted-kind")).is_err());
     assert!(
         serde_json::from_value::<super::CreateKeyReq>(
             serde_json::json!({"name": "l", "issue_aws_credential": true})
