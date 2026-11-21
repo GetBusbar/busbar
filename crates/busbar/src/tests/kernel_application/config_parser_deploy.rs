@@ -350,8 +350,12 @@ fn pools_reserved_section_keys_are_frozen() {
         let msg = refusal_of(&format!(
             "providers: {{}}\npools:\n  {reserved}:\n    members: [ {{ model: a }} ]\n"
         ));
+        // The coded BUSBAR-3101 sentence (`docs/configuration.md`, "Reserved names") names the
+        // word and says it is reserved in `pools:`.
         assert!(
-            msg.contains(reserved) && msg.contains("RESERVED"),
+            msg.contains(&busbar_contract::section::reserved_name_refusal(
+                "pools", "pool", reserved
+            )),
             "the error must name the reserved word and say it is reserved; got: {msg}"
         );
     }
