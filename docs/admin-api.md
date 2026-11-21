@@ -257,7 +257,14 @@ To answer "has the configuration changed since I last looked", compare `config_g
 GET /api/v1/admin/openapi.json
 ```
 
-The OpenAPI 3.1 schema of the whole surface: generate a client, or point tooling at it. Every path it lists resolves (a node serves it unfiltered — see below); its known error-code enum covers the envelope above (clients tolerate future strings); every operation is annotated with `x-busbar-required-scope` from the same matrix the middleware enforces (all three are test-locked). Browse it rendered, endpoint by endpoint, in the [API reference](https://getbusbar.com/docs/api/).
+The OpenAPI 3.1 schema of the whole surface: generate a client, or point tooling at it. Every path it lists resolves (a node serves it unfiltered — see below); its known error codes cover the envelope above (clients tolerate future strings); every operation is annotated with `x-busbar-required-scope` from the same matrix the middleware enforces (all three are test-locked). Browse it rendered, endpoint by endpoint, in the [API reference](https://getbusbar.com/docs/api/).
+
+The document states the wire exactly, so a client generated from it reads every answer:
+
+- **Open enums.** A response value that can grow (an error `code`, a state, a reason, a category) is an open string: `type: string` and `x-busbar-extensible-enum: true`, its values today listed in `x-busbar-known-values`. A client keeps a value it does not know instead of refusing the body. A value that can never grow stays a closed `enum` (`x-busbar-closed-enum` says why).
+- **Time units.** Every time member states its unit as `x-busbar-unit`: `s` (Unix seconds, or a duration in seconds), `ms` or `us`. A name ending in `_ms`, `_us`, `_s` or `_secs` says it too; an unsuffixed instant (`created_at`, `ts`, `as_of`) is seconds unless its `x-busbar-unit` says `ms` (`ViewPage.as_of`, the rate-card history instants `effective_from`, `effective_until`, `amended_at`). New time members are always `_ms`.
+- **Plane grants.** A key carries one grant per plane, `allowed_<root term>`: declared on `POST /keys` and on every key view as `patternProperties` `^allowed_[a-z][a-z0-9_]*$` (a list of names, `["*"]` every item). Each plane row of `GET /kinds` names its `root_term` and its `grant_field`.
+- **Every served member is declared.** A test holds each answer of a served node to the served document: its status, media type and schema, and no member of a declared shape served undeclared.
 
 ### The API revision: `GET /info` `api_revision`
 
@@ -283,6 +290,7 @@ What a client does with it:
 | 9 | `provider_protocols` on the describe of a plane instance (`GET /kinds/{kind}/instances/{id}`): the words a provider entry's `protocol` names that plane by |
 | 11 | `engine_identity` on `GET /info` (`{identity, public_key, observed_at_ms, signature}`): proof of the identity the engine holds across restarts, under a key derived from `auth.signing_key`; see `GET /info` below |
 | 12 | The reason `config_candidate_refused` (400 `invalid_request`, `details: {cause, detail}`): a hook write (`POST /hooks`, `PUT` and `DELETE /hooks/{name}`, `PATCH /hooks/{name}/settings`) whose configuration candidate was refused other than by the edited hook's own open; `hook_no_ack` is declared on `POST /hooks` and `PUT /hooks/{name}` |
+| 13 | The document states the wire it serves (CONSOLE-API-GAPS #2, #3, #16): every extensible enum is an open string, `type` plus `x-busbar-known-values` in place of a closed `enum` (the values and the wire are unchanged; a client keeps a value it does not know); `x-busbar-unit` (`s`, `ms` or `us`) on every time member; `root_term` and `grant_field` on each plane row of `GET /kinds`; `runtime.plane` of a plane describe is `{facts, last_refresh}`, declared (the always-empty `routes`, `collisions`, `claims` and `egress` are no longer served); the plane grants `allowed_<root term>` declared on `POST /keys` and on every key view; `GET /healthz`, `GET /livez`, `GET /readyz`, `GET /metrics` and `GET /metrics/hooks` are operations of the document |
 
 ### Configuration form schemas
 
@@ -331,7 +339,10 @@ The live endpoint requires a booted, authenticated instance. So that tooling can
 There is one administrative OpenAPI document. It is generated from the code and describes every
 operation the build can serve — the 1.6.0 additions included. A node serves it at
 `GET /api/v1/admin/openapi.json`, unfiltered; the release asset is the same document. The
-shipped document lists 82 operations (44 `read-only`, 38 `full`). Each plane that declares admin
+shipped document lists 87 operations: 46 `read-only`, 38 `full`, and the admin listener's three
+probes (`GET /healthz`, `GET /livez`, `GET /readyz`: no credential, a `text/plain` body, `ok` or
+why not), beside `GET /metrics` and `GET /metrics/hooks` (`read-only`; Prometheus text,
+OpenMetrics text or the JSON `MetricsDocument`, as `Accept` selects). Each plane that declares admin
 operations adds its own at runtime on top of that, so the total a given build serves depends on the
 planes it carries. One mark says what a reader cannot tell from the path alone (the document
 explains it itself, under `info.x-busbar-marks`):
@@ -347,9 +358,9 @@ The 1.6.0 kernel verbs (each is served; every mutation is audited and spends the
 | Operation | Path | Scope | Does |
 | --- | --- | --- | --- |
 | `verify` | `GET /api/v1/admin/verify` | `read-only` | Verify this node's ledger: every sealed checkpoint re-hashes to its body, no node sequence goes backwards, the book is measured against the last checkpoint, and postings reconcile with the previous release's rows. A failed verification is still `200`: `ok` is the answer and `findings` says why |
-| `get_kinds` | `GET /api/v1/admin/kinds[?category=]` | `read-only` | What exists: every kind (the seven engine kinds, one per registered plane, and `core`), with its instance count. The ETag is `/info.kinds_revision` |
+| `get_kinds` | `GET /api/v1/admin/kinds[?category=]` | `read-only` | What exists: every kind (the seven engine kinds, one per registered plane, and `core`), with its instance count. A plane row also names its `root_term` (the one root config term its image declared) and its `grant_field` (`allowed_<root term>`, the key member that grants it; null when the plane declares no kind a grant can name). The ETag is `/info.kinds_revision` |
 | `get_kind_instances` | `GET /api/v1/admin/kinds/{kind}/instances` | `read-only` | What is running: a kind's instances, each with `plugin`, `state` and `etag` |
-| `get_kind_instance` | `GET /api/v1/admin/kinds/{kind}/instances/{id}` | `read-only` | Describe one instance: `config` (under the secret rule), `config_schema`, `state`, `state_schema`, `runtime` (for a plane, `runtime.plane.facts` is what the plane declares about itself), `health`, `links`, `views`, `actions`. A plane instance also carries `provider_protocols`: the words a provider entry's `protocol` names that plane by, exactly as the plane's image states them (its dialects, in describe order), `[]` when it states none. Core keeps no word list of its own; a word two planes state is listed on both. Group the provider library by plane with it: an entry belongs under every plane whose list holds its `protocol`, and under no plane when none does (revision 9) |
+| `get_kind_instance` | `GET /api/v1/admin/kinds/{kind}/instances/{id}` | `read-only` | Describe one instance: `config` (under the secret rule), `config_schema`, `state`, `state_schema`, `runtime` (for a plane, `runtime.plane` is `{facts, last_refresh}`: `facts` is what the plane declares about itself, `config_section` and `root_term` among them, and `last_refresh` its last provider-catalog refresh), `health`, `links`, `views`, `actions`. A plane instance also carries `provider_protocols`: the words a provider entry's `protocol` names that plane by, exactly as the plane's image states them (its dialects, in describe order), `[]` when it states none. Core keeps no word list of its own; a word two planes state is listed on both. Group the provider library by plane with it: an entry belongs under every plane whose list holds its `protocol`, and under no plane when none does (revision 9) |
 | `get_kind_instance_view` | `GET /api/v1/admin/kinds/{kind}/instances/{id}/views/{view}` | `read-only` | One view's rows, positional in `fields` order (for example `core/routing` view `pools`: live per-member pool status) |
 | `plane_record_write` | `POST /api/v1/admin/plane-record-write` | `full` | Upsert one record, by `(kind, id)`, of a kind the named plane declares. `body` must be present and must not be JSON null; omission or null returns `400 invalid_request` (`body is required`). Honors `Idempotency-Key` |
 | `adjust` | `POST /api/v1/admin/adjust` | `full` | Correct a recorded unit's counts (below) |
