@@ -200,6 +200,17 @@ mod decisions_hooks {
                 })
                 .count()
         }
+
+        /// How many `decide` envelopes this far end was sent on the request path `path`.
+        fn decides_at(&self, path: &str) -> usize {
+            let line = format!("POST {path} ");
+            self.seen
+                .lock()
+                .expect("the far end's log")
+                .iter()
+                .filter(|(head, body)| head.starts_with(&line) && op_of(body) == "decide")
+                .count()
+        }
     }
 
     fn op_of(body: &[u8]) -> String {
@@ -631,6 +642,126 @@ mod decisions_hooks {
                 "the gated unit reached the provider: {:?}",
                 upstream.bodies()
             );
+        }
+    }
+
+    /// DES-NATIVE-HOOKS-PARITY B.2(1-2), B.4(1-3): every admin write to the hook registry runs the one
+    /// config pipeline. The candidate generation opens every hook it leaves, so a settings PATCH
+    /// reaches the native hook, a delete unbinds it, and a refused open commits nothing while the
+    /// published generation keeps serving.
+    mod admin_writes {
+        use super::*;
+
+        /// The operator's global gate `cell` over the TLS far end `hook`.
+        fn gated(tag: &str, upstream: &FarEnd, hook: &FarEnd) -> Served {
+            served(
+                tag,
+                upstream,
+                Some(Cell {
+                    target: hook,
+                    prompt: "ro",
+                    bound: Bound::Global,
+                }),
+            )
+        }
+
+        fn patch_settings(s: &Served, settings: Value) -> Reply {
+            s.node.operator(
+                "PATCH",
+                "/api/v1/admin/hooks/cell/settings",
+                Some(&json!({ "settings": settings })),
+            )
+        }
+
+        fn config_version(s: &Served) -> Value {
+            let config = s.node.operator("GET", "/api/v1/admin/config", None);
+            assert_eq!(config.status, 200, "the config read: {}", config.text());
+            config.json()["version"].clone()
+        }
+
+        /// B.4(1): the PATCH answers 200 only once the hook is reopened with the new settings: the
+        /// next decisions request is gated by the hook asking the new URL, never the old one.
+        #[test]
+        fn a_settings_patch_reaches_the_native_hook() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start_tls(reject_409);
+            let s = gated("patch-reaches", &upstream, &hook);
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            let before = hook.decides_at("/");
+            assert!(before >= 1, "the registered gate asks its far end");
+
+            let patched = patch_settings(&s, json!({ "url": format!("{}patched", hook.url()) }));
+            assert_eq!(
+                patched.status,
+                200,
+                "the settings PATCH: {}",
+                patched.text()
+            );
+
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            assert!(
+                hook.decides_at("/patched") >= 1,
+                "the reopened hook asks the patched URL"
+            );
+            assert_eq!(
+                hook.decides_at("/"),
+                before,
+                "the hook still asks the URL the PATCH replaced"
+            );
+            assert!(
+                upstream.bodies().is_empty(),
+                "a gated unit reached the provider"
+            );
+        }
+
+        /// B.4(3): settings the hook refuses to open with answer 400 `hook_no_ack` with the hook's
+        /// own words; nothing is committed and the published hook keeps serving its old settings.
+        #[test]
+        fn a_settings_patch_the_hook_refuses_to_open_commits_nothing() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start_tls(reject_409);
+            let s = gated("patch-refused", &upstream, &hook);
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            let version = config_version(&s);
+            let before = hook.decides_at("/");
+
+            let refused = patch_settings(&s, json!({ "url": "ftp://127.0.0.1/" }));
+            assert_eq!(refused.status, 400, "the refused open: {}", refused.text());
+            let body = refused.json();
+            assert_eq!(body["error"]["reason"], "hook_no_ack", "{body}");
+            assert!(
+                body["error"]["details"]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("http:// or https://")),
+                "the hook's own refusal is in details.text: {body}"
+            );
+            assert_eq!(config_version(&s), version, "a refused open committed");
+
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            assert_eq!(
+                hook.decides_at("/"),
+                before + 1,
+                "the published hook keeps asking its old URL"
+            );
+        }
+
+        /// B.4(2): a deleted hook is unbound: the next decisions request reaches the provider and
+        /// the hook's far end is not asked again.
+        #[test]
+        fn a_deleted_hook_is_unbound() {
+            let upstream = FarEnd::start(provider);
+            let hook = FarEnd::start_tls(reject_409);
+            let s = gated("delete-unbinds", &upstream, &hook);
+            assert_refused(&s.decide(), 409, "api_usage_error");
+            let asked = hook.ops("decide");
+
+            let deleted = s.node.operator("DELETE", "/api/v1/admin/hooks/cell", None);
+            assert_eq!(deleted.status, 204, "the hook delete: {}", deleted.text());
+
+            let answer = s.decide();
+            assert_eq!(answer.status, 200, "{}", answer.text());
+            assert_eq!(upstream.bodies().len(), 1, "the provider was dialled once");
+            assert_eq!(hook.ops("decide"), asked, "a deleted hook was asked");
         }
     }
 

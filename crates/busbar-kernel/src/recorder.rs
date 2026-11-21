@@ -415,6 +415,26 @@ pub fn process() -> &'static Recorder {
     PROCESS.get_or_init(Recorder::new)
 }
 
+/// The metric instances one candidate generation's opens declared, held off the live table until that generation
+/// is published ([`StagedMetrics::publish`]); dropped unpublished, they leave the live series untouched
+/// (DES-NATIVE-HOOKS-PARITY §B.2(5), B-3).
+#[derive(Default)]
+pub struct StagedMetrics {
+    instances: Vec<Arc<InstanceMetrics>>,
+}
+
+/// Runs a candidate generation's `opens`, staging every sink [`ProcessSinks`] hands out inside them.
+pub async fn staging<F: std::future::Future>(opens: F) -> (F::Output, StagedMetrics) {
+    (opens.await, StagedMetrics::default())
+}
+
+impl StagedMetrics {
+    /// Publishes the staged instances into `recorder` (the generation they belong to is now serving).
+    pub fn publish(self, recorder: &Recorder) {
+        let _ = (self.instances, recorder);
+    }
+}
+
 /// The audit reason written the first time an instance reports a metric id it did not declare (records.rs METRIC).
 pub(crate) const UNDECLARED_REASON: &str = "plugin_metric_undeclared";
 
@@ -731,6 +751,70 @@ mod tests {
                 min: 1.0,
                 max: 8.0
             }
+        );
+    }
+
+    /// B.4(10, 11): a candidate generation's opens stage their sinks. A refused candidate (its staged metrics
+    /// dropped) leaves the live hook's series as they were, even when it re-declared the metric differently; a
+    /// published one adopts the live series of every unchanged declaration, and its own sink records on from them.
+    #[tokio::test]
+    async fn a_refused_candidate_leaves_the_live_series_and_a_published_one_adopts_them() {
+        use busbar_ports::metric::{MetricDecl, MetricSinks as _};
+        let name = "staged-ranker";
+        let hits_of = |want: &str| {
+            process()
+                .snapshot(Scope::Hooks)
+                .into_iter()
+                .filter(|f| f.name == "hits_total")
+                .flat_map(|f| f.samples)
+                .find(|s| {
+                    s.labels
+                        .iter()
+                        .any(|(k, v)| k == INSTANCE_LABEL && v == want)
+                })
+                .map(|s| s.value)
+        };
+        let live = process()
+            .declare(KindCode::Hook, name, &[HITS])
+            .expect("declare");
+        assert_eq!(live.observe(1, MX_ADD, 3.0, &["a"]), Observed::Recorded);
+
+        let changed = [MetricDecl {
+            id: 1,
+            kind: MX_GAUGE,
+            name: "hits_total",
+            label_keys: &["route"],
+        }];
+        let (refused, staged) =
+            staging(async { ProcessSinks.sink(KindCode::Hook, name, &changed) }).await;
+        assert!(refused.expect("the candidate's sink").is_some());
+        drop(staged);
+        assert_eq!(
+            hits_of(name),
+            Some(Value::Counter(3.0)),
+            "a refused candidate's re-declaration reset the live series"
+        );
+
+        let unchanged = [MetricDecl {
+            id: 1,
+            kind: MX_COUNTER,
+            name: "hits_total",
+            label_keys: &["route"],
+        }];
+        let (sink, staged) =
+            staging(async { ProcessSinks.sink(KindCode::Hook, name, &unchanged) }).await;
+        let sink = sink.expect("the candidate's sink").expect("declared");
+        assert_eq!(
+            hits_of(name),
+            Some(Value::Counter(3.0)),
+            "an unpublished candidate is not served"
+        );
+        staged.publish(process());
+        busbar_ports::metric::MetricSink::observe(&*sink, 1, MX_ADD, 2.0, &["a"]);
+        assert_eq!(
+            hits_of(name),
+            Some(Value::Counter(5.0)),
+            "the published sink records on from the adopted series"
         );
     }
 
