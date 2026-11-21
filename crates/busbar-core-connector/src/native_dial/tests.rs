@@ -370,9 +370,12 @@ mod driven {
     /// The request head the framer writes.
     const REQUEST: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
 
-    /// A transport port whose session the test puts in place itself: it offers no protocol and adds no
-    /// field, and is never asked to begin.
-    struct Stated;
+    /// A transport port whose session the test puts in place itself: it offers the protocols `offers` names
+    /// per role (`[ROLE_SERVER, ROLE_CLIENT]`; none by default), adds no field, and is never asked to begin.
+    #[derive(Default)]
+    struct Stated {
+        offers: [Vec<Box<str>>; 2],
+    }
 
     fn refused() -> PortError {
         PortError::Refused {
@@ -383,8 +386,12 @@ mod driven {
     }
 
     impl TransportPort for Stated {
-        fn alpn(&self, _: u32) -> &[Box<str>] {
-            &[]
+        fn alpn(&self, role: u32) -> &[Box<str>] {
+            match role {
+                wire::ROLE_SERVER => &self.offers[0],
+                wire::ROLE_CLIENT => &self.offers[1],
+                _ => &[],
+            }
         }
         fn defaults(&self, _: u32) -> &[(Box<str>, Box<str>)] {
             &[]
@@ -465,10 +472,22 @@ mod driven {
         open_timeout: Duration,
         tunnel: Option<Tunnel>,
     ) -> NativeConnection {
+        dial_through(Stated::default(), target, addr, tls, open_timeout, tunnel)
+    }
+
+    /// [`dial`] through the transport `port`.
+    fn dial_through(
+        port: Stated,
+        target: &str,
+        addr: SocketAddr,
+        tls: Option<Arc<rustls::ClientConfig>>,
+        open_timeout: Duration,
+        tunnel: Option<Tunnel>,
+    ) -> NativeConnection {
         NativeConnection::dial(
             NativeCarrier {
                 instance: Arc::from("stated"),
-                port: Arc::new(Stated),
+                port: Arc::new(port),
                 carrier: busbar_plugin_abi::plane::CARRIER_HTTP,
                 stall_ms: None,
                 messages: false,
@@ -1444,5 +1463,70 @@ mod driven {
                 .all(|(tag, _)| !matches!(*tag, tag::H_BUDGET_NS | tag::H_BODY_LEN)),
             "no deadline and no fixed body: neither record: {plain:?}"
         );
+    }
+
+    /// The names as an offer.
+    fn offer(names: &[&str]) -> Vec<Box<str>> {
+        names.iter().map(|name| Box::from(*name)).collect()
+    }
+
+    /// C-ALPN (L9 + C1, the core arm): a TLS dial offers exactly the transport instance's ROLE_CLIENT
+    /// protocols, never its ROLE_SERVER ones, which differ here (an offer of no protocol the far end
+    /// accepts). So an `http1_only` instance (client offer `http/1.1`) never negotiates h2 with a far end
+    /// that prefers it, `prior_knowledge` (`h2`) agrees h2 and the default (`h2, http/1.1`) agrees the far
+    /// end's choice; the far end and the connection agree the same protocol. Which offer each
+    /// transport-http setting answers is that image's arm (its repo); the adapter caches each declared
+    /// side's offer once (`adapters::transport::tests::alpn_is_cached_per_declared_side`, plugin-loader).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dial_offers_its_client_role_alpn_and_never_its_server_one() {
+        for (client, accepted, agreed) in [
+            (&["http/1.1"][..], &["h2", "http/1.1"][..], "http/1.1"),
+            (&["h2"][..], &["h2", "http/1.1"][..], "h2"),
+            (&["h2", "http/1.1"][..], &["h2", "http/1.1"][..], "h2"),
+            (&["h2", "http/1.1"][..], &["http/1.1"][..], "http/1.1"),
+        ] {
+            let pki = pki();
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+            let addr = listener.local_addr().expect("its address");
+            let mut config = (*pki.server()).clone();
+            config.alpn_protocols = accepted.iter().map(|id| id.as_bytes().to_vec()).collect();
+            let config = Arc::new(config);
+            let far = std::thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().expect("the dial");
+                let mut tls = rustls::ServerConnection::new(config).expect("a session");
+                while tls.is_handshaking() {
+                    tls.complete_io(&mut tcp).expect("the handshake");
+                }
+                let chosen = tls.alpn_protocol().map(<[u8]>::to_vec);
+                let mut rest = [0_u8; 256];
+                while matches!(tcp.read(&mut rest), Ok(1..)) {}
+                chosen
+            });
+            let port = Stated {
+                offers: [offer(&["not-offered-by-a-client"]), offer(client)],
+            };
+            let mut conn = dial_through(
+                port,
+                &format!("https://localhost:{}/", addr.port()),
+                addr,
+                Some(pki.client()),
+                HANG,
+                None,
+            );
+            until(|cx| conn.poll_flushed(cx))
+                .await
+                .unwrap_or_else(|failure| panic!("{client:?}: the handshake ends: {failure}"));
+            assert_eq!(
+                conn.agreed_alpn(),
+                Some(agreed.as_bytes()),
+                "{client:?} against {accepted:?}"
+            );
+            drop(conn);
+            assert_eq!(
+                far.join().expect("the far end").as_deref(),
+                Some(agreed.as_bytes()),
+                "{client:?}: the far end agreed what the connection did"
+            );
+        }
     }
 }

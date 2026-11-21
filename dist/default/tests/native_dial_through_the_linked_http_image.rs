@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use busbar_contract::conn::PieceKind;
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
@@ -147,7 +147,7 @@ fn a_request_dialled_through_the_linked_http_image_reaches_the_upstream_and_its_
                 ("authorization".to_owned(), b"Bearer upstream-key".to_vec()),
             ],
             body_len: Some(7),
-            budget: Some(Duration::from_secs(20)),
+            budget: Some(Instant::now() + Duration::from_secs(20)),
             sealed_in_clear: false,
         });
         let stream = std::future::poll_fn(|cx| conn.poll_send_head(cx, &mut head, true))
