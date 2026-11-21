@@ -39,6 +39,7 @@ async fn proof_role_pool_ceiling_refuses_an_over_ceiling_rotate() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({
@@ -160,6 +161,7 @@ async fn proof_role_pool_ceiling_rotates_an_in_ceiling_key() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({
@@ -272,6 +274,7 @@ async fn a_past_ceiling_rotate_releases_its_idempotency_claim() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({

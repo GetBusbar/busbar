@@ -10,7 +10,7 @@ async fn test_admin_v1_hook_health_best_effort() {
         kind: busbar_kernel::config::HookKind::Gate,
         plugin: plugin.to_string(),
         timeout_ms: 5,
-        on_error: "weighted".to_string(),
+        on_error: Some("weighted".to_string()),
         prompt: busbar_kernel::config::PromptAccess::No,
         user: busbar_kernel::config::UserAccess::No,
         priority: 0,
