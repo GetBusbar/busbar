@@ -91,7 +91,7 @@ pub struct NativeRequestLog<'a> {
 
 /// The operation class a native DATA unit's answer is delivered under (its delivery's own,
 /// `listener_native_delivery`): what the export read amendment names.
-pub const NATIVE_DATA_OP: &str = "data";
+const NATIVE_DATA_OP: &str = "data";
 
 /// Whether any export sink of `app`'s generation takes the per-request `logs` stream: where none
 /// does, the native path builds no record at all.

@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-6006: Plugin catalog blocking task failed to join (fail-soft to the compiled-in row)"
+title: "BUSBAR-6006: Plugin catalog blocking task failed to join (fail-soft to the compiled-in row) — RETIRED"
 description: "What Busbar error BUSBAR-6006 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-6006
 ---
 
 **Area:** Plugins (6xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The plugin catalog store scan ran on a `spawn_blocking` task that failed to join (cancelled or panicked). busbar fails SOFT to the always-true compiled-in catalog row rather than a 500 — this is just a plugin CATALOG read — the same posture it takes on an unparseable plugins_cfg. Rare.
+RETIRED. Nothing emits this code: the admin plugin catalog no longer fails soft to a compiled-in row. Its scan runs on a blocking worker under the scan gate, and a worker that fails to join answers the read with a 500 and reports as BUSBAR-1007 (operation `plugins.list`).
 
 ## How to fix it
 
-Investigate the logged context if it recurs — a blocking-task join failure on the catalog read is unusual. The catalog is served fail-soft in the meantime, so the admin read still returns.
+Nothing emits this code. See BUSBAR-1007.
 
 ---
 
