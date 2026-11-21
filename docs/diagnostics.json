@@ -748,12 +748,12 @@
     "number": 3102,
     "class": "config",
     "slug": "config-model-invalid",
-    "title": "A model definition is invalid",
+    "title": "A model definition is invalid — RETIRED",
     "severity": "fatal",
-    "summary": "An entry under `models:` names a provider that is not defined, or sets a per-model value outside its range: `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` that two pools declare differently. The message names the model and the field.",
-    "action": "Fix the named field under `models.<name>:`: point `provider:` at a provider defined in providers.yaml or `providers:`, use a positive value, or omit the field to take its default. Then run `busbar --validate`.",
+    "summary": "RETIRED. Core no longer emits this code: it does not judge a model's values. The llm plane refuses its own block (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.",
+    "action": "Fix the model field the llm plane's message names, then run `busbar --validate`.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-3103",
@@ -1446,7 +1446,7 @@
     "slug": "migrate-ungoverned-binding-added",
     "title": "Migration added a binding that keeps 1.5.5's ungoverned access",
     "severity": "actionable",
-    "summary": "1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (401). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `\"*\": { allowed_pools: [\"*\"] }`: every pool, no group, no budget.",
+    "summary": "1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (403 `insufficient_scope`). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `\"*\": { allowed_pools: [\"*\"] }`: every pool, no group, no budget.",
     "action": "Tighten the named binding (allowed_pools, a group with limits) or remove it to refuse those principals.",
     "since": "1.6.0",
     "retired": false

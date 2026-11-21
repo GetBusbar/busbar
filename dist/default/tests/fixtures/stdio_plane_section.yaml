@@ -1,4 +1,3 @@
 tools:
   canonical_uri: "{canonical}"
   authorization_servers: ["https://login.example.com"]
-  insecure_transport: { accept: plaintext, reason: "loopback test registration (never dialed)" }
