@@ -127,6 +127,7 @@ pub fn install<C: Connections>() {
         input_schema: config::input_schema,
         check: config::seam_check,
         build: issuer::seam_build::<C>,
+        settle: issuer::seam_settle::<C>,
         mount: mount::seam_mount,
         mount_operator: mount::seam_mount_operator,
         judge: issuer::seam_judge,
