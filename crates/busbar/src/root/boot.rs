@@ -1663,6 +1663,29 @@ impl BookPreparation {
         busbar_kernel::audit::events::engine_event(busbar_kernel::audit::events::node_boot(
             &posture,
         ));
+        // #331: a Store found behind this node's restore witness was restored to an older backup.
+        let restore = self.taken.as_ref().map(|taken| taken.restore);
+        if let Some(check) = restore {
+            if let Some(rewind) = check.rewind {
+                tracing::error!(
+                    restore_epoch = check.band.epoch,
+                    detected_at = check.band.at,
+                    witnessed_seq = rewind.witnessed_seq,
+                    stored_seq = rewind.stored_seq,
+                    recorded_here = rewind.recorded_here,
+                    "the Store was restored to an older backup: everything it held after the \
+                     backup point is gone. The config generation moves to the restore epoch's \
+                     band and single-use claims issued before now are refused; re-apply the lost \
+                     admin changes from the exported audit stream (operations guide, restoring \
+                     from a backup)"
+                );
+                if rewind.recorded_here {
+                    busbar_kernel::audit::events::engine_event(
+                        busbar_kernel::audit::events::store_restored(check, rewind),
+                    );
+                }
+            }
+        }
         // ADMIN-API-1.6 6.1: boot publishes through the same compare-and-set as every later
         // publication, so a restart never repeats a generation the previous process served.
         if let Some(live) = busbar_kernel::persistence::boot_identity::live() {
@@ -1784,6 +1807,18 @@ impl BookPreparation {
             .restore_amendments(&app.amendments, self.token.as_ref().unwrap())
             .await?;
         super::durability::report_operator_breaks(durability).await;
+        if let Some((check, rewind)) = restore
+            .and_then(|check| check.rewind.map(|rewind| (check, rewind)))
+            .filter(|(_, rewind)| rewind.recorded_here)
+        {
+            let node_seq =
+                super::durability::record_store_restore(durability, check, rewind).await?;
+            tracing::warn!(
+                node_seq,
+                restore_epoch = check.band.epoch,
+                "journal carries the StoreRestore record of the detected restore"
+            );
+        }
         self.governance.bind_deployment_caller_ref(bound.caller_ref);
         super::records_capture::warn_unkeyed();
         self.shared = Some(Arc::new(std::sync::Mutex::new(
