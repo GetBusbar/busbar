@@ -23,14 +23,24 @@ impl AdminAuthChain {
         registry: &std::sync::Arc<dyn busbar_contract::plugin_rows::PluginRows>,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
-        Self::build_on(cfg, registry.as_ref(), secret_resolver)
+        Self::build_on(
+            cfg,
+            &crate::config::IdentityProviders::default(),
+            registry.as_ref(),
+            secret_resolver,
+        )
     }
 
     /// The admin chain: `keys`, an unset operator row and a module a native auth image answers
     /// open nothing here; any other module is refused once its settings resolve (no `kind: auth`
-    /// plugin answers it).
+    /// plugin answers it). `defined` is the configuration's `identity-providers:` map: every
+    /// definition backed by the operator module is the operator credential, named in the chain or
+    /// not (v1.5.5 docs/configuration.md: the SAME module may back SEVERAL named providers, the
+    /// NAME is the instance), so `PUT /admin-auth` can name one and the lock-out guard judges it
+    /// as the operator it is.
     pub(crate) fn build_on(
         cfg: &AuthCfg,
+        defined: &crate::config::IdentityProviders,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
@@ -61,14 +71,16 @@ impl AdminAuthChain {
                     )?;
                     return Err(format!(
                         "auth.admin_auth provider '{name}' (module '{other}') could not be loaded \
-                         as a `kind: auth` plugin: no `kind: auth` plugin answers to '{other}'"
+                         as a `kind: auth` plugin: {}",
+                        unanswered_auth(registry, other)
                     ));
                 }
             }
         }
         // Every definition the admin chain can name: the admin chain's own entries (an
         // operator-backed provider under another name is resolved there and is not a hosted-login
-        // method, so `methods` never lists it), then the hosted-login methods.
+        // method, so `methods` never lists it), the hosted-login methods, then every defined
+        // provider (a `PUT /admin-auth` may name any of them). An empty `module:` names nothing.
         let defs = cfg
             .admin_auth
             .iter()
@@ -77,11 +89,33 @@ impl AdminAuthChain {
                 cfg.methods
                     .iter()
                     .map(|(n, m)| (n.as_str(), m.module.trim())),
+            )
+            .chain(
+                defined
+                    .iter()
+                    .map(|(n, d)| (n.as_str(), d.module.trim()))
+                    .filter(|(_, module)| !module.is_empty()),
             );
         Ok(Self {
             modules: foldhash::HashMap::default(),
             operator: Operator::open(op, defs, &is_op, false, foldhash::HashMap::default()),
         })
+    }
+}
+
+/// Why no `kind: auth` plugin answers `module`: a plugin in the plugins directory that answers it
+/// and that the trust policy did not admit names its reason (the chain still fails closed), else
+/// none answers.
+fn unanswered_auth(
+    registry: &dyn busbar_contract::plugin_rows::PluginRows,
+    module: &str,
+) -> String {
+    match registry.unresolved_reason(module) {
+        Some(skipped) => format!(
+            "plugin '{}' ({}) answers to '{module}' but was not loaded: {}",
+            skipped.name, skipped.file, skipped.reason
+        ),
+        None => format!("no `kind: auth` plugin answers to '{module}'"),
     }
 }
 
@@ -129,7 +163,8 @@ impl AuthMiddleware {
                     )?;
                     return Err(format!(
                         "auth.chain module '{other}' could not be loaded as a `kind: auth` \
-                         plugin: no `kind: auth` plugin answers to '{other}'"
+                         plugin: {}",
+                        unanswered_auth(registry, other)
                     ));
                 }
             }
