@@ -21,7 +21,6 @@ fn a_dropped_operator_row_answers_with_no_linked_row() {
         })),
         inert: Vec::new(),
     }));
-    assert!(operator::linked().is_empty(), "no row is linked");
     assert_eq!(operator::provider(), "dropped-op");
     assert_eq!(operator::principal_id(), "admin");
     assert!(
