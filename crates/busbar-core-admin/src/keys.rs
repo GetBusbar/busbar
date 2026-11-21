@@ -773,6 +773,31 @@ fn join_error(op: &str, e: &tokio::task::JoinError) -> Response {
 
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
+/// The mint's or rotate's `Idempotency-Key`, judged by THE ONE predicate
+/// ([`crate::valid_idempotency_key`]) before anything is done. A header that is present but
+/// malformed (empty, not ASCII, outside the alphabet or over 128) is refused: ignoring it would
+/// run the credential effect unbound, so the caller's retry would mint or rotate a second time.
+#[allow(clippy::result_large_err)]
+fn key_idempotency_header(
+    who: KeyAudit<'_>,
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<String>, Response> {
+    let Some(raw) = headers.get(IDEMPOTENCY_KEY_HEADER) else {
+        return Ok(None);
+    };
+    match raw.to_str() {
+        Ok(key) if crate::valid_idempotency_key(key) => Ok(Some(key.to_string())),
+        _ => Err(key_err(
+            who,
+            &AdminError::Validation(
+                "Idempotency-Key must be 1 to 128 characters of A-Z a-z 0-9 . _ : -; nothing was done"
+                    .into(),
+            ),
+            Cond::MalformedIdempotencyKey,
+        )),
+    }
+}
+
 /// Idempotency-Key replays of a mint or rotate. The answer carries the once-shown token, so it
 /// is held only as the exact response bytes in wiped custody: eviction, replacement, expiry and
 /// drop wipe it, and a replay writes those bytes verbatim (DES-359 r3 L6).
@@ -1078,11 +1103,10 @@ async fn create_key_owned(
         actor: &actor,
     };
 
-    let idem_key = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
+    let idem_key = match key_idempotency_header(who, &headers) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
 
     let idem_ckey: Option<(String, String)> = idem_key
         .as_ref()
@@ -1978,11 +2002,15 @@ async fn rotate_key_owned(
         return resp;
     }
 
-    let idem_ckey: Option<(String, String)> = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(|k| (actor.clone(), crate::idempotency::rotate_replay_key(&id, k)));
+    let idem_ckey: Option<(String, String)> = match key_idempotency_header(who, &headers) {
+        Ok(key) => key.map(|k| {
+            (
+                actor.clone(),
+                crate::idempotency::rotate_replay_key(&id, &k),
+            )
+        }),
+        Err(response) => return response,
+    };
     let fingerprint = busbar_contract::digest::sha256(&body);
     let mut idem_reservation: Option<crate::idempotency::Reservation<'_, SecureVec>> = None;
     if let Some(ref ck) = idem_ckey {

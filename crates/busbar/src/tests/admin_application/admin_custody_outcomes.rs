@@ -498,7 +498,7 @@ async fn abandoned_mint_finishes_replay_and_durable_settlement() {
     );
     assert_eq!(audit_rows("custody:mint", "key.create", "applied"), 1);
     assert!(matches!(
-        busbar_core_admin::idempotency::durable::claim(
+        busbar_core_admin::idempotency::durable::claim_held(
             &busbar_core_admin::idempotency::durable::scoped_store(
                 store.core.get().unwrap().clone()
             )
@@ -918,11 +918,13 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
         audit_rows("custody:applied-refresh", "key.create", "rejected"),
         0
     );
-    assert!(matches!(busbar_core_admin::idempotency::durable::claim(
+    assert!(
+        matches!(busbar_core_admin::idempotency::durable::claim_held(
         &busbar_core_admin::idempotency::durable::scoped_store(store.core.get().unwrap().clone()).unwrap(),
         &(common::credentials::principal_id("custody:applied-refresh"), create_replay_key("applied-refresh")),
         busbar_kernel::store::now(),
-    ).await, Err(busbar_core_admin::idempotency::durable::Refused::Applied(what)) if what == format!("key:{id}")));
+    ).await, Err(busbar_core_admin::idempotency::durable::Refused::Applied(what)) if what == format!("key:{id}"))
+    );
     store.fail_list.store(false, Ordering::SeqCst);
     store
         .fail_refresh_after_write
@@ -982,7 +984,7 @@ async fn a_store_error_cannot_spoof_the_typed_committed_mint_outcome() {
         0
     );
     assert!(matches!(
-        busbar_core_admin::idempotency::durable::claim(
+        busbar_core_admin::idempotency::durable::claim_held(
             &busbar_core_admin::idempotency::durable::scoped_store(
                 store.core.get().unwrap().clone()
             )
