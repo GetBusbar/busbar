@@ -253,6 +253,12 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_served_priced_call_leaves_no_memory_behind() {
+    // DIAGNOSTIC (RSS-PER-CALL, removed before landing): the fixture child's jemalloc prints its
+    // merged statistics (bins and large size classes, live regions) at exit.
+    std::env::set_var(
+        "_RJEM_MALLOC_CONF",
+        "stats_print:true,stats_print_opts:adxeh",
+    );
     let upstream = kept_alive_upstream().await;
     let card = RateCard {
         lanes: serde_json::json!({ MODEL: { "units": {
@@ -300,6 +306,15 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
              {warm_held}), {last} B after {CALLS} more ({last_held}): {per_call} \
              B a call"
         );
+        // DIAGNOSTIC (RSS-PER-CALL, removed before landing): over the bound, the child ends here
+        // without unwinding, so jemalloc's exit statistics (`_RJEM_MALLOC_CONF`, set at the test's start) show the
+        // heap as it stands, by size class.
+        if per_call >= PER_CALL_BOUND {
+            use std::io::Write as _;
+            println!("native_retained_memory: over the bound: {per_call} B a call");
+            let _ = std::io::stdout().flush();
+            std::process::exit(1);
+        }
         assert!(
             per_call < PER_CALL_BOUND,
             "each served call left {per_call} B of live heap behind (bound {PER_CALL_BOUND} B; a \
