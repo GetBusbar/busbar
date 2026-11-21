@@ -9016,7 +9016,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "The instance's projected facts (empty until the kind declares `record_attributes`).",
+            "description": "The facts the instance's plane declared its records carry (its `/kinds` row's\n`record_attributes`), each under the plane's name, from the record's sealed bytes: core\nnames none of them. Empty for a kind that declares none.",
             "type": "object"
           },
           "billing": {
@@ -9098,13 +9098,6 @@
             "description": "The allow-listed request labels (empty unless `records.labels` names some).",
             "type": "object"
           },
-          "model": {
-            "description": "The model, derived from the sealed destination.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "op_class": {
             "description": "The operation class.",
             "type": "string"
@@ -9112,13 +9105,6 @@
           "outcome": {
             "description": "`completed`, `refused`, `failed`, `aborted` or `timed_out`.",
             "type": "string"
-          },
-          "pool": {
-            "description": "Sealed (`v7`); null before.",
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "priced": {
             "description": "Whether `spend_micros` is served.",
@@ -9234,9 +9220,7 @@
           "kind",
           "instance",
           "target",
-          "model",
           "provider",
-          "pool",
           "group",
           "key",
           "user",
@@ -40209,7 +40193,7 @@
     },
     "/api/v1/admin/records": {
       "get": {
-        "description": "A read-time projection of this node's sealed per-unit audit records, oldest first. `next_cursor` is always a string; `complete: true` means caught up. With no cursor the feed starts at the oldest retained record. A request scans at most 10000 sealed records, so a filtered page may be short or empty with a cursor that continues. Records are per node: the `core/process` view `nodes` lists every node. Spend is priced at read by the rule `GET /usage` uses. A read: it mutates nothing and is never posture-gated.",
+        "description": "A read-time projection of this node's sealed per-unit audit records, oldest first. `next_cursor` is always a string; `complete: true` means caught up. With no cursor the feed starts at the oldest retained record. A request scans at most 10000 sealed records, so a filtered page may be short or empty with a cursor that continues. Records are per node: the `core/process` view `nodes` lists every node. Spend is priced at read by the rule `GET /usage` uses. A record's plane facts are its `attributes`, as its kind's `/kinds` row declares them (`record_attributes`); `attr.<name>=<value>` filters on one exactly, and an attribute no plane declares (or the `kind` filter's plane does not) is refused. A read: it mutates nothing and is never posture-gated.",
         "operationId": "GetRecords",
         "parameters": [
           {
@@ -40296,15 +40280,6 @@
             "description": "An exact filter on the record field of this name.",
             "in": "query",
             "name": "group",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "An exact filter on the record field of this name.",
-            "in": "query",
-            "name": "model",
             "required": false,
             "schema": {
               "type": "string"

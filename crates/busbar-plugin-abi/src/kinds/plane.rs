@@ -1223,6 +1223,13 @@ crate::kind! {
         /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
             FK_TEXT: u32 = 1;
             FK_LABEL: u32 = 2;
+        /// 1.6 growth, KeyDeclRec.flags, RECORD ATTRIBUTES: a fact core fills on each unit's record (GET /records
+        /// `attributes`, and the `/kinds` row's `record_attributes`) under the declared name, from what it seals for
+        /// every unit; the plane never states it. FK_CORE_SERVED = the member that served the unit (the subject of
+        /// its served lane); FK_CORE_NAMED = the member of the route's walk kind the request named, as admitted
+        /// (W_MEMBER). Each with FK_TEXT, without FK_LABEL, at most once per plane.
+            FK_CORE_SERVED: u32 = 4;
+            FK_CORE_NAMED: u32 = 8;
             FACT_KEY_FIRST: u32 = 0x300;
             FACT_KEY_LAST: u32 = 0x3FF;
         /// 1.6 growth, wants. W_MEMBER (FACT_TEXT): the member of the route's walk kind the request names.

@@ -813,7 +813,11 @@ pub(crate) fn live_planes(app: Arc<busbar_kernel::state::AppHandle>) -> PlaneLoo
         busbar_kernel::plane_driver::registry::plane_decls()
             .iter()
             .map(|decl| decl.declaration)
-            .find(|decl| decl.key == key && snapshot.plane_configured(decl))
+            // The empty key is an unqualified (1.5.5) lane's: the fallback plane's.
+            .find(|decl| {
+                (decl.key == key || (key.is_empty() && decl.fallback))
+                    && snapshot.plane_configured(decl)
+            })
     })
 }
 
