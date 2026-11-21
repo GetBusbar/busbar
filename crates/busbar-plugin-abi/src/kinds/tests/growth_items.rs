@@ -88,13 +88,20 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
         (1, 65_536, 0x400_0000)
     );
     assert_eq!((plane::FK_TEXT, plane::FK_LABEL), (1, 2));
+    // The record-attribute bits are new KeyDeclRec flags: they share none with the bits before.
+    assert_eq!((plane::FK_CORE_SERVED, plane::FK_CORE_NAMED), (4, 8));
     assert_eq!(
         (plane::FACT_KEY_FIRST, plane::FACT_KEY_LAST),
         (0x300, 0x3FF)
     );
     assert_eq!(
-        (plane::W_MEMBER, plane::W_NEEDS, plane::W_STICKY),
-        (0x106, 0x107, 0x108)
+        (
+            plane::W_MEMBER,
+            plane::W_NEEDS,
+            plane::W_STICKY,
+            plane::W_SIGHT
+        ),
+        (0x106, 0x107, 0x108, 0x109)
     );
     assert_eq!((plane::FC_RETRY_ELSEWHERE, plane::FC_MEMBER_DOWN), (11, 12));
     // P_ISSUED is a new FROM_CORE bit: it shares none with the bits before it.
@@ -255,22 +262,56 @@ fn plane_retain_max() {
     );
 }
 
+/// DESIGN-REFINE MONEY-DECLARED-UNITS: a route's money units, the next free number after D_RETAIN_MAX.
+#[test]
+fn plane_route_charges() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_CHARGES, 0x01AD);
+    assert!(is_describe(p::D_ROUTE_CHARGES) && p::LIST.contains(&p::D_ROUTE_CHARGES));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_CHARGES));
+    assert_ne!(p::D_ROUTE_CHARGES, p::D_ROUTE_SPAN);
+    assert_ne!(p::D_ROUTE_CHARGES, p::D_RETAIN_MAX);
+}
+
+/// D6: the plane's mount, the path of the one protected resource it is, the next free number after
+/// D_ROUTE_CHARGES (ABI batch 1 numbering: money first).
+#[test]
+fn plane_mount() {
+    use plane::tag as p;
+    assert_eq!(p::D_MOUNT, 0x01AE);
+    assert!(is_describe(p::D_MOUNT) && p::LIST.contains(&p::D_MOUNT));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_MOUNT));
+    assert_ne!(p::D_MOUNT, p::D_RETAIN_MAX);
+    assert_ne!(p::D_MOUNT, p::D_ROUTE_CHARGES);
+}
+
 /// OBS-HEADER-ENTRY: the head-field rules of the entry-span choice, the next free numbers after
-/// D_RETAIN_MAX.
+/// D_MOUNT (ABI batch 1 numbering).
 #[test]
 fn plane_head_span() {
     use plane::tag as p;
     for (name, got, frozen) in [
-        ("D_HEAD_SPAN", p::D_HEAD_SPAN, 0x01AD),
-        ("HS_FIELD", p::HS_FIELD, 0x01AE),
-        ("HS_PREFIX", p::HS_PREFIX, 0x01AF),
-        ("HS_SPAN", p::HS_SPAN, 0x01B0),
-        ("HS_ROUTE", p::HS_ROUTE, 0x01B1),
+        ("D_HEAD_SPAN", p::D_HEAD_SPAN, 0x01AF),
+        ("HS_FIELD", p::HS_FIELD, 0x01B0),
+        ("HS_PREFIX", p::HS_PREFIX, 0x01B1),
+        ("HS_SPAN", p::HS_SPAN, 0x01B2),
+        ("HS_ROUTE", p::HS_ROUTE, 0x01B3),
     ] {
         assert_eq!(got, frozen, "plane::{name}");
         assert!(is_describe(got) && p::LIST.contains(&got), "plane::{name}");
         assert!(!plane::RETIRED_TAGS.contains(&got), "plane::{name}");
     }
+}
+
+/// ENGINE-DESCRIBE-REQUIRES-SECTION: the config section a described plane requires, the next free number
+/// after HS_ROUTE (ABI numbers are frozen: nothing before it moved).
+#[test]
+fn plane_requires_section() {
+    use plane::tag as p;
+    assert_eq!(p::D_REQUIRES_SECTION, 0x01B2);
+    assert!(is_describe(p::D_REQUIRES_SECTION) && p::LIST.contains(&p::D_REQUIRES_SECTION));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_REQUIRES_SECTION));
+    assert_eq!(p::HS_ROUTE, 0x01B1);
 }
 
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.

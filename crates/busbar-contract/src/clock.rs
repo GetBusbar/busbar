@@ -26,7 +26,14 @@ use std::time::{Duration, Instant};
 
 use crate::work_count::{self, Work};
 
-pub use crate::services::Reading; // { wall_ns: u64, mono_ns: u64 }, unchanged
+/// A reading of the kernel's one clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    /// Nanoseconds since the Unix epoch.
+    pub wall_ns: u64,
+    /// Nanoseconds since the clock's fixed origin.
+    pub mono_ns: u64,
+}
 
 pub(crate) mod os {
     //! The engine's one reader of the operating-system clock (GROUP-time 3.2 `host_side::clock`,

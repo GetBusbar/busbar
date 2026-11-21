@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::{
     backend_only_reached, crypto_graph, no_getrandom, reached, recorded_exceptions, repo_root,
-    scan_source, SEAM_ONLY,
+    scan_source, seam_rng, seam_rng_reached, SEAM_ONLY,
 };
 
 /// The seam-only crates in a `cargo tree --prefix depth` listing, through crypto_graph's own `reached`
@@ -38,6 +38,42 @@ fn shipped_graph_cannot_hide_crypto_outside_the_root_workspace() {
 fn the_root_graph_builds_seam_only_crypto_beneath_busbar_crypto_alone() {
     let findings = crypto_graph(&repo_root()).expect("cargo tree resolves the root workspace");
     assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+/// The real tree (#288): the facade and the backend, every feature on, link no third-party random
+/// source, so neither the shipped build nor a FIPS build (which keeps the facade) draws a nonce,
+/// secret or handshake random outside the backend's DRBG.
+#[test]
+fn the_facade_and_backend_build_no_third_party_rng() {
+    let findings = seam_rng(&repo_root()).expect("cargo tree resolves busbar-crypto");
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+/// A random source beneath the seam is named with its path, once (a `(*)` repeat is not listed again).
+#[test]
+fn a_third_party_rng_beneath_the_seam_is_named_with_its_path() {
+    const SEAM: &str = "0busbar-crypto v1.6.0 (/r/crates/busbar-crypto)\n\
+                        1busbar-crypto-backend v1.6.0 (/r/crates/busbar-crypto-backend)\n\
+                        2aws-lc-rs v1.16.0\n\
+                        1dimpl v0.7.4\n2rand v0.9.5\n3rand_chacha v0.9.0\n4rand_core v0.9.5\n\
+                        3rand_core v0.9.5 (*)\n1zeroize v1.8.2\n";
+    assert_eq!(
+        seam_rng_reached(SEAM),
+        [
+            "rand v0.9.5 is built beneath busbar-crypto*, a random source outside the backend's \
+             DRBG: busbar-crypto -> dimpl -> rand",
+            "rand_chacha v0.9.0 is built beneath busbar-crypto*, a random source outside the \
+             backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_chacha",
+            "rand_core v0.9.5 is built beneath busbar-crypto*, a random source outside the \
+             backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_chacha -> rand_core",
+        ]
+    );
+    let clean = SEAM
+        .lines()
+        .filter(|l| !l.contains("dimpl") && !l.contains("rand"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(seam_rng_reached(&clean).is_empty());
 }
 
 /// The real tree: no first-party production code outside the seam names getrandom.

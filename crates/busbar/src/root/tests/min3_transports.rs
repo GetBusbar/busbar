@@ -183,6 +183,7 @@ fn the_walk_hands_back_each_opened_transport_under_its_instance_name_and_nothing
         limits: Default::default(),
         public_url: None,
         caller_upstreams: &[],
+        route_auth: None,
     };
     let specs = [
         (KindCode::Plane, spec("plane-a")),
