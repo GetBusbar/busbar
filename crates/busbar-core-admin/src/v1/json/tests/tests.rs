@@ -506,7 +506,13 @@ fn openapi_every_operation_has_a_typed_response_schema() {
                 continue;
             };
             with_body += 1;
-            let schema = &by_status[status]["content"]["application/json"]["schema"];
+            // A live stream's body is `text/event-stream`; its schema is a component as well.
+            let content = &by_status[status]["content"];
+            let schema = if content["text/event-stream"].is_object() {
+                &content["text/event-stream"]["schema"]
+            } else {
+                &content["application/json"]["schema"]
+            };
 
             if path.ends_with("/openapi.json") {
                 assert_eq!(
