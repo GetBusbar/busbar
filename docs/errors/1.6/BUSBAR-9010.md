@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-9010: jemalloc idle-purge fallback unavailable (idle RSS may not return to the OS)"
+title: "BUSBAR-9010: jemalloc idle-purge fallback unavailable (idle RSS may not return to the OS) — RETIRED"
 description: "What Busbar error BUSBAR-9010 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-9010
 ---
 
 **Area:** Boot & lifecycle (9xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The fallback idle-purge helper (for targets where jemalloc's background purge threads are compiled out, e.g. macOS) could not start — its worker thread failed to spawn, or it could not read `opt.dirty_decay_ms`. A fully IDLE process may therefore hold freed-but-unpurged dirty pages and its RSS can ratchet at the last burst's peak until traffic resumes. Request behavior is unaffected.
+RETIRED. Nothing emits this code: busbar starts no idle-purge helper thread on any target, so there is no helper that can fail to start. Freed memory is returned under jemalloc's own decay settings.
 
 ## How to fix it
 
-Usually benign — RSS is reclaimed the moment traffic resumes, and under load the helper does nothing. If steady idle RSS on a macOS build matters, investigate the logged spawn/mallctl error; the gateway serves normally regardless.
+Nothing emits this code.
 
 ---
 

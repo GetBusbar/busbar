@@ -465,13 +465,18 @@ async fn audit_sees_other_node_change_and_asc_restart_safe() {
 
     let c = native_over(store.clone()).await;
     c.restore().await.unwrap();
-    let again = c.log.list_after_store(&ask(Some(1))).await.unwrap();
+    let first = page.last_position.clone().unwrap();
+    let again = c
+        .log
+        .list_after_store(&ask(Some(first.clone())))
+        .await
+        .unwrap();
     assert!(
         again.items.is_empty() && again.complete,
         "restart resumes after seq 1"
     );
     a.emit(ADMIN_LOG, row_suffix(101, &full_row())).await;
-    let next = c.log.list_after_store(&ask(Some(1))).await.unwrap();
+    let next = c.log.list_after_store(&ask(Some(first))).await.unwrap();
     assert_eq!(seqs(&next), vec![2]);
 }
 
