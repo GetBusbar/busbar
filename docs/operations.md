@@ -56,11 +56,11 @@ What stays per node:
   store that is not `memory`: each node admits only against credit it has reserved from
   the shared store, and the store hands out credit by an atomic conditional write that
   never lets the fleet's reserved total pass the cap. So N nodes together admit no more
-  than one node would. A node reserves credit in small blocks (about 1/64 of the cap,
-  just what it needs near the cap) before admitting, so most admissions still never
-  touch the store. When a node's block runs out under a burst it answers 429 with
-  `Retry-After: 1` while it reserves more; once the fleet's credit is spent, every node
-  answers 429 until the window rolls. Tokens are still counted when the response lands,
+  than one node would. A node reserves credit only when its own runs out, asking for what the next request
+  needs plus as much again as it has already spent in the window (never more than is
+  left), so a busy node touches the store less and less often. Once the fleet's credit
+  is spent, every node answers 429 until the window rolls; if a node cannot reach the
+  store to reserve, it answers 429 without a `Retry-After`. Tokens are still counted when the response lands,
   so a `tokens` or `budget` cap can be overshot by the tokens of requests already in
   flight, exactly as on one node. Credit a node reserved but did not spend is returned
   at graceful shutdown. A node that crashes keeps its unspent credit until the window
@@ -403,8 +403,8 @@ Where the rest lives:
 - Containing a self-serve key (disable, revoke, delete across sign-in and Refresh):
   [token exchange](token-exchange.md).
 
-> Limit windows are per-process, and the caps are enforced per node even over a shared store
-> (see the fleet caveat above).
+> Limit windows are per-process; hard caps hold across the fleet on a shared store
+> (see the fleet notes above).
 
 ## Platforms: ARM and Windows
 

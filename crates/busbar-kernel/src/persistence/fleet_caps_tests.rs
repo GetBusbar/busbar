@@ -63,15 +63,8 @@ async fn a_new_record_opens_at_the_floor_and_a_short_room_grants_only_what_fits(
             .claim("group:g@day", 1, CAPS, ask(1, 5), requests(7))
             .await
             .unwrap(),
-        Claimed::Granted(requests(1)),
-        "seven already spent before any grant: three remain, so only the need is granted"
-    );
-    assert_eq!(
-        store
-            .claim("group:g@day", 1, CAPS, ask(2, 2), requests(0))
-            .await
-            .unwrap(),
-        Claimed::Granted(requests(2))
+        Claimed::Granted(requests(3)),
+        "seven already spent before any grant: three remain, so only those three are granted"
     );
     assert_eq!(
         store

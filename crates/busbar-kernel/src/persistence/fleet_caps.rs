@@ -21,8 +21,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 const NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
-/// Conflicting grants re-read and retry this many times before the claim gives up (no credit).
-const CLAIM_ATTEMPTS: usize = 16;
 
 /// One bucket's figures in the three capped metrics: requests, tokens (micro-units) and spend
 /// (the cap's own minor units). Never negative.
@@ -93,8 +91,6 @@ pub enum Claimed {
 pub enum Error {
     /// The record's bytes do not decode: no credit is granted over a record nobody can read.
     Corrupt,
-    /// Every attempt met a concurrent grant; nothing was granted.
-    Contended,
     /// The commit's outcome is unknown or was refused: treated as nothing granted (credit it may
     /// have recorded stays counted against the fleet, never handed out twice).
     Unsettled,
@@ -140,6 +136,9 @@ impl FleetCapStore {
     /// `floor` (what the fleet already spent in the window before any credit was granted). Each
     /// capped metric grants `min(want, cap - granted)`, and nothing at all unless every capped
     /// metric can grant at least `need`. Uncapped metrics grant nothing.
+    ///
+    /// A conflicting commit means another claim or return on this record committed first, so
+    /// the claim re-reads and decides again until its own commit lands or the cap is reached.
     pub async fn claim(
         &self,
         bucket: &str,
@@ -149,7 +148,7 @@ impl FleetCapStore {
         floor: Figures,
     ) -> Result<Claimed, Error> {
         let address = address(bucket, window);
-        for _ in 0..CLAIM_ATTEMPTS {
+        loop {
             let (current, record) = self.read(&address).await?;
             let mut record = record.unwrap_or(Record { granted: floor });
             let mut granted = Figures::default();
@@ -160,15 +159,7 @@ impl FleetCapStore {
                         if room < ask.need.$field {
                             return Ok(Claimed::Exhausted($metric));
                         }
-                        let want = ask.want.$field.max(ask.need.$field);
-                        let spare = want - ask.need.$field;
-                        // Near the cap a node takes only what it needs, so little credit sits
-                        // idle on one node while another is refused.
-                        granted.$field = if room < want.saturating_add(spare.saturating_mul(3)) {
-                            ask.need.$field
-                        } else {
-                            want
-                        };
+                        granted.$field = ask.want.$field.max(ask.need.$field).min(room);
                     }
                 };
             }
@@ -180,12 +171,10 @@ impl FleetCapStore {
                 return Ok(Claimed::Granted(granted));
             }
             record.granted = record.granted.plus(granted);
-            match self.put(address.clone(), current, &record).await? {
-                true => return Ok(Claimed::Granted(granted)),
-                false => continue,
+            if self.put(address.clone(), current, &record).await? {
+                return Ok(Claimed::Granted(granted));
             }
         }
-        Err(Error::Contended)
     }
 
     /// Return credit a node was granted and will never spend (graceful shutdown). Never takes
@@ -195,7 +184,7 @@ impl FleetCapStore {
             return Ok(());
         }
         let address = address(bucket, window);
-        for _ in 0..CLAIM_ATTEMPTS {
+        loop {
             let (current, record) = self.read(&address).await?;
             let Some(mut record) = record else {
                 return Ok(());
@@ -205,7 +194,6 @@ impl FleetCapStore {
                 return Ok(());
             }
         }
-        Err(Error::Contended)
     }
 
     /// The fleet's granted total on `(bucket, window)`, if the record exists.

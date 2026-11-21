@@ -1447,7 +1447,7 @@ impl GovState {
             }
             // FLEET-EXACT (BUDGET-FLEET-CAP): on a shared store this node also spends only the
             // credit the fleet granted it. A lease short of fleet credit waits out the window; a
-            // lease this node has yet to top up is retried in a second.
+            // lease this node could not top up (the store failed) carries no retry time.
             if let Err(short) =
                 self.fleet
                     .check(bucket, map.get(bucket.bucket_id), window, cost, fee)
@@ -1466,7 +1466,7 @@ impl GovState {
                         super::window_end(bucket.window, now)
                             .map(|end| end.saturating_sub(now).max(1))
                     } else {
-                        Some(1)
+                        None
                     },
                 ));
             }
