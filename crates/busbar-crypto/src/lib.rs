@@ -22,8 +22,6 @@ use core::fmt;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 mod contract;
-#[cfg(feature = "tls")]
-pub mod dtls;
 /// The power-on self-test beside the start, and the gate every call to the backend passes (#172).
 pub mod power_on;
 mod signer;
@@ -58,6 +56,17 @@ pub const VALIDATION: Option<&'static str> = b::VALIDATION;
 /// nothing else (never from [`BACKEND`], a feature, an entitlement or configuration;
 /// ADMIN-API-1.6-ONE-MODEL §10.1). Every surface that states it reads this constant.
 pub const VALIDATED_MODE: bool = VALIDATION.is_some();
+
+/// The one root config section the linked backend owns (`None` in core): the document reader admits
+/// that top-level key only when this names it, and carries its block, unread, to [`accept_section`].
+pub const CONFIG_SECTION: Option<&'static str> = b::CONFIG_SECTION;
+
+/// Hand the linked backend its [`CONFIG_SECTION`] block, as JSON text (`None`: absent), after the
+/// configuration is read and before any listener binds, on `--validate` and on each reload
+/// candidate. `Err` refuses that boot, validation or reload; a `SelfTest` code is shown verbatim.
+pub fn accept_section(block: Option<&str>) -> Result<(), Error> {
+    b::accept_section(block).map_err(map)
+}
 
 /// An algorithm or parameter the linked backend refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
