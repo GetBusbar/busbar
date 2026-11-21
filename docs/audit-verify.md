@@ -84,7 +84,9 @@ The API allows short responses, but this tool requires the exact requested windo
 empty requested window because there is no signed record to verify. Fetch the retained window up
 to the independently recorded head before using completeness mode.
 
-Unknown recipe versions, signature domains and algorithms are refused. A linked envelope uses
+Unknown recipe versions, signature domains and algorithms are refused. The tool does not check
+[`busbar.audit.link.v2`](audit-link-v2.md) lines; a range holding one is refused as an
+unsupported recipe. A linked envelope uses
 `recipe:"busbar.audit.link.v1"`, `signature_domain:"busbar.audit.stamp.v1"`, and the established
 signature algorithm. Its `records` contain the exact requested window; `cover` contains a
 consecutive authentication suffix immediately afterward; `stamps` contains complete signed pages

@@ -5,7 +5,7 @@
 
 V6 records exact scale-six quantities as canonical nonnegative decimal text. It is
 verify-only: it was selected only when a quantity could not be encoded as a whole u64, and
-this build seals every new record as [V7](audit-chain-digest-v7.md). The field names and order remain V5, and only the
+1.6.0 seals every new line as a [link line](audit-link-v1.md). The field names and order remain V5, and only the
 quantity field changes from number to text. A mixed chain dispatches each record
 by its explicit recipe and journal tag (`audit.v6` for this format).
 
