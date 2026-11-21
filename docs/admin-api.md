@@ -397,7 +397,7 @@ Core authoring definitions now include `Group`, compact `Limit`, `ChildDefault`,
 
 Read views remain projections, not full writable definitions. Group limits are whole-list replacements, so preserve every unchanged policy from readback deliberately.
 
-The live endpoint requires a booted, authenticated instance. So that tooling can consume the contract without one, every tagged release **attaches the schema as a release asset**: `busbar-openapi-<tag>.json` on the [GitHub Release](https://github.com/GetBusbar/busbar/releases). CI emits it in-repo from the same `openapi_doc()` the gateway serves (test-locked against drift), and its `info.version` is stamped from the binary's version, so each release's artifact is self-identifying. Downstream tooling can pin a client to an exact version and diff the API surface release-over-release without decompiling or running the gateway.
+The live endpoint requires a booted, authenticated instance. So that tooling can consume the contract without one, every tagged release **attaches the schema as a release asset**: `busbar-openapi-<tag>.json` at `https://getbusbar.com/download/busbar/<tag>/busbar-openapi-<tag>.json`. CI emits it in-repo from the same `openapi_doc()` the gateway serves (test-locked against drift), and its `info.version` is stamped from the binary's version, so each release's artifact is self-identifying. Downstream tooling can pin a client to an exact version and diff the API surface release-over-release without decompiling or running the gateway.
 
 ### One document, and how to read its marks
 
