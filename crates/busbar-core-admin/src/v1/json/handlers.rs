@@ -3528,7 +3528,6 @@ pub(crate) async fn hook_status(
     };
     let desired_version = current.config_version;
     let as_of = busbar_kernel::store::now();
-    let metrics = hook_status_metrics(&busbar_kernel::export::hook_families(&current), &name);
     let body = json!({
             "name": name,
             "desired": {
@@ -3539,88 +3538,14 @@ pub(crate) async fn hook_status(
             "drift": serde_json::Value::Null,
             // Invariantly an array: no drift is KNOWN here, so the list is empty rather than absent.
             "drift_keys": [],
-            // `metrics` is INVARIANTLY an array: what the hook reported through its declared METRIC
-            // records (D_METRIC), as core's recorder holds them for this instance; `[]` when it
-            // declared or reported none.
-            "metrics": metrics,
+            // `metrics` is INVARIANTLY an array — `[]` here (not `{}`) so a strict consumer decoding
+            // it as an array never has to special-case the no-status branch.
+            "metrics": [],
             "as_of": as_of,
             "source": "live",
-            "note": "the native hook echoes no running settings; metrics are core's record of what it reported",
+            "note": "hook status is not read: the native hook bindings report no status",
     });
     ok_json(StatusCode::OK, &body)
-}
-
-/// The `metrics` of `GET /hooks/{name}/status`: every sample the hooks scope serves for the instance `name`, as
-/// `{name, type, value, labels}` (labels without core's `kind` and `instance`, which the path already states).
-fn hook_status_metrics(
-    families: &[busbar_contract::export_calls::Family],
-    name: &str,
-) -> Vec<serde_json::Value> {
-    families
-        .iter()
-        .flat_map(|family| family.samples.iter().map(move |sample| (family, sample)))
-        .filter(|(_, sample)| {
-            sample
-                .labels
-                .iter()
-                .any(|(key, value)| key == "instance" && value == name)
-        })
-        .map(|(family, sample)| {
-            let labels: serde_json::Map<String, serde_json::Value> = sample
-                .labels
-                .iter()
-                .filter(|(key, _)| key != "kind" && key != "instance")
-                .map(|(key, value)| (key.clone(), json!(value)))
-                .collect();
-            let value = sample
-                .value
-                .parse::<f64>()
-                .map_or_else(|_| json!(sample.value), |v| json!(v));
-            json!({
-                "name": sample.name,
-                "type": busbar_contract::export_calls::type_word(family.kind),
-                "value": value,
-                "labels": labels,
-            })
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod hook_status_metrics_tests {
-    use busbar_contract::export_calls::codes::SCRAPE_KIND_COUNTER;
-    use busbar_contract::export_calls::{Family, Sample};
-
-    /// HOOK-NATIVE-STATUS (#456): the status of a hook carries exactly its own reported samples.
-    #[test]
-    fn a_hooks_status_metrics_are_its_own_reported_samples() {
-        let sample = |instance: &str, value: &str| Sample {
-            name: "ranked_total".into(),
-            labels: vec![
-                ("kind".into(), "hook".into()),
-                ("instance".into(), instance.into()),
-                ("tier".into(), "gold".into()),
-            ],
-            value: value.into(),
-        };
-        let families = [Family {
-            name: "ranked_total".into(),
-            help: None,
-            unit: None,
-            kind: SCRAPE_KIND_COUNTER,
-            samples: vec![sample("ranker", "2"), sample("other", "9")],
-        }];
-        assert_eq!(
-            super::hook_status_metrics(&families, "ranker"),
-            vec![serde_json::json!({
-                "name": "ranked_total",
-                "type": "counter",
-                "value": 2.0,
-                "labels": {"tier": "gold"},
-            })]
-        );
-        assert!(super::hook_status_metrics(&families, "absent").is_empty());
-    }
 }
 
 #[cfg(feature = "openapi-schema")]
