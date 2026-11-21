@@ -610,7 +610,7 @@ async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_po
         .record_write(
             &caller,
             "schema",
-            b"key",
+            b"key".to_vec(),
             RecordBytes::new(b"value".to_vec()).unwrap(),
             Box::new(move |answer| {
                 let _ = sent.send(answer);

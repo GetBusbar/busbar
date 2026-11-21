@@ -2136,11 +2136,12 @@ impl KernelServices {
         &self.pending
     }
 
+    /// The write keeps `key` as its own: the caller hands it over, it is not copied.
     pub fn record_write(
         &self,
         caller: &Caller,
         kind: &str,
-        key: &[u8],
+        key: Vec<u8>,
         value: RecordBytes,
         acked: Acked,
     ) -> Result<(), &'static str> {
@@ -2182,7 +2183,7 @@ impl KernelServices {
             self.chain_of(caller, kind)
         };
         if chain.is_some() {
-            if crate::host_chains::scope_of(key).is_none() {
+            if crate::host_chains::scope_of(&key).is_none() {
                 return Err(crate::host_chains::CHAIN_SCOPE_UNFIT);
             }
             let room = busbar_contract::bounded::MAX_RECORD_BYTES
@@ -2199,11 +2200,11 @@ impl KernelServices {
                 Some(_) => (0, crate::host_records::WriteBytes::Own(value)),
                 None => {
                     let shared = Arc::new(value);
-                    let seq = pending.enqueue(caller.namespace(), schema.as_str(), key, &shared);
+                    let seq = pending.enqueue(caller.namespace(), schema.as_str(), &key, &shared);
                     (seq, crate::host_records::WriteBytes::Shared(shared))
                 }
             };
-            let key = crate::host_records::WriteKey::Bytes(key.to_vec());
+            let key = crate::host_records::WriteKey::Bytes(key);
             Write {
                 instance: Arc::clone(caller.namespace()),
                 schema,
