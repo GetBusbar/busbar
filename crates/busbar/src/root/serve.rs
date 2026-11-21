@@ -172,6 +172,8 @@ pub(crate) struct Served {
 pub(crate) struct DataRoutes {
     pub(crate) snapshot: Arc<DispatchSnapshot>,
     pub(crate) generation: Option<Arc<busbar_kernel::host_services::ServingGeneration>>,
+    /// The generation's nest table: what a nested request, a hook's CHILD included, is routed by.
+    pub(crate) native: Arc<native_nests::NativeNests>,
 }
 
 impl std::ops::Deref for DataRoutes {
@@ -274,6 +276,8 @@ pub(crate) struct DispatchSnapshot {
     pub(crate) post: Arc<crate::root::plane_node::NodeEndPost>,
 
     pub(crate) guests: busbar_kernel::guest::GuestList,
+    /// The listing paths more than one plane declares, sealed on one line of [`Self::guests`].
+    pub(crate) listings: crate::root::port_mount::SharedListings,
 
     pub(crate) frames: Mutex<foldhash::HashMap<u64, DispatchFrame>>,
 }

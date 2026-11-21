@@ -74,6 +74,34 @@ pub(crate) struct ProtectedRules {
     pub(crate) reader: ConfigRules,
     pub(crate) images: crate::root::boot::images::BootImages,
     pub(crate) instances: Arc<crate::root::boot::inputs::BootInstances>,
+    pub(crate) booted: BootedPlanes,
+}
+
+/// The plane sections the boot's own build wrote: those planes were opened by the running image. A
+/// later configuration that writes the section of a plane the boot left unopened takes effect at the
+/// next restart, so that plane is listed as awaiting one.
+#[derive(Default)]
+pub(crate) struct BootedPlanes(std::sync::OnceLock<std::collections::BTreeSet<&'static str>>);
+
+impl BootedPlanes {
+    /// The first build is the boot's: it latches the written sections. `decls` are the plane
+    /// declarations as (section, always-open); an always-open plane is never awaiting.
+    pub(crate) fn awaiting(
+        &self,
+        written: &std::collections::BTreeSet<&'static str>,
+        decls: impl Iterator<Item = (&'static str, bool)>,
+    ) -> Vec<&'static str> {
+        let booted = self.0.get_or_init(|| written.clone());
+        let mut out: Vec<&'static str> = decls
+            .filter(|(section, fallback)| {
+                !fallback && written.contains(section) && !booted.contains(section)
+            })
+            .map(|(section, _)| section)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 impl ProtectedRules {
@@ -145,6 +173,15 @@ impl RootRules for ProtectedRules {
 
     fn held_document(&self, path: &Path) -> Option<SecureString> {
         self.reader.held_document(path)
+    }
+
+    fn planes_awaiting_restart(&self, cfg: &RootCfg) -> Vec<&'static str> {
+        self.booted.awaiting(
+            &cfg.plane_sections,
+            busbar_kernel::plane_driver::registry::plane_decls()
+                .iter()
+                .map(|decl| (decl.config_section, decl.fallback)),
+        )
     }
 
     fn fee_debt_owner(
@@ -840,4 +877,41 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
         digest: proof.finish(),
         authority,
     })
+}
+
+#[cfg(test)]
+mod awaiting_restart_tests {
+    use super::BootedPlanes;
+    use std::collections::BTreeSet;
+
+    const DECLS: [(&str, bool); 3] = [("pools", true), ("tools", false), ("agents", false)];
+
+    fn written(sections: &[&'static str]) -> BTreeSet<&'static str> {
+        sections.iter().copied().collect()
+    }
+
+    /// RELOAD-FIRST-SECTION: the first section of a plane the boot did not open is awaiting a restart.
+    #[test]
+    fn a_config_apply_writing_the_first_section_of_an_unopened_plane_awaits_restart() {
+        let booted = BootedPlanes::default();
+        assert!(booted
+            .awaiting(&written(&["pools"]), DECLS.iter().copied())
+            .is_empty());
+        assert_eq!(
+            booted.awaiting(&written(&["pools", "tools"]), DECLS.iter().copied()),
+            vec!["tools"]
+        );
+    }
+
+    /// A plane the boot opened serves under its image and is not awaiting; a fallback plane is always open.
+    #[test]
+    fn a_plane_the_boot_opened_is_not_awaiting_restart() {
+        let booted = BootedPlanes::default();
+        assert!(booted
+            .awaiting(&written(&["tools"]), DECLS.iter().copied())
+            .is_empty());
+        assert!(booted
+            .awaiting(&written(&["tools", "pools"]), DECLS.iter().copied())
+            .is_empty());
+    }
 }

@@ -359,3 +359,8 @@ pub fn measurement_lane(kind: &str, namespace: &str) -> String {
         kind.len()
     )
 }
+
+/// **A PLANE'S FEE LANE**, `"<plane>\u{1f}"`: the lane its fee units ([`PER_REQUEST`](crate::cost::PER_REQUEST),
+pub fn plane_fee_lane(plane: &str) -> String {
+    format!("{plane}{}", crate::cost::PLANE_LANE_SEP)
+}

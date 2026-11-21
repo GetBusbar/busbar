@@ -32,6 +32,7 @@ mod boot;
 #[path = "common/llm_card.rs"]
 mod llm_card;
 
+use busbar_contract::json::JsonValueTrait as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -377,7 +378,8 @@ fn admin_boot_refusals_blank_admin_token_refuses_to_start() {
 
 #[test]
 fn admin_boot_refusals_an_unregistered_auth_module_is_refused_with_the_1_5_5_bytes() {
-    let cell: serde_json::Value = serde_json::from_str(BOOT_133).expect("the golden cell parses");
+    let cell =
+        busbar_contract::json::parse_value(BOOT_133.as_bytes()).expect("the golden cell parses");
     let golden_status = cell["status"]
         .as_i64()
         .expect("the cell records its exit status");
@@ -586,7 +588,7 @@ fn chat_far_end() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                     }
                 }
                 kept.lock().expect("the heads").push(head);
-                let answer = serde_json::json!({
+                let answer = busbar_contract::json::json!({
                     "id": "chatcmpl-retired", "object": "chat.completion", "created": 1,
                     "model": "test-model",
                     "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
@@ -770,7 +772,7 @@ fn x_admin_token_is_withheld_from_the_far_end() {
         .find('{')
         .zip(minted.rfind('}'))
         .map_or("", |(open, close)| &minted[open..=close]);
-    let minted: serde_json::Value = serde_json::from_str(object)
+    let minted = busbar_contract::json::parse_value(object.as_bytes())
         .unwrap_or_else(|e| panic!("the minted key parses: {e}: {minted}"));
     let key = minted["token"]
         .as_str()
