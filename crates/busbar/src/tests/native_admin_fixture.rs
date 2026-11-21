@@ -595,9 +595,15 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             as Arc<dyn busbar_kernel::host_services::DestJudge>),
         Arc::new(config_rules),
     ));
+    // Boot is a disk read: the built App holds the document's operator definitions as the operator
+    // file-policy reference, as `main` sets it (OPERATOR-FROM-ADMITTED-AUTH §000.1).
+    let mut boot_cfg = resolution.resolve().0;
+    boot_cfg.operator_file_defs = Some(Arc::new(busbar_kernel::config::OperatorFileDefs::of(
+        &resolution.deploy.identity_providers,
+    )));
     let (mut app, rotation, limits) =
         busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
-            cfg: resolution.resolve().0,
+            cfg: boot_cfg,
             judged: None,
             plugins_cfg: plugins.clone(),
             overlay_path: overlay,
