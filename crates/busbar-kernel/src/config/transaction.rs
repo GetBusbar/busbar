@@ -170,7 +170,7 @@ impl<T, E> Outcome<T, E> {
 
     /// Persist natively before publishing the new configuration. A failed or uncertain
     /// persistence answer leaves publication unchanged and remains in Store custody.
-    pub fn commit_async_then<P, F>(next: Arc<App>, persist: P, then: F) -> Self
+    fn commit_async_then<P, F>(next: Arc<App>, persist: P, then: F) -> Self
     where
         P: std::future::Future<Output = Result<(), String>> + Send + 'static,
         F: std::future::Future<Output = Result<Outcome<T, E>, E>> + Send + 'static,

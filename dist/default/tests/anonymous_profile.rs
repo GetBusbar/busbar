@@ -327,18 +327,17 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models:
-  test-model:
-    provider: mock
 pools:
+  models:
+    test-model:
+      provider: mock
   e2e:
     members:
       - {{ model: test-model }}
   other:
     members:
       - {{ model: test-model }}
-# The upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
-llm:
+  # The upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{extra}"#,
             streams = streams_section(""),

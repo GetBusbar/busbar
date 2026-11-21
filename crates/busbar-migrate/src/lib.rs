@@ -61,6 +61,9 @@ pub use signed_routes::SignedRoute;
 mod steps;
 mod styles;
 mod templates;
+mod upstream_auth_1_5;
+mod version;
+pub use version::Grammar;
 
 pub use attempt::{attempt_file, write_with_attempt, ATTEMPT_SUFFIX};
 pub use overlay::{Selected, SelectedBy};
@@ -301,13 +304,13 @@ pub struct Inputs<'a> {
     pub env: OsEnv<'a>,
     /// v1.5.5's interpolation of config.yaml.
     pub interpolate: Interpolate<'a>,
-    /// `--ignore-overlay` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
+    /// `--config-only` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
     pub ignore_overlay: bool,
 }
 
 impl<'a> Inputs<'a> {
     /// `path`, `facts` and `check`, with an empty overlay environment, the text taken as already
-    /// resolved, and `--ignore-overlay` unset.
+    /// resolved, and `--config-only` unset.
     #[must_use]
     pub fn new(path: &'a Path, facts: &'a Facts, check: Check<'a>) -> Self {
         Self {
@@ -454,6 +457,22 @@ impl Plan {
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    /// The planned config.yaml with step 5's admin token digest applied (ADMIN-TOKEN-MIGRATE): each
+    /// operator definition's 1.5.5 `token:` resolved through [`Operator::digest`] and replaced by
+    /// `settings: {sha256}`, exactly as [`write_settled`] writes it. `None` when the plan carries no
+    /// such definition. For `busbar --validate`, which judges the document boot writes and writes
+    /// nothing; call it once the secret instances are open. The digest is never reported.
+    ///
+    /// # Errors
+    /// As step 5: CONFIG naming the definition, never a value, when the reference does not resolve;
+    /// VERIFY when the writer cannot keep the operator's text.
+    #[cold]
+    #[inline(never)]
+    pub fn planned_with_operator_digest(&self) -> Result<Option<String>, Refusal> {
+        let digested = admin_token::digest_operator_tokens(&self.planned, &self.facts)?;
+        Ok((digested != self.planned).then_some(digested))
     }
 
     /// The text the boot reads in place of the file at `path` (§3 step 2): the planned config.yaml
@@ -609,7 +628,7 @@ fn unadopted_roots(planned: &str, facts: &Facts) -> Vec<Change> {
         .map(|key| {
             let shown = migrate_1_6::escape_control(key);
             Change {
-                step: 0,
+                step: Grammar::Format(0),
                 path: vec![key.to_owned()],
                 action: Action::Report,
                 to: None,
@@ -898,12 +917,15 @@ struct Chained {
     changes: Vec<Change>,
 }
 
-/// The steps of `ladder` from `from` up to its target, one per format, over the source text in
-/// memory, then one stamp of the target (replacing a stamped start's). The shipped ladder is
-/// [`steps::SHIPPED`]; a test runs a longer one.
+/// The steps of `ladder` from the source's grammar ([`version::detect`], the one place a version is
+/// detected) up to its target, each step from the grammar the one before it wrote, over the source
+/// text in memory, then one stamp of the target (replacing a stamped start's). The shipped ladder
+/// is [`steps::SHIPPED`]; a test runs a longer one.
 ///
 /// # Errors
-/// A step's refusal; VERIFY when the ladder holds no step from a format on the way.
+/// A step's refusal; UNSUPPORTED in the shape's words when no step reads the source's older shape
+/// (a 1.x config today); VERIFY when the ladder holds no step from a format on the way, or its
+/// steps do not reach the target.
 fn chain(
     ladder: steps::Ladder<'_>,
     path: &Path,
@@ -913,6 +935,8 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
+    let detected = version::detect(source, from, facts.env)?;
+    let start = detected.grammar;
     let mut work = steps::Work {
         path,
         facts,
@@ -920,20 +944,28 @@ fn chain(
         report,
         catalog: None,
         marks: Vec::new(),
-        step: from,
+        step: start,
         changes: Vec::new(),
         typed: Vec::new(),
     };
     let mut text = source.to_owned();
     let steps::Ladder { steps, target } = ladder;
-    for at in from..target {
-        let step = steps.iter().find(|step| step.from == at).ok_or_else(|| {
-            Refusal::Authored(format!(
-                "this busbar holds no upgrade step from format {at} to {}; nothing was written",
-                at + 1
-            ))
-        })?;
+    let goal = Grammar::Format(target);
+    let mut at = start;
+    let mut taken = 0;
+    while at != goal {
+        let step = steps
+            .iter()
+            .find(|step| step.from == at)
+            .ok_or_else(|| detected.no_step(at))?;
+        taken += 1;
+        if taken > steps.len() {
+            return Err(Refusal::Authored(format!(
+                "this busbar's upgrade steps do not reach {goal} from {start}; nothing was written"
+            )));
+        }
         text = step.apply(&text, &mut work)?;
+        at = step.to;
     }
     Ok(Chained {
         text: patch::stamp(&text, target)?,
