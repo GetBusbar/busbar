@@ -2168,11 +2168,14 @@ impl EgressFarEnd<'_> {
         if let Some(fields) = native {
             fields.append_to(&mut head);
         }
-        head.extend(
-            auth.iter()
-                .filter(|f| !f.query)
-                .map(|f| (lossy(&f.name), f.value.expose(&crate::seal::lend()).clone())),
-        );
+        // Each header credential MOVES out of its custody into the head (the same allocation, never
+        // a copy): from here `auth` is read only for its names, query fields and flags.
+        head.extend(auth.iter_mut().filter(|f| !f.query).map(|f| {
+            (
+                lossy(&f.name),
+                std::mem::take(&mut f.value).into_exposed(&crate::seal::lend()),
+            )
+        }));
         head.extend(auth.iter().filter(|f| f.query).map(|f| {
             (
                 busbar_contract::conn::SEALED_QUERY_FIELD.to_owned(),

@@ -3035,7 +3035,7 @@ impl KernelServices {
                 return submit_async(pool, later, async move {
                     match records.rows.get(schema, &key).await {
                         Ok(Some(value)) => {
-                            native_record_found(value.expose(&crate::seal::lend()).clone())
+                            native_record_found(value.into_exposed(&crate::seal::lend()))
                         }
                         Ok(None) => Stored::ready(svc::ABSENT),
                         Err(_) => failed(STORE_FAILED),
@@ -3096,7 +3096,7 @@ impl KernelServices {
                                 return failed(STORE_FAILED);
                             }
                             key.drain(..scope);
-                            rows.push((key, value.expose(&crate::seal::lend()).clone()));
+                            rows.push((key, value.into_exposed(&crate::seal::lend())));
                         }
                         cursor = page.next;
                         if cursor.is_none() {

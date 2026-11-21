@@ -198,7 +198,7 @@ impl NativeOverlay {
         self.store
             .get(SCHEMA, key)
             .await
-            .map(|value| value.map(|bytes| bytes.expose(&crate::seal::lend()).clone()))
+            .map(|value| value.map(|bytes| bytes.into_exposed(&crate::seal::lend())))
             .map_err(|error| format!("config overlay read: {error:?}"))
     }
 
