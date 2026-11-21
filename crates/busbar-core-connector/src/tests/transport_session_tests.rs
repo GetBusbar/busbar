@@ -80,6 +80,9 @@ pub(crate) struct Script {
     /// Every credit the engine gave, in order: (stream, bytes) of each `emit(E_CONSUMED)`. Recorded
     /// before the framer answers the call, so a framer that models its far end's window reads it.
     credits: Arc<Mutex<Vec<(u64, u64)>>>,
+    /// Every `emit` call the framer was given, as (stream, piece set): one entry per crossing, however
+    /// many pieces it carried.
+    emits: Emits,
     dropped: Arc<AtomicU64>,
 }
 
@@ -98,6 +101,12 @@ impl Script {
         if let Some(lean) = self.lean {
             lean(call, sink);
             return Ok(());
+        }
+        if let Call::Emit { stream, piece, .. } = call {
+            self.emits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((stream, piece));
         }
         if let Call::Emit {
             stream,
@@ -213,6 +222,7 @@ struct Scripted {
     conn: TransportConn,
     seen: Arc<Mutex<Vec<Seen>>>,
     charges: Arc<Mutex<Vec<FaultReason>>>,
+    emits: Emits,
     dropped: Arc<AtomicU64>,
 }
 
@@ -275,12 +285,16 @@ pub(crate) fn lean_script(lean: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) 
         seen: Arc::default(),
         charges: Arc::default(),
         credits: Credits::default(),
+        emits: Emits::default(),
         dropped: Arc::default(),
     }
 }
 
 /// The log a scripted framer records the engine's credits in.
 type Credits = Arc<Mutex<Vec<(u64, u64)>>>;
+
+/// The log a scripted framer records each `emit` call in: (stream, piece set).
+type Emits = Arc<Mutex<Vec<(u64, u32)>>>;
 
 fn scripted(respond: Respond, stall_ms: Option<u32>, quarantined: bool) -> Scripted {
     scripted_stating(
@@ -303,6 +317,7 @@ fn scripted_stating(
 ) -> Scripted {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let charges = Arc::new(Mutex::new(Vec::new()));
+    let emits = Emits::default();
     let dropped = Arc::new(AtomicU64::new(0));
     let script = Script {
         quarantined,
@@ -312,12 +327,14 @@ fn scripted_stating(
         seen: Arc::clone(&seen),
         charges: Arc::clone(&charges),
         credits,
+        emits: Arc::clone(&emits),
         dropped: Arc::clone(&dropped),
     };
     Scripted {
         conn: TransportConn::scripted_stating(script, stall_ms, Instant::now(), session),
         seen,
         charges,
+        emits,
         dropped,
     }
 }
@@ -1917,6 +1934,93 @@ async fn a_small_answer_ready_whole_leaves_in_one_socket_write() {
         })
         .collect();
     assert_eq!(emits, [E_HEAD, E_BODY, E_END, E_CLOSE]);
+}
+
+/// ONE CROSSING PER SMALL ANSWER: a small answer core has ready whole (head, body, end, all queued
+/// before the session takes any of it) crosses to the transport in ONE `emit`, the set
+/// E_HEAD | E_BODY | E_END with one entry per piece (transport 2.0: `pieces` is a set), not one call
+/// per piece. Its bytes still leave in one socket write and its record is `whole`.
+#[tokio::test]
+async fn a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit() {
+    use busbar_contract::response_delivery::DeliveryTerminal;
+    let s = scripted(Box::new(serving), None, false);
+    let mut r = rig();
+    let (registration, registrations) = mpsc::channel(1);
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
+    let (mut peer, server) = tokio::io::duplex(64);
+    let wrote = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::new(AtomicU64::new(0));
+    let io = CountedWrites {
+        read: server,
+        wrote: Arc::clone(&wrote),
+        writes: Arc::clone(&writes),
+    };
+    let mut inbound = r.inbound;
+    let feeds = r.feeds;
+    let close = r.close;
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        let key = response_key(1);
+        let (admitted, acknowledged) = oneshot::channel();
+        registration
+            .send(RegisterResponse { key, admitted })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        // The whole answer is queued before the session is given its feed.
+        let (pieces, receiver) = mpsc::channel(3);
+        pieces.send(piece(E_HEAD, b"head")).await.unwrap();
+        pieces.send(piece(E_BODY, b"ok")).await.unwrap();
+        handles.release.freeze(key, 1).unwrap();
+        handles.release.publish(key, 1).unwrap();
+        pieces.send(piece(E_END, b"")).await.unwrap();
+        handles.input.producer_ended();
+        feeds
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        let snapshot = handles.watch.terminal().await;
+        assert_eq!(snapshot.terminal, Some(DeliveryTerminal::Complete));
+        let record = handles.watch.record().expect("the delivery record");
+        assert_eq!(
+            (record.state, record.reason, record.body_bytes),
+            ("whole", None, 2)
+        );
+        close.send(CR_NORMAL).unwrap();
+        (peer, inbound, feeds, pieces)
+    };
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), io, r.wiring)), body)
+    })
+    .await
+    .expect("the answer is delivered");
+    assert!(
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_slice(),
+        b"HokE"
+    );
+    assert_eq!(writes.load(Ordering::Relaxed), 1, "one socket write");
+    let emits = s
+        .emits
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        emits,
+        [(1, E_HEAD | E_BODY | E_END), (0, E_CLOSE)],
+        "the answer's head, body and end cross to the transport in one emit"
+    );
 }
 
 #[tokio::test]
