@@ -287,6 +287,7 @@ fn caller(inst: &Instance) -> Caller<'_> {
         deadline: Instant::now() + timeout,
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: inst.limits,
     }
 }
