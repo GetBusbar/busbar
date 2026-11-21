@@ -640,12 +640,6 @@ fn the_stated_cache_facts_bound_each_entry() {
 }
 
 #[test]
-#[ignore = "owner: crates/busbar (W2-SW-AUTH boot arm), re-checked 2026-11-20 (NO-SKIP-AUTH): (a)'s hit, (b) and (d) run as the arms of this file and c_alloc's a_verdict_cache_hit_makes_no_heap_call; (e) flush on refresh and KEYS_STALE runs below. Still unwritten here: (e) the flush on reconfigure and on close. The verdict cache is built per serving generation in crates/busbar's composition root (root/min3_admin_auth.rs AuthOwners.cache) and dies with it, so the arm is a reload of a booted gateway; crates/busbar is a bin crate this crate cannot depend on, so the arm belongs in crates/busbar's tests"]
-fn identity_arms() {
-    todo!("owner: crates/busbar boot arm (C-VERDICT-CACHE (e) reconfigure and close)")
-}
-
-#[test]
 fn one_verdict_cache_in_the_kernel() {
     // C-VERDICT-CACHE (i), busbar#268: the old service-ABI verdict cache (`host_verify.rs`, VerifyBook) is gone; the
     // one verdict cache is `auth/verdicts.rs`.
