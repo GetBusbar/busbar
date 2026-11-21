@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use busbar_contract::conn::{InstanceId, NeedId};
+use busbar_contract::conn::{ConnError, InstanceId, NeedId};
 use foldhash::HashMap;
 
 /// The test kit (a private test CA, the adoption observer) for this crate's tests and, behind
@@ -19,23 +19,357 @@ use foldhash::HashMap;
 #[path = "../test_support.rs"]
 pub mod test_support;
 
-/// Hold `value` for `member` among a need's `members`: a member already held keeps its name and
-/// takes the new value (the old one is answered); a new member's name is kept once, as it is first
-/// sealed.
-pub(crate) fn hold_member<V>(
-    members: &mut HashMap<String, V>,
-    member: &str,
-    value: V,
-) -> Option<V> {
-    if let Some(held) = members.get_mut(member) {
-        return Some(std::mem::replace(held, value));
+// A registration is held as it is sealed, at declaration: off the request path (callers:
+// `seal_anchors` and `seal_private_reach` below).
+impl<V> crate::conns::ByMember<V> {
+    /// Hold `value` for `member`: a member already held keeps its name and takes the new value (the
+    /// old one is answered); a new member's name is kept once, as it is first sealed.
+    pub(crate) fn insert(
+        &mut self,
+        owner: InstanceId,
+        need: NeedId,
+        member: &str,
+        value: V,
+    ) -> Option<V> {
+        let members = self.0.entry(owner).or_default().entry(need).or_default();
+        if let Some(held) = members.get_mut(member) {
+            return Some(std::mem::replace(held, value));
+        }
+        members.insert(member.to_owned(), value)
     }
-    members.insert(member.to_owned(), value)
 }
 
 /// Record `member`'s seal at its registration's destination, once, at declaration.
-pub(crate) fn seal_registration<V>(members: &mut BTreeMap<String, V>, member: &str, sealed: V) {
+fn seal_registration<V>(members: &mut BTreeMap<String, V>, member: &str, sealed: V) {
     members.insert(member.to_owned(), sealed);
+}
+
+// A need is declared and its registrations sealed and bound once per configuration (callers:
+// `DeclaredConns::declare`, `declare_pinned` and `bind_auth`, `PollConns::anchor` and
+// `seal_reach`, which the root calls as it loads an instance or seats a plane's members): off the
+// request path.
+impl crate::Connector {
+    /// [`DeclaredConns::declare`](busbar_contract::conn::DeclaredConns::declare): the need recorded
+    /// over the entry serving its scheme, its target judged, or the refusal and its reason kept.
+    pub(crate) fn declare_read_need(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        spec: &busbar_contract::rendering::ReadNeed,
+        target: Option<&str>,
+        trust: Option<&str>,
+    ) -> Result<(), ConnError> {
+        use crate::conns::refusal_text;
+        use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_OPERATOR_INFRASTRUCTURE};
+        use busbar_contract::conn::NeedRefusal;
+
+        let outbound = spec.direction == DIRECTION_OUTBOUND;
+
+        let per_member = |path: &str| busbar_contract::section::member_target(path).is_some();
+
+        let optional_trust = busbar_contract::section::owned_path(&spec.trust_from).is_some()
+            || spec.trust_from.starts_with("settings.");
+        let unresolved =
+            (!spec.target_from.is_empty() && !per_member(&spec.target_from) && target.is_none())
+                || (!spec.trust_from.is_empty()
+                    && !per_member(&spec.trust_from)
+                    && !optional_trust
+                    && trust.is_none());
+
+        let cleared = target
+            .filter(|t| {
+                crate::conns::settings_derived(&spec.target_from)
+                    && crate::conns::carries_userinfo(t)
+            })
+            .and_then(without_userinfo);
+        let target = cleared.as_deref().or(target);
+        let credentialed = target.is_some_and(crate::conns::carries_userinfo);
+        let untargeted_infrastructure = outbound
+            && spec.egress_class == EGRESS_OPERATOR_INFRASTRUCTURE
+            && spec.target_from.is_empty()
+            && Self::dials_natively(&spec.transport);
+        let anchored = match trust.filter(|_| outbound) {
+            None => Ok(None),
+            Some(pem) => operator_anchors(owner, need, &spec.trust_from, pem),
+        };
+        let untrusted = anchored.is_err();
+        let mut why = None;
+        let answer = match anchored {
+            Ok(_) if !outbound => {
+                if !spec.transport.is_empty() && !self.serves_scheme(&spec.transport) {
+                    why = Some(NeedRefusal::Policy(refusal_text::UNSERVED));
+                    Err(ConnError::Refused)
+                } else {
+                    self.slab.declare(owner, need);
+                    Ok(())
+                }
+            }
+            Ok(_) if untargeted_infrastructure => {
+                self.flag_once(
+                    owner,
+                    &busbar_kernel::diagnostics::PLUGIN_DECLARES_RETIRED_ABI_VALUE,
+                    busbar_kernel::audit::auditlog::PluginRefusal::Need,
+                    &crate::cold::conns::untargeted_infrastructure(&spec.transport),
+                );
+                self.set_native_need(owner, need, None);
+                Err(ConnError::Refused)
+            }
+            Ok(tls) if !(spec.transport.is_empty() || unresolved || credentialed) => self
+                .record(owner, need, &spec.transport, spec.egress_class, target, tls)
+                .inspect_err(|_| {
+                    why = Some(NeedRefusal::Policy(
+                        if self.serves_scheme(&spec.transport) {
+                            refusal_text::CHECKS
+                        } else {
+                            refusal_text::UNSERVED
+                        },
+                    ));
+                })
+                .and_then(|()| match target {
+                    Some(pinned) => self
+                        .admits_pinned(owner, need, pinned, spec.egress_class)
+                        .map_err(|refused| {
+                            self.set_native_need(owner, need, None);
+                            why = Some(refused);
+                            ConnError::Refused
+                        }),
+                    None => Ok(()),
+                }),
+            _ => {
+                why = Some(NeedRefusal::Policy(if credentialed {
+                    refusal_text::CREDENTIALED
+                } else if unresolved {
+                    refusal_text::UNRESOLVED
+                } else if untrusted {
+                    refusal_text::TRUST
+                } else {
+                    refusal_text::CHECKS
+                }));
+                self.set_native_need(owner, need, None);
+                Err(ConnError::Refused)
+            }
+        };
+        self.declared
+            .lock()
+            .expect("declared needs")
+            .insert((owner, need), (spec.clone(), answer, why));
+        answer
+    }
+
+    /// [`DeclaredConns::declare_pinned`](busbar_contract::conn::DeclaredConns::declare_pinned):
+    /// an outbound need held to `roots` alone.
+    pub(crate) fn declare_pinned_need(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        spec: &busbar_contract::rendering::ReadNeed,
+        roots: &[Vec<u8>],
+    ) -> Result<(), ConnError> {
+        use crate::conns::refusal_text;
+        use busbar_contract::conn::codes::DIRECTION_OUTBOUND;
+        use busbar_contract::conn::NeedRefusal;
+
+        // Only an outbound need that names no target and no trust of its own: its roots are the pinned ones alone.
+        let shaped = spec.direction == DIRECTION_OUTBOUND
+            && spec.target_from.is_empty()
+            && spec.trust_from.is_empty()
+            && !spec.transport.is_empty();
+        let mut why = None;
+        let answer = match crate::off_path::tls::pinned_roots_config(roots) {
+            Ok(config) if shaped => {
+                let policy = busbar_contract::transport::trust::EgressTrust {
+                    extra_anchors: roots.to_vec(),
+                    ..Default::default()
+                };
+                self.record(
+                    owner,
+                    need,
+                    &spec.transport,
+                    spec.egress_class,
+                    None,
+                    Some((Arc::new(config), policy)),
+                )
+                .inspect_err(|_| why = Some(NeedRefusal::Policy(refusal_text::UNSERVED)))
+            }
+            Ok(_) => {
+                why = Some(NeedRefusal::Policy(refusal_text::CHECKS));
+                self.set_native_need(owner, need, None);
+                Err(ConnError::Refused)
+            }
+            Err(_) => {
+                why = Some(NeedRefusal::Policy(refusal_text::TRUST));
+                self.set_native_need(owner, need, None);
+                Err(ConnError::Refused)
+            }
+        };
+        self.declared
+            .lock()
+            .expect("declared needs")
+            .insert((owner, need), (spec.clone(), answer, why));
+        answer
+    }
+
+    /// [`DeclaredConns::bind_auth`](busbar_contract::conn::DeclaredConns::bind_auth): `member`'s
+    /// auth `binding` for `origin`, held under names kept once (a name already held is not kept
+    /// again).
+    pub(crate) fn bind_member_auth(
+        &self,
+        (owner, need): (InstanceId, NeedId),
+        member: &str,
+        origin: &str,
+        binding: busbar_contract::conn::ConnAuth,
+    ) {
+        let mut auths = self.auths.lock().expect("auth bindings");
+        let members = auths.entry(owner).or_default().entry(need).or_default();
+        if let Some(origins) = members.get_mut(member) {
+            match origins.get_mut(origin) {
+                Some(held) => *held = binding,
+                None => {
+                    origins.insert(origin.to_owned(), binding);
+                }
+            }
+            return;
+        }
+        members
+            .entry(member.to_owned())
+            .or_default()
+            .insert(origin.to_owned(), binding);
+    }
+
+    /// [`PollConns::anchor`](busbar_contract::conn::PollConns::anchor): the anchors are sealed
+    /// against the authority the need's own entry locates `target` at, for the destination (no
+    /// `member`) or for the registration `member`.
+    pub(crate) fn seal_anchors(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        member: &str,
+        target: &str,
+        anchors: &busbar_contract::transport::trust::Anchors,
+    ) -> Result<(), ConnError> {
+        let native = self.native_need(owner, need);
+        // The need's own client config and its policy; else the connector's.
+        let own = native
+            .as_ref()
+            .map(|n| (n.tls.as_deref(), n.tls_policy.as_ref()));
+        let base = own.and_then(|(tls, _)| tls).or(self.tls.as_deref());
+        let policy = match own {
+            Some((Some(_), policy)) => policy,
+            _ => self.tls_policy.as_ref(),
+        };
+        let located = self
+            .place_of(owner, need, target)
+            .flatten()
+            .map(|(placed, _)| placed);
+        if anchors.private_reach && (member.is_empty() || located.is_none()) {
+            return Err(ConnError::Refused);
+        }
+        let located_secure = located.as_ref().is_some_and(|l| l.secure);
+        let at = located.map(|mut l| {
+            l.authority.make_ascii_lowercase();
+            (owner, need, l.authority)
+        });
+        let sealed = match (&at, anchors.is_empty()) {
+            (_, true) => None,
+            (None, false) => return Err(ConnError::Refused),
+            (Some(_), false) => Some(Arc::new(
+                crate::conns::tls::client::seal_with_policy(base, policy, anchors)
+                    .map_err(|_| ConnError::Refused)?,
+            )),
+        };
+
+        if member.is_empty() {
+            let Some(at) = at else {
+                return Ok(());
+            };
+            let mut anchored = self.anchored.lock().expect("anchors");
+            match sealed {
+                Some(sealed) => {
+                    anchored.insert(at, sealed);
+                }
+
+                None => {
+                    anchored.remove(&at);
+                }
+            }
+            return Ok(());
+        }
+        let mut by_member = self.member_anchored.lock().expect("anchors");
+        let mut registered = self.registered.lock().expect("anchors");
+        let before = match &at {
+            Some((_, _, authority)) => by_member.insert(
+                owner,
+                need,
+                member,
+                (authority.clone(), sealed.clone(), Arc::<str>::from(member)),
+            ),
+            None => by_member.remove(owner, need, member),
+        };
+        if let Some((was, _, _)) = before {
+            let was = (owner, need, was);
+            if let Some(at_was) = registered.get_mut(&was) {
+                at_was.members.remove(member);
+                if at_was.members.is_empty() {
+                    registered.remove(&was);
+                }
+            }
+        }
+        if at.is_none() {
+            self.reaching
+                .lock()
+                .expect("reach")
+                .remove(owner, need, member);
+        }
+        if let Some(at) = at {
+            let mut reaching = self.reaching.lock().expect("reach");
+            if anchors.private_reach {
+                reaching.insert(owner, need, member, (at.2.clone(), located_secure));
+            } else {
+                reaching.remove(owner, need, member);
+            }
+            seal_registration(
+                &mut registered.entry(at).or_default().members,
+                member,
+                sealed,
+            );
+        }
+        Ok(())
+    }
+
+    /// [`PollConns::seal_reach`](busbar_contract::conn::PollConns::seal_reach): the registration's
+    /// own target's authority, read by the need's entry as a dial reads it, holds private reach
+    /// (or, with `reach` off, no longer does).
+    pub(crate) fn seal_private_reach(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        member: &str,
+        target: &str,
+        reach: bool,
+    ) -> Result<(), ConnError> {
+        if !reach {
+            self.reaching
+                .lock()
+                .expect("reach")
+                .remove(owner, need, member);
+            return Ok(());
+        }
+        let (mut located, _) = self
+            .place_of(owner, need, target)
+            .flatten()
+            .ok_or(ConnError::Refused)?;
+        if member.is_empty() {
+            return Err(ConnError::Refused);
+        }
+        located.authority.make_ascii_lowercase();
+        self.reaching.lock().expect("reach").insert(
+            owner,
+            need,
+            member,
+            (located.authority, located.secure),
+        );
+        Ok(())
+    }
 }
 
 /// `target` without its userinfo: the authority's text up to and including its last `@` left out,
@@ -95,24 +429,6 @@ fn log_operator_anchors(owner: InstanceId, need: NeedId, trust_from: &str, roots
     }
 }
 
-/// Bind `member`'s auth `binding` for `origin`, once, keeping its names.
-pub(crate) fn bind_auth(
-    auths: &mut crate::conns::Auths,
-    (owner, need): (InstanceId, NeedId),
-    member: &str,
-    origin: &str,
-    binding: busbar_contract::conn::ConnAuth,
-) {
-    auths
-        .entry(owner)
-        .or_default()
-        .entry(need)
-        .or_default()
-        .entry(member.to_string())
-        .or_default()
-        .insert(origin.to_string(), binding);
-}
-
 // An instance's retirement lets go of what it bound and declared, once: off the request path
 // (caller: `DeclaredConns::forget`, which the root calls when an instance is unloaded).
 impl crate::Connector {
@@ -169,13 +485,8 @@ pub(crate) fn forget_owned<K: Eq + Hash, V>(map: &mut HashMap<K, V>, owned: impl
     map.retain(|k, _| !owned(k));
 }
 
-/// An owned copy of `text`, kept by a dialled connection's own record (its target, authority,
-/// member or located place), once, as the connection is dialled.
-pub(crate) fn owned(text: &str) -> String {
-    text.to_owned()
-}
-
-/// An owned copy of an optional name, as [`owned`].
+/// An owned copy of an optional name (a dialled connection's pool key), once, as the connection is
+/// dialled.
 pub(crate) fn owned_name(name: Option<&str>) -> Option<String> {
     name.map(str::to_owned)
 }
@@ -234,8 +545,24 @@ pub(crate) fn native_defaults(lines: &[(Box<str>, Box<str>)]) -> Vec<(Vec<u8>, V
         .collect()
 }
 
-/// A native connection's facts, as a caller asks for them (off the request path: no proxied request asks).
+/// The facts of a native entry's connection, once it exists, as a caller asks for them (off the
+/// request path: no proxied request asks; caller: `Conns::facts`).
 pub(crate) fn native_facts(
+    native: &crate::conns::native_conns::NativeHeld,
+) -> Result<busbar_contract::transport::ConnFacts, ConnError> {
+    let Some(exchange) = native.begin(std::task::Waker::noop()) else {
+        return Err(ConnError::Pending);
+    };
+    let facts = exchange
+        .connection()
+        .map(connection_facts)
+        .ok_or(ConnError::Pending);
+    native.end(exchange);
+    facts
+}
+
+/// One native connection's facts (for [`native_facts`]).
+fn connection_facts(
     conn: &crate::native_dial::NativeConnection,
 ) -> busbar_contract::transport::ConnFacts {
     busbar_contract::transport::ConnFacts {
@@ -250,11 +577,17 @@ pub(crate) fn native_facts(
     }
 }
 
-/// The per-core idle sets, made at the first native connection kept.
-pub(crate) fn idle_cores(count: usize) -> Box<[crate::conns::native_conns::CoreIdle]> {
-    (0..count.max(1))
-        .map(|_| crate::conns::native_conns::CoreIdle::default())
-        .collect()
+impl crate::conns::native_conns::Idle {
+    /// The per-core idle sets: made once, at the first native connection kept, and read as they
+    /// stand by every later one (no allocation after the first).
+    pub(crate) fn made_cores(&self) -> &[crate::conns::native_conns::CoreIdle] {
+        self.cores.get_or_init(|| {
+            let count = crate::pool::shard_count().max(1);
+            let mut cores = Vec::with_capacity(count);
+            cores.resize_with(count, crate::conns::native_conns::CoreIdle::default);
+            cores.into_boxed_slice()
+        })
+    }
 }
 
 /// One core's sweep: every idle connection past the posture's timeout is closed (with no lock held), and the next
