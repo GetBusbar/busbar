@@ -749,7 +749,29 @@ impl busbar_kernel::plane_grants::ReplayGuard for Unreached {
 /// `ids` (`provider-<id>`, each granting its `reader` role full admin scope), installed by the
 /// same `install` every candidate runs before it is published.
 async fn swapped_chain(base: &App, ids: &[u64]) -> Arc<App> {
+    let ports = ids
+        .iter()
+        .map(|&id| {
+            (
+                id,
+                Arc::new(Module(id)) as Arc<dyn busbar_ports::auth::AuthPort>,
+            )
+        })
+        .collect();
+    let cache = Arc::new(busbar_kernel::auth::verdicts::Verdicts::new(
+        busbar_kernel::auth::verdicts::VerdictPolicy::DEFAULT,
+    ));
+    swapped_chain_over(base, ports, cache).await
+}
+
+/// [`swapped_chain`] over the given ports and the verdict cache the candidate's owners hold.
+async fn swapped_chain_over(
+    base: &App,
+    ports: Vec<(u64, Arc<dyn busbar_ports::auth::AuthPort>)>,
+    cache: Arc<busbar_kernel::auth::verdicts::Verdicts>,
+) -> Arc<App> {
     use busbar_kernel::auth::native_chain::{AuthOwners, OpenedAuth};
+    let ids: Vec<u64> = ports.iter().map(|(id, _)| *id).collect();
     let mut app = base.clone();
     app.admin_chain = ids.iter().map(|id| format!("provider-{id}")).collect();
     for name in &app.admin_chain {
@@ -768,16 +790,16 @@ async fn swapped_chain(base: &App, ids: &[u64]) -> Arc<App> {
             )]),
         );
     }
-    let opened = ids
-        .iter()
-        .map(|&id| OpenedAuth {
+    let opened = ports
+        .into_iter()
+        .map(|(id, port)| OpenedAuth {
             who: busbar_kernel::plane_driver::port_intents::Namespace {
                 plugin: "admin-module".into(),
                 name: format!("provider-{id}").into(),
                 instance: id,
                 slot: 4,
             },
-            port: Arc::new(Module(id)),
+            port,
             methods: busbar_plugin_abi::auth::M_VERIFY,
             out_of_process: false,
             limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
@@ -796,9 +818,7 @@ async fn swapped_chain(base: &App, ids: &[u64]) -> Arc<App> {
         AuthOwners {
             issued: Arc::new(Unreached),
             replay: Arc::new(Unreached),
-            cache: Arc::new(busbar_kernel::auth::verdicts::Verdicts::new(
-                busbar_kernel::auth::verdicts::VerdictPolicy::DEFAULT,
-            )),
+            cache,
         },
         std::time::Duration::from_secs(30),
     )
@@ -844,4 +864,176 @@ async fn a_swapped_admin_chain_is_the_loops_next_door() {
             "the swapped-in empty chain admits no one ({bearer:?})"
         );
     }
+}
+
+/// A cacheable admin module (rule 1: it declares a credential header and needs no body): identifies
+/// `client-<id>` (group `reader`) for exactly the bearer `cred-<id>`, states no replay, and counts
+/// the verifies it is actually asked for.
+struct CachedModule {
+    id: u64,
+    headers: [Box<str>; 1],
+    verifies: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CachedModule {
+    fn new(id: u64, verifies: Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        Self {
+            id,
+            headers: ["authorization".into()],
+            verifies,
+        }
+    }
+}
+
+impl busbar_ports::auth::AuthPort for CachedModule {
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &self.headers
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn verify<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+        req: &busbar_ports::auth::AuthIn<'_>,
+        _: Option<&[u8]>,
+    ) -> busbar_ports::auth::Verify<'a> {
+        use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+        use busbar_ports::auth::{decode_verify_ok, Verify, VerifyAnswer, VerifyOk};
+        self.verifies
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mine = format!("Bearer cred-{}", self.id);
+        let presented = req.headers.iter().any(|pair| {
+            pair.name.get().eq_ignore_ascii_case("authorization")
+                && pair.value.get() == mine.as_bytes()
+        });
+        if !presented {
+            return Verify::Done(Ok(VerifyAnswer::NotMine));
+        }
+        let mut records = Reply::new();
+        records
+            .put_text(tag::ID_SUBJECT, &format!("client-{}", self.id))
+            .unwrap();
+        records.put_text(tag::ID_GROUP, "reader").unwrap();
+        let Ok(VerifyOk::Identity(identity)) = decode_verify_ok(Records::new(records.as_bytes()))
+        else {
+            panic!("an identity record")
+        };
+        Verify::Done(Ok(VerifyAnswer::Identity(identity)))
+    }
+    fn login<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+        _: busbar_ports::auth::LoginIn<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<busbar_ports::auth::LoginAnswer, busbar_ports::PortError>,
+    > {
+        Box::pin(async { Err(not_declared()) })
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+        _: &'a busbar_ports::auth::UpstreamIn<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<busbar_ports::auth::OutboundAnswer, busbar_ports::PortError>,
+    > {
+        Box::pin(async { Err(not_declared()) })
+    }
+    fn refresh<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<Option<u32>, busbar_ports::PortError>,
+    > {
+        Box::pin(async { Err(not_declared()) })
+    }
+    fn serve<'a>(
+        &'a self,
+        _: busbar_ports::CallCx,
+        _: &'a busbar_ports::auth::ServeIn<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<busbar_ports::auth::ServeOut, busbar_ports::PortError>,
+    > {
+        Box::pin(async { Err(not_declared()) })
+    }
+}
+
+/// C-VERDICT-CACHE (e), the reconfigure and close arms: the verdict cache is one serving
+/// generation's (`AuthOwners.cache`). A booted gateway's cache fills on a verified credential and
+/// answers the next request without the plugin; a reload's candidate has its own cache, empty, so
+/// the credential is verified afresh by the new generation and the old generation's entries are
+/// not carried; and when the old generation is closed (every holder dropped) its cache is freed.
+#[tokio::test]
+async fn a_reload_and_a_close_leave_no_verdict_cache_entries_behind() {
+    use busbar_kernel::auth::verdicts::{VerdictPolicy, Verdicts};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const INSTANCE: u64 = 51;
+    let test = OperatorReload::new();
+    let base = booted_with(test.deployment(None), &test.rules).await;
+    let generation = |verifies: &Arc<AtomicUsize>, cache: &Arc<Verdicts>| {
+        let port: Arc<dyn busbar_ports::auth::AuthPort> =
+            Arc::new(CachedModule::new(INSTANCE, Arc::clone(verifies)));
+        swapped_chain_over(&base, vec![(INSTANCE, port)], Arc::clone(cache))
+    };
+
+    let first_verifies = Arc::new(AtomicUsize::new(0));
+    let first_cache = Arc::new(Verdicts::new(VerdictPolicy::DEFAULT));
+    let first = generation(&first_verifies, &first_cache).await;
+    for _ in 0..2 {
+        assert!(
+            busbar_kernel::auth::admin_door_admits(
+                &admin_door(Arc::clone(&first), Some("cred-51")).await,
+                "GET",
+                INFO
+            ),
+            "the booted generation admits the credential"
+        );
+    }
+    assert_eq!(
+        first_verifies.load(Ordering::Relaxed),
+        1,
+        "the second request is answered from the cache"
+    );
+    assert_eq!(first_cache.keys(INSTANCE), 1, "the identity is cached");
+
+    // Reconfigure: the candidate's owners hold a cache of their own.
+    let second_verifies = Arc::new(AtomicUsize::new(0));
+    let second_cache = Arc::new(Verdicts::new(VerdictPolicy::DEFAULT));
+    let second = generation(&second_verifies, &second_cache).await;
+    assert_eq!(
+        second_cache.keys(INSTANCE),
+        0,
+        "a reloaded generation starts with no entries"
+    );
+    assert!(busbar_kernel::auth::admin_door_admits(
+        &admin_door(Arc::clone(&second), Some("cred-51")).await,
+        "GET",
+        INFO
+    ));
+    assert_eq!(
+        second_verifies.load(Ordering::Relaxed),
+        1,
+        "the reloaded generation verifies afresh"
+    );
+    assert_eq!(second_cache.keys(INSTANCE), 1);
+
+    // Close: the old generation's cache is freed with its last holder.
+    let weak = Arc::downgrade(&first_cache);
+    drop(first_cache);
+    assert!(
+        weak.upgrade().is_some(),
+        "the open generation keeps its cache"
+    );
+    drop(first);
+    assert!(
+        weak.upgrade().is_none(),
+        "a closed generation's verdict cache is freed with it"
+    );
 }

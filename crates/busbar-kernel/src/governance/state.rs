@@ -39,6 +39,18 @@ pub(crate) const REVOCATION_DURABLE_MARKER: &str = "REVOCATION APPLIED (cache re
 
 pub(crate) const ROTATION_DURABLE_MARKER: &str = "ROTATION APPLIED (new secret not returned)";
 
+/// One `PATCH /keys/{id}`: each field `None` leaves the stored value, `Some` replaces it. `allowed_scopes`
+/// is the key's whole grant after the patch (`Some(None)` is never produced by the admin door: a
+/// patch states grants, it never widens a key to every scope).
+#[derive(Default)]
+pub struct KeyEdit {
+    pub enabled: Option<bool>,
+    pub group: Option<Option<String>>,
+    pub allowed_scopes: Option<Option<Vec<busbar_contract::records::ScopeRef>>>,
+    pub labels: Option<std::collections::BTreeMap<String, String>>,
+    pub expires_at: Option<Option<u64>>,
+}
+
 /// Typed commit boundary for credential mutations. Store failures carry no claim of rejection;
 /// Applied identifies a completed durable write whose cache reconciliation failed.
 #[derive(Debug)]
@@ -204,6 +216,7 @@ impl GovState {
             budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             budget_flush_runner: BudgetFlushRunner::default(),
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
+            storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
             unit_checkpoints,
@@ -1761,6 +1774,17 @@ impl GovState {
     /// weakly. Given by value while the state is built, before it is shared, so every capture
     /// it ever offers has the owner; there is no later bind.
     #[must_use]
+    /// Marks this state as running on the process table of a config that names no `store:` (UD-09).
+    pub fn names_no_store(mut self) -> Self {
+        self.storeless = true;
+        self
+    }
+
+    /// Whether the config names no `store:`, so nothing kept here outlives this process (UD-09).
+    pub fn is_storeless(&self) -> bool {
+        self.storeless
+    }
+
     pub fn with_fee_debt_owner(
         mut self,
         owner: std::sync::Weak<dyn super::fee_debt::FeeDebtAssociate>,
