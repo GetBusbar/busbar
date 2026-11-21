@@ -9,12 +9,7 @@ use std::sync::Arc;
 
 use busbar_contract::auth_calls::{AuthCalls, OperatorClaim, OperatorClaims};
 
-use crate::operator::{LinkedAuth, Operator, OperatorCredential, DEFERRED, LINKED, OPERATOR};
-
-/// Install this build's linked auth rows. Linking a row never makes it the operator.
-pub fn install_linked(rows: &'static [LinkedAuth]) {
-    let _ = LINKED.get_or_init(|| (rows, rows.iter().map(|r| r.0).collect()));
-}
+use crate::operator::{Operator, OperatorCredential, DEFERRED, OPERATOR};
 
 /// The operator credential judged from the admitted rows' claims (OPERATOR-FROM-ADMITTED-AUTH
 /// §3.3): `words` is the one first-party claim (`Ok(None)`: none), or the refusal every config
