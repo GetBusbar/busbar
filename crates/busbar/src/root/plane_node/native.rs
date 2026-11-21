@@ -563,8 +563,16 @@ impl NativeUnit {
             return None;
         };
         let classes = self.ordinary.ordinary_classes()?;
+        // The fee's one result: until every participant ended it is not known, and the line
+        // waits for the next pulse rather than freeze a fee it cannot state.
+        let (fee, fee_count) = self.ordinary.ordinary_fee()?;
+        let fee_count = fee_count?;
         let mut usage_units = std::collections::BTreeMap::new();
         for (class, sum) in usage.by_class() {
+            // A fee unit is the fee charged at admission, counted below, never a usage line.
+            if fee.is_fee(class) {
+                continue;
+            }
             let Some(name) = classes.get(class as usize) else {
                 continue;
             };
@@ -579,8 +587,7 @@ impl NativeUnit {
         }
         Some(super::Report {
             usage: busbar_contract::billing::ExactUsage { usage_units },
-            // The native ordinary route admits with no plane fee units.
-            fee_count: 0,
+            fee_count,
             lane,
             attribution,
         })
