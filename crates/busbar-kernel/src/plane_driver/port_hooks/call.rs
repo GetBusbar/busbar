@@ -413,7 +413,6 @@ async fn invoke(
             id: &bucket.bucket_id,
             period: &bucket.budget_period,
             group: bucket.budget_group.as_deref(),
-            pool: bucket.pool.as_deref(),
             remaining_micros: bucket.remaining_micros?,
             spend_micros_at_current_rate: Some(bucket.spend_micros_at_current_rate),
             window_start_s: bucket.window_start,
