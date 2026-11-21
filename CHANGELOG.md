@@ -889,7 +889,7 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   `advanced.allow_destinations` entry that names a cloud-metadata host, address, or /32 or /128 equal
   to one refuses startup (BUSBAR-3134). `security.blocked_metadata_hosts` still extends the
   denylist. BUSBAR-5045 is retired. Signed by the owner on 2026-11-13.
-- 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); `dest.judge` refuses the operator-infrastructure class and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
+- 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); `dest.judge` refuses the operator-infrastructure class or any egress class outside the defined set and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
   The 1.6.0 ABI has no `UPGRADE_VERIFY_OFF` flag (BUSBAR-6015 is retired: nothing emits it); a CA
   PEM through `trust_from` stays honoured in 1.6.x, deprecated and refused from 1.7.0.
 - 1.6.0 Breaking: `POST /api/v1/admin/ledger/amend-rate-history` is served on every node and needs only a `full` admin grant, with no operator key or signature.
