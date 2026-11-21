@@ -117,6 +117,9 @@ async fn inspect_bounds_pathological_schema_nesting_depth() {
 /// A native plugin's inspected schema is its describe's D_SCHEMA, not the empty manifest settings_schema.
 #[tokio::test]
 async fn inspect_serves_a_native_plugins_schema_from_its_describe() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
     let directory = plugins::scratch(&format!(
         "admin-native-schema-{}",
         busbar_kernel::door::op_id().counter()
