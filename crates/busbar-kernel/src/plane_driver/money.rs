@@ -1174,7 +1174,7 @@ impl PlaneMoney {
             let fold = open.usage_fold();
             let counts = fold.counts();
             if !self.finish_checkpoint_unread(key, &open, counts, delivered, open.unread) {
-                self.bill(&open.money, open.provider.as_deref(), counts, |_| delivered);
+                self.bill(&open.money, open.provider.as_deref(), counts, || delivered);
             }
         }
         open.fee.refundable = open.money.fee.refunds(caller_status, &open.last);
@@ -1370,10 +1370,9 @@ impl PlaneMoney {
         m: &UnitMoney,
         provider: Option<&str>,
         counts: &[(u32, Count)],
-        metered: impl FnOnce(&[(u32, Count)]) -> bool,
+        metered: impl FnOnce() -> bool,
     ) {
-        let counts = &usage_only(m, counts);
-        let Some(units) = named(&m.classes, counts) else {
+        let Some(units) = named(&m.classes, usage_only(m, counts.iter().copied())) else {
             tracing::error!("exact unit count overflow refused at settlement");
             return;
         };
@@ -1391,7 +1390,7 @@ impl PlaneMoney {
             tracing::error!(%error, "exact usage accrual refused");
             return;
         }
-        if metered(counts) {
+        if metered() {
             if let Err(error) = self.gov.record_lane_counts_in_era(
                 &m.key,
                 &m.lane,
@@ -1417,7 +1416,7 @@ impl PlaneMoney {
         let Some(remaining) = remaining else {
             return false;
         };
-        let Some(usage_units) = named(&m.classes, &usage_only(m, counts)) else {
+        let Some(usage_units) = named(&m.classes, usage_only(m, counts.iter().copied())) else {
             return true;
         };
         match m.cost.price_counts_nanos(&m.lane, &usage_units) {
@@ -1460,20 +1459,36 @@ fn same_counts(last: &[UnitCount], units: &[UnitCount]) -> bool {
             .all(|(a, b)| a.class == b.class && a.source == b.source && a.amount == b.amount)
 }
 
-fn usage_only(m: &UnitMoney, counts: &[(u32, Count)]) -> Vec<(u32, Count)> {
-    counts
-        .iter()
-        .copied()
-        .filter(|(class, _)| !m.fee.is_fee(*class))
-        .collect()
+/// A plane instance's own lane, `<instance><PLANE_LANE_SEP>`: the one text the unit keeps, spelled
+/// at its exact length.
+pub(super) fn instance_lane(instance: &str) -> String {
+    let sep = crate::governance::PLANE_LANE_SEP;
+    let mut lane = String::with_capacity(instance.len() + sep.len_utf8());
+    lane.push_str(instance);
+    lane.push(sep);
+    lane
 }
 
-fn named(classes: &[String], counts: &[(u32, Count)]) -> Option<BTreeMap<String, Count>> {
+/// The counts that are usage (not the unit's fee classes), in their order, read lazily.
+fn usage_only<'a>(
+    m: &'a UnitMoney,
+    counts: impl IntoIterator<Item = (u32, Count)> + 'a,
+) -> impl Iterator<Item = (u32, Count)> + 'a {
+    counts
+        .into_iter()
+        .filter(move |(class, _)| !m.fee.is_fee(*class))
+}
+
+fn named(
+    classes: &[String],
+    counts: impl IntoIterator<Item = impl std::borrow::Borrow<(u32, Count)>>,
+) -> Option<BTreeMap<String, Count>> {
     let mut units: BTreeMap<String, Count> = BTreeMap::new();
-    for (class, amount) in counts {
-        if let Some(name) = classes.get(*class as usize) {
+    for count in counts {
+        let (class, amount) = *std::borrow::Borrow::<(u32, Count)>::borrow(&count);
+        if let Some(name) = classes.get(class as usize) {
             let n = units.entry(name.clone()).or_insert(Count::ZERO);
-            *n = n.checked_add(*amount).ok()?;
+            *n = n.checked_add(amount).ok()?;
         }
     }
     Some(units)
@@ -1535,14 +1550,17 @@ impl MoneySeam for PlaneMoney {
                 let fee = u128::try_from(open.money.cost.request_fee_on(plane))
                     .ok()
                     .and_then(|n| n.checked_mul(busbar_kernel_ledger::cost::NANOS_PER_CENT));
-                let total = named(&open.money.classes, &usage_only(&open.money, &counts))
-                    .and_then(|counts| {
-                        open.money
-                            .cost
-                            .price_counts_nanos(&open.money.lane, &counts)
-                    })
-                    .zip(fee)
-                    .and_then(|(usage, fee)| usage.checked_add(fee));
+                let total = named(
+                    &open.money.classes,
+                    usage_only(&open.money, counts.iter().copied()),
+                )
+                .and_then(|counts| {
+                    open.money
+                        .cost
+                        .price_counts_nanos(&open.money.lane, &counts)
+                })
+                .zip(fee)
+                .and_then(|(usage, fee)| usage.checked_add(fee));
                 match total {
                     None => return Checkpoint::Unpriced,
                     Some(total) => total >= u128::from(ceiling) * 1_000,
@@ -1573,7 +1591,7 @@ impl MoneySeam for PlaneMoney {
                 ctx.key,
                 open,
                 &counts,
-                bills(&usage_only(&open.money, &counts)),
+                bills(usage_only(&open.money, counts.iter().copied())),
             ) else {
                 open.snapshot_refused = true;
                 return Checkpoint::Unpriced;
@@ -1614,7 +1632,7 @@ impl MoneySeam for PlaneMoney {
                 ctx.key,
                 open,
                 &bill.billed,
-                bills(&usage_only(&open.money, &bill.billed)),
+                bills(usage_only(&open.money, bill.billed.iter().copied())),
                 bill.unread.or(open.unread),
             );
             let money = open.money.clone();
@@ -1627,7 +1645,9 @@ impl MoneySeam for PlaneMoney {
             (money, provider, removed, durable)
         };
         if !durable {
-            self.bill(&money, provider.as_deref(), &bill.billed, bills);
+            self.bill(&money, provider.as_deref(), &bill.billed, || {
+                bills(usage_only(&money, bill.billed.iter().copied()))
+            });
         }
         drop(removed);
     }
@@ -1658,10 +1678,12 @@ impl MoneySeam for PlaneMoney {
                     ctx.key,
                     &open,
                     &counts,
-                    bills(&usage_only(&open.money, &counts)),
+                    bills(usage_only(&open.money, counts.iter().copied())),
                     open.unread,
                 ) {
-                    self.bill(&open.money, open.provider.as_deref(), &counts, bills);
+                    self.bill(&open.money, open.provider.as_deref(), &counts, || {
+                        bills(usage_only(&open.money, counts.iter().copied()))
+                    });
                 }
             } else if !open.ledgered {
                 // Empty abandoned units still retire their last running snapshot.
@@ -1709,7 +1731,7 @@ impl MoneySeam for PlaneMoney {
                 ctx.key,
                 open,
                 &counts,
-                bills(&usage_only(&open.money, &counts)),
+                bills(usage_only(&open.money, counts.iter().copied())),
                 open.unread,
             );
             let removed = if open.abandoned {
@@ -1720,7 +1742,9 @@ impl MoneySeam for PlaneMoney {
             (money, provider, counts, removed, durable)
         };
         if !durable {
-            self.bill(&money, provider.as_deref(), &counts, bills);
+            self.bill(&money, provider.as_deref(), &counts, || {
+                bills(usage_only(&money, counts.iter().copied()))
+            });
         }
         drop(removed);
     }
@@ -1796,8 +1820,8 @@ fn locked<T>(shard: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn bills(usage: &[(u32, Count)]) -> bool {
-    usage.iter().any(|(_, n)| *n > Count::ZERO)
+fn bills(usage: impl IntoIterator<Item = (u32, Count)>) -> bool {
+    usage.into_iter().any(|(_, n)| n > Count::ZERO)
 }
 
 #[cfg(test)]
