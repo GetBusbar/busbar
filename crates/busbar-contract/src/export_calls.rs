@@ -309,7 +309,13 @@ impl RecorderRequirements {
             let Some(value) = settings.get(setting) else {
                 continue;
             };
-            let Some(stated) = value.as_u64() else {
+            // A number read from the config document keeps its lexeme (a raw number, which
+            // `as_u64` does not read); a number built in code is read as its value.
+            let stated = match value.as_raw_number() {
+                Some(raw) => raw.as_str().parse::<u64>().ok(),
+                None => value.as_u64(),
+            };
+            let Some(stated) = stated else {
                 return Err(format!(
                     "settings.{setting}: the recorder's {field} is not an unsigned integer"
                 ));
