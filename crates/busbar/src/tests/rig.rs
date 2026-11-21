@@ -128,20 +128,12 @@ pub(super) fn actual_store(
     tag: &str,
 ) -> (String, std::path::PathBuf, busbar_contract::json::Value) {
     crate::dist_root_install::install();
-    let store_library = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&store_library).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &store_library,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
     let directory = crate::root::test_plugins::scratch(tag);
-    let archive = crate::root::test_plugins::signed(
-        &crate::dist_root_install::release_key(),
-        manifest,
-        &std::fs::read(store_library).expect("the actual Store artifact reads"),
-    );
-    std::fs::write(directory.join("store.tar.gz"), archive).expect("stage the actual Store");
+    let [module] = <[String; 1]>::try_from(crate::root::test_plugins::stage(
+        &directory,
+        &[crate::root::test_plugins::STORE_IMAGE],
+    ))
+    .expect("one staged Store");
     let settings = crate::root::test_plugins::application_store_settings(&directory);
     (module, directory, settings)
 }
