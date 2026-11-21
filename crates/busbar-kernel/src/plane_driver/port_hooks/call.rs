@@ -78,10 +78,16 @@ pub(super) enum Failed {
     Port,
 }
 
-/// `CandidateRec.flags` presence bit 32: `error_rate_ppm` holds a breaker sample. The wire number
-/// hook 3.0 had retired, restored with `candidate_error_rate` (owner decision UD-07); the hook ABI
-/// (`busbar-plugin-abi` kinds/hook.rs) is to name it again (NEEDS row UD-07-ERRRATE).
-const C_HAS_ERROR_RATE: u32 = 32;
+/// The breaker word a member's standing carries, as `CandidateRec.breaker` (BREAKER_*); `None` for
+/// a word the hook ABI does not name.
+fn breaker_code(state: &str) -> Option<u32> {
+    match state {
+        "closed" => Some(abi::BREAKER_CLOSED),
+        "open" => Some(abi::BREAKER_OPEN),
+        "half_open" => Some(abi::BREAKER_HALF_OPEN),
+        _ => None,
+    }
+}
 
 fn ppm(value: f64) -> u32 {
     if !value.is_finite() {
@@ -275,9 +281,17 @@ async fn invoke(
     let priced = call
         .signals
         .wants(busbar_contract::signal::Signal::CandidateRouteCost);
+    // The three opt-in candidate signals are encoded only for a call that requested them (§E,
+    // #459): omission grants no additional signal.
     let error_rate_wanted = call
         .signals
         .wants(busbar_contract::signal::Signal::CandidateErrorRate);
+    let breaker_wanted = call
+        .signals
+        .wants(busbar_contract::signal::Signal::CandidateBreakerState);
+    let p95_wanted = call
+        .signals
+        .wants(busbar_contract::signal::Signal::CandidateLatencyP95Ms);
     let mut tags = smallvec::SmallVec::<[Tags<'_>; CANDIDATES_INLINE]>::new();
     let mut costs = smallvec::SmallVec::<[Terms<'_>; CANDIDATES_INLINE]>::new();
     for candidate in input.candidates.iter() {
@@ -317,7 +331,7 @@ async fn invoke(
                     error_rate_ppm: 0,
                     breaker: 0,
                     rate_headroom_ppm: 0,
-                    _r: 0,
+                    latency_p95_ms: 0,
                     weight: facts.weight,
                     available_concurrency: u32::try_from(facts.available_concurrency)
                         .unwrap_or(u32::MAX),
@@ -342,8 +356,22 @@ async fn invoke(
                 // list took), only for a hook that asked for it; no outcome yet = no sample.
                 if error_rate_wanted {
                     if let Some(value) = facts.error_rate {
-                        rec.flags |= C_HAS_ERROR_RATE;
+                        rec.flags |= abi::C_HAS_ERROR_RATE;
                         rec.error_rate_ppm = ppm(value);
+                    }
+                }
+                // The member's breaker in the pool, whenever the lane has one.
+                if breaker_wanted {
+                    if let Some(code) = facts.breaker_state.and_then(breaker_code) {
+                        rec.flags |= abi::C_HAS_BREAKER;
+                        rec.breaker = code;
+                    }
+                }
+                // The p95 in whole milliseconds, saturating; no sample held = no bit.
+                if p95_wanted {
+                    if let Some(value) = facts.latency_p95_ms {
+                        rec.flags |= abi::C_HAS_LATENCY_P95;
+                        rec.latency_p95_ms = u32::try_from(value).unwrap_or(u32::MAX);
                     }
                 }
                 if let Some(value) = input.selected.rate_headroom {

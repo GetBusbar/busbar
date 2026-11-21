@@ -731,14 +731,9 @@ async fn recs_shown_with(
     signals: &[busbar_contract::signal::Signal],
     error_rate: Option<f64>,
 ) -> Vec<abi::CandidateRec> {
-    let fixture = Fixture::new();
-    let spy = Arc::new(RecSpy(Mutex::default()));
-    let mut call = configured(spy.clone(), PromptAccess::No, UserAccess::No);
-    for &signal in signals {
-        Arc::get_mut(&mut call).unwrap().signals.insert(signal);
-    }
-    let candidates = [CandidateView {
-        facts: CandidateFacts {
+    recs_of(
+        signals,
+        CandidateFacts {
             idx: 0,
             model: "m".into(),
             error_rate,
@@ -746,6 +741,24 @@ async fn recs_shown_with(
             latency_p95_ms: Some(120),
             ..Default::default()
         },
+    )
+    .await
+}
+
+/// The candidate records one route call shows a hook that requested `signals`, over one member
+/// standing as `facts` states.
+async fn recs_of(
+    signals: &[busbar_contract::signal::Signal],
+    facts: CandidateFacts,
+) -> Vec<abi::CandidateRec> {
+    let fixture = Fixture::new();
+    let spy = Arc::new(RecSpy(Mutex::default()));
+    let mut call = configured(spy.clone(), PromptAccess::No, UserAccess::No);
+    for &signal in signals {
+        Arc::get_mut(&mut call).unwrap().signals.insert(signal);
+    }
+    let candidates = [CandidateView {
+        facts,
         lane: "plane/lane-a".into(),
     }];
     let projection = Projection::default();
@@ -769,12 +782,126 @@ async fn a_non_requesting_hook_sees_no_error_rate_breaker_or_p95() {
         "the error rate is shown only to a hook that asked for it"
     );
     assert_eq!(rec.error_rate_ppm, 0);
+    assert_eq!(rec.flags & abi::C_HAS_BREAKER, 0, "no breaker unasked");
+    assert_eq!(rec.breaker, 0);
+    assert_eq!(rec.flags & abi::C_HAS_LATENCY_P95, 0, "no p95 unasked");
+    assert_eq!(rec.latency_p95_ms, 0);
+}
+
+/// Presence bit 32 of `CandidateRec.flags`: `error_rate_ppm` holds a breaker sample (the owner's
+/// UD-07 restored the signal under the number hook 3.0 had retired; the ABI names it again).
+const C_HAS_ERROR_RATE: u32 = abi::C_HAS_ERROR_RATE;
+
+/// RED before §E (#459): a hook that requested all three opt-in candidate signals (1.5.5 sent the
+/// breaker state; p95 was accepted) is shown each with its presence bit: the error rate as ppm,
+/// the breaker as BREAKER_OPEN, the p95 in whole milliseconds. Before, the breaker and the p95
+/// never reached a native hook (the configuration was refused at boot).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_requesting_hook_sees_latency_p95_breaker_and_error_rate_with_presence_bits() {
+    use busbar_contract::signal::Signal;
+    let recs = recs_shown(&[
+        Signal::CandidateErrorRate,
+        Signal::CandidateBreakerState,
+        Signal::CandidateLatencyP95Ms,
+    ])
+    .await;
+    assert_eq!(recs.len(), 1);
+    let rec = recs[0];
+    let opt_in = C_HAS_ERROR_RATE | abi::C_HAS_BREAKER | abi::C_HAS_LATENCY_P95;
+    assert_eq!(rec.flags & opt_in, opt_in);
+    assert_eq!(rec.error_rate_ppm, 250_000);
+    assert_eq!(rec.breaker, abi::BREAKER_OPEN);
+    assert_eq!(rec.latency_p95_ms, 120);
+
+    // Each signal is its own opt-in: asking for one moves only its own bit.
+    let breaker_only = recs_shown(&[Signal::CandidateBreakerState]).await;
+    assert_eq!(breaker_only[0].flags & opt_in, abi::C_HAS_BREAKER);
+    assert_eq!(breaker_only[0].latency_p95_ms, 0);
+    assert_eq!(breaker_only[0].error_rate_ppm, 0);
+    let p95_only = recs_shown(&[Signal::CandidateLatencyP95Ms]).await;
+    assert_eq!(p95_only[0].flags & opt_in, abi::C_HAS_LATENCY_P95);
+    assert_eq!(p95_only[0].breaker, 0);
+}
+
+/// The breaker word maps onto BREAKER_*; a member with no breaker, or a p95 with no sample, keeps
+/// its bit clear (no sample is never a made-up value).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn breaker_states_map_and_an_absent_sample_keeps_its_bit_clear() {
+    use busbar_contract::signal::Signal;
+    let asked = [Signal::CandidateBreakerState, Signal::CandidateLatencyP95Ms];
+    for (word, code) in [
+        ("closed", abi::BREAKER_CLOSED),
+        ("open", abi::BREAKER_OPEN),
+        ("half_open", abi::BREAKER_HALF_OPEN),
+    ] {
+        let facts = CandidateFacts {
+            breaker_state: Some(word),
+            ..Default::default()
+        };
+        let rec = recs_of(&asked, facts).await[0];
+        assert_eq!(rec.flags & abi::C_HAS_BREAKER, abi::C_HAS_BREAKER, "{word}");
+        assert_eq!(rec.breaker, code, "{word}");
+        assert_eq!(rec.flags & abi::C_HAS_LATENCY_P95, 0, "no p95 sample");
+        assert_eq!(rec.latency_p95_ms, 0);
+    }
+    let rec = recs_of(&asked, CandidateFacts::default()).await[0];
+    assert_eq!(rec.flags & (abi::C_HAS_BREAKER | abi::C_HAS_LATENCY_P95), 0);
     assert_eq!(rec.breaker, 0);
 }
 
-/// Presence bit 32 of `CandidateRec.flags`: `error_rate_ppm` holds a breaker sample (the wire
-/// number hook 3.0 had retired; the owner's UD-07 restored the signal under the same number).
-const C_HAS_ERROR_RATE: u32 = 32;
+/// The p95 is whole milliseconds and saturates at u32::MAX rather than wrapping.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn latency_p95_saturates_at_u32_max() {
+    let asked = [busbar_contract::signal::Signal::CandidateLatencyP95Ms];
+    for (sample, shown) in [
+        (0, 0),
+        (1, 1),
+        (u64::from(u32::MAX), u32::MAX),
+        (u64::from(u32::MAX) + 1, u32::MAX),
+        (u64::MAX, u32::MAX),
+    ] {
+        let facts = CandidateFacts {
+            latency_p95_ms: Some(sample),
+            ..Default::default()
+        };
+        let rec = recs_of(&asked, facts).await[0];
+        assert_eq!(rec.flags & abi::C_HAS_LATENCY_P95, abi::C_HAS_LATENCY_P95);
+        assert_eq!(rec.latency_p95_ms, shown, "{sample}");
+    }
+}
+
+/// §E is additive: `_r` became `latency_p95_ms` in place, so the record's size and every offset
+/// are unchanged and an image built before reads the same bytes.
+#[test]
+fn candidate_rec_layout_unchanged() {
+    use std::mem::{offset_of, size_of};
+    type R = abi::CandidateRec;
+    assert_eq!(size_of::<R>(), 64);
+    assert_eq!(offset_of!(R, index), 0);
+    assert_eq!(offset_of!(R, flags), 4);
+    assert_eq!(offset_of!(R, context_max), 8);
+    assert_eq!(offset_of!(R, cost_per_mtok_micros), 16);
+    assert_eq!(offset_of!(R, latency_ms), 24);
+    assert_eq!(offset_of!(R, budget_remaining_micros), 32);
+    assert_eq!(offset_of!(R, error_rate_ppm), 40);
+    assert_eq!(offset_of!(R, breaker), 44);
+    assert_eq!(offset_of!(R, rate_headroom_ppm), 48);
+    assert_eq!(offset_of!(R, latency_p95_ms), 52);
+    assert_eq!(offset_of!(R, weight), 56);
+    assert_eq!(offset_of!(R, available_concurrency), 60);
+    // The presence bits are distinct.
+    let bits = [
+        abi::C_HAS_LATENCY,
+        abi::C_HAS_BUDGET,
+        abi::C_HAS_RATE_HEADROOM,
+        abi::C_HAS_CONTEXT_MAX,
+        abi::C_HAS_COST,
+        abi::C_HAS_ERROR_RATE,
+        abi::C_HAS_BREAKER,
+        abi::C_HAS_LATENCY_P95,
+    ];
+    assert_eq!(bits.iter().fold(0, |all, bit| all | bit).count_ones(), 8);
+}
 
 /// RED before UD-07 (the owner: "restore core hook signal candidate_error_rate (plane-neutral)";
 /// 1.6.0 had retired it, so a 1.5.5 hook that ranked on it silently lost it): a hook that asks
