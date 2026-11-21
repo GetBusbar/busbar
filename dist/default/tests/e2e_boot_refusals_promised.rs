@@ -507,10 +507,10 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
     let open = c94_node("c94-open", false);
     for (verb, method, path, body) in config_mutations(&open, &gate) {
         // An unlocked node refusing these bodies is an open fault another card proves: admin auth
-        // (BUSBAR-8107 though the new chain keeps admin-tokens) is ADMIN-AUTH-GUARD, hooks and
-        // groups ("native candidate has no complete generation with dormant workers") are
-        // E-ROLLBACK and GROUP-CREATE-PANIC. Their locked refusals are still asserted below.
-        if matches!(verb, "admin auth" | "hooks" | "groups") {
+        // (BUSBAR-8107 though the new chain keeps admin-tokens) is ADMIN-AUTH-GUARD, groups
+        // ("native candidate has no complete generation with dormant workers") are E-ROLLBACK and
+        // GROUP-CREATE-PANIC. Their locked refusals are still asserted below.
+        if matches!(verb, "admin auth" | "groups") {
             continue;
         }
         let reply = config_write(&open, method, path, &body);
@@ -524,6 +524,11 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
         let taken = reads(&open, "control");
         let held = match verb {
             "settings" => taken.settings.contains(PROBE_HOST),
+            "hooks" => {
+                open.operator("GET", &format!("/api/v1/admin/hooks/{HOOK}"), None)
+                    .status
+                    == 200
+            }
             _ => reply.json()["applied"].as_bool() == Some(true),
         };
         assert!(
