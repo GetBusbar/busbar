@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! HA: every node writes its own admin audit chain. `GET /audit` without `chain=` is the fleet
+//! view (every chain merged by time); with `chain=` it is that one chain in `seq` order, the exact
+//! feed; every page names each chain it holds.
+
+use super::*;
+
+fn row(chain: &str, seq: u64, at_ms: u64, action: &str) -> AuditEntry {
+    AuditEntry {
+        chain: chain.into(),
+        seq,
+        ts: at_ms / 1000,
+        at_ms: Some(at_ms),
+        action: action.into(),
+        resource: "r".into(),
+        outcome: "applied".into(),
+        principal: "test".into(),
+        hash: format!("{chain}-{seq}"),
+        prev_hash: if seq == 1 {
+            String::new()
+        } else {
+            format!("{chain}-{}", seq - 1)
+        },
+        scheme: crate::audit_ring::AUDIT_SCHEME_ROW4,
+        ..Default::default()
+    }
+}
+
+fn push(log: &PlaneAuditLog, entry: AuditEntry) {
+    let chain = entry.chain.clone();
+    log.push_entry(entry, &chain, Vec::new(), false);
+}
+
+/// Node A wrote at 1000 and 3000 ms, node B at 2000 and 4000 ms.
+fn two_nodes() -> PlaneAuditLog {
+    let log = PlaneAuditLog::new();
+    push(&log, row("node_b", 2, 4000, "b.second"));
+    push(&log, row("node_a", 1, 1000, "a.first"));
+    push(&log, row("node_b", 1, 2000, "b.first"));
+    push(&log, row("node_a", 2, 3000, "a.second"));
+    log
+}
+
+fn actions(page: &crate::audit_ring::AuditPage) -> Vec<&str> {
+    page.items.iter().map(|e| e.action.as_str()).collect()
+}
+
+#[test]
+fn the_fleet_view_merges_every_chain_by_time_and_names_each_chain() {
+    let log = two_nodes();
+    let asc = log
+        .list_after(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        actions(&asc),
+        ["a.first", "b.first", "a.second", "b.second"]
+    );
+    assert!(
+        !asc.complete,
+        "a time-ordered view of several chains never proves it is caught up"
+    );
+    let spans: Vec<(&str, &str, &str, &str, &str)> = asc
+        .chains
+        .iter()
+        .map(|s| {
+            (
+                s.chain.as_str(),
+                s.retained_from.as_str(),
+                s.retained_to.as_str(),
+                s.retained_count.as_str(),
+                s.head_hash.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            ("node_a", "1", "2", "2", "node_a-2"),
+            ("node_b", "1", "2", "2", "node_b-2")
+        ]
+    );
+    let desc = log
+        .list_after(&AuditQuery {
+            descending: true,
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        actions(&desc),
+        ["b.second", "a.second", "b.first", "a.first"]
+    );
+}
+
+#[test]
+fn a_fleet_cursor_resumes_strictly_after_its_position() {
+    let log = two_nodes();
+    let first = log
+        .list_after(&AuditQuery {
+            limit: 2,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(actions(&first), ["a.first", "b.first"]);
+    assert!(first.truncated);
+    let cursor = first.last_position.clone().unwrap();
+    let key = cursor.key();
+    assert_eq!(
+        crate::audit_ring::AuditPosition::parse(&key),
+        Some(cursor.clone()),
+        "the cursor key round-trips"
+    );
+    let rest = log
+        .list_after(&AuditQuery {
+            after: Some(cursor),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(actions(&rest), ["a.second", "b.second"]);
+}
+
+#[test]
+fn one_chain_is_read_in_seq_order_and_proves_it_is_caught_up() {
+    let log = PlaneAuditLog::new();
+    // The node's clock stepped back between its two rows: its chain is still read by `seq`.
+    push(&log, row("node_a", 1, 5000, "a.first"));
+    push(&log, row("node_a", 2, 1000, "a.second"));
+    push(&log, row("node_b", 1, 3000, "b.first"));
+    let chain = log
+        .list_after(&AuditQuery {
+            chain: Some("node_a"),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(actions(&chain), ["a.first", "a.second"]);
+    assert!(chain.complete, "one chain read to its tail is caught up");
+    assert_eq!(chain.chains.len(), 1, "the page names only the chain read");
+    assert_eq!(chain.retained_from.as_deref(), Some("1"));
+    assert_eq!(chain.retained_to.as_deref(), Some("2"));
+    let after_first = log
+        .list_after(&AuditQuery {
+            chain: Some("node_a"),
+            after: Some(crate::audit_ring::AuditPosition {
+                chain: "node_a".into(),
+                seq: 1,
+                ..Default::default()
+            }),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        actions(&after_first),
+        ["a.second"],
+        "a one-chain cursor resumes by seq, whatever the clock said"
+    );
+}
+
+#[test]
+fn a_gap_inside_a_chain_shows_in_its_span() {
+    let log = PlaneAuditLog::new();
+    push(&log, row("node_a", 1, 1000, "a.1"));
+    push(&log, row("node_a", 3, 3000, "a.3"));
+    let page = log
+        .list_after(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    let span = &page.chains[0];
+    assert_eq!(
+        (
+            span.retained_from.as_str(),
+            span.retained_to.as_str(),
+            span.retained_count.as_str()
+        ),
+        ("1", "3", "2"),
+        "two records retained over three positions: one is missing"
+    );
+}
+
+#[test]
+fn rows_purged_below_an_unread_position_expire_the_cursor() {
+    // Sorted by (chain, seq), as the Store read sorts them. Age retention removed node A's seq 1.
+    let rows = vec![
+        row("node_a", 2, 2000, "a.2"),
+        row("node_a", 3, 4000, "a.3"),
+        row("node_b", 1, 1000, "b.1"),
+    ];
+    let placed = place(&rows);
+    let at = |chain: &str, seq: u64, at_ms: u64| crate::audit_ring::AuditPosition {
+        at_ms,
+        chain: chain.into(),
+        seq,
+    };
+    assert_eq!(
+        purged_past(&placed, &at("node_a", 1, 500), None),
+        None,
+        "the reader read node A up to seq 1: nothing it had not read was purged"
+    );
+    let b1 = placed[2].position();
+    assert_eq!(b1, at("node_b", 1, 1000));
+    assert_eq!(
+        purged_past(&placed, &b1, None),
+        Some(b1.before()),
+        "a reader on node B's chain, below node A's oldest retained row, cannot show it read node A's purged rows: restart at the oldest row"
+    );
+    assert_eq!(
+        purged_past(&placed, &placed[1].position(), None),
+        None,
+        "a reader past node A's oldest retained row lost nothing"
+    );
+    let start = crate::audit_ring::AuditPosition::default();
+    assert_eq!(
+        purged_past(&placed, &start, Some("node_a")),
+        Some(at("node_a", 1, 2000)),
+        "one chain: a cursor below its oldest retained seq lost rows"
+    );
+    assert_eq!(
+        purged_past(&placed, &start, Some("node_b")),
+        None,
+        "node B's chain is whole from seq 1"
+    );
+}
+
+#[test]
+fn a_chain_keeps_seq_order_in_the_fleet_view_when_its_clock_steps_back() {
+    let rows = vec![
+        row("node_a", 1, 5000, "a.first"),
+        row("node_a", 2, 1000, "a.second"),
+        row("node_b", 1, 3000, "b.first"),
+    ];
+    let page = page_of(
+        place(&rows),
+        &AuditQuery {
+            limit: 10,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        actions(&page),
+        ["b.first", "a.first", "a.second"],
+        "a.second is placed at its chain's running instant (5000), never before a.first"
+    );
+}
+
+#[test]
+fn a_position_key_refuses_anything_else() {
+    for bad in [
+        "",
+        "12",
+        "1.admin.2",
+        "00000000000000000001.admin",
+        "0000000000000000000x.admin.00000000000000000001",
+    ] {
+        assert_eq!(
+            crate::audit_ring::AuditPosition::parse(bad),
+            None,
+            "{bad:?}"
+        );
+    }
+}
