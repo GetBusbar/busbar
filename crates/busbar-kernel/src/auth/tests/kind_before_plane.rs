@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Approve before the plane (ONE-PATH step 3; ARCH-DECISIONS 7, KEY ACCESS = DENY BY DEFAULT;
+//! DESIGN-REFINE GS-1): on EVERY route whose record names a kind, a key that holds no grant of
+//! that kind is refused 403 before its plane is asked anything: whoever minted its credential,
+//! whatever audience the route is bound to, and before its body or its upgrade request is
+//! judged. Two stub planes stand in for any: root terms `zeds` (kind `zed`) and `yaks` (kind
+//! `yak`). Core names neither.
+
+use super::*;
+use crate::auth::admission_table::{
+    decide, BodyRead, Decision, Facts, Refusal, ScopeJudged, Step, Target, UpgradeAsked,
+};
+use crate::auth::native_keys::holds_record_scope;
+use crate::auth::reference_plane;
+use crate::auth::route_record::{RouteClass, Scope};
+use crate::config::RoleBindingCfg;
+use busbar_contract::records::AdminGrant;
+
+const ZED: &str = "zed";
+const YAK: &str = "yak";
+
+/// The stub planes' declarations: from here `allowed_zeds` grants `zed` and `allowed_yaks` `yak`.
+fn declare_stub_planes() {
+    crate::plane_grants::grant::declare_root_term("zeds", [ZED]);
+    crate::plane_grants::grant::declare_root_term("yaks", [YAK]);
+}
+
+/// A role binding that grants exactly `grants` (`allowed_<root term>` -> names) and no pools.
+fn binding(grants: &[(&str, &[&str])]) -> RoleBindingCfg {
+    RoleBindingCfg {
+        allowed_pools: None,
+        group: Some("g".into()),
+        admin_scope: None,
+        verbs: None,
+        plane_grants: grants
+            .iter()
+            .map(|(field, names)| {
+                (
+                    (*field).to_owned(),
+                    names.iter().map(|name| (*name).to_owned()).collect(),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// A principal data route that opens a unit and walks `kind`, judged by the fixture's verifier
+/// (a credential minted elsewhere: an identity provider's, never this engine's), its caller's key
+/// earned from `grant`, bound to `audience` or to none. The route selects nothing: the request
+/// is admitted through its plane's own `request`, which this fixture never reaches.
+fn kinded(grant: RoleBindingCfg, kind: &str, audience: Option<&str>) -> Fixture {
+    kinded_record(
+        grant,
+        RouteRecord::stated(
+            RouteClass::Data,
+            Who::PRINCIPAL,
+            Scope::walk(kind),
+            Money::Unit,
+        ),
+        audience,
+    )
+}
+
+/// The listing of a plane whose walk kind is `kind` (`ROUTE_CATALOG`: no unit, nothing selected),
+/// otherwise as [`kinded`].
+fn listing_of(grant: RoleBindingCfg, kind: &str, audience: Option<&str>) -> Fixture {
+    kinded_record(
+        grant,
+        RouteRecord::stated(
+            RouteClass::Catalog,
+            Who::PRINCIPAL,
+            Scope::walk(kind),
+            Money::None,
+        ),
+        audience,
+    )
+}
+
+/// [`kinded`] for any principal `record`.
+fn kinded_record(grant: RoleBindingCfg, record: RouteRecord, audience: Option<&str>) -> Fixture {
+    declare_stub_planes();
+    let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
+    let core = Arc::new(KernelServices::new());
+    let native = core.admit_native_invocation(&caller).unwrap();
+    let generation = Arc::new(ServingGeneration::try_new(core, Arc::new(NoChildren)).unwrap());
+    let mut app = (*app()).clone();
+    app.config_generation.store(7, Ordering::Release);
+    app.role_bindings = BTreeMap::from([(
+        "provider-42".into(),
+        BTreeMap::from([("reader".into(), grant)]),
+    )]);
+    app.cost = Arc::new(crate::cost::CostModel::resolve_parts(
+        None,
+        1,
+        &BTreeMap::from([(
+            "g".into(),
+            GroupCfg {
+                enabled: true,
+                ..Default::default()
+            },
+        )]),
+    ));
+    let app = Arc::new(app);
+    let mounted = Mounted {
+        record: record.clone(),
+        route: 3,
+        methods: METHOD_POST,
+        flags: 0,
+        auth: AUTH_PRINCIPAL,
+        effective: AUTH_PRINCIPAL,
+        pattern: "/resource".into(),
+        cred_header: None,
+        catalog: record.class == RouteClass::Catalog,
+        resource_kinds: Vec::<Box<str>>::new().into(),
+    };
+    let line = Line {
+        route: Route {
+            methods: METHOD_POST,
+            path_form: PATH_EXACT,
+            path: "/resource".into(),
+            fields: vec![],
+            rung: 3,
+        },
+        claimant: Claimant::Plane("plane/test".into()),
+        dialect: 0,
+        auth: LineAuth::Chain(
+            vec!["provider-42".into()],
+            busbar_contract::route::AuthPoints::EMPTY,
+        ),
+        upgrade: None,
+        offered: busbar_contract::route::AuthPoints::EMPTY,
+    };
+    let port: Arc<dyn busbar_ports::transport::TransportPort> = Arc::new(Transport);
+    let plan = PhysicalPlan::new(
+        "listen".into(),
+        port.clone(),
+        GuestList::seal(vec![line.clone()]).unwrap(),
+        vec![
+            RouteBinding::plane(line, caller.clone(), mounted, vec!["provider-42".into()]).unwrap(),
+        ],
+    )
+    .unwrap();
+    let route_binding = plan.routes()[0].clone();
+    let prepared = Arc::new(
+        PreparedListener::new(
+            &app,
+            &crate::plugin_routes::PluginRouteTable::empty(),
+            vec![],
+            vec![],
+            None,
+            false,
+        )
+        .unwrap()
+        .with_physical(plan)
+        .unwrap(),
+    );
+    let listener = PhysicalListener::new(
+        Arc::new(AppHandle::new(app.clone())),
+        "listen".into(),
+        port,
+        AdmissionClass::Data,
+        Arc::new(move |_, slot| (slot == "listen").then(|| prepared.clone())),
+    )
+    .unwrap();
+    let replay = Arc::new(Owners(AtomicUsize::new(0), AtomicBool::new(false)));
+    let calls = Arc::new(Port {
+        calls: AtomicUsize::new(0),
+        not_mine: false,
+        native: true,
+    });
+    let owners = Arc::new(AuthOwners {
+        issued: replay.clone(),
+        replay: replay.clone(),
+        cache: Arc::new(Verdicts::new(VerdictPolicy::DEFAULT)),
+    });
+    let chain = Arc::new(NativeChain::data(7, vec![instance(42, calls.clone())], owners).unwrap());
+    let admission = crate::auth::admission_table::admission_of(&record);
+    let route = Arc::new(NativeDataRoute {
+        ticket: None,
+        withheld: withheld_carriers(&chain, None),
+        audience: audience.map(Arc::from),
+        public_url: None,
+        challenge: None,
+        record,
+        admission,
+        binding: route_binding,
+        caller,
+        cost: app.cost.clone(),
+        owners: DataRouteOwners {
+            generation,
+            inventory: None,
+            chain,
+            keys: Arc::default(),
+            routes: Arc::new(RequestRoutes::new("plane/test", None, None, None).unwrap()),
+            listing_kinds: Arc::default(),
+        },
+    });
+    Fixture {
+        route,
+        connection: listener.connect(accepted()),
+        budget: ProcessAdmission::with_limits(8, 1 << 20, 1 << 18),
+        replay,
+        calls,
+        _native: native,
+    }
+}
+
+/// One verified request on `f`'s route taken to its admission's completion: `Ok` when it is
+/// authorized (only then could its plane be driven), else the refusal.
+async fn completed(f: &Fixture, stream: u64) -> Result<(), DataRefused> {
+    let (request, wire, cx, _owner) = arrival(f, stream);
+    let pending = f.route.prepare_test(request, wire, cx).await?;
+    pending.complete().await.map(drop)
+}
+
+/// The route of a plane bound to an audience (RFC 8707): what a plane such as a tool plane is.
+const YAKS_AUDIENCE: &str = "https://gw.example.com/yaks";
+
+/// (a) A key granted `allowed_zeds` only, on a `yaks` route bound to no audience: 403 at Approve,
+/// before the plane is asked anything and before any replay claim. Red before: admitted (the
+/// pre-plane kind check ran only on an audience-bound plane, for a credential minted here).
+#[tokio::test]
+async fn a_key_granted_another_kind_is_refused_before_the_plane_on_a_route_bound_to_no_audience() {
+    let f = kinded(binding(&[("allowed_zeds", &["z1"])]), YAK, None);
+    assert_eq!(completed(&f, 1).await, Err(DataRefused::Scope));
+    assert_eq!(
+        DataRefused::Scope.refusal(true),
+        Some(Refusal::ScopeDenied),
+        "refusal row 10: 403"
+    );
+    assert_eq!(Refusal::ScopeDenied.row(true).status, 403);
+    assert_eq!(f.calls.calls.load(Ordering::SeqCst), 1, "verified once");
+    assert_eq!(
+        f.replay.0.load(Ordering::SeqCst),
+        0,
+        "refused before its replay claim: nothing of the request went further"
+    );
+}
+
+/// (b) The same key on an audience-bound `yaks` route, its credential minted elsewhere (the
+/// chain's identity provider, not this engine): the same 403. Red before: admitted (only a
+/// credential minted here was asked).
+#[tokio::test]
+async fn a_key_granted_another_kind_is_refused_before_the_plane_whoever_minted_its_credential() {
+    let f = kinded(
+        binding(&[("allowed_zeds", &["*"])]),
+        YAK,
+        Some(YAKS_AUDIENCE),
+    );
+    assert_eq!(completed(&f, 1).await, Err(DataRefused::Scope));
+    assert_eq!(f.replay.0.load(Ordering::SeqCst), 0);
+}
+
+/// (c) A key with no `allowed_` member at all reaches nothing: refused on both planes. Red
+/// before: admitted on both.
+#[tokio::test]
+async fn a_key_with_no_grant_list_is_refused_on_every_plane() {
+    for (stream, kind) in [(1, ZED), (3, YAK)] {
+        let f = kinded(binding(&[]), kind, None);
+        assert_eq!(
+            completed(&f, stream).await,
+            Err(DataRefused::Scope),
+            "{kind}: deny by default"
+        );
+        assert_eq!(f.replay.0.load(Ordering::SeqCst), 0, "{kind}");
+    }
+}
+
+/// (f) `allowed_yaks: ["*"]` reaches every item of `yak`, and so passes Approve's kind half on a
+/// `yaks` route (the item is still judged by the walk); a list of names does too. The refusal
+/// above is the grant's, never the route's.
+#[tokio::test]
+async fn a_key_granted_the_routes_kind_passes_the_kind_judgement() {
+    for (stream, names) in [(1, &["*"][..]), (3, &["y1"][..])] {
+        let f = kinded(binding(&[("allowed_yaks", names)]), YAK, None);
+        assert_eq!(completed(&f, stream).await, Ok(()), "{names:?}");
+    }
+}
+
+/// (h) A listing is judged like every other kinded route: a key that holds no grant of the
+/// listing's walk kind (granted only another kind, or no list at all) is refused 403 at Approve,
+/// before the plane renders anything and before any replay claim, whatever audience the listing
+/// is bound to. Red before (AUTHZ-LAND 2b596c2b95): a listing required no kind, so such a key was
+/// served a 200 with an empty list where the audience-bound plane had refused it 403.
+#[tokio::test]
+async fn a_key_without_the_listings_kind_is_refused_before_the_plane_renders_it() {
+    for audience in [None, Some(YAKS_AUDIENCE)] {
+        for (stream, grant) in [(1, binding(&[("allowed_zeds", &["*"])])), (3, binding(&[]))] {
+            let f = listing_of(grant, YAK, audience);
+            assert_eq!(
+                f.route.record().class,
+                RouteClass::Catalog,
+                "the fixture is a listing"
+            );
+            assert_eq!(
+                completed(&f, stream).await,
+                Err(DataRefused::Scope),
+                "{audience:?} stream {stream}"
+            );
+            assert_eq!(
+                f.replay.0.load(Ordering::SeqCst),
+                0,
+                "{audience:?} stream {stream}: refused before its replay claim"
+            );
+        }
+    }
+}
+
+/// (e) On the production path: a verified caller whose key holds no grant of the route's kind
+/// is answered 403 where its upgrade request (or its body) would otherwise be refused first.
+/// Red before: 400 `NotAnUpgrade`. A key granted the kind keeps the input's own row.
+#[tokio::test]
+async fn a_key_without_the_kind_is_refused_403_before_its_upgrade_request_or_body_is_judged() {
+    for refusal in [
+        Refusal::NotAnUpgrade,
+        Refusal::NoUpgradeTransport,
+        Refusal::BodyTooLarge,
+        Refusal::Trailers,
+    ] {
+        for (grant, expected) in [
+            (binding(&[("allowed_zeds", &["*"])]), DataRefused::Scope),
+            (binding(&[]), DataRefused::Scope),
+            (
+                binding(&[("allowed_yaks", &["*"])]),
+                match refusal {
+                    Refusal::NotAnUpgrade => DataRefused::NotAnUpgrade,
+                    Refusal::NoUpgradeTransport => DataRefused::NoUpgradeTransport,
+                    Refusal::BodyTooLarge => DataRefused::TooLarge,
+                    _ => DataRefused::Trailers,
+                },
+            ),
+        ] {
+            let f = kinded(grant, YAK, None);
+            let (mut request, _wire, cx, _owner) = arrival(&f, 1);
+            let preparation = request.begin_data_preparation().unwrap();
+            let pending = f.route.prepare(preparation, cx).await.unwrap();
+            assert_eq!(
+                pending.refuse_input(refusal).reason(),
+                expected,
+                "{refusal:?}"
+            );
+        }
+    }
+}
+
+fn key(scopes: Option<&[(&str, &str)]>) -> VirtualKey {
+    VirtualKey {
+        id: "vk_kind".into(),
+        enabled: true,
+        allowed_scopes: scopes.map(|scopes| {
+            scopes
+                .iter()
+                .map(|(kind, value)| ScopeRef {
+                    kind: (*kind).into(),
+                    value: (*value).into(),
+                })
+                .collect()
+        }),
+        ..VirtualKey::default()
+    }
+}
+
+fn walking(kind: &str) -> RouteRecord {
+    RouteRecord::stated(
+        RouteClass::Data,
+        Who::PRINCIPAL,
+        Scope::walk(kind),
+        Money::Unit,
+    )
+}
+
+/// The judgement itself, every case of the rule (ARCH-DECISIONS 7): a list, `["*"]`, `[]`,
+/// absent, a malformed list, and an admin key. Red before: the key with no list and the admin
+/// key were let through, and `*` beside a name was read as a grant.
+#[test]
+fn the_kind_judgement_is_the_one_grant_rule() {
+    let yaks = walking(YAK);
+    assert!(holds_record_scope(&yaks, &key(Some(&[(YAK, "y1")]))));
+    assert!(holds_record_scope(&yaks, &key(Some(&[(YAK, "*")]))));
+    assert!(
+        !holds_record_scope(&yaks, &key(Some(&[(ZED, "*")]))),
+        "a key granted another kind"
+    );
+    assert!(
+        !holds_record_scope(&yaks, &key(Some(&[]))),
+        "an explicit [] is none"
+    );
+    assert!(
+        !holds_record_scope(&yaks, &key(None)),
+        "no allowed_ member at all reaches nothing"
+    );
+    assert!(
+        !holds_record_scope(&yaks, &key(Some(&[(YAK, "*"), (YAK, "y1")]))),
+        "`*` beside a name grants nothing of that kind"
+    );
+    // (d) An admin key carries no data-plane grant, whatever its lists say.
+    for scopes in [None, Some(&[(YAK, "*")][..])] {
+        let admin = VirtualKey {
+            admin: Some(AdminGrant {
+                scope: "full".to_owned(),
+                verbs: Vec::new(),
+            }),
+            ..key(scopes)
+        };
+        assert!(!holds_record_scope(&yaks, &admin), "admin {scopes:?}");
+    }
+}
+
+/// (g) A kind a plane declares after the key was written is reachable by no existing key: not a
+/// key granted every item of another kind, not a key that states no list.
+#[test]
+fn a_kind_declared_after_the_key_was_written_is_held_by_no_existing_key() {
+    let later = walking("gnu");
+    for scopes in [None, Some(&[(ZED, "*")][..]), Some(&[(YAK, "*")][..])] {
+        assert!(!holds_record_scope(&later, &key(scopes)), "{scopes:?}");
+    }
+}
+
+/// A route that names no kind requires none: the kind judgement refuses no key there.
+#[test]
+fn a_route_that_names_no_kind_requires_none() {
+    let free = RouteRecord::stated(RouteClass::Data, Who::PRINCIPAL, Scope::none(), Money::Unit);
+    for scopes in [None, Some(&[][..]), Some(&[(ZED, "*")][..])] {
+        assert!(holds_record_scope(&free, &key(scopes)), "{scopes:?}");
+    }
+}
+
+/// A listing names its walk kind and is judged by the one grant rule like any kinded route: a key
+/// granted that kind (a name or `*`) holds it; a key with no list, `[]`, or only another kind
+/// holds none. Red before: a listing required no kind.
+#[test]
+fn a_listing_requires_a_grant_of_its_walk_kind() {
+    let listing = RouteRecord::stated(
+        RouteClass::Catalog,
+        Who::PRINCIPAL,
+        Scope::walk(YAK),
+        Money::None,
+    );
+    for scopes in [Some(&[(YAK, "y1")][..]), Some(&[(YAK, "*")][..])] {
+        assert!(holds_record_scope(&listing, &key(scopes)), "{scopes:?}");
+    }
+    for scopes in [None, Some(&[][..]), Some(&[(ZED, "*")][..])] {
+        assert!(!holds_record_scope(&listing, &key(scopes)), "{scopes:?}");
+    }
+}
+
+/// What is known of a verified caller with a valid key: nothing past step 3.
+fn verified() -> Facts {
+    Facts {
+        verified: Some(Verified::Identity { shared: false }),
+        policy: Some(Policy::Valid),
+        ..Facts::arrived(true, false)
+    }
+}
+
+/// (e) The truth table: on an upgrade route the grant is asked, and a denial answered, before
+/// the upgrade request is judged; on a walk route a denied grant of its kind is answered before
+/// its body. Red before: the upgrade step ran first (400 `NotAnUpgrade`), and the walk's scope
+/// belonged to FORWARD alone (the body's own refusal won).
+#[test]
+fn the_table_judges_the_grant_before_the_upgrade_request_and_the_body() {
+    let upgrade = reference_plane::route_of(Admission::Upgrade).expect("declared");
+    let upgrade = Target::Route(&upgrade.record);
+    assert_eq!(decide(upgrade, &verified()), Decision::Run(Step::Scope));
+    let mut facts = verified();
+    facts.scope = Some(ScopeJudged::Denied);
+    facts.upgrade = Some(UpgradeAsked::NotAnUpgrade);
+    assert_eq!(
+        decide(upgrade, &facts),
+        Decision::Refuse {
+            refusal: Refusal::ScopeDenied,
+            verified: true
+        }
+    );
+    facts.scope = Some(ScopeJudged::Permitted);
+    assert_eq!(
+        decide(upgrade, &facts),
+        Decision::Refuse {
+            refusal: Refusal::NotAnUpgrade,
+            verified: true
+        },
+        "a granted key is told its request is no upgrade"
+    );
+
+    let walk = reference_plane::route_of(Admission::Walk).expect("declared");
+    let walk = Target::Route(&walk.record);
+    for body in [None, Some(BodyRead::Trailers), Some(BodyRead::OverCap)] {
+        let mut facts = verified();
+        facts.body = body;
+        facts.scope = Some(ScopeJudged::Denied);
+        assert_eq!(
+            decide(walk, &facts),
+            Decision::Refuse {
+                refusal: Refusal::ScopeDenied,
+                verified: true
+            },
+            "{body:?}"
+        );
+    }
+    let mut facts = verified();
+    facts.body = Some(BodyRead::Taken);
+    assert_eq!(decide(walk, &facts), Decision::Run(Step::Scope));
+}
