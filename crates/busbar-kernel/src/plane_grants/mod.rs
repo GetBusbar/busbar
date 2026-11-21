@@ -48,6 +48,10 @@ mod tests;
 #[path = "tests/restricted_key_other_kind.rs"]
 mod restricted_key_other_kind;
 
+#[cfg(test)]
+#[path = "tests/one_judgement_everywhere.rs"]
+mod one_judgement_everywhere;
+
 /// ENTITLE. The grant set of the verified principal (or ticket) is resolved once per request by the existing
 /// entitlement code (today's core principal grant resolver) and cached on the request; `check` is a lookup.
 pub trait Entitlements: Send + Sync + 'static {
