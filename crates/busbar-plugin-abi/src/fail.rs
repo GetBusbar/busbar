@@ -208,6 +208,133 @@ pub(crate) fn in_check<R>(f: impl FnOnce() -> R) -> R {
 /// core shows at most `scrub::FAIL_TEXT_SHOWN` (512) bytes, cut after the scrub (§12.16).
 pub const FAIL_TEXT_WIRE_MAX: usize = 3_072;
 
+/// The parser's words for a settings refusal (#448): `text` without its trailing ` at line {line} column
+/// {column}` and whatever the parser appended after it (sonic-rs's input fragment, `\n\n\t…`), and without the
+/// value serde quotes from the bag. `line == 0` means the error has no position, and nothing is cut for it.
+/// The cut is at the first such position that ends the text or is followed by `\n\n\t`; with none, nothing is
+/// cut. Then serde's value-bearing forms keep their type words and drop the value (SETTINGS-VALUE-ECHO), so a
+/// credential typed into a wrong-typed field never reaches the refusal or the log:
+/// `invalid type: string "sk-…", expected u16` becomes `invalid type: string, expected u16`, `invalid value:
+/// integer `7`, …` becomes `invalid value: integer, …`, and `unknown variant `sk-…`, expected …` becomes
+/// `unknown variant, expected …`. Value-free kinds (`map`, `sequence`, `null`, …) stay verbatim; an
+/// unrecognised `Unexpected` (free text a `Deserialize` impl chose) is dropped whole. A form behind an authored
+/// `<path>: ` prefix is rendered the same, with its prefix kept. Borrowed (a prefix of `text`) unless a value
+/// was dropped. The ABI has no JSON parser, so the caller passes the parser's own text and position:
+/// `format!("settings: {}", fail::settings_words(&e.to_string(), e.line(), e.column()))`.
+#[must_use]
+pub fn settings_words(text: &str, line: usize, column: usize) -> Cow<'_, str> {
+    let words = settings_position_cut(text, line, column);
+    match settings_value_free(words) {
+        Some(rendered) => Cow::Owned(rendered),
+        None => Cow::Borrowed(words),
+    }
+}
+
+/// `text` cut at the parser's exact position (see [`settings_words`]).
+fn settings_position_cut(text: &str, line: usize, column: usize) -> &str {
+    const AT_LINE: &str = " at line ";
+    const COLUMN: &str = " column ";
+    const FRAGMENT: &str = "\n\n\t";
+    /// `text` after the decimal spelling of `n` (as `{n}` formats it), or `None` when it does not start so.
+    fn after_number(text: &str, n: usize) -> Option<&str> {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, rest) = text.split_at(digits);
+        let canonical = number == "0" || !number.starts_with('0');
+        (canonical && number.parse::<usize>().ok() == Some(n)).then_some(rest)
+    }
+    if line == 0 {
+        return text;
+    }
+    for (at, _) in text.match_indices(AT_LINE) {
+        let tail = after_number(&text[at + AT_LINE.len()..], line)
+            .and_then(|rest| rest.strip_prefix(COLUMN))
+            .and_then(|rest| after_number(rest, column));
+        if tail.is_some_and(|rest| rest.is_empty() || rest.starts_with(FRAGMENT)) {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+/// serde's `Unexpected` renderings that carry no value: kept verbatim.
+const VALUE_FREE_UNEXPECTED: &[&str] = &[
+    "sequence",
+    "map",
+    "unit value",
+    "null",
+    "Option value",
+    "newtype struct",
+    "enum",
+    "unit variant",
+    "newtype variant",
+    "tuple variant",
+    "struct variant",
+    "byte array",
+];
+
+/// serde's `Unexpected` renderings that carry a value after their kind word: only the kind word is kept.
+const VALUE_KINDS: &[&str] = &[
+    "string",
+    "integer",
+    "floating point",
+    "boolean",
+    "character",
+];
+
+/// `message` with the value of its first value-bearing form dropped, or `None` when it has none. A form is
+/// recognised at the head or behind an authored `": "`; the leftmost wins, so a value spelling a form is
+/// inside the one already rendered.
+fn settings_value_free(message: &str) -> Option<String> {
+    std::iter::once(0)
+        .chain(message.match_indices(": ").map(|(i, _)| i + 2))
+        .find_map(|start| {
+            settings_value_form(&message[start..])
+                .map(|rendered| format!("{}{rendered}", &message[..start]))
+        })
+}
+
+/// One value-bearing form at the head of `segment`, rendered without its value; `None` when it is not one.
+/// The split is the last `, expected ` (the expected words are the plugin's own), so a value spelling one is
+/// dropped with the rest of the value.
+fn settings_value_form(segment: &str) -> Option<String> {
+    for marker in ["invalid type", "invalid value"] {
+        let Some(rest) = segment
+            .strip_prefix(marker)
+            .and_then(|rest| rest.strip_prefix(": "))
+        else {
+            continue;
+        };
+        let Some(split) = rest.rfind(", expected ") else {
+            return Some(marker.to_string());
+        };
+        let (unexpected, tail) = rest.split_at(split);
+        if VALUE_FREE_UNEXPECTED.contains(&unexpected) {
+            return None;
+        }
+        let kind = VALUE_KINDS.iter().find(|kind| {
+            unexpected
+                .strip_prefix(**kind)
+                .is_some_and(|rest| rest.starts_with(' '))
+        });
+        return Some(match kind {
+            Some(kind) => format!("{marker}: {kind}{tail}"),
+            None => format!("{marker}{tail}"),
+        });
+    }
+    let rest = segment.strip_prefix("unknown variant `")?;
+    let split = [
+        rest.rfind("`, expected "),
+        rest.rfind("`, there are no variants"),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    Some(match split {
+        Some(split) => format!("unknown variant{}", &rest[split + 1..]),
+        None => "unknown variant".to_string(),
+    })
+}
+
 /// REFUSED codes 1..=0xFF are generic; 0x100.. are kind codes (declared in the kind's `consts {}`).
 pub mod refused {
     pub const R_UNSUPPORTED: u32 = 1; // method or feature not offered by this plugin
@@ -331,3 +458,7 @@ pub enum FaultReason {
     /// USAGE it may not keep; §8.6): charged by the host, not found by the adapter's decode.
     OnceRule,
 }
+
+#[cfg(test)]
+#[path = "settings_words_tests.rs"]
+mod settings_words_tests;

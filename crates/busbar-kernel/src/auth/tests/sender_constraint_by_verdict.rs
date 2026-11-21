@@ -27,16 +27,17 @@ fn deployment(linked: bool) -> Arc<crate::state::App> {
     let fresh = Arc::get_mut(&mut app).expect("a fresh app");
     fresh.auth = Arc::new(AuthMiddleware {
         keys_in_chain: false,
+        native: false,
         chain: Vec::new(),
         readers: Vec::new(),
         reader_by_carrier: Default::default(),
         carriers: vec![AUTHORIZATION],
-        issued: None,
+        issued: crate::issued::IssuedShapes::default(),
     });
     if linked {
-        fresh.oauth_as = Some(Arc::new(()));
+        fresh.issuer = Some(Arc::new(()));
     } else {
-        fresh.oauth_as = None;
+        fresh.issuer = None;
     }
     app
 }

@@ -5,19 +5,17 @@
 
 pub use crate::abi::mechanism::check::{Fault, Rule};
 
-use super::units_bill;
 use super::{
-    CatalogOut, Claim, OnPieceOut, OutField, PlaneTail, RecordWrite, UnitCount, CANCEL_ABORTED,
-    CANCEL_OK_PARTIAL, CLAIM_CATALOG, CLAIM_ENTRY, CLAIM_EXACT, CLAIM_OPEN, CLAIM_PATTERN,
-    CLAIM_RAW_AFFIX, CLAIM_SIGNED_INGRESS, CLAIM_TICKET, EMIT_DONE, EMIT_FINAL_STATUS,
-    EMIT_MESSAGE_END, EMIT_TO_FAR_END, INGRESS_ACCEPT_LOOP, INGRESS_DUPLEX_SESSION,
+    CatalogOut, Claim, OutField, PlaneTail, RecordWrite, CANCEL_ABORTED, CANCEL_OK_PARTIAL,
+    CLAIM_CATALOG, CLAIM_ENTRY, CLAIM_EXACT, CLAIM_OPEN, CLAIM_PATTERN, CLAIM_RAW_AFFIX,
+    CLAIM_SIGNED_INGRESS, CLAIM_TICKET, INGRESS_ACCEPT_LOOP, INGRESS_DUPLEX_SESSION,
     INGRESS_REQUEST_RESPONSE, INGRESS_RESPONSE_STREAM, INGRESS_SUBSCRIPTION, MAX_METRIC_LANES,
     RECORD_AUDIT, RECORD_PUT, SHAPE_PIECEWISE, SHAPE_WHOLE, TAIL_FALLBACK, TAIL_HOOKS_GATED,
-    TAIL_PROBES, TAIL_REFUSED_PIECE, UNITS_ESTIMATED, VERDICT_COUNT_REFUSED,
+    TAIL_PROBES, TAIL_REFUSED_PIECE,
 };
-use crate::abi::mechanism::call::{AbiStr, Blob, Outcome, BLOB_ABSENT, BLOB_OCTETS};
+use crate::abi::mechanism::call::{AbiStr, Outcome};
 use crate::abi::mechanism::check::{
-    bits, code, fault, first, index, listed, range, results, span, text, Dim, MAX_BYTES,
+    bits, code, fault, first, index, listed, results, span, text, Dim, MAX_BYTES,
 };
 use crate::grammar::{PathSeg, Selector};
 
@@ -81,30 +79,6 @@ fn named(s: AbiStr, field: &'static str) -> Result<(), Fault> {
     text(s, field)
 }
 
-fn units(buf: &[UnitCount], n: u64, b: &Bounds) -> Result<(), Fault> {
-    let counts = first(buf, n, "unit")?;
-    for (i, u) in counts.iter().enumerate() {
-        index(u.class, b.billable_classes, "unit.class")?;
-        code(
-            u64::from(u.source),
-            u64::from(UNITS_ESTIMATED),
-            u64::from(super::UNITS_FLOOR_MICROS),
-            "unit.source",
-        )?;
-        if u.source >= super::UNITS_ESTIMATED_MICROS && u.amount > i64::MAX as u64 {
-            return Err(fault(Rule::Contradiction, "unit.amount"));
-        }
-
-        if counts[..i]
-            .iter()
-            .any(|p| p.class == u.class && units_bill(p.source) == units_bill(u.source))
-        {
-            return Err(fault(Rule::Contradiction, "unit.class"));
-        }
-    }
-    Ok(())
-}
-
 fn fields(buf: &[OutField], n: u64, arena: u64) -> Result<(), Fault> {
     for f in first(buf, n, "field")? {
         span(f.name.offset, f.name.len, arena, "field.name")?;
@@ -135,112 +109,6 @@ fn records(buf: &[RecordWrite], n: u64, arena: u64, b: &Bounds) -> Result<(), Fa
         span(r.value.offset, r.value.len, arena, "record.value")?;
     }
     Ok(())
-}
-
-/// `on_piece`'s message boundary and final status: a boundary ends a message toward the caller,
-fn final_status(out: &OnPieceOut) -> Result<(), Fault> {
-    if out.flags & EMIT_MESSAGE_END != 0 && out.flags & EMIT_TO_FAR_END != 0 {
-        return Err(fault(
-            Rule::Contradiction,
-            "on_piece.message_end_to_far_end",
-        ));
-    }
-    if out.flags & EMIT_FINAL_STATUS == 0 {
-        if out.final_status != 0 || out.final_message.len != 0 || out.final_details.len != 0 {
-            return Err(fault(
-                Rule::Contradiction,
-                "on_piece.final_status_unflagged",
-            ));
-        }
-        return Ok(());
-    }
-    if out.flags & EMIT_DONE == 0 || out.flags & EMIT_TO_FAR_END != 0 {
-        return Err(fault(
-            Rule::Contradiction,
-            "on_piece.final_status_not_closing",
-        ));
-    }
-    span(
-        out.final_message.offset,
-        out.final_message.len,
-        out.arena_written,
-        "on_piece.final_message",
-    )?;
-    span(
-        out.final_details.offset,
-        out.final_details.len,
-        out.arena_written,
-        "on_piece.final_details",
-    )
-}
-
-/// `on_piece`'s verdict: a known `VERDICT_*`, and none on an answer that is not READY.
-fn verdict(outcome: Outcome, v: u32) -> Result<(), Fault> {
-    code(
-        u64::from(v),
-        0,
-        u64::from(VERDICT_COUNT_REFUSED),
-        "on_piece.verdict",
-    )?;
-    if v != 0 && outcome != Outcome::Ready {
-        return Err(fault(Rule::Contradiction, "on_piece.verdict_not_ready"));
-    }
-    Ok(())
-}
-
-/// `on_piece`'s request for the far end: verb and target in the arena, both or neither, and only
-fn request(out: &OnPieceOut) -> Result<(), Fault> {
-    span(
-        out.verb.offset,
-        out.verb.len,
-        out.arena_written,
-        "on_piece.verb",
-    )?;
-    span(
-        out.target.offset,
-        out.target.len,
-        out.arena_written,
-        "on_piece.target",
-    )?;
-    let (verb, target) = (out.verb.len != 0, out.target.len != 0);
-    if verb != target {
-        return Err(fault(Rule::Contradiction, "on_piece.verb_without_target"));
-    }
-    if verb && out.flags & EMIT_TO_FAR_END == 0 {
-        return Err(fault(
-            Rule::Contradiction,
-            "on_piece.request_not_to_far_end",
-        ));
-    }
-
-    if out.need != 0 && out.flags & EMIT_TO_FAR_END == 0 {
-        return Err(fault(Rule::Contradiction, "on_piece.need_not_to_far_end"));
-    }
-    Ok(())
-}
-
-/// `project`'s session ([`RequestView::session`](crate::abi::hook::RequestView::session)): absent
-fn session(b: Blob, arena: *const u8, written: u64) -> Result<(), Fault> {
-    const FIELD: &str = "project.view.session";
-    if b.fmt == BLOB_ABSENT {
-        return if b.ptr.is_null() && b.len == 0 && b.flags == 0 {
-            Ok(())
-        } else {
-            Err(fault(Rule::Contradiction, FIELD))
-        };
-    }
-    if b.fmt != BLOB_OCTETS || b.flags != 0 {
-        return Err(fault(Rule::UnknownCode, FIELD));
-    }
-    if b.ptr.is_null() {
-        return Err(fault(Rule::NullWithCount, FIELD));
-    }
-    let offset = b
-        .ptr
-        .addr()
-        .checked_sub(arena.addr())
-        .ok_or(fault(Rule::SpanOutOfBounds, FIELD))?;
-    range(offset as u64, b.len as u64, written, FIELD)
 }
 
 /// A reply is one short answer over body, fields, arena and records. Judge every dimension

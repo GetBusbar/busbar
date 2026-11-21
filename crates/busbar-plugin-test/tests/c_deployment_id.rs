@@ -38,23 +38,62 @@ fn every_read_is_all_zero_or_exactly_the_id() {
     assert_eq!(vt::deployment().0, ID);
 }
 
-#[test]
-#[ignore = "owner: W1-K9; blocked (re-checked on dev 2026-11-16): boot does not yet open the planes, stores and hooks through the MIN-3 Registry (min3_boot configured(), OUTSTANDING rows 7 to 10)"]
-fn step_2b_reads_none_and_2c_reads_the_stored_id() {
-    todo!("owner: W1-K9 (C-DEPLOYMENT-ID)")
-}
+// (a) runs over the boot's own bootstrap stage, which this crate cannot reach:
+// busbar root::min3_boot::tests::step_2b_reads_none_and_2c_reads_the_stored_id.
 
+/// (c), C-PANIC-HOST's injection arm: with the id published, inside a real entry (`entry::guard`), busbar-plugin-abi's
+/// `conformance` injection makes the next HOST body panic: the raw `deployment` answers all zero (the safe layer
+/// reads None), the panic is caught once per armed call and nothing unwinds into the caller; the next read is the id
+/// again. The id is process-wide and keep-once, so the arm runs in its own process.
 #[test]
-#[ignore = "owner: W1-H1 (blocked: entry::guard, GetBusbar/busbar#272)"]
 fn the_conformance_injection_answers_all_zero_without_unwinding() {
-    todo!("owner: W1-H1 (C-DEPLOYMENT-ID)")
+    own_process(
+        "c_deployment_id::the_conformance_injection_answers_all_zero_without_unwinding",
+        injection_arm,
+    );
 }
 
-#[test]
-#[ignore = "owner: W1-K9; blocked (re-checked on dev 2026-11-16): boot does not yet open the planes, stores and hooks through the MIN-3 Registry (min3_boot configured(), OUTSTANDING rows 7 to 10)"]
-fn the_id_never_equals_a_run_of_the_keyset_seed() {
-    todo!("owner: W1-K9 (C-DEPLOYMENT-ID)")
+fn injection_arm() {
+    use busbar_plugin_abi::host::HostExt;
+    use busbar_plugin_abi::host_side::entry;
+    use busbar_plugin_abi::host_side::host_vt::{conformance, HOST};
+    use busbar_plugin_abi::host_side::pool::Pool;
+
+    set_deployment(ID);
+    let deployment = HOST.fns().deployment.expect("HOST carries deployment");
+    let mut out = Pool::global().acquire(4096);
+    let (published, injected, safe, again, caught) = entry::guard(0x00C0_FFEE, 1, &mut out, |_| {
+        let before = conformance::caught();
+        let published = HOST.scoped(|ctx| deployment(ctx).0);
+        conformance::arm_panic();
+        let injected = HOST.scoped(|ctx| deployment(ctx).0);
+        conformance::arm_panic();
+        let safe = HOST.deployment_id();
+        let again = HOST.deployment_id().map(|id| id.0);
+        (
+            published,
+            injected,
+            safe,
+            again,
+            conformance::caught() - before,
+        )
+    })
+    .expect("the entry ran");
+    assert_eq!(published, ID, "the published id inside the entry");
+    assert_eq!(injected, [0; 16], "a panicking body answers all zero");
+    assert_eq!(
+        safe, None,
+        "the safe layer reads the all-zero answer as None"
+    );
+    assert_eq!(again, Some(ID), "the next read is the id again");
+    assert_eq!(
+        caught, 2,
+        "each armed call was caught once, inside the host"
+    );
 }
+
+// The id-never-a-keyset-run arm runs over the boot's keyset binding and boot identity:
+// busbar root::keyset::tests::the_id_never_equals_a_run_of_the_keyset_seed.
 
 #[path = "../../busbar/src/root/boot/walk.rs"]
 mod root_boot_walk;
@@ -75,7 +114,16 @@ mod root_boot_walk;
 fn the_2a_and_2b_recheck_sees_the_id_before_any_2c_open() {
     own_process(
         "c_deployment_id::the_2a_and_2b_recheck_sees_the_id_before_any_2c_open",
-        || recheck_arm(true),
+        || recheck_arm(true, false),
+    );
+}
+
+/// The bootstrap stage alone: its leases keep the 2a and 2b owners and the id, and no 2c instance opens.
+#[test]
+fn the_bootstrap_hands_over_its_leases_without_opening_a_2c_instance() {
+    own_process(
+        "c_deployment_id::the_bootstrap_hands_over_its_leases_without_opening_a_2c_instance",
+        || recheck_arm(true, true),
     );
 }
 
@@ -84,7 +132,7 @@ fn the_2a_and_2b_recheck_sees_the_id_before_any_2c_open() {
 fn a_wrong_install_binding_refuses_the_2b_recheck() {
     own_process(
         "c_deployment_id::a_wrong_install_binding_refuses_the_2b_recheck",
-        || recheck_arm(false),
+        || recheck_arm(false, false),
     );
 }
 
@@ -115,11 +163,14 @@ fn own_process(name: &str, arm: impl FnOnce()) {
     );
 }
 
-/// `ids`: the first half (what each instance saw); else the second (the refused re-check).
-fn recheck_arm(ids: bool) {
+/// `ids`: the first half (what each instance saw), or with `handover` the bootstrap stage alone (its leases, no
+/// 2c open); else the second half (the refused re-check).
+fn recheck_arm(ids: bool, handover: bool) {
     use std::sync::Mutex;
 
-    use self::root_boot_walk::{walk, BootRefused, BootSteps, DeploymentRead, RegistryBoot};
+    use self::root_boot_walk::{
+        bootstrap, deployment_bytes, walk, BootRefused, BootSteps, DeploymentRead, RegistryBoot,
+    };
     use busbar_plugin_abi::fail::refused::R_CONFIG;
     use busbar_plugin_abi::host_side::caller::BoxFut;
     use busbar_plugin_abi::types::KindCode;
@@ -234,10 +285,42 @@ fn recheck_arm(ids: bool) {
             },
             calls: Mutex::new(Vec::new()),
         };
+        if handover {
+            let kept = format!("dep_{}", hex::encode(ID));
+            assert_eq!(deployment_bytes(&kept), Ok(ID));
+            let leases = h
+                .block_on(bootstrap(&plan, &steps))
+                .unwrap_or_else(|e| panic!("{e}"))
+                .into_leases();
+            assert_eq!(leases.deployment, ID);
+            assert_eq!(
+                leases
+                    .opened
+                    .iter()
+                    .map(|(index, _, _)| *index)
+                    .collect::<Vec<_>>(),
+                [0, 1],
+                "the bootstrap retains the 2a and 2b owners and opens no 2c instance"
+            );
+            assert_eq!(
+                steps.calls(),
+                [
+                    "open 0",
+                    "open 1",
+                    "deployment",
+                    "publish",
+                    "check 0",
+                    "check 1"
+                ],
+                "the handover publishes and re-checks, and opens nothing after the store"
+            );
+            return;
+        }
         let booted = h
             .block_on(walk(&plan, &steps))
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(booted.deployment, ID);
+        assert_eq!(booted.opened.len(), 3, "every plan step opened");
         assert_eq!(
             steps.calls(),
             [
@@ -312,7 +395,7 @@ fn recheck_arm(ids: bool) {
             OpenError::Config { code, text, .. } => {
                 assert_eq!(code, R_CONFIG);
                 assert!(
-                    text.starts_with("the install binding https://***@licence.example"),
+                    text.starts_with("the install binding https://***@binding.example"),
                     "the store's text, scrubbed: {text}"
                 );
                 assert!(!text.contains(store::INSTALL_PASSWORD), "{text}");

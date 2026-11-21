@@ -326,6 +326,23 @@ fn a_selected_plane_inbound_need_keeps_its_consumer_and_physical_bind() {
 }
 
 #[test]
+fn a_plane_ingress_block_that_binds_nothing_is_refused() {
+    let doc = serde_json::json!({"agents": {"ingress": {"listen": "127.0.0.1:8081"}}});
+    let mut silent = listening_plane("ingress");
+    silent.needs.clear();
+    let other_key = listening_plane("listen");
+    for candidate in [silent, other_key] {
+        let candidates = vec![candidate];
+        let selected = select(&Uses::of(&doc), &candidates);
+        let refused = listener_needs(&doc, &candidates, &selected, Vec::new())
+            .expect_err("a listener that never opens must be refused");
+        assert!(
+            refused.contains("agents.ingress: names a listener that never opens"),
+            "{refused}"
+        );
+    }
+}
+#[test]
 fn a_root_listen_selector_preserves_effective_tls_and_does_not_shadow_relative_settings() {
     let doc = serde_json::json!({"tls": {"cert": {"module":"source","settings":{"id":"cert"}}, "key": {"module":"source","settings":{"id":"key"}}}, "agents": {}});
     let roots = root_binds(
@@ -643,7 +660,7 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
     .unwrap();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "auth": {"chain": []},
+            "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": {"module": module, "settings": settings},
             "advanced": {}
         }),
@@ -1191,6 +1208,7 @@ async fn host_keyed_plugin_floors_are_carried_into_the_deployment_slot_on_boot()
         version,
         file: "busbar-store-sqlite.so",
         first_party: true,
+        trusted: true,
         linked: false,
         rollback_pinned: false,
     };

@@ -73,6 +73,21 @@ pub(super) fn answer(
             vec!["identity-providers".to_owned(), instance.name.clone()],
             busbar_migrate::BagPlacement::Settings,
         ),
+        // An export sink is `export.<name>: {module, settings, ..}` in 1.5.5 and 1.6 alike: its settled
+        // bag replaces `settings` and leaves the block's core keys (`streams`, `insecure_transport`, ..)
+        // as written. Its references come back in the operator's form, under the same guards.
+        KindCode::Export => (
+            vec!["export".to_owned(), instance.name.clone()],
+            busbar_migrate::BagPlacement::Settings,
+        ),
+        // A hook is `hooks.<name>: {module, kind, settings, ..}` in 1.5.5 and 1.6 alike (the
+        // instance is named by its key, `min3_hooks::configured`): its settled bag replaces
+        // `settings` and leaves the definition's core keys (`kind`, `on_error`, `prompt`, ..) as
+        // written, under the same guards as an export sink's.
+        KindCode::Hook => (
+            vec!["hooks".to_owned(), instance.name.clone()],
+            busbar_migrate::BagPlacement::Settings,
+        ),
         _ => {
             return Err(format!(
                 "CONFIG: instance {index} has no authored settlement path"
@@ -190,8 +205,13 @@ fn expand(
 }
 
 /// Pure post-LIFT validation; no secret resolution, backend read or plugin entry. `planes` holds each
-/// plane's section key (where its settled block sits) and its registration pointers.
-pub(super) fn candidate(text: &str, planes: &[(String, Vec<String>)]) -> Result<(), String> {
+/// plane's section key (where its settled block sits) and its registration pointers; each registration naming a
+/// `providers:` entry resolves against `library`, as the boot resolved it.
+pub(super) fn candidate(
+    text: &str,
+    planes: &[(String, Vec<String>)],
+    library: &super::RegistrationLibrary,
+) -> Result<(), String> {
     use busbar_contract::yaml::ValueExt;
     let resolved = SecureString::from(busbar_kernel::config::interpolate_env(text)?);
     let doc: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(resolved.as_str())
@@ -202,13 +222,9 @@ pub(super) fn candidate(text: &str, planes: &[(String, Vec<String>)]) -> Result<
         let authored =
             json::to_value(bag).map_err(|_| format!("CONFIG: {name}: settled bag is not JSON"))?;
         let pointers: Vec<_> = pointers.iter().map(String::as_str).collect();
-        busbar_kernel::upstreams::declared(
-            name,
-            &authored,
-            &pointers,
-            &busbar_kernel::plugin_config::upstream_anchor,
-        )
-        .map_err(|errors| format!("CONFIG: {name}: {}", errors.join("; ")))?;
+        library
+            .declared(name, name, &authored, &pointers)
+            .map_err(|errors| format!("CONFIG: {name}: {}", errors.join("; ")))?;
     }
     Ok(())
 }

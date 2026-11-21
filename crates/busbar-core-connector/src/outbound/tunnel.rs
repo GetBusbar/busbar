@@ -54,7 +54,7 @@ const PLAIN_CHUNK: usize = 4 * 1024;
 
 /// A failure at the proxy. The text never carries the proxy's password.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProxyFailure(pub(crate) String);
+pub(crate) struct ProxyFailure(pub(crate) std::borrow::Cow<'static, str>);
 
 impl std::fmt::Display for ProxyFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -64,7 +64,7 @@ impl std::fmt::Display for ProxyFailure {
 
 impl std::error::Error for ProxyFailure {}
 
-fn failed(text: impl Into<String>) -> ProxyFailure {
+fn failed(text: impl Into<std::borrow::Cow<'static, str>>) -> ProxyFailure {
     ProxyFailure(text.into())
 }
 

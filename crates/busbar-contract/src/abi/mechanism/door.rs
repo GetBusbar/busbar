@@ -7,7 +7,7 @@ use super::call::{AbiStr, Blob, Op};
 use super::lifecycle::OpsHead;
 use crate::abi::host::conn::connector::Need;
 
-/// The door. `'static`, answered by [`DoorFn`].
+/// The door. `'static`.
 ///
 /// The loader checks, in order: the manifest's mechanism version (before `dlopen`), that the symbol
 /// exists, then `magic == DOOR_MAGIC`, `mechanism_version == MECHANISM_VERSION` and `kind_abi ==`
@@ -48,9 +48,6 @@ pub struct Door {
     pub(crate) layout: u64,
 }
 
-/// The door function: the ONE symbol a plugin exports. `extern "C"`: a panic escaping it aborts.
-pub type DoorFn = extern "C" fn() -> &'static Door;
-
 /// A door's fields, plain: what [`Door::__from_parts`] takes and `Door::read_parts` answers. A
 /// `DoorParts` is no door: nothing admits one, so building one is safe.
 #[derive(Debug, Clone, Copy)]
@@ -85,7 +82,7 @@ impl Door {
     ///
     /// # Safety
     ///
-    /// The door is the `'static` plugin data a [`DoorFn`] may answer: `statement` points at a
+    /// The door is the `'static` plugin data a door may answer: `statement` points at a
     /// `'static` [`Statement`] whose lists, strings, blobs and kind tail point at their stated counts
     /// of live `'static` data, and `ops` at a `'static` table of the kind `kind` names whose every
     /// non-NULL slot honours the call convention (`abi::mechanism::call`). A host reads a door as
