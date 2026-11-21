@@ -70,6 +70,104 @@ pub struct VerbRow {
     /// The verb keeps its own `Idempotency-Key` semantics (ADMIN-API-1.6 6.3), so the router layer
     /// leaves the header to it: key mint and rotate, `adjust`, `plane-record-write`, `commit-upgrade`.
     pub self_idempotent: bool,
+    /// The admin audit action the verb records, accepted or refused, one row per request
+    /// (`x-busbar-audit-action`); `None` for a verb that writes no audit row.
+    pub audit_action: Option<&'static str>,
+}
+
+/// The audit action each verb records ([`VerbRow::audit_action`]). Exhaustive: a new verb does not
+/// compile until it says what it records.
+const fn audit_action_of(verb: KernelVerb) -> Option<&'static str> {
+    use KernelVerb as V;
+    Some(match verb {
+        V::PutAdminAuth => "auth.admin_chain_put",
+        V::PostAuthCacheFlush => "auth.cache_flush",
+        V::PostConfigApply => "config.apply",
+        V::PostConfigReload => "config.reload",
+        V::PostConfigRollback => "config.rollback",
+        V::PutConfigSettings => "config.settings",
+        V::PostGroups => "group.create",
+        V::DeleteGroupsName => "group.delete",
+        V::PatchGroupsName => "group.patch",
+        V::PutGroupsName => "group.replace",
+        V::PostHooks => "hook.register",
+        V::DeleteHooksName => "hook.delete",
+        V::PutHooksName => "hook.replace",
+        V::PatchHooksNameSettings => "hook.settings",
+        V::PostKeys => "key.create",
+        V::DeleteKeysId => "key.delete",
+        V::PatchKeysId => "key.patch",
+        V::PostKeysIdRevoke => "key.revoke",
+        V::PostKeysIdRotate => "key.rotate",
+        V::DeleteOverlaySection => "overlay.reset",
+        V::PostPlugins => "plugin.install",
+        V::PostPluginsInspect => "plugin.inspect",
+        V::PostPluginsReload => "plugin.reload",
+        V::PostPluginsRollback => "plugin.rollback",
+        V::DeletePluginsFile => "plugin.remove",
+        V::PostRestart => "admin.restart",
+        V::PlaneRecordWrite => "plane_record_write",
+        V::ChainBreak => "chain_break",
+        V::StoreRestore => "store_restore",
+        V::CommitUpgrade => "commit_upgrade",
+        V::Adjust => "adjust",
+        V::AmendRateHistory => "amend_rate_history",
+        V::RecoveryList => "recovery_list",
+        V::RecoveryResolve => "recovery_resolve",
+        V::PutHooksNameAttachmentsTarget => "put_hooks_name_attachments_target",
+        V::DeleteHooksNameAttachmentsTarget => "delete_hooks_name_attachments_target",
+        V::TrustApprove | V::MemberApprove => "trust_approve",
+        V::TrustRevoke => "trust_revoke",
+        V::GetConfig
+        | V::GetConfigDiff
+        | V::GetConfigSettings
+        | V::PostConfigValidate
+        | V::GetConfigVersions
+        | V::GetConfigVersionsV
+        | V::GetAdminAuth
+        | V::GetAudit
+        | V::GetAuth
+        | V::GetInfo
+        | V::GetOperationsKey
+        | V::GetWhoami
+        | V::GetConfigTree
+        | V::GetKinds
+        | V::GetKindInstances
+        | V::GetKindInstance
+        | V::GetKindInstanceView
+        | V::GetUsage
+        | V::GetOpenapiJson
+        | V::GetGroups
+        | V::GetGroupsName
+        | V::GetGroupsNameUsage
+        | V::GetHooks
+        | V::GetHooksName
+        | V::GetHooksNameHealth
+        | V::GetHooksNameSchema
+        | V::GetHooksNameStatus
+        | V::GetKeys
+        | V::GetKeysId
+        | V::GetKeysIdUsage
+        | V::GetPlugins
+        | V::GetPluginsFileSchema
+        | V::Verify
+        | V::GetTrust
+        | V::GetLedgerTotals
+        | V::GetLedgerCheckpoints
+        | V::GetLedgerReconciliation
+        | V::GetLedgerMigration
+        | V::GetLedgerRateHistory
+        | V::GetAuditHead
+        | V::GetAuditRange
+        | V::GetAuditKeys
+        | V::GetRecords
+        | V::PostAuthToken
+        | V::GetAuthToken
+        | V::GetStats
+        | V::GetHealthz
+        | V::GetMetrics
+        | V::GetMetricsHooks => return None,
+    })
 }
 
 const fn scope_for(method: &str, path: &str) -> VerbScope {
@@ -109,6 +207,7 @@ const fn row(
                 | KernelVerb::PlaneRecordWrite
                 | KernelVerb::CommitUpgrade
         ),
+        audit_action: audit_action_of(verb),
     }
 }
 
