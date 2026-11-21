@@ -64,9 +64,11 @@ impl AdminServing {
         document: impl serde::Serialize,
         plugins: busbar_kernel::config::PluginsCfg,
     ) -> Self {
+        let mut document = busbar_contract::json::to_value(&document)
+            .expect("the deployment document is a JSON value");
+        exact_numbers(&mut document);
         Self {
-            document: busbar_contract::json::to_value(&document)
-                .expect("the deployment document is a JSON value"),
+            document,
             plugins,
             overlay: true,
             base_hook_names: HashSet::new(),
@@ -185,6 +187,35 @@ impl AdminServing {
     ) -> Self {
         self.route_edits.push(Box::new(edit));
         self
+    }
+}
+
+/// The struct name the old lexeme-keeping JSON library (`arbitrary_precision`, the workspace row)
+/// serializes every number under, with one field of the same name holding the lexeme. A document
+/// built with that library reaches the facade's writer, which keeps only its own token, as this
+/// one-entry map instead of a number.
+const OLD_LEXEME_NUMBER: &str = "$serde_json::private::Number";
+
+/// Every old-library number token map in `value` becomes the number its lexeme spells, exactly
+/// (the facade reads the lexeme), so the deployment reads `budget: 20000` as 20000 whichever
+/// library built the document. No configuration key is spelled like the token.
+fn exact_numbers(value: &mut busbar_contract::json::Value) {
+    use busbar_contract::json::JsonValueMutTrait as _;
+    let lexeme = value
+        .as_object()
+        .filter(|object| object.len() == 1)
+        .and_then(|object| object.get(&OLD_LEXEME_NUMBER))
+        .and_then(|lexeme| lexeme.as_str())
+        .map(str::to_owned);
+    if let Some(lexeme) = lexeme {
+        *value = busbar_contract::json::parse_value(lexeme.as_bytes())
+            .expect("the old library writes a JSON number lexeme");
+    } else if let Some(items) = value.as_array_mut() {
+        items.iter_mut().for_each(exact_numbers);
+    } else if let Some(members) = value.as_object_mut() {
+        members
+            .iter_mut()
+            .for_each(|(_, member)| exact_numbers(member));
     }
 }
 
