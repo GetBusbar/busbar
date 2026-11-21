@@ -169,10 +169,12 @@ the upgrade; review the report and retained original before accepting the fold.
 from the base configuration alone and leaves the **Store** overlay untouched; boot without it
 to apply the stored configuration again.
 
-### Every configuration names its Store
+### A store-less 1.5.5 configuration gets the Store it ran on
 
-A current configuration requires `store.module`; an omitted Store is not a default selection.
-When upgrading a store-less 1.5.5 config, migration names the build's single linked ephemeral
+Configuration is literal: a 1.6.0 configuration with no `store:` block has no Store, boots, and
+refuses by name each feature that keeps records past the process (see
+[`store`](configuration.md#store)). A 1.5.5 configuration with no block ran on the Store built
+into 1.5.5, so the upgrade writes that Store into it, with its report line. When upgrading a store-less 1.5.5 config, migration names the build's single linked ephemeral
 Store. A standard build with that implementation produces `store: { module: memory }`.
 A build with no such implementation, or several, refuses and asks you to name one.
 An ephemeral Store loses its state on restart; the migration does not make it durable.
