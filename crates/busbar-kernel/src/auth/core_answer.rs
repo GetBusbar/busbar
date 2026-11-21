@@ -22,11 +22,11 @@ use crate::plane_driver::HeadFields;
 /// The challenge of a 401 on a route that declares none, and on no route.
 pub const GENERIC_CHALLENGE: &str = "Bearer";
 
-const CONTENT_TYPE: &[u8] = b"content-type";
-const JSON: &[u8] = b"application/json";
-const WWW_AUTHENTICATE: &[u8] = b"www-authenticate";
-const RETRY_AFTER: &[u8] = b"retry-after";
-const ALLOW: &[u8] = b"allow";
+pub(crate) const CONTENT_TYPE: &[u8] = b"content-type";
+pub(crate) const JSON: &[u8] = b"application/json";
+pub(crate) const WWW_AUTHENTICATE: &[u8] = b"www-authenticate";
+pub(crate) const RETRY_AFTER: &[u8] = b"retry-after";
+pub(crate) const ALLOW: &[u8] = b"allow";
 
 /// A status, its head fields and its body, ready to be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,8 +96,8 @@ fn escape_into(out: &mut Vec<u8>, text: &str) {
 /// `{"error":{"code":"<word>","message":"<text>"}}`: the envelope the admin API already answers
 /// in, so core has one error shape.
 pub fn body(word: &str, text: &str) -> Vec<u8> {
-    let mut out = b"{\"error\":{\"code\":\"".to_vec();
-    out.reserve(24 + word.len() + text.len());
+    let mut out = Vec::with_capacity(40 + word.len() + text.len());
+    out.extend_from_slice(b"{\"error\":{\"code\":\"");
     escape_into(&mut out, word);
     out.extend_from_slice(b"\",\"message\":\"");
     escape_into(&mut out, text);
@@ -107,87 +107,40 @@ pub fn body(word: &str, text: &str) -> Vec<u8> {
 
 /// The `Allow` value of a methods mask: the methods it holds, in the vocabulary's order.
 pub fn allow_value(methods: u32) -> Vec<u8> {
-    let mut names = [
+    let mut out = Vec::new();
+    for (bit, name) in [
         (METHOD_GET, "GET"),
         (METHOD_HEAD, "HEAD"),
         (METHOD_POST, "POST"),
         (METHOD_PUT, "PUT"),
         (METHOD_PATCH, "PATCH"),
         (METHOD_DELETE, "DELETE"),
-    ]
-    .into_iter()
-    .filter(|(bit, _)| methods & bit != 0)
-    .map(|(_, name)| name);
-    let Some(first) = names.next() else {
-        return Vec::new();
-    };
-    let mut out = first.as_bytes().to_vec();
-    for name in names {
-        out.extend_from_slice(b", ");
-        out.extend_from_slice(name.as_bytes());
+    ] {
+        if methods & bit != 0 {
+            if !out.is_empty() {
+                out.extend_from_slice(b", ");
+            }
+            out.extend_from_slice(name.as_bytes());
+        }
     }
     out
 }
 
-/// The RFC 6750 §3.1 auth-param of a Bearer challenge to a request whose presented credential was
-/// rejected. One code for every rejection, so it never says which check failed.
-const INVALID_TOKEN: &[u8] = b"error=\"invalid_token\"";
-
 /// Whether `refusal` answers a credential that was presented and rejected (RFC 6750 §3.1
 /// `invalid_token`), as opposed to a request that presented none (no `error` at all).
-const fn rejected(refusal: Refusal) -> bool {
+pub(crate) const fn rejected(refusal: Refusal) -> bool {
     matches!(
         refusal,
         Refusal::Unverified { presented: true } | Refusal::DigestMismatch
     )
 }
 
-/// The `WWW-Authenticate` value of a 401: the declared challenge (core's generic one where the
-/// route declares none). Where a presented credential was rejected and the challenge's scheme is
-/// Bearer, `error="invalid_token"` is written as that challenge's first auth-param, ahead of the
-/// declared ones (`resource_metadata`), so it belongs to the Bearer challenge however many the
-/// text holds. A declared challenge never states a check itself (`route_record` refuses one that
-/// does), so the parameter is never doubled. The `error` is the Bearer scheme's alone (RFC 6750
-/// §3): a challenge in any other scheme is sent as declared.
-fn challenge_value(declared: &str, rejected: bool) -> Vec<u8> {
-    let (scheme, params) = declared.split_once(' ').unwrap_or((declared, ""));
-    if !rejected || !scheme.eq_ignore_ascii_case("Bearer") {
-        return declared.as_bytes().to_vec();
-    }
-    let params = params.trim_start_matches(' ');
-    let mut out = scheme.as_bytes().to_vec();
-    out.reserve(INVALID_TOKEN.len() + params.len() + 3);
-    out.push(b' ');
-    out.extend_from_slice(INVALID_TOKEN);
-    if !params.is_empty() {
-        out.extend_from_slice(b", ");
-        out.extend_from_slice(params.as_bytes());
-    }
-    out
-}
-
 /// Core's answer to `refusal`. `text`: the row's own text when it has one, else the text built
 /// where the row was decided (the group and window of a limit). `challenge`: the route's declared
-/// challenge; used only by a row that sends one.
+/// challenge; used only by a row that sends one. Written out of line: an answer is only ever a
+/// refusal (`cold::auth::answer`).
 pub fn answer(refusal: Refusal, row: &Row, text: &str, challenge: Option<&str>) -> CoreAnswer {
-    let mut fields: HeadFields = vec![(CONTENT_TYPE.to_vec(), JSON.to_vec())];
-    if row.challenge {
-        fields.push((
-            WWW_AUTHENTICATE.to_vec(),
-            challenge_value(challenge.unwrap_or(GENERIC_CHALLENGE), rejected(refusal)),
-        ));
-    }
-    if let Some(seconds) = row.retry_after_s {
-        fields.push((RETRY_AFTER.to_vec(), seconds.to_string().into_bytes()));
-    }
-    if let Some(methods) = row.allow {
-        fields.push((ALLOW.to_vec(), allow_value(methods)));
-    }
-    CoreAnswer {
-        status: row.status,
-        fields,
-        body: body(word(refusal), row.text.unwrap_or(text)),
-    }
+    crate::cold::auth::answer::core_answer(refusal, row, text, challenge)
 }
 
 /// The one answer to a caller that is not verified. `presented` changes what core records and,
@@ -224,21 +177,17 @@ pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
     if status != core.status {
         return core;
     }
-    // The first body piece is the buffer the rest are appended to.
-    let mut body: Option<Vec<u8>> = None;
+    let mut body = Vec::new();
     for item in items {
         match item {
-            ToClient::Body(piece) => match body.as_mut() {
-                Some(joined) => joined.extend_from_slice(&piece),
-                None => body = Some(piece),
-            },
+            ToClient::Body(piece) => body.extend_from_slice(&piece),
             ToClient::End => {}
             ToClient::Head { .. } | ToClient::Msg { .. } | ToClient::Trailers(_) => return core,
         }
     }
-    let Some(body) = body.filter(|joined| !joined.is_empty()) else {
+    if body.is_empty() {
         return core;
-    };
+    }
     let content_type = fields
         .into_iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(CONTENT_TYPE))
@@ -257,14 +206,7 @@ pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
     answer
 }
 
-/// The `ClientRefusal` a row records and hands a plane to render.
+/// The `ClientRefusal` a row records and hands a plane to render (`cold::auth::answer`).
 pub fn client_refusal(row: &Row, text: &str) -> crate::refusal::ClientRefusal {
-    crate::refusal::ClientRefusal {
-        status: row.status,
-        code: row.code,
-        text: match row.text {
-            Some(fixed) => fixed.into(),
-            None => text.to_owned().into(),
-        },
-    }
+    crate::cold::auth::answer::client_refusal(row, text)
 }

@@ -84,8 +84,9 @@ pub struct What {
     /// What kind of operation, as the caller names it.
     pub op_class: OpClassId,
     /// Where it went, once the trust unit had judged the destination. Absent when the unit never
-    /// left the node.
-    pub destination: Option<String>,
+    /// left the node. A live record borrows the lane's declared name (`LaneId` words are static);
+    /// a record read back from the journal owns its text.
+    pub destination: Option<std::borrow::Cow<'static, str>>,
     /// The unit that caused this one, if any.
     pub parent: Option<UnitKey>,
     /// The digest of the hook chain as it stood before the unit ran.
@@ -322,10 +323,10 @@ pub struct UnitFacts {
 }
 
 /// The delivery states a record frames, in tag order.
-pub const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];
+const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];
 
 /// The reasons a delivery that is not `whole` frames, in tag order.
-pub const DELIVERY_REASONS: [&str; 6] = [
+const DELIVERY_REASONS: [&str; 6] = [
     "caller_gone",
     "deadline",
     "cancelled",

@@ -83,18 +83,14 @@ impl Tunnel {
     }
 
     /// The CONNECT names the target by name (`outbound.proxy_resolution: proxy`, the operator's
-    /// deliberate choice).
+    /// deliberate choice). The judged `authority` is moved in, not copied.
     #[must_use]
     pub fn to_name(
         hop: std::sync::Arc<crate::proxy_route::ProxyHop>,
-        authority: &str,
+        authority: String,
         trust: Option<std::sync::Arc<rustls::ClientConfig>>,
     ) -> Self {
-        Self::planned(
-            hop,
-            crate::outbound::tunnel::Target::Name(authority.to_owned()),
-            trust,
-        )
+        Self::planned(hop, crate::outbound::tunnel::Target::Name(authority), trust)
     }
 
     pub(crate) fn planned(
@@ -131,20 +127,14 @@ pub(super) fn proxy_failure(failure: ProxyFailure) -> NativeFailure {
 }
 
 /// A fault of the transport's answer, in words for the cause (no value, no length of a value).
-fn fault_text(fault: Fault) -> String {
+/// The words that name a value of the fault are spelled out of line (`cold::conns`), only as the
+/// connection fails.
+fn fault_text(fault: Fault) -> std::borrow::Cow<'static, str> {
     match fault {
-        Fault::Output(breach) => format!(
-            "the transport broke rule {} of its output and was charged",
-            breach.rule()
-        ),
-        Fault::Sealed(breach) => {
-            format!("the transport broke the sealed-value grammar ({breach:?}) and was charged")
+        Fault::Queue => {
+            std::borrow::Cow::Borrowed("the write buffer refused the transport's output")
         }
-        Fault::Window(overrun) => {
-            format!("the transport overran a window it stated ({overrun:?}) and was charged")
-        }
-        Fault::Order(what) => format!("the transport's answer is out of order ({what})"),
-        Fault::Queue => "the write buffer refused the transport's output".to_owned(),
+        fault => crate::cold::conns::transport_fault(fault),
     }
 }
 
@@ -282,7 +272,7 @@ impl NativeConnection {
                     } else {
                         stage::CONNECT
                     };
-                    return Err(NativeFailure::at(stage, error.to_string()));
+                    return Err(crate::cold::conns::native_failed(stage, &error));
                 }
             }
         }
@@ -428,7 +418,7 @@ impl NativeConnection {
         };
         self.dialling
             .drain_target(tls, &mut self.out)
-            .map_err(|error| NativeFailure::at(stage::SECURITY, error.to_string()))
+            .map_err(|error| crate::cold::conns::native_failed(stage::SECURITY, &error))
     }
 
     /// CALLED in `fail`: the delivery verdict of every open request is frozen with the reason the
@@ -765,7 +755,7 @@ mod tests {
         NativeFailure {
             cause: ConnCause {
                 stage,
-                text: String::new(),
+                text: std::borrow::Cow::Borrowed(""),
                 outbound,
             },
         }

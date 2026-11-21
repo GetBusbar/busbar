@@ -179,6 +179,17 @@ pub mod durable {
         )
     }
 
+    /// The time every replay window of these records is stamped and judged with: the store's clock,
+    /// UNIX seconds. An Idempotency-Key is shared by every node, so a node's own clock never says
+    /// whether its held answer has expired (DES-345 §1): a node running ahead would re-run the
+    /// effect instead of replaying it.
+    pub async fn store_now(store: &ScopedStore) -> Result<u64, Refused> {
+        store
+            .store_now()
+            .await
+            .map_err(|e| Refused::Unavailable(format!("the store clock did not answer: {e:?}")))
+    }
+
     const MAX_GENERATIONS: u32 = 64;
 
     /// Where the bounded sweep resumes: one page per settle, not the whole replay kind.

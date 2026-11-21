@@ -10,10 +10,12 @@ use busbar_kernel::limits::process_admission::{
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
+#[cfg(test)]
 pub(crate) use crate::root::off_path::serve_lines::env_credential;
 #[cfg(test)]
 use crate::root::off_path::serve_lines::one_line_plane;
 pub(crate) use crate::root::off_path::serve_lines::serve_lines;
+#[cfg(test)]
 pub(crate) use crate::root::off_path::serve_lines::session;
 
 /// The label a MIN-3 line session is bound and logged under: the process's own stdin/stdout (IF §12.23).
@@ -163,44 +165,18 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     S: std::future::Future<Output = ()>,
 {
-    let instance = seat.instance.as_str();
-    // The session's credential, moved at once into its wiping holder and on into the admission,
-    // which wipes it when the session is admitted or refused.
-    let credential = std::env::var(env_credential(instance, PORT_LINE_CARRIER))
-        .ok()
-        .filter(|c| !c.is_empty())
-        .map(busbar_contract::secure::SecureString::from);
-    // The session's admission is a data request of its own: its head is charged to this lease.
-    let request = match admission.enter(AdmissionClass::Data).await {
-        Ok(request) => request,
-        Err(_) => {
-            eprintln!(
-                "busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: the gateway is at \
-                 input capacity"
-            );
-            return 1;
-        }
-    };
-    let gov = match session(
-        app.load(),
-        request,
-        instance,
-        PORT_LINE_CARRIER,
+    // The session opens once, off the request path: its credential, admission and line caller.
+    let line_caller = match crate::root::off_path::serve_lines::open_port_line_session(
+        &app,
+        seat.instance.as_str(),
         seat.audience.as_deref(),
-        credential,
+        &admission,
     )
     .await
     {
-        Ok(gov) => gov,
-        Err(sentence) => {
-            eprintln!("busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: {sentence}");
-            return 1;
-        }
+        Ok(line_caller) => line_caller,
+        Err(code) => return code,
     };
-    tracing::info!(
-        governed = gov.is_governed(),
-        "{PORT_LINE_CARRIER} serve: session bound; serving on stdin/stdout"
-    );
     let driver = Arc::clone(&seat.driver);
     let opened: Arc<std::sync::OnceLock<std::num::NonZeroU64>> = Arc::default();
     let opened_here = Arc::clone(&opened);
@@ -213,11 +189,6 @@ where
         admission,
         stop,
         move |caller| {
-            let principal = crate::root::off_path::serve_lines::session_principal(&gov);
-            let line_caller = busbar_kernel::plane_driver::port::LineCaller {
-                principal: Arc::from(principal.as_str()),
-                authenticated: gov.key().is_some(),
-            };
             let sink = Arc::clone(&caller);
             // The carrier session shares the line caller's one principal name.
             let carrier = open_driver.open_carrier(

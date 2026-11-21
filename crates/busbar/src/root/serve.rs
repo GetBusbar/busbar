@@ -276,6 +276,8 @@ pub(crate) struct DispatchSnapshot {
     pub(crate) post: Arc<crate::root::plane_node::NodeEndPost>,
 
     pub(crate) guests: busbar_kernel::guest::GuestList,
+    /// The listing paths more than one plane declares, sealed on one line of [`Self::guests`].
+    pub(crate) listings: crate::root::port_mount::SharedListings,
 
     pub(crate) frames: Mutex<foldhash::HashMap<u64, DispatchFrame>>,
 }

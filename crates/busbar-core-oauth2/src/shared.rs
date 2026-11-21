@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use busbar_contract::host_records::conditional::Decision;
 use busbar_contract::Secret;
 use busbar_kernel::persistence::facade::PendingId;
-use busbar_kernel::persistence::scoped::{self, Expected, Mutation, Predicate, ScopedStore};
+use busbar_kernel::persistence::scoped::{self, Expected, ScopedStore};
 use oauth_as::authorization::{AuthorizationCodeRecord, AuthorizationCodeState};
 use oauth_as::client::{Client, ClientId};
 use oauth_as::consent::ConsentRecord;
@@ -35,12 +35,89 @@ pub(crate) const SWAP_ATTEMPTS: u32 = 64;
 // port. This is a domain budget, independent of generic Store bounds.
 const MAX_LOGICAL_CELL_BYTES: usize = 16 * 1024 * 1024;
 
-/// A conditional request as this adapter builds it: the store's own predicate and mutation
-/// records, made where they are written and moved whole into the store's request at submit (no
-/// second list, no conversion).
+/// A stored key: made once per operation and shared by every row of a request that names it and
+/// every attempt of the swap that writes it. A pending request outlives its call (it is retained
+/// across cancellation and resubmitted), so it holds its keys, never borrows them.
+pub(crate) type Key = Arc<str>;
+
+/// A conditional request as this adapter builds it: its predicates and mutations, made where they
+/// are written and held whole by the pending entry, which lends the store its rows at each submit.
 pub(crate) struct Candidate {
     pub(crate) predicates: Vec<Predicate>,
     pub(crate) mutations: Vec<Mutation>,
+}
+
+/// One predicate of a [`Candidate`]: its schema is a fixed stored name, its key shared.
+pub(crate) struct Predicate {
+    pub(crate) schema: &'static str,
+    pub(crate) key: Key,
+    pub(crate) expected: Expected,
+}
+
+/// One mutation of a [`Candidate`], named as a [`Predicate`] is.
+pub(crate) enum Mutation {
+    Put {
+        schema: &'static str,
+        key: Key,
+        value: Secret<Vec<u8>>,
+    },
+    Delete {
+        schema: &'static str,
+        key: Key,
+    },
+}
+
+type Seal = busbar_contract::caps::Grant<busbar_contract::caps::Sign>;
+
+impl Predicate {
+    /// This predicate, lent to the store: its expected bytes are read under `seal`.
+    fn row<'a>(&'a self, seal: &Seal) -> scoped::PredicateRow<'a> {
+        scoped::PredicateRow {
+            schema: self.schema,
+            key: self.key.as_bytes(),
+            expected: match &self.expected {
+                Expected::Absent => scoped::ExpectedRow::Absent,
+                Expected::Exact(value) => scoped::ExpectedRow::Exact(value.expose(seal).as_slice()),
+            },
+        }
+    }
+}
+
+impl Mutation {
+    /// This mutation, lent to the store: a put's value is read under `seal`.
+    fn row<'a>(&'a self, seal: &Seal) -> scoped::MutationRow<'a> {
+        match self {
+            Mutation::Put { schema, key, value } => scoped::MutationRow::Put {
+                schema: *schema,
+                key: key.as_bytes(),
+                value: value.expose(seal).as_slice(),
+            },
+            Mutation::Delete { schema, key } => scoped::MutationRow::Delete {
+                schema: *schema,
+                key: key.as_bytes(),
+            },
+        }
+    }
+
+    /// The schema and key this mutation writes.
+    fn address(&self) -> (&str, &str) {
+        match self {
+            Mutation::Put { schema, key, .. } | Mutation::Delete { schema, key } => {
+                (*schema, &**key)
+            }
+        }
+    }
+}
+
+impl Candidate {
+    /// Whether a row of this request names `schema` (and `key`, when one is given).
+    fn names(&self, schema: &str, key: Option<&[u8]>) -> bool {
+        self.predicates
+            .iter()
+            .map(|p| (p.schema, &*p.key))
+            .chain(self.mutations.iter().map(Mutation::address))
+            .any(|(s, k)| s == schema && key.is_none_or(|key| k.as_bytes() == key))
+    }
 }
 
 /// The guard a predicate states over the raw cell it read: absent, or exactly those bytes (held
@@ -51,8 +128,32 @@ pub(crate) fn guard(raw: Option<Vec<u8>>) -> Expected {
     })
 }
 
-pub(crate) fn kind(name: &str) -> String {
-    format!("{LABEL}{name}")
+/// The stored kind (`LABEL` and the name) and atomic schema (the kind and `.atomic.v1`) of every
+/// name the issuer's store names, written out here once, so no text is made per call.
+macro_rules! stored_names {
+    ($($name:literal),* $(,)?) => {
+        fn known_kind(name: &str) -> Option<&'static str> {
+            match name {
+                $($name => Some(concat!("\u{1}oauth_as\u{1}", $name)),)*
+                _ => None,
+            }
+        }
+        fn known_atomic_schema(name: &str) -> Option<&'static str> {
+            match name {
+                $($name => Some(concat!("\u{1}oauth_as\u{1}", $name, ".atomic.v1")),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+stored_names!(
+    "bucket", "family", "uc", "key", "ix.tok", "ix.rt", "ix.code", "ix.par", "ix.dev", "ix.cons",
+    "ix.fam", "ix.subj", "ix.", "session", "stake", "replay", "spent", "shown",
+);
+
+pub(crate) fn kind(name: &str) -> &'static str {
+    known_kind(name).unwrap_or_else(|| super::cold::stored_name_first(name, false))
 }
 
 /// The stored name of index `ix` (`tok`, `rt`, `code`, `par`, `dev`, `cons`, `fam`): `ix.` and
@@ -75,8 +176,8 @@ fn atomic_kind(name: &str) -> bool {
     matches!(name, "bucket" | "family" | "uc" | "key") || name.starts_with("ix.")
 }
 
-pub(crate) fn atomic_schema(name: &str) -> String {
-    format!("{}.atomic.v1", kind(name))
+pub(crate) fn atomic_schema(name: &str) -> &'static str {
+    known_atomic_schema(name).unwrap_or_else(|| super::cold::stored_name_first(name, true))
 }
 
 pub(crate) fn authority_body(value: &[u8]) -> Result<Option<&[u8]>, StorageError> {
@@ -98,6 +199,14 @@ pub(crate) fn tombstone() -> Result<Vec<u8>, StorageError> {
 
 pub(crate) fn digest(value: &str) -> String {
     hex::encode(busbar_contract::crypto::sha256(value.as_bytes()))
+}
+
+/// [`digest`] as a stored [`Key`]: the same 64 lowercase hex digits, written on the stack and held
+/// once, in the key every row and attempt naming it shares.
+pub(crate) fn digest_key(value: &str) -> Key {
+    let mut hex = [0u8; 64];
+    let _ = hex::encode_to_slice(busbar_contract::crypto::sha256(value.as_bytes()), &mut hex);
+    Key::from(std::str::from_utf8(&hex).unwrap_or_default())
 }
 
 fn nonce() -> Result<String, StorageError> {
@@ -257,10 +366,13 @@ impl<R> Swap<R> {
 
 struct Pending {
     state: tokio::sync::Mutex<PendingState>,
-    request: Arc<scoped::Request>,
-    addresses: Vec<(String, Vec<u8>)>,
-    /// Its place in the submission order.
+    /// Where this entry is listed: its place in submit order, never reused (what `settle` walks
+    /// the list by).
     seq: u64,
+    /// The receipt identity (a held class-M op), kept with the request until the definitive
+    /// decision drops both.
+    op: scoped::Op,
+    candidate: Candidate,
 }
 
 #[derive(Default)]
@@ -269,19 +381,35 @@ struct PendingState {
     decision: Option<Decision>,
 }
 
-/// A claim's (kind, token), made once per claim and shared by the gate map and its lease.
-type ClaimAddress = Arc<(String, String)>;
+/// The requests not yet definitively decided, in submit order, each listed by its `seq`.
+#[derive(Default)]
+struct PendingList {
+    next: u64,
+    by_seq: BTreeMap<u64, Arc<Pending>>,
+}
+
+#[cfg(test)]
+impl PendingList {
+    /// Whether no request awaits its definitive decision.
+    fn is_empty(&self) -> bool {
+        self.by_seq.is_empty()
+    }
+}
+
 struct ClaimState {
     expires_at: u64,
     pending: Option<scoped::PendingClaim>,
     terminal: bool,
 }
 type ClaimCell = Arc<tokio::sync::Mutex<ClaimState>>;
-type ClaimEntries = Mutex<BTreeMap<ClaimAddress, ClaimCell>>;
+/// The claim gates, by kind and then by token: a token is keyed once, on its claim's first sight,
+/// and its gate is shared by every caller of the claim until the last one leaves.
+type ClaimEntries = Mutex<BTreeMap<&'static str, BTreeMap<Box<str>, ClaimCell>>>;
 
 struct ClaimLease<'a> {
     entries: &'a ClaimEntries,
-    address: ClaimAddress,
+    kind: &'static str,
+    token: &'a str,
     state: ClaimCell,
 }
 impl Drop for ClaimLease<'_> {
@@ -289,23 +417,23 @@ impl Drop for ClaimLease<'_> {
         // Keep one gate while any caller can still use it. The last waiter also
         // cleans a terminal entry when cancellation prevents a normal return.
         let mut claims = self.entries.lock().unwrap_or_else(|p| p.into_inner());
-        if claims
-            .get(&self.address)
+        let Some(tokens) = claims.get_mut(self.kind) else {
+            return;
+        };
+        if tokens
+            .get(self.token)
             .is_some_and(|current| Arc::ptr_eq(current, &self.state))
             && Arc::strong_count(&self.state) == 2
             && self.state.try_lock().is_ok_and(|state| state.terminal)
         {
-            claims.remove(&self.address);
+            tokens.remove(self.token);
         }
     }
 }
 
 pub(crate) struct Shared {
     pub(crate) store: Arc<ScopedStore>,
-    /// The submissions not yet decided, by each (schema, key or prefix) they address.
-    pending: Mutex<BTreeMap<(String, Vec<u8>), BTreeMap<u64, Arc<Pending>>>>,
-    /// The submission order: the number each submission is held under.
-    submitted: std::sync::atomic::AtomicU64,
+    pending: Mutex<PendingList>,
     claims: ClaimEntries,
 }
 
@@ -313,8 +441,7 @@ impl Shared {
     pub(crate) fn new(store: Arc<ScopedStore>) -> Self {
         Self {
             store,
-            pending: Mutex::new(BTreeMap::new()),
-            submitted: std::sync::atomic::AtomicU64::new(0),
+            pending: Mutex::new(PendingList::default()),
             claims: Mutex::new(BTreeMap::new()),
         }
     }
@@ -339,7 +466,7 @@ impl Shared {
                 )
             }) || candidate.predicates.iter().any(|predicate| {
                 matches!(&predicate.expected,
-                    Expected::Exact(value) if over(&predicate.schema, value)
+                    Expected::Exact(value) if over(predicate.schema, value)
                 )
             })
         };
@@ -355,40 +482,20 @@ impl Shared {
             .record_op()
             .await
             .map_err(|e| failed("conditional record identity", e))?;
-        // The candidate is this call's own: its lists move into the store's request whole.
-        let request = Arc::new(scoped::Request {
-            op,
-            predicates: candidate.predicates,
-            mutations: candidate.mutations,
-        });
-        let mut addresses: Vec<_> = request
-            .predicates
-            .iter()
-            .map(|p| (p.schema.clone(), p.key.clone()))
-            .collect();
-        addresses.extend(request.mutations.iter().map(|m| match m {
-            scoped::Mutation::Put { schema, key, .. }
-            | scoped::Mutation::Delete { schema, key } => (schema.clone(), key.clone()),
-            scoped::Mutation::DeleteRange { schema, prefix, .. } => {
-                (schema.clone(), prefix.clone())
-            }
-        }));
-        let pending = Arc::new(Pending {
-            state: tokio::sync::Mutex::new(PendingState::default()),
-            request,
-            addresses,
-            seq: self
-                .submitted
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        });
-        {
-            let mut held = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-            for address in &pending.addresses {
-                held.entry(address.clone())
-                    .or_default()
-                    .insert(pending.seq, pending.clone());
-            }
-        }
+        // The candidate is this call's own: it moves into the pending entry whole.
+        let pending = {
+            let mut list = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            let seq = list.next;
+            list.next += 1;
+            let pending = Arc::new(Pending {
+                state: tokio::sync::Mutex::new(PendingState::default()),
+                seq,
+                op,
+                candidate,
+            });
+            list.by_seq.insert(seq, Arc::clone(&pending));
+            pending
+        };
         self.submit_pending(pending).await
     }
 
@@ -401,7 +508,19 @@ impl Shared {
         }
         let outcome = match state.id {
             Some(id) => self.store.retry(id).await,
-            None => self.store.conditional_native(&pending.request).await,
+            None => {
+                // The rows are lent over the pending request's own facts, read once by the store.
+                let seal = busbar_kernel::seal::lend();
+                let request = &pending.candidate;
+                self.store
+                    .conditional_lent_timed(
+                        &pending.op,
+                        request.predicates.iter().map(|p| p.row(&seal)),
+                        request.mutations.iter().map(|m| m.row(&seal)),
+                        None,
+                    )
+                    .await
+            }
         }
         .map_err(|e| failed("conditional record", e))?;
         match outcome {
@@ -411,58 +530,59 @@ impl Shared {
             scoped::Outcome::Busy(None) => {}
             _ => {
                 state.decision = Self::decision(outcome).ok();
-                let mut held = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-                for address in &pending.addresses {
-                    if let Some(waiting) = held.get_mut(address) {
-                        waiting.remove(&pending.seq);
-                        if waiting.is_empty() {
-                            held.remove(address);
-                        }
-                    }
-                }
+                // Its own place: a seq is never reused, so this drops this entry or nothing.
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .by_seq
+                    .remove(&pending.seq);
             }
         }
         Self::decision(outcome)
     }
 
     async fn settle(&self, schema: &str, key: Option<&[u8]>) -> Result<(), StorageError> {
-        // In submission order. One key: its own entry. Every key of the schema: the entries from the
-        // schema's first address on, while the schema holds. A submission addressing several of them
-        // is settled once.
-        let pending: BTreeMap<u64, Arc<Pending>> = {
-            let held = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-            let from = (
-                schema.to_owned(),
-                key.map(<[u8]>::to_vec).unwrap_or_default(),
-            );
-            let due: BTreeMap<u64, Arc<Pending>> = held
-                .range(from..)
-                .take_while(|((s, k), _)| s == schema && key.is_none_or(|key| k.as_slice() == key))
-                .flat_map(|(_, waiting)| waiting.iter().map(|(seq, p)| (*seq, p.clone())))
-                .collect();
-            due
-        };
-        for pending in pending.into_values() {
+        // The requests pending when the read began that touch its address, one at a time in
+        // submission order: each is found again past the last one's place, so no list of them is
+        // made. One decided meanwhile is gone from the list, and was settled by whoever decided it.
+        let end = self.pending.lock().unwrap_or_else(|p| p.into_inner()).next;
+        let mut from = 0;
+        loop {
+            let next = self
+                .pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .by_seq
+                .range(from..end)
+                .map(|(_, p)| p)
+                .find(|p| p.candidate.names(schema, key))
+                .map(Arc::clone);
+            let Some(pending) = next else {
+                return Ok(());
+            };
+            from = pending.seq + 1;
             self.submit_pending(pending).await?;
         }
-        Ok(())
     }
 
+    /// One cell's swap: its guard over the raw bytes read (`expected`) and its put, both naming
+    /// the one shared `id`.
     pub(crate) fn candidate(
-        schema: &str,
-        id: &str,
+        schema: &'static str,
+        id: impl Into<Key>,
         expected: Option<Vec<u8>>,
         value: Vec<u8>,
     ) -> Candidate {
+        let key: Key = id.into();
         Candidate {
             predicates: vec![Predicate {
-                schema: schema.to_string(),
-                key: id.as_bytes().to_vec(),
+                schema,
+                key: Arc::clone(&key),
                 expected: guard(expected),
             }],
             mutations: vec![Mutation::Put {
-                schema: schema.to_string(),
-                key: id.as_bytes().to_vec(),
+                schema,
+                key,
                 value: Secret::new(value),
             }],
         }
@@ -486,7 +606,7 @@ impl Shared {
             .chain(bucket.devices.keys().map(|k| ("dev", k)))
             .chain(bucket.consents.keys().map(|k| ("cons", k)));
         for (ix, key) in keyed {
-            indexes.insert((ix, digest(key)), ());
+            indexes.insert((ix, digest_key(key)), ());
         }
         for family in bucket
             .tokens
@@ -494,24 +614,24 @@ impl Shared {
             .filter_map(|t| t.family_id.as_deref())
             .chain(bucket.refresh.values().map(|r| r.family_id.as_str()))
         {
-            indexes.insert(("fam", digest(family)), ());
+            indexes.insert(("fam", digest_key(family)), ());
         }
         for ((ix, id), ()) in indexes {
             let row = IndexRow {
                 client: bucket.id.as_str(),
-                key: id.as_str(),
+                key: &*id,
                 at: now,
             };
             let value = encode("index", &row)?;
             request.mutations.push(Mutation::Put {
-                schema: atomic_schema(&format!("ix.{ix}")),
-                key: id.into_bytes(),
+                schema: atomic_schema(ix_name(ix)),
+                key: id,
                 value: Secret::new(value),
             });
         }
         let mut subjects = BTreeMap::new();
         for consent in bucket.consents.values() {
-            subjects.insert(digest(&consent.subject), ());
+            subjects.insert(digest_key(&consent.subject), ());
         }
         for (id, ()) in subjects {
             let raw = self.authority(SUBJECT_INDEX, &id).await?;
@@ -526,14 +646,15 @@ impl Shared {
                 v: 0,
                 b: SubjectIndex::default(),
                 at: 0,
-                id: id.clone(),
+                id: String::new(),
                 e: nonce()?,
             });
             cell.v = cell.v.checked_add(1).ok_or_else(|| {
                 StorageError::new("oauth_as store: subject index version exhausted")
             })?;
             cell.at = now;
-            cell.id.clone_from(&id);
+            cell.id.clear();
+            cell.id.push_str(&id);
             if cell
                 .b
                 .clients
@@ -546,20 +667,20 @@ impl Shared {
             }
             let schema = atomic_schema(SUBJECT_INDEX);
             request.predicates.push(Predicate {
-                schema: schema.clone(),
-                key: id.as_bytes().to_vec(),
+                schema,
+                key: Arc::clone(&id),
                 expected: guard(raw),
             });
             request.mutations.push(Mutation::Put {
                 schema,
-                key: id.into_bytes(),
+                key: id,
                 value: Secret::new(encode(SUBJECT_INDEX, &cell)?),
             });
         }
         let mut codes = BTreeMap::new();
         for grant in bucket.devices.values() {
             let (code, owner) = user_code(grant);
-            codes.insert(digest(&code), owner);
+            codes.insert(digest_key(&code), owner);
         }
         let previous: Option<Cell<Bucket>> = request
             .predicates
@@ -578,7 +699,7 @@ impl Shared {
         if let Some(previous) = previous {
             for grant in previous.b.devices.values() {
                 let (code, owner) = user_code(grant);
-                let id = digest(&code);
+                let id = digest_key(&code);
                 if !codes.contains_key(&id) {
                     released.insert(id, owner);
                 }
@@ -607,18 +728,19 @@ impl Shared {
                 })?;
                 cell.b = None;
                 cell.at = now;
-                cell.id.clone_from(&id);
+                cell.id.clear();
+                cell.id.push_str(&id);
                 encode("uc", &cell)?
             };
             let schema = atomic_schema("uc");
             request.predicates.push(Predicate {
-                schema: schema.clone(),
-                key: id.as_bytes().to_vec(),
+                schema,
+                key: Arc::clone(&id),
                 expected: guard(raw),
             });
             request.mutations.push(Mutation::Put {
                 schema,
-                key: id.into_bytes(),
+                key: id,
                 value: Secret::new(value),
             });
         }
@@ -635,7 +757,7 @@ impl Shared {
                 v: 0,
                 b: None,
                 at: 0,
-                id: id.clone(),
+                id: String::new(),
                 e: nonce()?,
             });
             if cell.b.as_deref().is_some_and(|held| held != owner) {
@@ -647,17 +769,18 @@ impl Shared {
                 StorageError::new("oauth_as store: user-code index version exhausted")
             })?;
             cell.at = now;
-            cell.id.clone_from(&id);
+            cell.id.clear();
+            cell.id.push_str(&id);
             cell.b = Some(owner);
             let schema = atomic_schema("uc");
             request.predicates.push(Predicate {
-                schema: schema.clone(),
-                key: id.as_bytes().to_vec(),
+                schema,
+                key: Arc::clone(&id),
                 expected: guard(raw),
             });
             request.mutations.push(Mutation::Put {
                 schema,
-                key: id.into_bytes(),
+                key: id,
                 value: Secret::new(encode("uc", &cell)?),
             });
         }
@@ -668,7 +791,7 @@ impl Shared {
         self.store
             .get(schema, key)
             .await
-            .map(|v| v.map(|v| v.expose(&busbar_kernel::seal::lend()).clone()))
+            .map(|v| v.map(|v| v.into_exposed(&busbar_kernel::seal::lend())))
             .map_err(|e| failed("read record", e))
     }
 
@@ -686,7 +809,7 @@ impl Shared {
         Ok(value)
     }
 
-    pub(crate) fn schema(name: &str) -> String {
+    pub(crate) fn schema(name: &str) -> &'static str {
         if atomic_kind(name) {
             atomic_schema(name)
         } else {
@@ -694,7 +817,11 @@ impl Shared {
         }
     }
 
-    async fn get_body(&self, name: &str, id: &str) -> Result<Option<Vec<u8>>, StorageError> {
+    pub(crate) async fn get_body(
+        &self,
+        name: &str,
+        id: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
         if atomic_kind(name) {
             // A live authoritative body is the whole record: hand the read back, uncopied.
             return match self.authority(name, id).await? {
@@ -721,19 +848,25 @@ impl Shared {
             .transpose()
     }
 
-    async fn put_body(&self, name: &str, id: &str, body: Vec<u8>) -> Result<(), StorageError> {
+    async fn put_body(
+        &self,
+        name: &str,
+        id: impl Into<Key>,
+        body: Vec<u8>,
+    ) -> Result<(), StorageError> {
         if atomic_kind(name) {
             return Err(StorageError::new(
                 "oauth_as store: authoritative records require an exact candidate",
             ));
         }
+        let key: Key = id.into();
         let schema = Self::schema(name);
-        self.settle(&schema, Some(id.as_bytes())).await?;
+        self.settle(schema, Some(key.as_bytes())).await?;
         self.submit(Candidate {
             predicates: vec![],
             mutations: vec![Mutation::Put {
                 schema,
-                key: id.as_bytes().to_vec(),
+                key,
                 value: Secret::new(body),
             }],
         })
@@ -741,7 +874,12 @@ impl Shared {
         .map(drop)
     }
 
-    async fn put<T: Serialize>(&self, name: &str, id: &str, value: &T) -> Result<(), StorageError> {
+    async fn put<T: Serialize>(
+        &self,
+        name: &str,
+        id: impl Into<Key>,
+        value: &T,
+    ) -> Result<(), StorageError> {
         self.put_body(name, id, encode(name, value)?).await
     }
 
@@ -779,47 +917,48 @@ impl Shared {
         Ok(rows)
     }
 
-    pub(crate) async fn delete(&self, name: &str, id: &str) -> Result<(), StorageError> {
+    pub(crate) async fn delete(&self, name: &str, id: impl Into<Key>) -> Result<(), StorageError> {
         if atomic_kind(name) {
             return Err(StorageError::new(
                 "oauth_as store: authoritative records retire through CAS",
             ));
         }
+        let key: Key = id.into();
         let schema = Self::schema(name);
-        self.settle(&schema, Some(id.as_bytes())).await?;
+        self.settle(schema, Some(key.as_bytes())).await?;
         self.submit(Candidate {
             predicates: vec![],
-            mutations: vec![Mutation::Delete {
-                schema,
-                key: id.as_bytes().to_vec(),
-            }],
+            mutations: vec![Mutation::Delete { schema, key }],
         })
         .await
         .map(drop)
     }
 
     async fn claim(&self, name: &str, token: &str, expires_at: u64) -> Result<bool, StorageError> {
-        let address: ClaimAddress = Arc::new((kind(name), token.to_string()));
-        let kind = address.0.as_str();
+        let kind = kind(name);
         self.store
             .register_claims(kind)
             .map_err(|error| failed("register claim cleanup", error))?;
         let state = {
             let mut claims = self.claims.lock().unwrap_or_else(|p| p.into_inner());
-            claims
-                .entry(Arc::clone(&address))
-                .or_insert_with(|| {
-                    Arc::new(tokio::sync::Mutex::new(ClaimState {
+            let tokens = claims.entry(kind).or_default();
+            match tokens.get(token) {
+                Some(state) => Arc::clone(state),
+                None => {
+                    let state = Arc::new(tokio::sync::Mutex::new(ClaimState {
                         expires_at,
                         pending: None,
                         terminal: false,
-                    }))
-                })
-                .clone()
+                    }));
+                    super::cold::first_keyed(tokens, token, Arc::clone(&state));
+                    state
+                }
+            }
         };
         let lease = ClaimLease {
             entries: &self.claims,
-            address: Arc::clone(&address),
+            kind,
+            token,
             state,
         };
         // One delivery owner resolves this address at a time. A competing caller
@@ -871,14 +1010,14 @@ impl Shared {
     pub(crate) async fn cas_cell<T, R>(
         &self,
         kind_name: &str,
-        id: &str,
+        id: impl Into<Key>,
         now: u64,
         f: impl FnMut(&mut T, u64) -> Result<Swap<R>, StorageError>,
     ) -> Result<R, StorageError>
     where
         T: Serialize + DeserializeOwned + Default,
     {
-        self.cas_cell_guarded(kind_name, id, None, now, f)
+        self.cas_cell_guarded(kind_name, id.into(), None, now, f)
             .await?
             .ok_or_else(|| StorageError::new("oauth_as store: unexpected family guard"))
     }
@@ -886,7 +1025,7 @@ impl Shared {
     async fn cas_cell_guarded<T, R>(
         &self,
         kind_name: &str,
-        id: &str,
+        id: Key,
         family: Option<&str>,
         now: u64,
         mut f: impl FnMut(&mut T, u64) -> Result<Swap<R>, StorageError>,
@@ -895,10 +1034,11 @@ impl Shared {
         T: Serialize + DeserializeOwned + Default,
     {
         let schema = atomic_schema(kind_name);
+        // The family's key, made once: every attempt's guard shares it.
+        let family_id = family.map(digest_key);
         for attempt in 0..SWAP_ATTEMPTS {
-            let family_guard = if let Some(family) = family {
-                let family_id = digest(family);
-                let raw = self.authority("family", &family_id).await?;
+            let family_guard = if let Some(family_id) = &family_id {
+                let raw = self.authority("family", family_id).await?;
                 let cell: Option<Cell<FamilyBar>> = raw
                     .as_deref()
                     .map(authority_body)
@@ -911,13 +1051,13 @@ impl Shared {
                 }
                 Some(Predicate {
                     schema: atomic_schema("family"),
-                    key: family_id.into_bytes(),
+                    key: Arc::clone(family_id),
                     expected: guard(raw),
                 })
             } else {
                 None
             };
-            let raw = self.authority(kind_name, id).await?;
+            let raw = self.authority(kind_name, &id).await?;
             let cell: Option<Cell<T>> = raw
                 .as_deref()
                 .map(authority_body)
@@ -954,12 +1094,12 @@ impl Shared {
                     v: next,
                     b: &value,
                     at: now,
-                    id,
+                    id: &id,
                     e: &epoch,
                 };
                 encode(kind_name, &cell)?
             };
-            let mut candidate = Self::candidate(&schema, id, raw, body);
+            let mut candidate = Self::candidate(schema, Arc::clone(&id), raw, body);
             let request = &mut candidate;
             if let Some(guard) = family_guard {
                 request.predicates.push(guard);
@@ -992,13 +1132,18 @@ impl Shared {
         now: u64,
         mut f: impl FnMut(&mut Bucket, u64) -> Result<Swap<R>, StorageError>,
     ) -> Result<R, StorageError> {
-        self.cas_cell("bucket", &digest(client_id), now, |b: &mut Bucket, at| {
-            if b.id != client_id {
-                b.id.clear();
-                b.id.push_str(client_id);
-            }
-            f(b, at)
-        })
+        self.cas_cell(
+            "bucket",
+            digest_key(client_id),
+            now,
+            |b: &mut Bucket, at| {
+                if b.id != client_id {
+                    b.id.clear();
+                    b.id.push_str(client_id);
+                }
+                f(b, at)
+            },
+        )
         .await
     }
 
@@ -1011,7 +1156,7 @@ impl Shared {
     ) -> Result<Option<R>, StorageError> {
         self.cas_cell_guarded(
             "bucket",
-            &digest(client_id),
+            digest_key(client_id),
             family,
             now,
             |b: &mut Bucket, at| {
@@ -1032,16 +1177,21 @@ impl Shared {
         client_id: &str,
         now: u64,
     ) -> Result<(), StorageError> {
-        let id = digest(key);
+        let id = digest_key(key);
         let row = IndexRow {
             client: client_id,
-            key: id.as_str(),
+            key: &*id,
             at: now,
         };
         let name = ix_name(ix);
         for _ in 0..SWAP_ATTEMPTS {
             let raw = self.authority(name, &id).await?;
-            let candidate = Self::candidate(&atomic_schema(name), &id, raw, encode(name, &row)?);
+            let candidate = Self::candidate(
+                atomic_schema(name),
+                Arc::clone(&id),
+                raw,
+                encode(name, &row)?,
+            );
             if self.submit(candidate).await? == Decision::Applied {
                 return Ok(());
             }
@@ -1092,7 +1242,7 @@ impl Shared {
         client_id: &str,
         now: u64,
     ) -> Result<(), StorageError> {
-        self.cas_cell::<SubjectIndex, ()>(SUBJECT_INDEX, &digest(key), now, |ix, _| {
+        self.cas_cell::<SubjectIndex, ()>(SUBJECT_INDEX, digest_key(key), now, |ix, _| {
             if ix
                 .clients
                 .get(client_id)
@@ -1100,8 +1250,11 @@ impl Shared {
             {
                 return Ok(Swap::Keep(()));
             }
-            ix.clients
-                .insert(client_id.to_string(), Indexed { at: now });
+            // A client already indexed is refreshed where it lies; a new one is keyed once.
+            match ix.clients.get_mut(client_id) {
+                Some(indexed) => *indexed = Indexed { at: now },
+                None => super::cold::first_keyed(&mut ix.clients, client_id, Indexed { at: now }),
+            }
             Ok(Swap::Write(()))
         })
         .await
@@ -1122,7 +1275,7 @@ impl Shared {
         family_id: &str,
         window: RevocationWindow,
     ) -> Result<u64, StorageError> {
-        let id = digest(family_id);
+        let id = digest_key(family_id);
         let now = now_secs();
         for attempt in 0..SWAP_ATTEMPTS {
             let raw = self.authority("family", &id).await?;
@@ -1137,7 +1290,7 @@ impl Shared {
                 v: 0,
                 b: FamilyBar::default(),
                 at: 0,
-                id: id.clone(),
+                id: String::new(),
                 e: nonce()?,
             });
             cell.v = cell
@@ -1145,11 +1298,17 @@ impl Shared {
                 .checked_add(1)
                 .ok_or_else(|| StorageError::new("oauth_as store: family version exhausted"))?;
             cell.at = now;
-            cell.id.clone_from(&id);
-            cell.b.id.clone_from(&id);
+            cell.id.clear();
+            cell.id.push_str(&id);
+            cell.b.id.clear();
+            cell.b.id.push_str(&id);
             Times::merge(&mut cell.b.times, window);
-            let mut request =
-                Self::candidate(&atomic_schema("family"), &id, raw, encode("family", &cell)?);
+            let mut request = Self::candidate(
+                atomic_schema("family"),
+                Arc::clone(&id),
+                raw,
+                encode("family", &cell)?,
+            );
             let request_body = &mut request;
 
             let index = self.authority("ix.fam", &id).await?;
@@ -1162,12 +1321,12 @@ impl Shared {
                 .transpose()?;
             request_body.predicates.push(Predicate {
                 schema: atomic_schema("ix.fam"),
-                key: id.as_bytes().to_vec(),
+                key: Arc::clone(&id),
                 expected: guard(index),
             });
             let mut removed = 0;
             if let Some(owner) = owner {
-                let bucket_id = digest(&owner.client);
+                let bucket_id = digest_key(&owner.client);
                 let bucket_raw = self.authority("bucket", &bucket_id).await?;
                 let bucket: Option<Cell<Bucket>> = bucket_raw
                     .as_deref()
@@ -1187,7 +1346,7 @@ impl Shared {
                     removed = (before - bucket.b.tokens.len() - bucket.b.refresh.len()) as u64;
                     request_body.predicates.push(Predicate {
                         schema: atomic_schema("bucket"),
-                        key: bucket_id.as_bytes().to_vec(),
+                        key: Arc::clone(&bucket_id),
                         expected: guard(bucket_raw),
                     });
                     if removed != 0 {
@@ -1195,10 +1354,11 @@ impl Shared {
                             StorageError::new("oauth_as store: bucket version exhausted")
                         })?;
                         bucket.at = now;
-                        bucket.id.clone_from(&bucket_id);
+                        bucket.id.clear();
+                        bucket.id.push_str(&bucket_id);
                         request_body.mutations.push(Mutation::Put {
                             schema: atomic_schema("bucket"),
-                            key: bucket_id.into_bytes(),
+                            key: bucket_id,
                             value: Secret::new(encode("bucket", &bucket)?),
                         });
                         self.bucket_indexes(request_body, &bucket.b, now).await?;
@@ -1206,7 +1366,7 @@ impl Shared {
                 } else {
                     request_body.predicates.push(Predicate {
                         schema: atomic_schema("bucket"),
-                        key: bucket_id.into_bytes(),
+                        key: bucket_id,
                         expected: guard(bucket_raw),
                     });
                 }
@@ -1228,7 +1388,7 @@ impl Shared {
         normalized: &str,
         device_code: &str,
     ) -> Result<(), StorageError> {
-        self.cas_cell::<Option<String>, ()>("uc", &digest(normalized), now_secs(), |held, _| {
+        self.cas_cell::<Option<String>, ()>("uc", digest_key(normalized), now_secs(), |held, _| {
             match held.as_deref() {
                 Some(owner) if owner != device_code => Err(StorageError::new(
                     "user code is already indexed for a different device_code",
@@ -1256,13 +1416,13 @@ impl Shared {
         subject: &str,
         ttl: Duration,
     ) -> Result<(), StorageError> {
-        let key = digest(id);
+        let key = digest_key(id);
         let row = SessionRowOut {
             subject,
             until: now_secs() + ttl.as_secs(),
             id: &key,
         };
-        self.put("session", &key, &row).await
+        self.put("session", Arc::clone(&key), &row).await
     }
 
     pub(crate) async fn session_subject(&self, id: &str) -> Result<Option<String>, StorageError> {
@@ -1280,7 +1440,7 @@ impl Shared {
     pub(crate) async fn stake(
         &self,
         id: &str,
-        key: &str,
+        key: &crate::consent::Key,
         approve: bool,
         ttl: Duration,
     ) -> Result<(), StorageError> {
@@ -1299,18 +1459,30 @@ impl Shared {
         self.put("stake", row.id, &row).await
     }
 
-    async fn stake_row(&self, id: &str, key: &str) -> Result<Option<StakeRow>, StorageError> {
+    async fn stake_row(
+        &self,
+        id: &str,
+        key: &crate::consent::Key,
+    ) -> Result<Option<StakeRow>, StorageError> {
         Ok(self
             .get::<StakeRow>("stake", StakeId::of(id, key).as_str())
             .await?
             .filter(|row| row.until > now_secs()))
     }
 
-    pub(crate) async fn is_staked(&self, id: &str, key: &str) -> Result<bool, StorageError> {
+    pub(crate) async fn is_staked(
+        &self,
+        id: &str,
+        key: &crate::consent::Key,
+    ) -> Result<bool, StorageError> {
         Ok(self.stake_row(id, key).await?.is_some())
     }
 
-    pub(crate) async fn spend(&self, id: &str, key: &str) -> Result<Option<bool>, StorageError> {
+    pub(crate) async fn spend(
+        &self,
+        id: &str,
+        key: &crate::consent::Key,
+    ) -> Result<Option<bool>, StorageError> {
         let Some(row) = self.stake_row(id, key).await? else {
             return Ok(None);
         };
@@ -1352,83 +1524,6 @@ impl Shared {
     pub(crate) async fn kept_signing_row(&self) -> Result<Option<Vec<u8>>, StorageError> {
         self.get_body("key", "signing").await
     }
-
-    /// The kept signing key (PKCS#8 DER), opened from its row. A row written before the key was
-    /// sealed (plain base64) is read once and sealed in place.
-    async fn stored_key(
-        &self,
-        custody: &crate::issuer::KeyCustody,
-    ) -> Result<Option<Vec<u8>>, String> {
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let Some(body) = self.get_body("key", "signing").await.map_err(|e| e.0)? else {
-            return Ok(None);
-        };
-        let text =
-            std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
-        if let Some(opened) = crate::issuer::open_signing_key(custody, text) {
-            return b64
-                .decode(opened.as_str())
-                .map(Some)
-                .map_err(|_| super::cold::signing_key_undecodable());
-        }
-        if busbar_kernel::governance::at_rest::sealed_kid(text).is_some() {
-            return Err(super::cold::signing_key_sealed_elsewhere());
-        }
-        // Written in the clear by an earlier build: seal it where it lies. Whoever wins the swap,
-        // the row ends sealed and holds this same key.
-        let der = b64
-            .decode(&body)
-            .map_err(|_| super::cold::signing_key_undecodable())?;
-        let sealed = crate::issuer::seal_signing_key(custody, text.as_bytes())?;
-        self.submit(Self::candidate(
-            &atomic_schema("key"),
-            "signing",
-            Some(body),
-            sealed.into_bytes(),
-        ))
-        .await
-        .map_err(|e| e.0)?;
-        Ok(Some(der))
-    }
-
-    /// The deployment's one generated signing key: read from the store when a node already
-    /// generated it, else minted by `mint` and kept, SEALED by `custody`, never in the clear. Two
-    /// nodes minting at once keep one: the loser reads the winner's.
-    pub(crate) async fn signing_key(
-        &self,
-        mint: impl FnOnce() -> Result<Vec<u8>, String>,
-        custody: &crate::issuer::KeyCustody,
-    ) -> Result<Vec<u8>, String> {
-        if let Some(held) = self.stored_key(custody).await? {
-            return Ok(held);
-        }
-        let der = mint()?;
-        use base64::Engine as _;
-        let sealed = {
-            let plain = busbar_contract::secure::SecureString::from(
-                base64::engine::general_purpose::STANDARD.encode(&der),
-            );
-            crate::issuer::seal_signing_key(custody, plain.as_str().as_bytes())?
-        };
-
-        match self
-            .submit(Self::candidate(
-                &atomic_schema("key"),
-                "signing",
-                None,
-                sealed.into_bytes(),
-            ))
-            .await
-            .map_err(|e| e.0)?
-        {
-            Decision::Applied => Ok(der),
-            Decision::ConditionConflict => self
-                .stored_key(custody)
-                .await?
-                .ok_or_else(super::cold::signing_key_not_kept),
-        }
-    }
 }
 
 /// A [`SessionRow`] as it is written: the same fields in the same order (the same stored bytes),
@@ -1462,7 +1557,7 @@ const STAKE_ID: usize = 64 + 1 + 64;
 const STAKE_NONCE_MAX: usize = 64;
 
 impl StakeId {
-    fn of(id: &str, key: &str) -> Self {
+    fn of(id: &str, key: &crate::consent::Key) -> Self {
         let mut buf = [0u8; STAKE_ID + 1 + STAKE_NONCE_MAX];
         // Lowercase hex, as `digest` writes it; each half is exactly 64 digits.
         let _ = hex::encode_to_slice(
@@ -1470,10 +1565,7 @@ impl StakeId {
             &mut buf[..64],
         );
         buf[64] = b':';
-        let _ = hex::encode_to_slice(
-            busbar_contract::crypto::sha256(key.as_bytes()),
-            &mut buf[65..STAKE_ID],
-        );
+        let _ = hex::encode_to_slice(key.digest(), &mut buf[65..STAKE_ID]);
         Self { buf, len: STAKE_ID }
     }
 
@@ -2148,14 +2240,14 @@ impl Storage for SharedStorage {
         expires_at: SystemTime,
     ) -> Result<bool, StorageError> {
         let s = &self.shared;
-        let key = digest(id);
+        let key = digest_key(id);
         let won = s.claim("replay", &key, secs_of(expires_at)).await?;
         if won {
             let row = ReplayRowOut {
                 id: &key,
                 until: secs_of(expires_at),
             };
-            s.put("replay", &key, &row).await?;
+            s.put("replay", Arc::clone(&key), &row).await?;
         }
         Ok(won)
     }
