@@ -15,3 +15,7 @@ legacy:
     - [tokens_cache_creation, cache_write]
 self_ids:
   - [alice, 3, vk_alice]
+# 1.5.5 refused this document too: a plugin store with plugins.enabled false ("store.module:
+# 'busbar-store-sqlite-plugin' requires the plugin subsystem", v1.5.5 crates/busbar/src/main.rs:1844).
+# The shipped binary refuses it in the same words until the store plugin is installed.
+real_binary_refuses: [BUSBAR-6009]
