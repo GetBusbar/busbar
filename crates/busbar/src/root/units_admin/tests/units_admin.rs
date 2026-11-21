@@ -5,6 +5,42 @@ use super::*;
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait};
 
+/// An admin answer with the envelope's `request_id` blanked. Every envelope carries the id of the
+/// request that raised it (docs/admin-api.md, "The error contract"), so two answers to two calls
+/// differ in that one member alone; everything else must be equal.
+fn blind_to_request_id(mut answer: AdminAnswer) -> AdminAnswer {
+    const MEMBER: &str = "\"request_id\":\"";
+    let text = String::from_utf8(answer.body).expect("the envelope is text");
+    let body = match text.find(MEMBER) {
+        Some(at) => {
+            let start = at + MEMBER.len();
+            let end = start + text[start..].find('"').expect("the request id is closed");
+            format!("{}{}", &text[..start], &text[end..])
+        }
+        None => text,
+    };
+    answer.body = body.into_bytes();
+    answer
+}
+
+/// The documented admin error envelope: the top-level diagnostic `code`, then `error.code`,
+/// `error.reason`, `error.message`, an engine-minted `request_id`, `retryable` and `details`.
+fn assert_envelope(body: &[u8], banner: &str, code: &str, reason: &str, message: &str) {
+    let envelope: json::Value = json::parse_value(body).expect("the envelope is JSON");
+    assert_eq!(envelope["code"].as_str(), Some(banner), "{envelope}");
+    let error = &envelope["error"];
+    assert_eq!(error["code"].as_str(), Some(code), "{envelope}");
+    assert_eq!(error["reason"].as_str(), Some(reason), "{envelope}");
+    assert_eq!(error["message"].as_str(), Some(message), "{envelope}");
+    assert!(
+        error["request_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("r_")),
+        "{envelope}"
+    );
+    assert_eq!(error["retryable"].as_bool(), Some(false), "{envelope}");
+}
+
 #[test]
 fn cloned_admin_carrier_keeps_original_empty_request_and_exact_query_presence() {
     use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
@@ -155,17 +191,18 @@ fn the_door_answers_the_published_releases_own_bytes() {
         "the door's status is the recorded one"
     );
 
-    let recorded = json::to_vec(&cell["body"]["json"]).expect("the recorded body serialises");
-    assert_eq!(
-        answer.body, recorded,
-        "the door's bytes are the recorded answer's bytes"
-    );
-    assert_eq!(
-        answer.body.len().to_string(),
-        cell["headers"]["content-length"]
-            .as_str()
-            .expect("the cell records a content length"),
-        "the length the caller is told is the length the recorded answer had"
+    // 1.6 answers in the one documented envelope (docs/admin-api.md, "The error contract"): the
+    // published release's `error.code` is kept, and the envelope adds the diagnostic `code`,
+    // `reason`, `request_id`, `retryable` and `details`. The 1.5.5 bytes are no longer the contract.
+    let recorded_code = cell["body"]["json"]["error"]["code"]
+        .as_str()
+        .expect("the recorded body names its code");
+    assert_envelope(
+        &answer.body,
+        "BUSBAR-8102",
+        recorded_code,
+        "credential_invalid",
+        "missing or invalid admin credential (Bearer)",
     );
 }
 
@@ -173,9 +210,12 @@ fn the_door_answers_the_published_releases_own_bytes() {
 fn a_grant_that_does_not_reach_the_endpoint_is_answered_with_the_scope_it_needed() {
     let answer = scope_answer(&a_request());
     assert_eq!(answer.status, 403);
-    assert_eq!(
-        String::from_utf8(answer.body).expect("the envelope is text"),
-        r#"{"error":{"code":"forbidden","message":"insufficient scope: this endpoint requires `read-only`"}}"#
+    assert_envelope(
+        &answer.body,
+        "BUSBAR-8104",
+        "forbidden",
+        "scope_insufficient",
+        "insufficient scope: this endpoint requires `read-only`",
     );
 }
 
@@ -263,9 +303,12 @@ async fn an_unreadable_amendment_is_told_what_the_body_must_carry() {
     });
     let answer = explained_answer(&amend, refused).expect("the amendment's refusal is explained");
     assert_eq!(answer.status, 400);
-    assert_eq!(
-        answer.body,
-        br#"{"error":{"code":"invalid_request","message":"amend-rate-history: body must carry effective_from, reason, and rates and/or per_request_fee; rate_card/window is the pre-1.6.0 shape"}}"#.to_vec()
+    assert_envelope(
+        &answer.body,
+        "BUSBAR-8105",
+        "invalid_request",
+        "malformed_body",
+        "amend-rate-history: body must carry effective_from, reason, and rates and/or per_request_fee; rate_card/window is the pre-1.6.0 shape",
     );
 
     assert!(explained_answer(&a_request(), refused).is_none());
@@ -298,32 +341,40 @@ fn a_refused_units_status_is_the_one_its_ending_earned() {
         (ReasonCode::PlanePanic, 502, "upstream_error"),
     ] {
         let expected = error_answer(expected_status, code);
-        assert_eq!(status(reason), expected, "refusal {reason:?}");
+        let expected = blind_to_request_id(expected);
         assert_eq!(
-            answer_for(Outcome::Failed(
+            blind_to_request_id(status(reason)),
+            expected,
+            "refusal {reason:?}"
+        );
+        assert_eq!(
+            blind_to_request_id(answer_for(Outcome::Failed(
                 busbar_contract::caps::StepName::Route,
                 reason
-            )),
+            ))),
             expected,
             "failure {reason:?}"
         );
     }
     assert_eq!(
-        answer_for(Outcome::Completed),
-        error_answer(500, "internal_error")
+        blind_to_request_id(answer_for(Outcome::Completed)),
+        blind_to_request_id(error_answer(500, "internal_error"))
     );
 
     assert_eq!(
-        answer_for(Outcome::Failed(
+        blind_to_request_id(answer_for(Outcome::Failed(
             busbar_contract::caps::StepName::Route,
             ReasonCode::DurabilityUnavailable
-        )),
-        error_answer(503, "unavailable")
+        ))),
+        blind_to_request_id(error_answer(503, "unavailable"))
     );
 
-    assert_eq!(
-        status(ReasonCode::NoDestination).body,
-        br#"{"error":{"code":"not_found","message":"not_found"}}"#.to_vec()
+    assert_envelope(
+        &status(ReasonCode::NoDestination).body,
+        "BUSBAR-8101",
+        "not_found",
+        "unknown_resource",
+        "not_found",
     );
     assert_eq!(
         status(ReasonCode::NoDestination).headers,
@@ -487,12 +538,18 @@ async fn a_verb_the_allow_list_does_not_name_is_refused_with_the_scope_answer() 
     );
     let read = a_request();
     let refused = answered_under(door(), read.clone()).await;
-    assert_eq!(refused, scope_answer(&read), "the existing scope refusal");
-    assert_eq!(refused.status, 403);
     assert_eq!(
-        String::from_utf8(refused.body).expect("the envelope is text"),
-        "{\"error\":{\"code\":\"forbidden\",\"message\":\"insufficient scope: this endpoint \
-         requires `read-only`\"}}"
+        blind_to_request_id(refused.clone()),
+        blind_to_request_id(scope_answer(&read)),
+        "the existing scope refusal"
+    );
+    assert_eq!(refused.status, 403);
+    assert_envelope(
+        &refused.body,
+        "BUSBAR-8104",
+        "forbidden",
+        "scope_insufficient",
+        "insufficient scope: this endpoint requires `read-only`",
     );
     let mut mutation = a_request();
     mutation.edit_for_test(|r| {
@@ -500,8 +557,8 @@ async fn a_verb_the_allow_list_does_not_name_is_refused_with_the_scope_answer() 
         r.path = "/api/v1/admin/hooks".to_string();
     });
     assert_eq!(
-        answered_under(door(), mutation.clone()).await,
-        scope_answer(&mutation),
+        blind_to_request_id(answered_under(door(), mutation.clone()).await),
+        blind_to_request_id(scope_answer(&mutation)),
         "a mutation the list does not name is answered with the scope it needed"
     );
 }
@@ -565,8 +622,8 @@ async fn a_grant_with_no_verbs_key_is_decided_by_its_rung_as_before() {
         r.path = mutation.to_string();
     });
     assert_eq!(
-        answered_under(rung(Scope::ReadOnly), refused.clone()).await,
-        scope_answer(&refused)
+        blind_to_request_id(answered_under(rung(Scope::ReadOnly), refused.clone()).await),
+        blind_to_request_id(scope_answer(&refused))
     );
 }
 
@@ -734,8 +791,8 @@ async fn a_revoked_credential_is_refused_before_the_operation_runs() {
     );
     let refused = answer_under_denylist(true).await;
     assert_eq!(
-        refused,
-        door_answer(),
+        blind_to_request_id(refused),
+        blind_to_request_id(door_answer()),
         "a credential the node took away is the door's answer, written and not re-run"
     );
 }
@@ -808,16 +865,16 @@ async fn a_wrong_or_absent_credential_is_refused_at_the_door() {
     )
     .await;
     assert_eq!(
-        wrong,
-        door_answer(),
+        blind_to_request_id(wrong.clone()),
+        blind_to_request_id(door_answer()),
         "a credential no arm of the chain identifies must be the door's answer"
     );
     assert_eq!(wrong.status, 401, "and that answer's status is the door's");
 
     let absent = answer_at_the_closed_door(a_door_that_identifies_the_operator(), None).await;
     assert_eq!(
-        absent,
-        door_answer(),
+        blind_to_request_id(absent.clone()),
+        blind_to_request_id(door_answer()),
         "a caller who presented NO credential must be the door's answer — this is the arm a step \
          that never reads `request.credential()` cannot produce"
     );
@@ -828,9 +885,12 @@ async fn a_wrong_or_absent_credential_is_refused_at_the_door() {
 async fn the_refusal_the_loop_hands_back_is_the_frozen_envelope_byte_for_byte() {
     let absent = answer_at_the_closed_door(a_door_that_identifies_the_operator(), None).await;
     assert_eq!(absent.status, 401);
-    assert_eq!(
-        String::from_utf8(absent.body).expect("the envelope is text"),
-        r#"{"error":{"code":"unauthorized","message":"missing or invalid admin credential (Bearer)"}}"#
+    assert_envelope(
+        &absent.body,
+        "BUSBAR-8102",
+        "unauthorized",
+        "credential_invalid",
+        "missing or invalid admin credential (Bearer)",
     );
     assert_eq!(
         absent.headers,
@@ -855,9 +915,12 @@ async fn a_caller_the_door_identifies_as_somebody_else_is_answered_with_the_scop
         door_answer(),
         "and it is not the door's answer: the two endings must stay distinguishable"
     );
-    assert_eq!(
-        String::from_utf8(refused.body).expect("the envelope is text"),
-        r#"{"error":{"code":"forbidden","message":"insufficient scope: this endpoint requires `read-only`"}}"#
+    assert_envelope(
+        &refused.body,
+        "BUSBAR-8104",
+        "forbidden",
+        "scope_insufficient",
+        "insufficient scope: this endpoint requires `read-only`",
     );
 }
 
@@ -2205,8 +2268,8 @@ async fn a_ledger_view_answers_an_unauthenticated_caller_exactly_as_the_legacy_u
     );
     for path in LEDGER_PATHS {
         assert_eq!(
-            under(path, Some("admin-token"), true).await,
-            refused,
+            blind_to_request_id(under(path, Some("admin-token"), true).await),
+            blind_to_request_id(refused.clone()),
             "{path} does not refuse a revoked credential the way /usage does"
         );
     }
@@ -4264,16 +4327,20 @@ async fn a_keyed_commit_with_a_late_store_ack_seals_one_policy() {
         .acked(sealed)
         .await
         .expect("the first receipt is now acknowledged");
+    let mut replayed = first.clone();
+    replayed
+        .headers
+        .push(("idempotent-replayed".to_string(), "true".to_string()));
     assert_eq!(
         ask(Arc::clone(&cache), &request, Some(Arc::clone(&journal))).await,
-        first
+        replayed
     );
     request.edit_for_test(|draft| {
         draft.at += busbar_core_admin::idempotency::IDEMPOTENCY_TTL_SECS + 1
     });
     assert_eq!(
         ask(Arc::clone(&cache), &request, Some(Arc::clone(&journal))).await,
-        first,
+        replayed,
         "TTL cannot release the retained receipt"
     );
     assert_eq!(
@@ -4283,12 +4350,12 @@ async fn a_keyed_commit_with_a_late_store_ack_seals_one_policy() {
             Some(Arc::clone(&journal))
         )
         .await,
-        first,
+        replayed,
         "restart keeps the receipt"
     );
     assert_eq!(
         ask(Arc::new(bound::ReplayCache::new()), &request, None).await,
-        first,
+        replayed,
         "a sibling cannot replace the originating receipt"
     );
     assert_eq!(
