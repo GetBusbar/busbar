@@ -459,6 +459,22 @@ impl Plan {
         self.digest
     }
 
+    /// The planned config.yaml with step 5's admin token digest applied (ADMIN-TOKEN-MIGRATE): each
+    /// operator definition's 1.5.5 `token:` resolved through [`Operator::digest`] and replaced by
+    /// `settings: {sha256}`, exactly as [`write_settled`] writes it. `None` when the plan carries no
+    /// such definition. For `busbar --validate`, which judges the document boot writes and writes
+    /// nothing; call it once the secret instances are open. The digest is never reported.
+    ///
+    /// # Errors
+    /// As step 5: CONFIG naming the definition, never a value, when the reference does not resolve;
+    /// VERIFY when the writer cannot keep the operator's text.
+    #[cold]
+    #[inline(never)]
+    pub fn planned_with_operator_digest(&self) -> Result<Option<String>, Refusal> {
+        let digested = admin_token::digest_operator_tokens(&self.planned, &self.facts)?;
+        Ok((digested != self.planned).then_some(digested))
+    }
+
     /// The text the boot reads in place of the file at `path` (§3 step 2): the planned config.yaml
     /// for config.yaml's own path, the planned providers catalog (§3 1k,
     /// `providers.busbar-1.6.yaml`) for its path, `None` for every other file.
