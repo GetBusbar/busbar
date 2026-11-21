@@ -541,3 +541,7 @@ pub fn scope_insufficient_for(needed_scope: &str, needed_verb: Option<&str>) -> 
 #[cfg(test)]
 #[path = "tests/correlation_tests.rs"]
 mod correlation_tests;
+
+#[cfg(test)]
+#[path = "tests/scope_tests.rs"]
+mod scope_tests;

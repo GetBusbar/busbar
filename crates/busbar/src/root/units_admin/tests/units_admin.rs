@@ -214,8 +214,24 @@ fn a_grant_that_does_not_reach_the_endpoint_is_answered_with_the_scope_it_needed
         &answer.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
+    );
+    // Owner rule 42 (RFC 6750 §3.1): the challenge and the body name the scope that would have
+    // sufficed, in the spec's words.
+    assert!(
+        answer.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("www-authenticate")
+                && value == r#"Bearer error="insufficient_scope", scope="read-only""#
+        }),
+        "the 403 carries the insufficient_scope challenge: {:?}",
+        answer.headers
+    );
+    let envelope: json::Value = json::parse_value(&answer.body).expect("the envelope is JSON");
+    assert_eq!(
+        envelope["error"]["details"]["required_scope"].as_str(),
+        Some("read-only"),
+        "{envelope}"
     );
 }
 
@@ -548,7 +564,7 @@ async fn a_verb_the_allow_list_does_not_name_is_refused_with_the_scope_answer() 
         &refused.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
     );
     let mut mutation = a_request();
@@ -919,7 +935,7 @@ async fn a_caller_the_door_identifies_as_somebody_else_is_answered_with_the_scop
         &refused.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
     );
 }
