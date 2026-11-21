@@ -245,7 +245,7 @@ impl DurableWork for StoreWork {
             let (_, work) = self.held(&rows, &instance, reference).await?;
             self.visible(&work, &owner_of(Some(subject)))?;
             if !work.live {
-                return Ok((WORK_SETTLED, Box::from("")));
+                return Ok((WORK_SETTLED, Box::default()));
             }
             let target = busbar_contract::abi::sdk::recovery::poll_target(&work.record)
                 .ok()

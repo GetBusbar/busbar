@@ -46,7 +46,8 @@ pub struct HookDefCfg {
     /// Gate decision deadline in ms (default 1).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
-    /// Gate failure posture (`reject` | `nothing` | named fallback chain). Default `nothing`.
+    /// Gate failure posture (`reject` | `nothing` | named fallback chain). Default `reject` for a
+    /// `prompt: rw` hook, `nothing` otherwise ([`default_on_error`]).
     #[serde(default)]
     pub on_error: Option<OnErrorCfg>,
     /// Gate restrict empty-intersection behavior.
@@ -225,8 +226,15 @@ pub const CORE_HOOK_PHASES: &[HookStage] = &[
     HookStage::Response,
 ];
 
-pub fn default_on_error() -> String {
-    ON_ERROR_NOTHING.to_string()
+/// The `on_error` a hook that names none runs under. A `prompt: rw` hook fails closed (`reject`): a
+/// rewrite that cannot be applied must not relay the content it was meant to change (issue #460,
+/// DES-a2a-rq C1). Every other grant keeps `nothing`.
+pub fn default_on_error(prompt: PromptAccess) -> &'static str {
+    if prompt.can_rewrite() {
+        ON_ERROR_REJECT
+    } else {
+        ON_ERROR_NOTHING
+    }
 }
 
 pub const ON_ERROR_WEIGHTED: &str = "weighted";
@@ -303,8 +311,10 @@ pub struct HookCfg {
     /// On timeout the decision is coerced to `on_error` and the request proceeds.
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
-    /// Fallback when a GATE times out/errors/saturates — a NAME resolved against the same registry
-    /// as any hook (default `weighted` = proceed as busbar normally would). Reserved terminals:
+    /// Fallback when a GATE times out/errors/saturates, or its rewrite cannot be applied — a NAME
+    /// resolved against the same registry as any hook. Absent: [`default_on_error`] for this hook's
+    /// `prompt` grant (`reject` for `rw`, `nothing` otherwise); read it through
+    /// [`HookCfg::on_error`]. Reserved terminals:
     /// `nothing` (do not participate — a failing gate drops out and cannot displace another gate's
     /// verdict; the posture for non-routing gates like compressors) | `weighted` (same behavior,
     /// named as the ordering floor) | `reject` (fail closed — security gates set this) | `first`.
@@ -312,8 +322,8 @@ pub struct HookCfg {
     /// fallback HOOK (another gate, or a word an admitted hook image declares) fired when this one fails; its
     /// own `on_error` chains further, and boot validation proves every chain terminates (unknown
     /// names, taps, and cycles are boot errors).
-    #[serde(default = "default_on_error")]
-    pub on_error: String,
+    #[serde(default)]
+    pub on_error: Option<String>,
     /// PROMPT access grant: `no` (default, shape-only) | `ro` (read prompt content) | `rw` (read +
     /// may `rewrite` the body). The single trust ladder for request content; `rw` is how a gate is
     /// granted rewrite. Immutable after registration. `rw` on a tap is a config error.
@@ -390,7 +400,7 @@ impl HookCfg {
             #[serde(rename = "module")]
             plugin: &'a String,
             timeout_ms: &'a u64,
-            on_error: &'a String,
+            on_error: &'a str,
             prompt: &'a PromptAccess,
             user: &'a UserAccess,
             priority: &'a u16,
@@ -408,7 +418,7 @@ impl HookCfg {
             kind: &self.kind,
             plugin: &self.plugin,
             timeout_ms: &self.timeout_ms,
-            on_error: &self.on_error,
+            on_error: self.on_error(),
             prompt: &self.prompt,
             user: &self.user,
             priority: &self.priority,
@@ -425,6 +435,14 @@ impl HookCfg {
 }
 
 impl HookCfg {
+    /// The `on_error` this hook runs under: the configured one, else the default for its `prompt`
+    /// grant ([`default_on_error`]).
+    pub fn on_error(&self) -> &str {
+        self.on_error
+            .as_deref()
+            .unwrap_or_else(|| default_on_error(self.prompt))
+    }
+
     /// Whether this hook observes at `stage`.
     pub fn fires_at_stage(&self, stage: HookStage) -> bool {
         let phases = if self.phase.is_empty() {
