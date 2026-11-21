@@ -124,7 +124,7 @@ pub(crate) fn run_in(
     Ok(())
 }
 
-/// Step 1 over the boot's strict parse, with this process's environment and no `--ignore-overlay`:
+/// Step 1 over the boot's strict parse, with this process's environment and no `--config-only`:
 /// `None` for a stamped or absent config (nothing of `busbar_migrate` is entered), the plan for an
 /// unstamped one.
 #[cfg(test)]
