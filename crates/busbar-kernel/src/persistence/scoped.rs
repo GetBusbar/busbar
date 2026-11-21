@@ -21,6 +21,19 @@ pub use super::claims::{Error as ClaimError, Outcome as ClaimOutcome, PendingCla
 pub use super::host_records::{Error, Outcome};
 pub use super::record_ops::{HeldOp, Op};
 
+/// The store's own clock, UNIX seconds: the one authority a shared expiry is judged on
+/// (DES-345 §1). Every node of a cluster reads the same clock here, so a node whose wall
+/// clock runs fast or slow neither takes a peer's live claim nor keeps an expired one. A
+/// reading from another clock authority than the attachment's is corrupt, never used.
+pub async fn store_now(store: &CoreStore) -> Result<u64, Error> {
+    let info = store.info();
+    let observed = store.backend().clock(info.dataset).await?;
+    if observed.authority != info.clock_authority {
+        return Err(Error::Corrupt);
+    }
+    Ok(observed.unix_seconds)
+}
+
 /// Canonical destination identity for a fenced host-owned migration. The caller
 /// supplies the authenticated legacy instance and unscoped logical suffix; this
 /// pure helper grants no live backend access or schema authorization.
@@ -307,6 +320,11 @@ impl ScopedStore {
     pub async fn get(&self, schema: &str, key: &[u8]) -> Result<Option<Secret<Vec<u8>>>, Error> {
         self.owner()?.get(schema, &self.key(key)).await
     }
+    /// The store's clock, UNIX seconds ([`store_now`]): what a shared expiry under this scope is
+    /// stamped and judged with, never the node's wall clock.
+    pub async fn store_now(&self) -> Result<u64, Error> {
+        store_now(&self.store).await
+    }
     pub async fn read(
         &self,
         keys: &[(&str, &[u8])],
@@ -437,8 +455,26 @@ impl ScopedStore {
         mutations: &[MutationRow<'_>],
         time: Option<busbar_contract::persistence::TimeGuard>,
     ) -> Result<Outcome, Error> {
-        let (predicates, mutations) =
-            self.native_rows(predicates.iter().copied(), mutations.iter().copied(), None)?;
+        self.conditional_lent_timed(
+            op,
+            predicates.iter().copied(),
+            mutations.iter().copied(),
+            time,
+        )
+        .await
+    }
+
+    /// [`Self::conditional_rows_timed`] for a caller that lends its rows one at a time, in order,
+    /// without first listing them: the same submit under the same receipt identity `op`. The rows
+    /// are read once, before the first wait.
+    pub async fn conditional_lent_timed<'r>(
+        &self,
+        op: &Op,
+        predicates: impl Iterator<Item = PredicateRow<'r>>,
+        mutations: impl Iterator<Item = MutationRow<'r>>,
+        time: Option<busbar_contract::persistence::TimeGuard>,
+    ) -> Result<Outcome, Error> {
+        let (predicates, mutations) = self.native_rows(predicates, mutations, None)?;
         self.owner()?
             .conditional_native_timed(op, predicates, mutations, time)
             .await
@@ -590,6 +626,20 @@ impl ScopedStore {
     ) -> Result<ClaimOutcome, ClaimError> {
         super::claims::Claims::authorized(&self.store, &self.instance, kind)
             .redeem(token, expires_at)
+            .await
+    }
+
+    /// A single-use claim guarding something outside the Store; see
+    /// [`super::claims::Claims::redeem_since`] for `issued_at`.
+    pub async fn redeem_since(
+        &self,
+        kind: &str,
+        token: &str,
+        issued_at: u64,
+        expires_at: u64,
+    ) -> Result<ClaimOutcome, ClaimError> {
+        super::claims::Claims::authorized(&self.store, &self.instance, kind)
+            .redeem_since(token, issued_at, expires_at)
             .await
     }
     pub async fn retry_claim(

@@ -1143,7 +1143,7 @@ async fn native_listener_fixture_refuses_an_ungranted_pool_before_admission_and_
              allowed_pools: [{POOL}] }}\n"
         ),
         &format!(
-            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+            "  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
              {UNGRANTED_POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
         ),
     );
