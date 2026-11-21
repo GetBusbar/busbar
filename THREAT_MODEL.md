@@ -72,9 +72,9 @@ audit history with the process; a successful write does not make it crash-durabl
   (`crates/busbar-kernel/src/governance/signing.rs`); whoever holds this key can mint them.
 - **The deployment keyset**, used for audit page stamps and checkpoint signatures. The production
   binding obtains it through the configured Store's identity owner and confirms its Bootstrap
-  record (`crates/busbar/src/root/keyset.rs`, `bind_key`, `bind_split`). The current production
-  path chooses `LiveSigner::SameAsBootstrap`; a delegated signer type alone does not establish
-  a node-bound certificate or remote key custody. The durability builder does not open the legacy
+  record (`crates/busbar/src/root/keyset.rs`, `bind_key`, `bind_split`). The production path
+  chooses `LiveSigner::Delegated`: a fresh per-boot key that the deployment key certifies with a
+  node-bound `audit.notary_key.v2` line (see T12); there is no remote key custody. The durability builder does not open the legacy
   `data_dir` (`crates/busbar/src/root/durability/mod.rs`). Protect key custody separately from
   audit storage; control of both permits history to be re-signed.
 - **Admin credentials** (admin tokens, the admin-plane mTLS client certificates).
