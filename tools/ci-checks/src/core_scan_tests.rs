@@ -383,3 +383,46 @@ fn core_scan_s10_grants_file_access_by_the_declared_need_not_the_repo_name() {
         "[package.metadata.other]\nneeds = [\"filesystem\"]\n"
     ));
 }
+
+// ---- OAC-8: the issuance words belong to core's issuer crate only ------------------------------------------------
+
+#[test]
+fn core_scan_s2_refuses_an_oauth_word_in_the_kernel() {
+    let found = core("s2_kernel_names_oauth", "bad");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/busbar-kernel/src/proof.rs:4"],
+        "{found:#?}"
+    );
+    clean(&core("s2_kernel_names_oauth", "good"));
+}
+
+#[test]
+fn core_scan_s2_lets_the_issuer_crate_say_oauth_dpop_and_cimd() {
+    clean(&core("s2_issuer_crate_may_say_oauth", "good"));
+}
+
+#[test]
+fn core_scan_s12_the_issuer_crate_names_no_plane_even_in_tests() {
+    let found = core("s10_issuer_names_plane", "bad");
+    assert_eq!(
+        at(&found, "(S12 issuer-plane-blind)"),
+        [
+            "crates/busbar-core-oauth2/src/lib.rs:5",
+            "crates/busbar-core-oauth2/tests/audience.rs:6"
+        ],
+        "{found:#?}"
+    );
+    clean(&core("s10_issuer_names_plane", "good"));
+}
+
+#[test]
+fn core_scan_s9_an_auth_repo_carries_no_authorization_server() {
+    let found = plugin("s9_auth_serves_as", "bad");
+    assert_eq!(
+        at(&found, "(S9 plugin-deps)"),
+        ["Cargo.toml", "src/lib.rs:4"],
+        "{found:#?}"
+    );
+    clean(&plugin("s9_auth_serves_as", "good"));
+}

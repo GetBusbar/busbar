@@ -41,6 +41,30 @@ fn a_top_level_oauth_as_block_loads_and_auth_issuance_is_no_key() {
     assert!(err.contains("issuance"), "{err}");
 }
 
+/// OAUTH-CORE section 2: the issuer of core credentials is always built, on every boot and reload,
+/// with or without an `oauth_as:` block. Without one (and here with no `public_url`, no store and no
+/// protected resource) the owner is still built and its handle carried; the owner answers with a
+/// handle that serves nothing (busbar-core-oauth2 `always_on_tests::no_public_url_serves_nothing`).
+#[tokio::test]
+async fn boot_without_block_builds_a_dormant_issuer() {
+    let _owner = crate::issuer::issuer_seam_tests::owner();
+    let built = crate::appbuild::build_issuer(
+        None,
+        |_| Err("no secret is referenced".to_owned()),
+        None,
+        crate::issuer::seam::admin_origin("127.0.0.1:8081", false),
+        Vec::new(),
+        None,
+        None,
+    )
+    .await
+    .expect("an always-present service never refuses a boot that did not configure it");
+    assert!(
+        built.is_some(),
+        "no `oauth_as:` block must still build the issuer (dormant), not leave it absent"
+    );
+}
+
 #[test]
 fn browser_login_holds_no_client_credentials() {
     refused::<BrowserLoginCfg>("client_id: busbar\n", "client_id");

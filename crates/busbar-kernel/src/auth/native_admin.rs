@@ -12,6 +12,7 @@ use busbar_ports::{CallCx, PortError};
 
 use super::native_chain::NativeChain;
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
+use crate::off_path::auth::chain::admitted_verdict;
 use crate::state::{AdmissionLease, App, AppHandle, InvocationId};
 
 /// The configured native admin positions: one verification chain per name, and the names left unset.
@@ -67,6 +68,51 @@ impl NativeAdmin {
             chain.prepare(cx, request).await
         })
     }
+}
+
+/// What core's issuer answers for the `Authorization` credentials an admin request presents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IssuedAtAdmin {
+    /// The issuer issued none of them: the admin chain judges the request.
+    NotIssued,
+    /// One is a credential core's issuer issued, live or dead: the one 401. No admin position is
+    /// asked, so no operator instance is ever handed it.
+    Issued,
+    /// The issuer could not answer for one: no verdict (503), never handed on instead.
+    Unavailable,
+}
+
+/// The admin listener's judgement of credentials core's own issuer issued (OAUTH-CORE S3, as
+/// `native_data::judge_by_core` judges them on data routes): such a credential is core's alone to
+/// judge, and it confers no admin authority (`role_bindings.oauth_as` may hold no `admin_scope` or
+/// `verbs`), so the admin chain refuses it before any of its positions, built-in or operator, is
+/// asked. Each `Authorization` value is presented on its own and without any proof field, so a
+/// sender-constrained grant's proof is never spent here (presented without it, it is dead, and
+/// refused all the same). No proof is presented, so nothing is proven against a URL.
+pub(crate) async fn issued_presented(
+    issuer: &crate::issuer::seam::IssuerHandle,
+    method: &str,
+    headers: &axum::http::HeaderMap,
+) -> IssuedAtAdmin {
+    use crate::issuer::seam::{judge, IssuerVerdict, Presentation};
+    for value in headers.get_all(axum::http::header::AUTHORIZATION) {
+        // A value that is not text names no credential the issuer issued.
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        let fields = [("authorization", value)];
+        let presented = Presentation {
+            method,
+            url: "",
+            fields: &fields,
+        };
+        match judge(issuer, presented).await {
+            IssuerVerdict::NotMine => {}
+            IssuerVerdict::Live(_) | IssuerVerdict::Dead => return IssuedAtAdmin::Issued,
+            IssuerVerdict::Unavailable => return IssuedAtAdmin::Unavailable,
+        }
+    }
+    IssuedAtAdmin::NotIssued
 }
 
 pub enum PreparedAnswer {
@@ -287,42 +333,6 @@ impl ExecutionAdmission {
         };
         snapshot_matches_http(prepared.request(), method, target, headers, body)
     }
-}
-
-/// The verdict an admitted native identity stands for, and the scope cap of its position: an
-/// admin key is its key (its `admin` grant is its door, uncapped by any module); any other
-/// identity is its provider's principal under that provider's cap.
-fn admitted_verdict(
-    app: &App,
-    prepared: &PreparedIdentity,
-) -> (super::ChainVerdict, Option<busbar_contract::authz::Scope>) {
-    if let Some(core) = prepared.core_key() {
-        let key = Arc::clone(core.key());
-        return (
-            super::ChainVerdict::Identified {
-                module: busbar_contract::kept::Text::fixed(crate::config::KEYS_MODULE),
-                principal: super::admin_key_principal(&key),
-                resolved: Some(key),
-                signed_authority: None,
-            },
-            None,
-        );
-    }
-    let identity = prepared.identity();
-    (
-        super::ChainVerdict::Identified {
-            module: prepared.provider_text(),
-            principal: super::Principal {
-                id: identity.subject().to_owned(),
-                name: None,
-                roles: identity.groups().map(str::to_owned).collect(),
-                ttl_secs: identity.cache_s().map(u64::from),
-            },
-            resolved: None,
-            signed_authority: None,
-        },
-        super::module_admin_scope_cap(app, prepared.provider()),
-    )
 }
 
 /// Validate an HTTP projection without allocating an ABI Pair view or losing empty-query presence.
