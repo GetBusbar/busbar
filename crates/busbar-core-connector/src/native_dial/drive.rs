@@ -127,23 +127,14 @@ pub(super) fn proxy_failure(failure: ProxyFailure) -> NativeFailure {
 }
 
 /// A fault of the transport's answer, in words for the cause (no value, no length of a value).
+/// The words that name a value of the fault are spelled out of line (`cold::conns`), only as the
+/// connection fails.
 fn fault_text(fault: Fault) -> std::borrow::Cow<'static, str> {
-    use std::borrow::Cow;
     match fault {
-        Fault::Output(breach) => Cow::Owned(format!(
-            "the transport broke rule {} of its output and was charged",
-            breach.rule()
-        )),
-        Fault::Sealed(breach) => Cow::Owned(format!(
-            "the transport broke the sealed-value grammar ({breach:?}) and was charged"
-        )),
-        Fault::Window(overrun) => Cow::Owned(format!(
-            "the transport overran a window it stated ({overrun:?}) and was charged"
-        )),
-        Fault::Order(what) => {
-            Cow::Owned(format!("the transport's answer is out of order ({what})"))
+        Fault::Queue => {
+            std::borrow::Cow::Borrowed("the write buffer refused the transport's output")
         }
-        Fault::Queue => Cow::Borrowed("the write buffer refused the transport's output"),
+        fault => crate::cold::conns::transport_fault(fault),
     }
 }
 

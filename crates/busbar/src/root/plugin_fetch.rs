@@ -43,51 +43,28 @@ pub(crate) struct ReleaseAsset {
     pub filename: String,
 }
 
-#[must_use]
-pub(crate) fn release_asset(github: &str) -> Option<ReleaseAsset> {
-    release_asset_for(github, env!("BUSBAR_BUILD_TARGET"))
-}
-
-#[must_use]
-pub(crate) fn release_asset_for(github: &str, target: &str) -> Option<ReleaseAsset> {
-    let (path, tag) = github.split_once('@')?;
-    let (org, repo) = path.split_once('/')?;
+fn pack_asset(repo: &str, tag: &str, target: &str) -> Option<ReleaseAsset> {
     // The file name is joined under a directory: no part of the pin may add a path separator.
-    if org.is_empty()
-        || repo.is_empty()
-        || tag.is_empty()
-        || repo.contains(['/', '\\'])
-        || tag.contains(['/', '\\'])
+    if repo.is_empty() || tag.is_empty() || repo.contains(['/', '\\']) || tag.contains(['/', '\\'])
     {
         return None;
     }
     let version = tag.strip_prefix('v').unwrap_or(tag);
     let filename = format!("{repo}-{version}-{target}.tar.gz");
     Some(ReleaseAsset {
-        url: format!("https://github.com/{org}/{repo}/releases/download/{tag}/{filename}"),
+        url: busbar_kernel::config::plugin_pack_url(repo, tag, &filename),
         filename,
     })
 }
 
 fn per_target(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://github.com/")?;
+    let rest = url.strip_prefix("https://getbusbar.com/download/")?;
     let mut parts = rest.split('/');
-    let (org, repo, releases, download, tag, file) = (
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-        parts.next()?,
-    );
-    if parts.next().is_some()
-        || releases != "releases"
-        || download != "download"
-        || file != format!("{repo}.tar.gz")
-    {
+    let (repo, tag, file) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || file != format!("{repo}.tar.gz") {
         return None;
     }
-    release_asset(&format!("{org}/{repo}@{tag}")).map(|a| a.url)
+    pack_asset(repo, tag, env!("BUSBAR_BUILD_TARGET")).map(|a| a.url)
 }
 
 #[cfg(test)]
