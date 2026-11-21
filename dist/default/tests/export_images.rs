@@ -547,7 +547,11 @@ fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_de
                 "kind": "gate",
                 "timeout_ms": 2000,
                 "on_error": "reject",
-                "settings": { "url": gate.url("/decide") }
+                "settings": { "url": gate.url("/decide") },
+                "insecure_transport": {
+                    "accept": "plaintext",
+                    "reason": "loopback scripted gate"
+                }
             }
         })),
     );
