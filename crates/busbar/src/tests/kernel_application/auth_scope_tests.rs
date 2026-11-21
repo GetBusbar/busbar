@@ -32,7 +32,7 @@ async fn test_dry_run_empty_admin_chain_is_not_full() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),

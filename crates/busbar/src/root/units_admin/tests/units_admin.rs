@@ -1130,10 +1130,12 @@ async fn one_admin_unit_seals_exactly_one_entry_on_the_one_ring_and_a_read_seals
         settings.is_object(),
         "the actual Store settings are an object"
     );
+    let operator = crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
             "providers": {},
-            "auth": {"chain": []},
+            "auth": {"chain": [], "admin_auth": [operator]},
+            "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256}}},
             "store": {"module": module, "settings": settings},
             "advanced": {},
         }),
@@ -1765,11 +1767,13 @@ async fn answer_over_counts(
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the actual wire provider has its catalog declaration");
+    let operator = crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(&json::json!({
         "providers": {"wire": {"protocol": dialect, "base_url": "http://127.0.0.1:9", "api_key": "none"}},
         // ROOT-TERM-CUT: the model and its card are the llm plane's own, in its block (term `pools`).
         "pools": {"models": {"m": {"provider": "wire"}}, "rate_card": one_lane_plane_card()},
-        "auth": {"chain": []},
+        "auth": {"chain": [], "admin_auth": [operator]},
+            "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256}}},
         "store": {"module": module, "settings": settings},
         "advanced": {},
     }), &crate::root::boot::axis_test_grammar())
