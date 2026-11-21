@@ -270,7 +270,7 @@ fn case5_openapi_lists_the_audit_and_records_event_streams() {
     let streams = |base: &str| -> Vec<String> {
         paths
             .iter()
-            .filter(|(path, _)| path.as_str() == base || path.starts_with(&format!("{base}/")))
+            .filter(|(path, _)| *path == base || path.starts_with(&format!("{base}/")))
             .filter(|(_, item)| {
                 item["get"]["responses"]
                     .as_object()
@@ -278,7 +278,7 @@ fn case5_openapi_lists_the_audit_and_records_event_streams() {
                     .flatten()
                     .any(|(_, answer)| answer["content"].get("text/event-stream").is_some())
             })
-            .map(|(path, _)| path.clone())
+            .map(|(path, _)| path.to_string())
             .collect()
     };
     let audit = streams(AUDIT);
