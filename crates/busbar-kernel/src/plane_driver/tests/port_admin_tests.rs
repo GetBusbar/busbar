@@ -7,6 +7,8 @@
 use busbar_contract::route::{METHOD_GET, METHOD_POST};
 use busbar_plugin_abi::plane::{AUTH_OPERATOR, ROUTE_ADMIN};
 
+use crate::plane_driver::port_egress::OperatorEgress;
+
 use super::*;
 
 fn admin(route: u32, methods: u32, pattern: &str) -> Mounted {
@@ -339,7 +341,7 @@ mod admitted {
         let plane = Arc::new(AdminPlane {
             routes: [RouteInfo {
                 route: 7,
-                methods: METHOD_POST,
+                methods: METHOD_POST | busbar_contract::route::METHOD_GET,
                 flags: ROUTE_ADMIN,
                 auth: AUTH_OPERATOR,
                 pattern: pattern.into(),
@@ -636,4 +638,111 @@ fn an_applied_answer_whose_head_cannot_render_is_still_audited() {
         )],
         "the applied action is audited once, under the admitted principal, despite the 502"
     );
+}
+
+/// The seat's walk as an admin route reaches it: which entry the session took, and what it was
+/// handed there. Every entry runs the session with no walk (a FORWARD is not driven).
+#[derive(Default)]
+struct EntrySeen(std::sync::Mutex<Vec<String>>);
+
+impl crate::plane_driver::port_egress::PortUpstream for EntrySeen {
+    fn walk<'a>(
+        &'a self,
+        _: crate::plane_driver::port_egress::SessionFacts,
+        run: crate::plane_driver::port_serve::SessionRun<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<
+            crate::plane_driver::port_serve::Ran,
+            crate::plane_driver::port_session::SessionError,
+        >,
+    > {
+        self.0.lock().unwrap().push("customer walk".into());
+        Box::pin(run.alone())
+    }
+
+    fn operator_walk<'a>(
+        &'a self,
+        operator: &'a OperatorEgress,
+        facts: crate::plane_driver::port_egress::SessionFacts,
+        run: crate::plane_driver::port_serve::SessionRun<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<
+            crate::plane_driver::port_serve::Ran,
+            crate::plane_driver::port_session::SessionError,
+        >,
+    > {
+        self.0.lock().unwrap().push(format!(
+            "operator walk {} as {} unit {} admitted {}",
+            operator.instance,
+            operator.principal,
+            facts.unit.get(),
+            facts.pending.is_some()
+        ));
+        Box::pin(run.alone())
+    }
+}
+
+/// OPERATOR-EGRESS (DECISIONS-LOG 19 Nov 20:39, SECURITY): an admitted admin request reaches the
+/// seat's walk only through its operator entry ([`OperatorUpstream`] over
+/// `PortUpstream::operator_walk`), named for the instance whose admin route it is and the
+/// principal the admin gate admitted, under no unit and no customer admission. The customer walk
+/// (whole pool, a billed unit) is never reached from an admin route.
+#[tokio::test]
+async fn an_admin_route_reaches_the_seats_walk_only_as_the_admitted_operators_egress() {
+    use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
+
+    let (mut seat, plane) = admitted::seat("/admin/plane/things");
+    let seen = std::sync::Arc::new(EntrySeen::default());
+    seat.upstream = Some(std::sync::Arc::clone(&seen)
+        as std::sync::Arc<dyn crate::plane_driver::port_egress::PortUpstream>);
+    let request = AdminRequest {
+        request: ProcessAdmission::new(2)
+            .try_enter(AdmissionClass::Operator)
+            .unwrap(),
+        method: "POST".into(),
+        path: "/admin/plane/things".into(),
+        query: String::new(),
+        headers: axum::http::HeaderMap::new(),
+        consumed: None,
+        principal: crate::auth::AuthPrincipal(Some(busbar_contract::auth::Principal::from_id(
+            "operator-alice",
+        ))),
+        body: bytes::Bytes::new(),
+        request_id: 12,
+        now_s: 1,
+    };
+    let answered = Box::pin(answer(std::slice::from_ref(&seat), request)).await;
+    assert!(answered.is_some(), "the plane's admin route answered");
+    assert!(
+        plane.handed.lock().unwrap().is_some(),
+        "the session ran inside the walk it was handed"
+    );
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        vec!["operator walk admin-plane as operator-alice unit 0 admitted false".to_owned()],
+        "only the operator entry is walked, for this instance and the admitted operator, billed to no unit"
+    );
+}
+
+/// ADMIN-GET-EGRESS-BUDGET: a GET the plane's admin route answers may forward upstream under the
+/// operator's own egress, which bills no one; it must spend the operator's mutation budget like
+/// the POST of the same route, or one operator token drives unlimited unbilled egress. A GET no
+/// plane answers (the router's own reads) stays free.
+#[test]
+fn a_get_a_plane_admin_route_answers_spends_the_mutation_budget() {
+    let (seat, _plane) = admitted::seat("/plane/things");
+    let seats = std::slice::from_ref(&seat);
+    let spends = crate::ratelimit::admin_request_spends_budget;
+    assert!(spends(seats, "POST", "/api/v1/admin/plane/things"));
+    assert!(
+        spends(seats, "GET", "/api/v1/admin/plane/things"),
+        "a plane admin GET can forward upstream and must be charged"
+    );
+    assert!(
+        !spends(seats, "GET", "/api/v1/admin/other"),
+        "a GET no plane route answers is a router read and stays free"
+    );
+    assert!(!spends(&[], "GET", "/api/v1/admin/plane/things"));
 }

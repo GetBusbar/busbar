@@ -11,8 +11,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use busbar_contract::records::VirtualKey;
-use busbar_kernel::hook_child::{self, ChildParent, ChildReply, ChildRoute, Grant};
-use busbar_kernel::host_services::{Nest, NestDone, NestReply};
+use busbar_kernel::hook_child::{self, ChildParent, ChildReply, Grant};
+use busbar_kernel::host_services::{
+    InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone, NestReply,
+    NestRoute, ServingGeneration,
+};
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::host_side::needs::NeedErr;
 use busbar_plugin_abi::types::KindCode;
@@ -37,13 +40,15 @@ fn grant() -> Grant {
     }
 }
 
-/// The parent unit's nested dispatch: counts its calls, keeps every nest, and answers `reply`
-/// (`None`: holds `done` unanswered).
+/// The serving generation's nested dispatch, which a parent unit's child reaches through the
+/// unit's own context: counts its calls, keeps every nest, and answers `reply` (`None`: holds
+/// `done` unanswered). It keeps the plane admissions its parent units run under.
 struct Route {
     calls: AtomicUsize,
     nests: Mutex<Vec<Nest>>,
     held: Mutex<Vec<NestDone>>,
     reply: Option<NestReply>,
+    admissions: Mutex<Vec<NativeInvocationAdmission>>,
 }
 
 impl Route {
@@ -53,6 +58,7 @@ impl Route {
             nests: Mutex::new(Vec::new()),
             held: Mutex::new(Vec::new()),
             reply,
+            admissions: Mutex::new(Vec::new()),
         })
     }
 
@@ -77,8 +83,8 @@ impl Route {
     }
 }
 
-impl ChildRoute for Route {
-    fn nest(&self, nest: Nest, done: NestDone) {
+impl NestRoute for Route {
+    fn nest(&self, _: InvocationContext, nest: Nest, done: NestDone) {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.nests
             .lock()
@@ -99,7 +105,29 @@ fn parent(route: &Arc<Route>, grant: Option<Grant>, principal: bool) -> Arc<Chil
     Arc::new(unit(route, grant, principal))
 }
 
+/// Unit 41, admitted on a plane of a generation whose nested dispatch is `route`: the parent a
+/// hook call made for it is bound to.
 fn unit(route: &Arc<Route>, grant: Option<Grant>, principal: bool) -> ChildParent {
+    let core = Arc::new(KernelServices::new());
+    let plane = busbar_contract::services::Caller::for_test(
+        Arc::from("native-test"),
+        busbar_contract::kinds::codes::KindCode::Plane,
+    );
+    let admission = core
+        .admit_native_invocation(&plane)
+        .expect("the plane is admitted");
+    core.units()
+        .admitted_for(41, &plane, busbar_kernel::host_units::UnitRecord::default());
+    let generation = Arc::new(ServingGeneration::new(
+        core,
+        Arc::clone(route) as Arc<dyn NestRoute>,
+    ));
+    let context = InvocationContext::new(generation, plane, 41).expect("unit 41 is admitted");
+    route
+        .admissions
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(admission);
     ChildParent {
         hook: Arc::from(HOOK),
         grant: grant.map(Arc::new),
@@ -115,7 +143,7 @@ fn unit(route: &Arc<Route>, grant: Option<Grant>, principal: bool) -> ChildParen
         ancestry: Vec::new(),
         cancellation: Arc::default(),
         children: Arc::default(),
-        route: Arc::clone(route) as Arc<dyn ChildRoute>,
+        route: context,
     }
 }
 
@@ -130,6 +158,7 @@ fn caller(name: &'static str, kind: KindCode, deadline: Instant) -> Caller<'stat
         deadline,
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }

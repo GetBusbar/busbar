@@ -591,34 +591,22 @@ impl Arena {
 
 // ---- instances ----
 
+/// How the host runs the cancel a dropped [`Session`] makes (IF §10.4): `scope(owner, cancel)` calls `cancel`
+/// exactly once, inside the host's entry scope for `owner` (its owner slot and watchdog word, as a chain's
+/// cancel runs), and handles the status it answers (FAULT or an unknown status is the instance's fault).
+/// This crate knows no owner, watchdog or fault sink, so the host hands them in once per instance
+/// ([`Instance::with_cancel_scope`]); an instance without one cancels plainly and drops the status.
+pub type CancelScope = fn(owner: u32, cancel: &mut dyn FnMut() -> Status);
+
 /// A live plugin instance (IF §10.4). Built only from the INSTANCE record of an `open` answer this crate
 /// made; calls take `&self`, and `Drop` is the only `close`, so a close never overlaps a call.
 pub struct Instance<K: Kind> {
     inst: usize,
     host: &'static Host,
     image: Admitted,
+    /// The owner and scope every session of this instance cancels under (see [`CancelScope`]).
+    cancel_scope: Option<(u32, CancelScope)>,
     _k: PhantomData<fn() -> K>,
-}
-
-/// What the crossing recorder is shown: the kind code, the table position (`usize::MAX` for a header
-/// entry) and the whole call, before it crosses (interface revision G.1 item 7). Test builds only.
-#[cfg(feature = "test-support")]
-pub type Recorder = fn(u32, usize, &Call<'_>);
-
-#[cfg(feature = "test-support")]
-static RECORDER: std::sync::OnceLock<Recorder> = std::sync::OnceLock::new();
-
-/// Install the one crossing recorder of this process (first caller wins; false: one is installed).
-#[cfg(feature = "test-support")]
-pub fn set_recorder(recorder: Recorder) -> bool {
-    RECORDER.set(recorder).is_ok()
-}
-
-#[cfg(feature = "test-support")]
-fn record(kind: u32, slot: usize, call: &Call<'_>) {
-    if let Some(recorder) = RECORDER.get() {
-        recorder(kind, slot, call);
-    }
 }
 
 /// The one crossing toward a plugin's kind table: entry `slot` of `inst`'s image, with `call`.
@@ -626,8 +614,6 @@ fn invoke<K: Kind>(inst: &Instance<K>, slot: usize, call: &Call<'_>, out: &mut R
     let Some(entry) = inst.image.entry(slot) else {
         return Status::FAULT;
     };
-    #[cfg(feature = "test-support")]
-    record(K::CODE as u32, slot, call);
     // SAFETY: `entry` comes from `inst`'s own image's table, so it is a shim of the image whose INSTANCE
     // `inst` holds; that instance is alive (borrowed here, and `close` runs only in `Instance::drop`);
     // `call` and `out` are borrowed for the call. A live session or chain token reaches a call only
@@ -663,8 +649,18 @@ impl<K: Kind> Instance<K> {
             inst,
             host,
             image,
+            cancel_scope: None,
             _k: PhantomData,
         })
+    }
+
+    /// The owner and scope every session of this instance cancels under when its handle is dropped (see
+    /// [`CancelScope`]). The host sets it once, when it takes the instance from the `open` answer, before any
+    /// session exists.
+    #[must_use]
+    pub fn with_cancel_scope(mut self, owner: u32, scope: CancelScope) -> Self {
+        self.cancel_scope = Some((owner, scope));
+        self
     }
 
     /// The image this instance runs in.
@@ -787,9 +783,21 @@ impl<K: Kind> Session<K> {
 }
 
 impl<K: Kind> Drop for Session<K> {
+    /// Cancels the session (unless `end` consumed it) inside the host's [`CancelScope`] for its instance, so
+    /// the plugin's `cancel` runs as its owner and watched, and a FAULT it answers (a panicking session
+    /// `Drop`) reaches the host's fault sink instead of being dropped here.
     fn drop(&mut self) {
-        if self.tok != 0 {
-            let _ = cancel_raw(self.inst.image.header(), self.inst.ptr(), self.tok);
+        let tok = core::mem::replace(&mut self.tok, 0);
+        if tok == 0 {
+            return;
+        }
+        let (header, inst) = (self.inst.image.header(), self.inst.ptr());
+        let mut cancel = || cancel_raw(header, inst, tok);
+        match self.inst.cancel_scope {
+            Some((owner, scope)) => scope(owner, &mut cancel),
+            None => {
+                let _ = cancel();
+            }
         }
     }
 }
@@ -1087,7 +1095,7 @@ mod call_tests {
     use crate::shim::{
         self, ChainFut, Ends, Image, OnSession, Opening, Opens, Plain, Starts, Step,
     };
-    use crate::slots::{ChainBox, ChainRef, Inst, Slots};
+    use crate::slots::{ChainBox, ChainRef, Inst, Slots, unpack};
     use crate::vt::{Args, ChainArgs, Table, kind};
 
     const PLAIN: usize = 0;
@@ -1099,6 +1107,29 @@ mod call_tests {
     const TAG_ECHO: u16 = 0x0100;
 
     pub struct Fx;
+
+    std::thread_local! {
+        /// Sessions of this thread's fixture instances dropped (by `end`, `cancel` or close).
+        static SESSION_DROPS: Cell<u32> = const { Cell::new(0) };
+        /// Chain futures of this thread's fixture instances dropped (finished, cancelled or closed).
+        static CHAIN_DROPS: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// A fixture session: its running sum; its drop is counted.
+    pub struct Live(u64);
+    impl Drop for Live {
+        fn drop(&mut self) {
+            SESSION_DROPS.set(SESSION_DROPS.get() + 1);
+        }
+    }
+
+    /// Held by every fixture chain future; its drop is counted.
+    struct ChainDrop;
+    impl Drop for ChainDrop {
+        fn drop(&mut self) {
+            CHAIN_DROPS.set(CHAIN_DROPS.get() + 1);
+        }
+    }
     static GLOBAL: Slots<ChainBox<u64, ()>> = Slots::new();
     static HOST: Host = Host::new(
         0,
@@ -1130,7 +1161,7 @@ mod call_tests {
 
     impl Image for Fx {
         type Plugin = u64;
-        type Session = u64;
+        type Session = Live;
         type Reply = u64;
         type Inbox = ();
         fn global() -> &'static Slots<ChainBox<u64, ()>> {
@@ -1146,7 +1177,7 @@ mod call_tests {
             _flags: u32,
             out: &mut Out<'_>,
         ) -> Opening<u64, ()> {
-            let address = Box::new(Inst::<u64, u64, u64, ()>::new(1000)).into_instance();
+            let address = Box::new(Inst::<u64, Live, u64, ()>::new(1000)).into_instance();
             assert!(put(out, TAG_INSTANCE, address));
             Opening::Done(Status::OK)
         }
@@ -1195,8 +1226,10 @@ mod call_tests {
             _h: &'static Host,
             args: Args<'_>,
             _out: &mut Out<'_>,
-        ) -> Result<u64, Status> {
-            first(&args).map(u64::from).ok_or(Status::FAULT)
+        ) -> Result<Live, Status> {
+            first(&args)
+                .map(|n| Live(u64::from(n)))
+                .ok_or(Status::FAULT)
         }
     }
     /// On a session: adds the head number to the session and answers the sum.
@@ -1204,15 +1237,15 @@ mod call_tests {
         fn on(
             _p: &u64,
             _h: &'static Host,
-            s: &mut u64,
+            s: &mut Live,
             args: Args<'_>,
             out: &mut Out<'_>,
         ) -> Status {
             let Some(n) = first(&args) else {
                 return Status::FAULT;
             };
-            *s += u64::from(n);
-            if put(out, TAG_ECHO, *s) {
+            s.0 += u64::from(n);
+            if put(out, TAG_ECHO, s.0) {
                 Status::OK
             } else {
                 Status::FAULT
@@ -1221,15 +1254,16 @@ mod call_tests {
     }
     /// Ends: answers the session's last state.
     impl Ends<ENDS> for Fx {
-        fn end(_p: &u64, _h: &'static Host, s: u64, _args: Args<'_>, out: &mut Out<'_>) -> Status {
-            if put(out, TAG_ECHO, s) {
+        fn end(_p: &u64, _h: &'static Host, s: Live, _args: Args<'_>, out: &mut Out<'_>) -> Status {
+            if put(out, TAG_ECHO, s.0) {
                 Status::OK
             } else {
                 Status::FAULT
             }
         }
     }
-    /// Starts: pends once, then answers the length of blob 0, read inside the chain.
+    /// Starts: pends as many times as the head's number says (once without a head), then answers the length
+    /// of blob 0, read inside the chain. The future holds a [`ChainDrop`].
     impl Starts<STARTS> for Fx {
         fn start<'i>(
             _p: &'i u64,
@@ -1237,12 +1271,18 @@ mod call_tests {
             args: ChainArgs<'_>,
         ) -> Option<(ChainFut<'i, u64>, ())> {
             let blob = args.blob(0)?;
-            let mut polled = false;
+            let mut pends = match args.head().get(..4) {
+                Some(n) => u32::from_le_bytes(n.try_into().ok()?),
+                None => 1,
+            };
+            let counted = ChainDrop;
             Some((
                 Box::pin(core::future::poll_fn(move |_| {
-                    if core::mem::replace(&mut polled, true) {
+                    let _held = &counted;
+                    if pends == 0 {
                         Poll::Ready(blob.with(|bytes| bytes.len() as u64))
                     } else {
+                        pends -= 1;
                         Poll::Pending
                     }
                 })),
@@ -1277,7 +1317,7 @@ mod call_tests {
                 .and_then(|(_, body)| u64_of(body))
         })
     }
-    fn instance() -> Arc<Instance<kind::Plane>> {
+    fn opened() -> Instance<kind::Plane> {
         let image = Admitted::linked(&PLUGIN).expect("the fixture header is whole");
         assert_eq!(image.entries(), 5);
         let mut out = lease();
@@ -1286,7 +1326,10 @@ mod call_tests {
         else {
             panic!("the fixture opens");
         };
-        Arc::new(inst)
+        inst
+    }
+    fn instance() -> Arc<Instance<kind::Plane>> {
+        Arc::new(opened())
     }
 
     #[test]
@@ -1385,5 +1428,174 @@ mod call_tests {
             &mut out,
         );
         assert!(matches!(started, Started::Done(Status::FAULT)));
+    }
+
+    fn open_session(inst: &Arc<Instance<kind::Plane>>, n: u32) -> Session<kind::Plane> {
+        let head = n.to_le_bytes();
+        let (status, session) =
+            inst.open_session(OPENS, &Call::new(0, &head, &[], &[]), &mut lease());
+        assert_eq!(status, Status::OK);
+        session.expect("OK with a leading session token")
+    }
+
+    fn on(session: &mut Session<kind::Plane>) -> Status {
+        let one = 1u32.to_le_bytes();
+        session.call(ON, &Call::new(0, &one, &[], &[]), &mut lease())
+    }
+
+    /// A chain of `inst` that pends `needs` times before it answers.
+    fn start(inst: &Instance<kind::Plane>, needs: u32) -> Chain<'_, kind::Plane> {
+        let head = needs.to_le_bytes();
+        let mut bufs = ChainBufs::new();
+        let at = bufs.push(b"chain".to_vec());
+        let started = inst.start(
+            STARTS,
+            bufs,
+            |bufs, cross| cross(&Call::new(0, &head, &[], &[bufs.get(at)])),
+            &mut lease(),
+        );
+        let Started::Need(chain) = started else {
+            panic!("a chain that NEEDs is parked");
+        };
+        chain
+    }
+
+    fn resume(chain: &mut Chain<'_, kind::Plane>) -> Resumed<kind::Plane> {
+        chain.resume(Vec::new(), &mut lease())
+    }
+
+    fn drops() -> (u32, u32) {
+        (SESSION_DROPS.get(), CHAIN_DROPS.get())
+    }
+
+    /// C-TOKEN-SPACE, the shim arm (IF §14; §2, §6.4 steps 4 and 5; GetBusbar/busbar#266 part 2): with a live
+    /// session and a live chain at the same index of one instance (their tokens differ in bit 63 only), a
+    /// session token passed to `resume`, and a chain token passed to a session method or to `end`, are FAULT
+    /// and touch nothing; a chain token passed to `cancel` with a live session at the same index drops only
+    /// the chain it names, and is a no-op once stale; a session-space token at a live chain's slot is a
+    /// no-op. The drop counters show nothing is ever dropped by the other space's token.
+    #[test]
+    fn a_token_of_the_other_space_never_cross_drops() {
+        let inst = instance();
+        let (sessions, chains) = drops();
+        let mut session = open_session(&inst, 0);
+        let mut chain = start(&inst, 2);
+        let (_, index, _) = unpack(session.token());
+        assert_eq!(
+            unpack(chain.token()).1,
+            index,
+            "the same index in both tables"
+        );
+        assert_eq!(
+            session.token() & !TOKEN_SESSION,
+            chain.token(),
+            "the two tokens differ in bit 63 only"
+        );
+
+        // A session token passed to `resume`: FAULT, and the chain at that index is not polled.
+        let mut forged = Chain {
+            owner: Owner::Instance(&*inst),
+            tok: session.token(),
+            bufs: ChainBufs::new(),
+        };
+        assert!(matches!(
+            resume(&mut forged),
+            Resumed::Done(Status::FAULT, None)
+        ));
+        forged.tok = 0;
+        drop(forged);
+        assert_eq!(drops(), (sessions, chains), "nothing dropped");
+
+        // A chain token passed to a session method, and to the consuming `end`: FAULT.
+        let mut forged = Session::<kind::Plane> {
+            inst: Arc::clone(&inst),
+            tok: chain.token(),
+            _ns: PhantomData,
+        };
+        assert_eq!(on(&mut forged), Status::FAULT);
+        assert_eq!(forged.end(ENDS, &Call::EMPTY, &mut lease()), Status::FAULT);
+        assert_eq!(drops(), (sessions, chains), "nothing dropped");
+
+        // Both are intact: the session answers, and the chain still has its second NEED to make.
+        assert_eq!(on(&mut session), Status::OK);
+        assert!(
+            matches!(resume(&mut chain), Resumed::Need),
+            "the forged resume never polled the chain"
+        );
+
+        // A chain token passed to `cancel` with a live session at the same index: its own chain only.
+        let header = inst.image.header();
+        assert_eq!(cancel_raw(header, inst.ptr(), chain.token()), Status::OK);
+        assert_eq!(drops(), (sessions, chains + 1), "the chain the token names");
+        assert_eq!(
+            cancel_raw(header, inst.ptr(), chain.token()),
+            Status::OK,
+            "stale now: a no-op"
+        );
+        drop(chain);
+        assert_eq!(drops(), (sessions, chains + 1), "never the session");
+        assert_eq!(on(&mut session), Status::OK, "the session still answers");
+
+        // A session-space token at a live chain's slot (its index and generation): a no-op.
+        let mut next = start(&inst, 1);
+        assert_eq!(
+            unpack(next.token()).1,
+            index,
+            "the chain table hands the slot back"
+        );
+        assert_eq!(
+            cancel_raw(header, inst.ptr(), next.token() | TOKEN_SESSION),
+            Status::OK
+        );
+        assert_eq!(drops(), (sessions, chains + 1));
+        assert!(matches!(resume(&mut next), Resumed::Done(Status::OK, None)));
+        assert_eq!(drops(), (sessions, chains + 2));
+        assert_eq!(on(&mut session), Status::OK);
+        drop(session);
+        assert_eq!(
+            drops(),
+            (sessions + 1, chains + 2),
+            "its own cancel drops it, once"
+        );
+    }
+
+    std::thread_local! {
+        /// What [`record_scope`] saw: (owner, the status `cancel` answered).
+        static SCOPED: RefCell<Vec<(u32, Status)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn record_scope(owner: u32, cancel: &mut dyn FnMut() -> Status) {
+        let status = cancel();
+        SCOPED.with_borrow_mut(|seen| seen.push((owner, status)));
+    }
+
+    /// GetBusbar/busbar#271 (busbar-ffi half): a dropped session's cancel runs once, inside the scope its
+    /// instance was given, as that scope's owner, and the scope gets the status the plugin answered (so the
+    /// host can report a FAULT); `end` leaves nothing to cancel; an instance without a scope still cancels.
+    #[test]
+    fn a_dropped_session_cancels_inside_its_instances_scope() {
+        let inst = Arc::new(opened().with_cancel_scope(7, record_scope));
+        let (sessions, chains) = drops();
+        let session = open_session(&inst, 0);
+        drop(session);
+        assert_eq!(drops(), (sessions + 1, chains), "the cancel dropped it");
+        assert_eq!(
+            SCOPED.with_borrow_mut(core::mem::take),
+            [(7, Status::OK)],
+            "one cancel, through the scope, with its status"
+        );
+
+        let session = open_session(&inst, 0);
+        assert_eq!(session.end(ENDS, &Call::EMPTY, &mut lease()), Status::OK);
+        assert_eq!(drops(), (sessions + 2, chains));
+        assert!(
+            SCOPED.with_borrow_mut(core::mem::take).is_empty(),
+            "an ended session is not cancelled"
+        );
+
+        let plain = instance();
+        drop(open_session(&plain, 0));
+        assert_eq!(drops(), (sessions + 3, chains), "no scope: a plain cancel");
+        assert!(SCOPED.with_borrow_mut(core::mem::take).is_empty());
     }
 }

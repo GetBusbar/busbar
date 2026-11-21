@@ -59,6 +59,28 @@ fn a_line_session_is_admitted_by_the_native_chain_alone() {
     );
 }
 
+/// BA-F-9 (kernel): the router's auth layer (`auth/mod.rs`) keeps no request-path chain runner of
+/// its own: no walk, no request-path judgement, no inline chain run. Every non-admin request is
+/// admitted by `NativeChain` before the router sees it.
+#[test]
+fn the_kernel_router_runs_no_second_auth_chain() {
+    let source = include_str!("../../../../busbar-kernel/src/auth/mod.rs");
+    for runner in [
+        "fn walk(",
+        "judge_chain_on_request_path",
+        "run_chain_on_request_path",
+        "fn run_chain(",
+        "fn run_chain_with(",
+        "Reach::RequestPath",
+        "resolve_data_plane_identity",
+    ] {
+        assert!(
+            !source.contains(runner),
+            "auth/mod.rs names `{runner}`: a second Authenticate implementation beside NativeChain"
+        );
+    }
+}
+
 /// BA-F-9 (kernel): the token exchange verifies its caller with the data chain alone, through
 /// the same head-only judgement, and the admitted-request projection completes no plane line.
 #[test]
