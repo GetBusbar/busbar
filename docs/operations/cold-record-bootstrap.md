@@ -22,15 +22,19 @@ While that boundary holds:
    tooling. Its schema, raw key, and raw value form the store witness. The schema must be
    one of the core record schemas busbar compiles in (`busbar.node.v1`, `busbar.keyset.v1`,
    `busbar.plugin_floor.v1`, `busbar.release_keys_floor.v1`, `busbar.config.overlay.v1`,
-   `busbar.principal-transition.v1`); a plugin instance's own row, or any other schema, is
-   refused. The witness must be present and unique to that store, not an absent row or a
+   `busbar.principal-transition.v1`, `busbar.usage-recovery-head.v1`); a plugin instance's
+   own row, the receipt schema itself, or any other schema is refused, and the value must be
+   nonempty. The witness must be present and unique to that store, not an absent row or a
    shared constant. Never use a credential as the witness.
 2. Create a private, operator-controlled JSON receipt. The format is below. Use a fresh
-   random 16-byte epoch for every attempted cold boot. The namespace is the hex of
-   `u16_be(instance_utf8_length) || instance_utf8`. The store fingerprint is SHA-256 of
-   the compact JSON serialization of the final effective `store` object (module and
-   settings, after configuration resolution), computed by
-   `busbar_kernel::host_record_bootstrap::store_fingerprint`.
+   random, nonzero 16-byte epoch (32 lowercase hex digits) for every attempted cold boot. The
+   namespace is the hex of `u16_be(instance_utf8_length) || instance_utf8`. The store
+   fingerprint is the lowercase hex SHA-256 of the compact JSON serialization of the effective
+   `store` object (module and settings, after configuration resolution), in busbar's own field
+   order (`busbar_kernel::host_record_bootstrap::store_fingerprint`). It is computed differently from
+   the key-sorted `store_config_sha256` that `--transition-action inspect` prints, so do not
+   copy that value; no command prints this one, and a wrong value refuses startup before the epoch is consumed. `actor` is
+   at most 256 bytes and `reason` at most 4096, both nonblank.
 3. Launch the new process with `BUSBAR_RECORD_BOOTSTRAP_RECEIPT=/absolute/receipt.json`.
    This input is read only during cold startup, after attaching the selected store and
    before admitting planes. Keep the old senders fenced. The host atomically compares
@@ -68,7 +72,7 @@ Example shape (replace every placeholder with measured values):
 }
 ```
 
-The receipt is capped at 16 KiB and rejects unknown JSON fields. Retain the private
+The receipt is capped at 16 KiB (16,384 bytes) and rejects unknown JSON fields. Retain the private
 receipt and startup log for the maintenance audit. Consumed epochs persist globally
 within the selected store, including after crashes, and cannot be reused under another
 instance. Plugins cannot declare the receipt schema, and host record purging refuses
