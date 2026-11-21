@@ -658,6 +658,8 @@ async fn the_admin_catalog_row_for_a_harness_signed_plugin(
         &std::env::var("BUSBAR_GOVERNANCE_TEST_STORE_SETTINGS").unwrap_or_else(|_| "{}".into()),
     )
     .unwrap();
+    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
+    crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
@@ -1208,6 +1210,7 @@ async fn host_keyed_plugin_floors_are_carried_into_the_deployment_slot_on_boot()
         version,
         file: "busbar-store-sqlite.so",
         first_party: true,
+        trusted: true,
         linked: false,
         rollback_pinned: false,
     };

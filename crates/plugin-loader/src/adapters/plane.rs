@@ -97,6 +97,10 @@ pub struct PlaneDescribe {
     /// across every caller scope, the oldest-written out first. `None`: the plane states none (a describe
     /// written before the item), and an LK_RETAIN STORE fails.
     pub retain_max: Option<u64>,
+    /// D_REQUIRES_SECTION*: the top-level config sections this plane requires a document to carry, in
+    /// declared order, none twice. Empty: the plane requires none (a describe written
+    /// before the item). Core refuses a document omitting one with the grammar's missing-field text.
+    pub required_sections: Vec<Box<str>>,
     /// D_CHECKED_KIND, one per kind: the scope kinds the plane checks a caller's grant under that no
     /// route's admission states. Core declares them beside the route-stated kinds. Empty: the plane
     /// states none (a describe written before the item).
@@ -418,6 +422,16 @@ pub fn decode_describe(
                     return Err(bad);
                 }
             }
+            t::D_REQUIRES_SECTION => {
+                let bad = DescribeInvalid("describe.requires_section");
+                let section = rec.text().map_err(|_| bad)?;
+                if !name_ok(section, 32, b"_")
+                    || d.required_sections.iter().any(|s| s.as_ref() == section)
+                {
+                    return Err(bad);
+                }
+                d.required_sections.push(section.into());
+            }
             t::D_CHECKED_KIND => {
                 let bad = DescribeInvalid("describe.checked_kind");
                 let kind = rec.text().map_err(|_| bad)?;
@@ -514,8 +528,19 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.fact_key");
                 let (k, tail) = rec.pod_tail::<p::KeyDeclRec>().map_err(|_| bad)?;
                 let name = core::str::from_utf8(tail).map_err(|_| bad)?;
+                // A record attribute (FK_CORE_SERVED or FK_CORE_NAMED) is text core fills, never a
+                // label the plane states: exactly one of the two, with FK_TEXT and without FK_LABEL,
+                // and each source named by at most one key.
+                let core_fill = k.flags & (p::FK_CORE_SERVED | p::FK_CORE_NAMED);
+                let fill_bad = core_fill != 0
+                    && (core_fill == p::FK_CORE_SERVED | p::FK_CORE_NAMED
+                        || k.flags & p::FK_TEXT == 0
+                        || k.flags & p::FK_LABEL != 0
+                        || d.fact_keys.iter().any(|(_, f, _)| f & core_fill != 0));
                 if !(p::FACT_KEY_FIRST..=p::FACT_KEY_LAST).contains(&k.key)
-                    || k.flags & !(p::FK_TEXT | p::FK_LABEL) != 0
+                    || k.flags & !(p::FK_TEXT | p::FK_LABEL | p::FK_CORE_SERVED | p::FK_CORE_NAMED)
+                        != 0
+                    || fill_bad
                     || !name_ok(name, 64, b"_.")
                     || d.fact_keys.len() == 64
                     || d.fact_keys

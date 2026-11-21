@@ -41,6 +41,7 @@ fn def(name: &str) -> Arc<UpstreamDef> {
     Arc::new(UpstreamDef {
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         name: name.into(),
         url: None,
         command: Some(StdioCommand {
