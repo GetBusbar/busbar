@@ -5,42 +5,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use busbar_contract::records::VirtualKey;
-use busbar_contract::services::HookAsk;
 
 use crate::inflight::SHARDS;
-
-/// What a unit's hook stage answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StageAnswer {
-    /// Every hook asked passed (a gate), or none from there on rewrote (a rewrite chain).
-    Pass,
-    /// Hook `index` of the rewrite chain rewrote the request: the rewrite document.
-    Rewrote {
-        /// The hook's index in the chain.
-        index: u32,
-        /// `{"messages", "tools"}`.
-        rewrite: Vec<u8>,
-    },
-    /// A hook stopped it: its clamped status and sanitised words.
-    Stop {
-        /// The status.
-        status: u16,
-        /// The words.
-        words: String,
-    },
-    /// The stage could not run (its runtime is gone).
-    Failed(&'static str),
-}
-
-pub type StageDone = Box<dyn FnOnce(StageAnswer) + Send>;
-
-pub trait UnitHookStage: Send + Sync {
-    fn instance(&self) -> &str;
-
-    fn call(self: Arc<Self>, ask: HookAsk, done: StageDone);
-
-    fn scan(self: Arc<Self>, content: Vec<u8>, done: StageDone);
-}
 
 /// One unit in flight.
 #[derive(Debug, Clone, Default)]
@@ -52,7 +18,7 @@ pub struct UnitRecord {
     pub depth: u32,
 }
 
-/// What the kernel holds for one unit: its record, the hook stage its route leg stated, and the
+/// What the kernel holds for one unit: its record and the
 /// caller credential it lends its passthrough member (the caller-credential lending), held while
 /// the unit runs and dropped (zeroised) at its end.
 #[derive(Default)]
@@ -65,7 +31,6 @@ struct UnitEntry {
     prepared: Option<crate::host_outbound::Prepared>,
     outbound: Option<crate::host_outbound::Bound>,
     record: Option<Arc<UnitRecord>>,
-    stage: Option<Arc<dyn UnitHookStage>>,
     lent: Option<crate::auth::CallerCredential>,
     /// What admitted the unit, for `ticket.take`: `Some(Some(record))` the record of the ticket
     /// the gate spent admitting it, `Some(None)` a key; `None` never stated, or taken. The unit's
@@ -489,25 +454,6 @@ impl UnitRecords {
 
     pub fn lend(&self, unit: u64, credential: crate::auth::CallerCredential) {
         self.lock(unit).entry(unit).or_default().lent = Some(credential);
-    }
-
-    pub fn staged(&self, unit: u64, stage: Arc<dyn UnitHookStage>) -> bool {
-        match self.lock(unit).get_mut(&unit) {
-            Some(entry) if entry.record.is_some() && entry.generic_effects_allowed() => {
-                entry.stage.get_or_insert(stage);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    #[must_use]
-    pub fn stage(&self, unit: u64) -> Option<Arc<dyn UnitHookStage>> {
-        let shard = self.lock(unit);
-        let entry = shard
-            .get(&unit)
-            .filter(|e| e.record.is_some() && e.generic_effects_allowed())?;
-        entry.stage.clone()
     }
 
     #[must_use]
