@@ -222,6 +222,12 @@ fn cold_receipt_binds_the_store_config_sha256_printed_by_inspect() {
     let typed = typed.as_ref().map(|store| store.authoring(&seal));
     // The exact value `inspect` prints, and the Value startup fingerprints (main.rs).
     let inspected = crate::governance::principal_transition::store_fingerprint(&typed).unwrap();
+    // Independent of both functions: sha256 of the canonical text
+    // `{"module":"opaque-store","settings":{"nested":{"a":1,"b":2},"z":1}}` (keys sorted, compact).
+    assert_eq!(
+        inspected,
+        "f3a8e54689e5907d3888777dcf52e7416f85b0510447d44fb703ea51068aec86"
+    );
     assert_eq!(store_fingerprint(&typed).unwrap(), inspected);
     assert_eq!(store_fingerprint(&reordered).unwrap(), inspected);
     assert_eq!(store_fingerprint(&settings).unwrap(), inspected);
