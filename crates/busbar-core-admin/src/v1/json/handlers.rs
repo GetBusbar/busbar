@@ -36,25 +36,65 @@ pub(crate) async fn info(State(handle): State<Arc<AppHandle>>) -> Response {
     respond(StatusCode::OK, service(&handle).info().await)
 }
 
+/// The `?include=` decorations a list read asks for: a comma list whose every name is one of
+/// `allowed`. An unknown name is a `400`, never a silently dropped decoration.
+fn list_includes(
+    q: &std::collections::HashMap<String, String>,
+    allowed: &[&'static str],
+) -> Result<Vec<&'static str>, Box<Response>> {
+    let Some(list) = q.get("include") else {
+        return Ok(Vec::new());
+    };
+    let mut names = Vec::new();
+    for name in list.split(',').filter(|n| !n.is_empty()) {
+        match allowed.iter().find(|a| **a == name) {
+            Some(a) => names.push(*a),
+            None => {
+                return Err(Box::new(err_json_cond(
+                    &AdminError::Validation(format!(
+                        "invalid `include`: `{name}` is not one of {}",
+                        allowed.join(", ")
+                    )),
+                    Cond::InvalidQueryValue,
+                )))
+            }
+        }
+    }
+    Ok(names)
+}
+
 pub(crate) async fn list_hooks(
     State(handle): State<Arc<AppHandle>>,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let w = ok_or_respond!(boxed cursor::window(&q, "hooks", "", crate::v1::contract::LIST_LIMIT_DEFAULT));
+    let include = ok_or_respond!(boxed list_includes(&q, &["status", "health"]));
     let current = response_snapshot(handle.load()).await;
     let version = current.config_version;
-    with_config_etag(
-        respond(
-            StatusCode::OK,
-            cursor::paged(
-                AdminService::new(current).list_hooks().await,
-                &w,
-                "hooks",
-                |h| h.name.clone(),
-            ),
-        ),
-        version,
-    )
+    let service = AdminService::new(current.clone());
+    let mut listed = cursor::paged(service.list_hooks().await, &w, "hooks", |h| h.name.clone());
+    if let Ok(page) = listed.as_mut() {
+        let status = include.contains(&"status");
+        let health = include.contains(&"health");
+        let families = if status {
+            busbar_kernel::export::hook_families(&current)
+        } else {
+            Vec::new()
+        };
+        let as_of = busbar_kernel::store::now();
+        for row in &mut page.items {
+            if let Some(hook) = current.hook_registry.get(&row.name).filter(|_| status) {
+                row.status = Some(hook_status_body(&row.name, hook, version, &families, as_of));
+            }
+            if health {
+                row.health = match service.hook_health(&row.name).await {
+                    Ok(view) => Some(view),
+                    Err(e) => return err_json(&e),
+                };
+            }
+        }
+    }
+    with_config_etag(respond(StatusCode::OK, listed), version)
 }
 
 pub(crate) async fn get_hook(
@@ -82,20 +122,22 @@ pub(crate) async fn list_groups(
         "",
         crate::v1::contract::LIST_LIMIT_DEFAULT
     ));
+    let include = ok_or_respond!(boxed list_includes(&q, &["usage"]));
     let current = response_snapshot(handle.load()).await;
     let version = current.config_version;
-    with_config_etag(
-        respond(
-            StatusCode::OK,
-            cursor::paged(
-                AdminService::new(current).list_groups().await,
-                &w,
-                "groups",
-                |g| g.name.clone(),
-            ),
-        ),
-        version,
-    )
+    let service = AdminService::new(current);
+    let mut listed = cursor::paged(service.list_groups().await, &w, "groups", |g| {
+        g.name.clone()
+    });
+    if let (Ok(page), true) = (listed.as_mut(), include.contains(&"usage")) {
+        for row in &mut page.items {
+            row.usage = match service.get_group_usage(&row.name).await {
+                Ok(view) => Some(view),
+                Err(e) => return err_json(&e),
+            };
+        }
+    }
+    with_config_etag(respond(StatusCode::OK, listed), version)
 }
 
 pub(crate) async fn get_group(
@@ -3602,10 +3644,26 @@ pub(crate) async fn hook_status(
     let Some(hook) = current.hook_registry.get(&name) else {
         return err_json(&AdminError::not_found(format!("hook `{name}`")));
     };
-    let desired_version = current.config_version;
-    let as_of = busbar_kernel::store::now();
-    let metrics = hook_status_metrics(&busbar_kernel::export::hook_families(&current), &name);
-    let body = json!({
+    let body = hook_status_body(
+        &name,
+        hook,
+        current.config_version,
+        &busbar_kernel::export::hook_families(&current),
+        busbar_kernel::store::now(),
+    );
+    ok_json(StatusCode::OK, &body)
+}
+
+/// The `GET /hooks/{name}/status` body, also served per row by `GET /hooks?include=status`.
+fn hook_status_body(
+    name: &str,
+    hook: &busbar_kernel::config::HookCfg,
+    desired_version: u64,
+    families: &[busbar_contract::export_calls::Family],
+    as_of: u64,
+) -> serde_json::Value {
+    let metrics = hook_status_metrics(families, name);
+    json!({
             "name": name,
             "desired": {
                 "settings_keys": crate::v1::service::settings_keys(&hook.settings),
@@ -3622,8 +3680,7 @@ pub(crate) async fn hook_status(
             "as_of": as_of,
             "source": "live",
             "note": "the native hook echoes no running settings; metrics are core's record of what it reported",
-    });
-    ok_json(StatusCode::OK, &body)
+    })
 }
 
 /// The `metrics` of `GET /hooks/{name}/status`: every sample the hooks scope serves for the instance `name`, as
