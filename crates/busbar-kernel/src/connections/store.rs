@@ -200,6 +200,7 @@ fn named_caller<'a>(plugin: &'a str, name: &'a str, deadline: Instant) -> Caller
         deadline,
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -559,13 +560,13 @@ impl<R: PluginRecords> StoreConnections<R> {
             let state_key =
                 pkce::random_b64url(pkce::STATE_BYTES).ok_or(RecordsDenied::Unavailable)?;
             let nonce = pkce::random_b64url(pkce::STATE_BYTES).ok_or(RecordsDenied::Unavailable)?;
-            // The node's monotonic clock, read once for this BEGIN and handed to the auth plugin;
-            // the deadline stays the caller's own.
+            // The caller's one clock reading for this operation (the node's monotonic clock), handed to
+            // the auth plugin; the deadline stays the caller's own.
             let cx = CallCx {
                 deadline: who.deadline,
                 request_id: 0,
                 stack: who.stack,
-                mono_ns: crate::store::monotonic_ns(),
+                mono_ns: who.reading(crate::store::monotonic_ns),
             };
             let answer = port
                 .login(
