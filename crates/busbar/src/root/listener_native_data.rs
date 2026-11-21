@@ -959,8 +959,11 @@ pub(super) async fn prepare_for(
     // BUDGET-FLEET-CAP: on a shared store, top up this node's fleet credit before admission.
     allocation.prepare_fleet_caps().await;
     let classes = seat.driver.usage_classes();
-    let fee_units = seat.driver.fee_units();
-    let (native_node, unit, ordinary) = node
+    // The unit's fee units and counts are those its route charges (DESIGN-REFINE
+    // MONEY-DECLARED-UNITS): a counted unit reports none, so it settles at nothing.
+    let charges = data_route.record().charges.clone();
+    let fee_units = seat.driver.fee_units_charged(&charges);
+    let (native_node, mut unit, ordinary) = node
         .install_native(
             &mut allocation,
             stream_owner,
@@ -972,6 +975,7 @@ pub(super) async fn prepare_for(
             Some(handle) => DataPrepareError::HeldNode { error, handle },
             None => DataPrepareError::Input(error),
         })?;
+    unit.money.bind_charges(charges);
     // The id the unit's sealed record carries: every answer of this unit is stamped with it.
     let unit_id = node.unit_id(unit.ctx.key);
     let result: Result<DataResponse, InputError> = async {
