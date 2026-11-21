@@ -391,9 +391,12 @@ mod driven {
     /// The request head the framer writes.
     const REQUEST: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
 
-    /// A transport port whose session the test puts in place itself: it offers no protocol and adds no
-    /// field, and is never asked to begin.
-    struct Stated;
+    /// A transport port whose session the test puts in place itself: it offers the protocols `offers` names
+    /// per role (`[ROLE_SERVER, ROLE_CLIENT]`; none by default), adds no field, and is never asked to begin.
+    #[derive(Default)]
+    struct Stated {
+        offers: [Vec<Box<str>>; 2],
+    }
 
     fn refused() -> PortError {
         PortError::Refused {
@@ -404,8 +407,12 @@ mod driven {
     }
 
     impl TransportPort for Stated {
-        fn alpn(&self, _: u32) -> &[Box<str>] {
-            &[]
+        fn alpn(&self, role: u32) -> &[Box<str>] {
+            match role {
+                wire::ROLE_SERVER => &self.offers[0],
+                wire::ROLE_CLIENT => &self.offers[1],
+                _ => &[],
+            }
         }
         fn defaults(&self, _: u32) -> &[(Box<str>, Box<str>)] {
             &[]
@@ -486,10 +493,22 @@ mod driven {
         open_timeout: Duration,
         tunnel: Option<Tunnel>,
     ) -> NativeConnection {
+        dial_through(Stated::default(), target, addr, tls, open_timeout, tunnel)
+    }
+
+    /// [`dial`] through the transport `port`.
+    fn dial_through(
+        port: Stated,
+        target: &str,
+        addr: SocketAddr,
+        tls: Option<Arc<rustls::ClientConfig>>,
+        open_timeout: Duration,
+        tunnel: Option<Tunnel>,
+    ) -> NativeConnection {
         NativeConnection::dial(
             NativeCarrier {
                 instance: Arc::from("stated"),
-                port: Arc::new(Stated),
+                port: Arc::new(port),
                 carrier: busbar_plugin_abi::plane::CARRIER_HTTP,
                 stall_ms: None,
                 messages: false,
@@ -1431,6 +1450,163 @@ mod driven {
         assert_eq!(conn.cause(), None, "nothing failed");
         assert!(!conn.live(), "a closed session carries no other exchange");
         assert!(!conn.reusable(), "and is never lent");
+    }
+
+    /// Every E_HEAD records run [`heading`] was handed, in order.
+    static HEADS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+
+    /// [`answer_by_close`], each E_HEAD's records kept in [`HEADS`].
+    fn heading(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        if let Call::Emit { piece, parts, .. } = call {
+            if piece & wire::E_HEAD != 0 {
+                let head = parts.head.unwrap_or_default().to_vec();
+                HEADS.lock().expect("the heads").push(head);
+            }
+        }
+        answer_by_close(call, sink);
+    }
+
+    /// The tags of `head`'s records and the value of each U64 one (`H_BUDGET_NS`, `H_BODY_LEN`).
+    fn tags_of(head: &[u8]) -> Vec<(u16, Option<u64>)> {
+        let mut out = Vec::new();
+        let mut recs = Records::new(head);
+        while let Some(rec) = recs.next_rec() {
+            let rec = rec.expect("a well-formed head");
+            let value = matches!(rec.tag, tag::H_BUDGET_NS | tag::H_BODY_LEN)
+                .then(|| rec.pod::<U64Rec>().expect("a U64 record").value);
+            out.push((rec.tag, value));
+        }
+        out
+    }
+
+    /// The E_HEAD of one dialled exchange of `head`, as the framer received it.
+    async fn the_head_framed(sent: NativeHead, body_follows: bool) -> Vec<u8> {
+        let (addr, far) = plain_far_end(hold);
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        let mut drives = Drives::default();
+        drives
+            .until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        framed(&mut conn, heading);
+        HEADS.lock().expect("the heads").clear();
+        let mut head = Some(sent);
+        let stream = drives
+            .until(|cx| conn.poll_send_head(cx, &mut head, body_follows))
+            .await
+            .expect("the head goes");
+        let framed = HEADS
+            .lock()
+            .expect("the heads")
+            .pop()
+            .expect("the framer was handed the head");
+        conn.reset(stream);
+        drop(conn);
+        far.join().expect("the far end");
+        framed
+    }
+
+    /// C-GRPC-DEADLINE (round 22, IF §3 H_BUDGET_NS, §8.7 `emit`), the core arm: a client E_HEAD of a
+    /// request with a deadline and a fixed body ends in core's H_BUDGET_NS, then H_BODY_LEN, the budget
+    /// being what remains of the request's deadline when the head goes (never above it, at least 1 ns) and
+    /// the length the body's; a request with no deadline and a streamed body states neither record. The
+    /// `grpc-timeout` the framer derives from it is transport-grpc's P arm.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_client_head_ends_in_the_budget_then_the_body_length() {
+        let within = Duration::from_secs(5);
+        let spent = Duration::from_millis(300);
+        let mut budgeted = head();
+        budgeted.budget = Some(Instant::now() + within);
+        budgeted.body_len = Some(4);
+        // Time passes between the request's start and its head: the head states what is left.
+        tokio::time::sleep(spent).await;
+        let tags = tags_of(&the_head_framed(budgeted, true).await);
+        let n = tags.len();
+        assert!(n >= 2, "{tags:?}");
+        assert_eq!(
+            (tags[n - 2].0, tags[n - 1].0),
+            (tag::H_BUDGET_NS, tag::H_BODY_LEN),
+            "core's two records end the head, the budget first: {tags:?}"
+        );
+        let budget = tags[n - 2].1.expect("a budget");
+        assert!(
+            (1..=u64::try_from((within - spent).as_nanos()).expect("ns")).contains(&budget),
+            "the budget is what remains of the deadline as the head goes, never above it: {budget} ns"
+        );
+        assert_eq!(tags[n - 1].1, Some(4), "the fixed body's length");
+
+        let plain = tags_of(&the_head_framed(head(), false).await);
+        assert!(
+            plain
+                .iter()
+                .all(|(tag, _)| !matches!(*tag, tag::H_BUDGET_NS | tag::H_BODY_LEN)),
+            "no deadline and no fixed body: neither record: {plain:?}"
+        );
+    }
+
+    /// The names as an offer.
+    fn offer(names: &[&str]) -> Vec<Box<str>> {
+        names.iter().map(|name| Box::from(*name)).collect()
+    }
+
+    /// C-ALPN (L9 + C1, the core arm): a TLS dial offers exactly the transport instance's ROLE_CLIENT
+    /// protocols, never its ROLE_SERVER ones, which differ here (an offer of no protocol the far end
+    /// accepts). So an `http1_only` instance (client offer `http/1.1`) never negotiates h2 with a far end
+    /// that prefers it, `prior_knowledge` (`h2`) agrees h2 and the default (`h2, http/1.1`) agrees the far
+    /// end's choice; the far end and the connection agree the same protocol. Which offer each
+    /// transport-http setting answers is that image's arm (its repo); the adapter caches each declared
+    /// side's offer once (`adapters::transport::tests::alpn_is_cached_per_declared_side`, plugin-loader).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dial_offers_its_client_role_alpn_and_never_its_server_one() {
+        for (client, accepted, agreed) in [
+            (&["http/1.1"][..], &["h2", "http/1.1"][..], "http/1.1"),
+            (&["h2"][..], &["h2", "http/1.1"][..], "h2"),
+            (&["h2", "http/1.1"][..], &["h2", "http/1.1"][..], "h2"),
+            (&["h2", "http/1.1"][..], &["http/1.1"][..], "http/1.1"),
+        ] {
+            let pki = pki();
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+            let addr = listener.local_addr().expect("its address");
+            let mut config = (*pki.server()).clone();
+            config.alpn_protocols = accepted.iter().map(|id| id.as_bytes().to_vec()).collect();
+            let config = Arc::new(config);
+            let far = std::thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().expect("the dial");
+                let mut tls = rustls::ServerConnection::new(config).expect("a session");
+                while tls.is_handshaking() {
+                    tls.complete_io(&mut tcp).expect("the handshake");
+                }
+                let chosen = tls.alpn_protocol().map(<[u8]>::to_vec);
+                let mut rest = [0_u8; 256];
+                while matches!(tcp.read(&mut rest), Ok(1..)) {}
+                chosen
+            });
+            let port = Stated {
+                offers: [offer(&["not-offered-by-a-client"]), offer(client)],
+            };
+            let mut conn = dial_through(
+                port,
+                &format!("https://localhost:{}/", addr.port()),
+                addr,
+                Some(pki.client()),
+                HANG,
+                None,
+            );
+            until(|cx| conn.poll_flushed(cx))
+                .await
+                .unwrap_or_else(|failure| panic!("{client:?}: the handshake ends: {failure}"));
+            assert_eq!(
+                conn.agreed_alpn(),
+                Some(agreed.as_bytes()),
+                "{client:?} against {accepted:?}"
+            );
+            drop(conn);
+            assert_eq!(
+                far.join().expect("the far end").as_deref(),
+                Some(agreed.as_bytes()),
+                "{client:?}: the far end agreed what the connection did"
+            );
+        }
     }
 
     /// The same over TLS (CIMD-TLS-FETCH, the issuer's client metadata document fetch): the far end's
