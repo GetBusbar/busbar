@@ -185,7 +185,7 @@ impl Gateway {
     /// once that request is counted.
     pub fn one_chat_spend_micros(&self) -> i64 {
         let before = self.usage_total();
-        let (status, minted) = self.admin("POST", "/api/v1/admin/keys", Some(r#"{"name":"cw"}"#));
+        let (status, minted) = self.admin("POST", "/api/v1/admin/keys", Some(r#"{"name":"cw","allowed_pools":["*"]}"#));
         assert!(status < 300, "mint a key: {status} {minted}");
         let token = minted
             .split("\"token\":\"")
