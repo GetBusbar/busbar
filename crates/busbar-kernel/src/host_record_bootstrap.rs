@@ -55,11 +55,8 @@ pub struct ColdRecordReceipt {
 /// canonical (recursively key-sorted, compact) Store binding that `--transition-action inspect`
 /// prints as `store_config_sha256`, so the operator copies it into the receipt unchanged. Sorting
 /// here keeps the two equal even where preserve_order is feature-unified into the product.
-#[must_use]
-pub fn store_fingerprint(store: &serde_json::Value) -> String {
-    let mut canonical = store.clone();
-    canonical.sort_all_objects();
-    hex::encode(Sha256::digest(canonical.to_string().as_bytes()))
+pub fn store_fingerprint<T: serde::Serialize>(store: &T) -> Result<String, String> {
+    crate::governance::principal_transition::store_fingerprint(store)
 }
 
 const RECEIPTS: NamespaceId = NamespaceId(*b"busbar.bootstrp1");

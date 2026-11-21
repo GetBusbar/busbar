@@ -9,7 +9,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use busbar_contract::response_delivery::{CarrierFault, CarrierProgress, CarrierProgressReader};
+use busbar_contract::storage::StorageSource;
+use busbar_contract::transport::wire::{ConnectionIo, SecuredIo};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+use crate::io_compat::IoCompat;
 
 struct Progress(Mutex<CarrierProgress>);
 
@@ -142,6 +146,30 @@ pub fn unix(stream: tokio::net::UnixStream) -> RawCarrier<tokio::net::UnixStream
     RawCarrier::new(stream)
 }
 
+/// The connection a listener hands to its security wrapper: `carrier` erased to the transport
+/// contract's byte stream, observed by that same carrier's progress, charged to `storage`.
+#[must_use]
+pub fn connection<S>(carrier: RawCarrier<S>, storage: StorageSource) -> ConnectionIo
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    let progress = carrier.progress();
+    ConnectionIo {
+        io: Box::new(IoCompat::new(carrier)),
+        progress,
+        storage,
+    }
+}
+
+/// The secured stream as a connection's session drives it.
+pub type SessionIo = IoCompat<SecuredIo>;
+
+/// `secured` as a connection's session drives it ([`SessionIo`]).
+#[must_use]
+pub fn session(secured: SecuredIo) -> SessionIo {
+    IoCompat::new(secured)
+}
+
 impl<S: AsyncRead + Unpin> AsyncRead for RawCarrier<S> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -223,11 +251,10 @@ pub(crate) fn test_io(
     io: Box<dyn busbar_contract::transport::wire::RawIo>,
     storage: busbar_contract::storage::StorageSource,
 ) -> busbar_contract::transport::wire::ConnectionIo {
-    use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
-    let io = RawCarrier::new(io.compat());
+    let io = RawCarrier::new(IoCompat::new(io));
     let progress = io.progress();
     busbar_contract::transport::wire::ConnectionIo {
-        io: Box::new(io.compat()),
+        io: Box::new(IoCompat::new(io)),
         progress,
         storage,
     }
