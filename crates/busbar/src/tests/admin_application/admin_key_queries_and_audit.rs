@@ -478,3 +478,205 @@ async fn test_admin_v1_hook_mutation_404_is_audited() {
     handle.abort();
     println!("{WITNESS}");
 }
+
+/// ADMIN-CURSOR-BOUND: on a served root, a list cursor is bound to its list and its filters, a key
+/// walk stays exact while a key is minted between pages, and `limit` has one rule on every list.
+#[tokio::test]
+async fn test_admin_v1_list_cursors_are_bound_and_limits_strict() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_C0B5A7E1D2F4";
+    const WITNESS: &str =
+        "actual root case test_admin_v1_list_cursors_are_bound_and_limits_strict completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "test_admin_v1_list_cursors_are_bound_and_limits_strict-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "groups": { "g0": {}, "g2": {}, "g4": {} },
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+    let get = async |path: &str| -> (u16, json::Value) {
+        let response = client
+            .get(format!("http://{addr}/api/v1/admin{path}"))
+            .header("authorization", "Bearer admintok")
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let body = json::parse_value(&response.bytes().await.unwrap()).unwrap_or_default();
+        (status, body)
+    };
+    let post = async |path: &str, body: json::Value| -> (u16, json::Value) {
+        let response = client
+            .post(format!("http://{addr}/api/v1/admin{path}"))
+            .header("authorization", "Bearer admintok")
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let body = json::parse_value(&response.bytes().await.unwrap()).unwrap_or_default();
+        (status, body)
+    };
+    let names = |page: &json::Value, member: &str| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a page of items: {page}"))
+            .iter()
+            .map(|row| row[member].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let refused = |answer: &(u16, json::Value), reason: &str, what: &str| {
+        assert_eq!(answer.0, 400, "{what}: {}", answer.1);
+        assert_eq!(answer.1["error"]["code"], "invalid_request", "{what}");
+        assert_eq!(answer.1["error"]["reason"], reason, "{what}: {}", answer.1);
+    };
+
+    // Groups: a keyset walk over the base groups. (An API group write needs a disk base, which this
+    // root does not have: the walk with rows inserted between pages is the keys walk below.)
+    let (status, p1) = get("/groups?limit=2").await;
+    assert_eq!(status, 200, "{p1}");
+    assert_eq!(names(&p1, "name"), ["g0", "g2"]);
+    let c1 = p1["next_cursor"]
+        .as_str()
+        .expect("more groups remain")
+        .to_string();
+    assert!(c1.starts_with("k1.groups."), "a keyset cursor: {c1}");
+    let (status, p2) = get(&format!("/groups?limit=2&cursor={c1}")).await;
+    assert_eq!(status, 200, "{p2}");
+    assert_eq!(names(&p2, "name"), ["g4"]);
+    assert!(p2["next_cursor"].is_null(), "{p2}");
+
+    // A `/groups` cursor is refused by every other list.
+    for list in [
+        "/keys",
+        "/hooks",
+        "/audit",
+        "/config/versions",
+        "/plugins?type=auth",
+        "/kinds",
+        "/trust",
+    ] {
+        let sep = if list.contains('?') { '&' } else { '?' };
+        refused(
+            &get(&format!("{list}{sep}cursor={c1}")).await,
+            "cursor_mismatch",
+            &format!("a /groups cursor sent to {list}"),
+        );
+    }
+
+    // Keys: a walk with a key minted between pages, and a cursor reused under another filter.
+    let mut minted = Vec::new();
+    for name in ["ka", "kb", "kc"] {
+        let (status, body) = post("/keys", json::json!({"name": name})).await;
+        assert_eq!(status, 201, "mint {name}: {body}");
+        minted.push(body["id"].as_str().unwrap().to_string());
+    }
+    let (status, k1) = get("/keys?limit=1").await;
+    assert_eq!(status, 200, "{k1}");
+    let ck = k1["next_cursor"]
+        .as_str()
+        .expect("more keys remain")
+        .to_string();
+    refused(
+        &get(&format!("/keys?limit=1&enabled=true&cursor={ck}")).await,
+        "cursor_mismatch",
+        "a /keys cursor reused with another filter",
+    );
+    refused(
+        &get(&format!("/groups?cursor={ck}")).await,
+        "cursor_mismatch",
+        "a /keys cursor sent to /groups",
+    );
+    let (status, late) = post("/keys", json::json!({"name": "kd"})).await;
+    assert_eq!(status, 201, "mint kd: {late}");
+    let mut walked = names(&k1, "id");
+    let mut cursor = Some(ck);
+    while let Some(c) = cursor {
+        let (status, page) = get(&format!("/keys?limit=1&cursor={c}")).await;
+        assert_eq!(status, 200, "{page}");
+        walked.extend(names(&page, "id"));
+        cursor = page["next_cursor"].as_str().map(str::to_string);
+        assert!(walked.len() <= 4, "the walk ends: {walked:?}");
+    }
+    let mut unique = walked.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        walked.len(),
+        "no key served twice: {walked:?}"
+    );
+    for id in &minted {
+        assert!(
+            walked.contains(id),
+            "{id} was there when the walk began: {walked:?}"
+        );
+    }
+
+    // Audit: a cursor reused under another filter.
+    let (status, a1) = get("/audit?limit=1").await;
+    assert_eq!(status, 200, "{a1}");
+    let ca = a1["next_cursor"]
+        .as_str()
+        .expect("more audit rows remain")
+        .to_string();
+    assert_eq!(get(&format!("/audit?limit=1&cursor={ca}")).await.0, 200);
+    refused(
+        &get(&format!("/audit?limit=1&action=group&cursor={ca}")).await,
+        "cursor_mismatch",
+        "an /audit cursor reused with another filter",
+    );
+
+    // One `limit` rule: a value that is not a decimal integer is refused on every list.
+    for list in [
+        "/keys",
+        "/groups",
+        "/hooks",
+        "/audit",
+        "/config/versions",
+        "/plugins?type=auth",
+        "/kinds",
+        "/trust",
+    ] {
+        let sep = if list.contains('?') { '&' } else { '?' };
+        for bad in ["abc", "-1", "2.5"] {
+            refused(
+                &get(&format!("{list}{sep}limit={bad}")).await,
+                "invalid_query_value",
+                &format!("{list} limit={bad}"),
+            );
+        }
+    }
+    handle.abort();
+    println!("{WITNESS}");
+}

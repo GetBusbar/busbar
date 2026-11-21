@@ -304,8 +304,34 @@ impl GovState {
         id: &str,
         enabled: Option<bool>,
         group: Option<Option<String>>,
+        claim: &IdentityMutationGuard<'_>,
+    ) -> Result<Option<VirtualKey>, KeyMutationError> {
+        self.edit_key_outcome_claimed_async(
+            id,
+            KeyEdit {
+                enabled,
+                group,
+                ..KeyEdit::default()
+            },
+            claim,
+        )
+        .await
+    }
+    /// Apply one [`KeyEdit`] to the live key `id` under its identity claim, and publish it so the
+    /// plane resolves the edited row at once.
+    pub async fn edit_key_outcome_claimed_async(
+        &self,
+        id: &str,
+        edit: KeyEdit,
         _claim: &IdentityMutationGuard<'_>,
     ) -> Result<Option<VirtualKey>, KeyMutationError> {
+        let KeyEdit {
+            enabled,
+            group,
+            allowed_scopes,
+            labels,
+            expires_at,
+        } = edit;
         let Some(before) = self
             .core
             .identity()
@@ -330,6 +356,15 @@ impl GovState {
         }
         if let Some(group) = group {
             key.group = group;
+        }
+        if let Some(scopes) = allowed_scopes {
+            key.allowed_scopes = scopes;
+        }
+        if let Some(labels) = labels {
+            key.labels = labels;
+        }
+        if let Some(expires_at) = expires_at {
+            key.expires_at = expires_at;
         }
         let commit = self
             .core

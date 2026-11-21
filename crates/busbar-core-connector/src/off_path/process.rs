@@ -18,6 +18,12 @@ pub(crate) fn also_reachable(
         .collect()
 }
 
+/// The name a judged dial asks the resolver for, owned once (the resolver's answer keeps it): only a
+/// name already in ASCII form is copied here; a converted one is moved in by its caller.
+pub(crate) fn resolver_name(ascii: &str) -> String {
+    ascii.to_owned()
+}
+
 /// THE PROCESS'S CONNECTOR, judging every dial through `dest` (re-exported as
 /// `process::build_with_secrets`). Boot only: its one production caller is the root's
 /// `connector::boot`, run once as the process starts; the others are test rigs. No request path
