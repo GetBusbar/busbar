@@ -20,6 +20,8 @@ use busbar_ports::PortError;
 use foldhash::HashMap;
 use tokio::sync::oneshot;
 
+pub use crate::off_path::auth::verdicts::NativeVerdicts;
+
 /// How long one lead stands before the `expire` sweep passes it on (VerifyBook's, kept).
 pub const LEAD_MS: u64 = 30_000;
 /// The most callers that wait on one lead; one more verifies unshared (`Bypass`, never refused).
@@ -243,7 +245,8 @@ impl<V, O> Drop for VerdictLead<'_, V, O> {
 pub trait VerdictCache: Send + Sync + 'static {
     fn begin<'a>(&'a self, key: VerdictKey, now_s: u64) -> VerdictGet<'a>;
     fn epoch(&self, auth_instance: u64) -> u64;
-    fn flush_instance(&self, auth_instance: u64);
+    /// Rule 6's flush of one instance; answers how many cached identities it dropped.
+    fn flush_instance(&self, auth_instance: u64) -> usize;
 }
 
 /// One cached identity of one instance (rule 5's ring slot).
@@ -510,8 +513,8 @@ impl VerdictCache for Verdicts {
         self.epoch_of(auth_instance)
     }
 
-    fn flush_instance(&self, auth_instance: u64) {
-        self.flush(auth_instance);
+    fn flush_instance(&self, auth_instance: u64) -> usize {
+        self.flush(auth_instance)
     }
 }
 

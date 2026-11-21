@@ -177,6 +177,9 @@ pub struct App {
     /// (a line session's credential, the token exchange's). `None`: no data chain is configured,
     /// so nobody is admitted there.
     pub native_data: Option<Arc<crate::auth::native_chain::NativeChain>>,
+    /// The opened native auth instances' verdict-cache partitions, by identity-provider name: what
+    /// `POST /auth/cache/flush` drops. `None`: no native auth instance was opened.
+    pub native_verdicts: Option<Arc<crate::auth::verdicts::NativeVerdicts>>,
     /// The RESOLVED hosted-login methods (`auth.methods:`, 1.5.2) — each opened as a login
     /// capable `kind: auth` plugin over ABI v2, keyed by the config method/module name (insertion
     /// order = login-page button order). Carries the CORE-only confidential-client secret and the
@@ -736,6 +739,7 @@ impl App {
             admin_modules,
             native_admin: None,
             native_data: None,
+            native_verdicts: None,
             login_methods,
             public_url,
             issuer,
@@ -784,8 +788,17 @@ impl App {
         )
     }
 
+    /// `POST /auth/cache/flush`: drop the verified identities cached for `module`'s instance (every
+    /// instance when `None`) and answer how many. The native instances' verdict cache is flushed
+    /// first and always, so a revocation is never held back by a door-era module that fails to
+    /// refresh.
     pub fn flush_verified_credentials(&self, module: Option<&str>) -> Result<u64, String> {
+        let native = self
+            .native_verdicts
+            .as_ref()
+            .map_or(0, |verdicts| verdicts.flush(module));
         crate::auth::instances::flush_distinct(&self.admin_modules, &self.auth, module)
+            .map(|door| door.saturating_add(native))
     }
 }
 
