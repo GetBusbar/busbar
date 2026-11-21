@@ -4,8 +4,8 @@
 //! The native secret axis's off-path code. [`NativeSecrets::publish_images`] runs once per image
 //! preparation (`boot::images::prepare`). The [`SecretAxis`] impl and its per-module [`Calls`] are
 //! asked only by the kernel's secret resolver and config admission (`busbar_kernel::config::secret`,
-//! `config_validate`, both outside the request-path tree), at config build and on a re-lend poll,
-//! never per request: a resolution blocks its reader on the custody executor.
+//! `config_validate`, both outside the request-path tree), at config build, never per request: a
+//! resolution blocks its reader on the custody executor.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
