@@ -25,7 +25,7 @@
 //! Exit status: 0 when every case passed; 1 when a case failed or timed out; 2 for a usage,
 //! fixture, pack or admission refusal, before any case ran. With `--out` (the conformance job's
 //! `$CONFORMANCE_OUT`) the run writes `verdict.json` (`suite`, `status` pass or fail, `armed`,
-//! `reason`): the job judges a suite with no verdict a failure, and a refusal is `fail`, not
+//! `total` (the suite's case count), `reason`): the job judges a suite with no verdict a failure, and a refusal is `fail`, not
 //! `not-run`.
 
 use std::path::{Path, PathBuf};
@@ -305,6 +305,8 @@ pub(crate) struct Verdict {
     suite: String,
     status: &'static str,
     armed: bool,
+    /// How many cases the suite has: the denominator for a subset that ran fewer.
+    total: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
 }
@@ -316,6 +318,7 @@ impl Verdict {
             suite: suite.to_owned(),
             status: if result.is_ok() { "pass" } else { "fail" },
             armed: true,
+            total: store_kit::CASES.len(),
             reason: result.as_ref().err().cloned(),
         }
     }
