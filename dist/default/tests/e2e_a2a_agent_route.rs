@@ -61,8 +61,7 @@ impl Agent {
 fn boot(tag: &str, agent: &Agent) -> Node {
     Deployment::new(tag)
         .section(&format!(
-            "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
-             agents:\n    {AGENT}:\n      \
+            "agents:\n  format: 2\n  agents:\n    {AGENT}:\n      \
              url: \"http://127.0.0.1:{port}/a2a\"\n      allow_private: true\n      \
              pin: unpinned\n",
             port = agent.port,
