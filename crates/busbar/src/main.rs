@@ -962,6 +962,9 @@ async fn run(
             );
             fresh_record_bootstrap = result.record_bootstrap;
             if !command.continues_serving() {
+                // Hand the first start over while the Store is still open: past this return
+                // the Store and its native instance close before `main` exits.
+                root::exit::hand_over_before_return();
                 return None;
             }
             // The explicit fresh-instance action resumes every ordinary admission below. The same
@@ -2223,6 +2226,11 @@ pub(crate) mod native_listener_fixture;
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
 
+/// MONEY, LEDGER M-3 (PROOF-082): an uncounted native local answer is charged nothing, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_local_money.rs"]
+mod native_local_money;
+
 /// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_opens_no_money.rs"]
@@ -2233,6 +2241,11 @@ mod native_opens_no_money;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_full_journal.rs"]
 mod native_full_journal;
+
+/// A kept-alive connection's stalled request is ended at its own deadline, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_connection_clocks.rs"]
+mod native_connection_clocks;
 
 #[cfg(all(test, unix))]
 #[test]

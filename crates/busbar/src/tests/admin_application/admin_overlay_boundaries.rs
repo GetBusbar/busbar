@@ -36,6 +36,7 @@ async fn test_admin_v1_overlay_reset_groups_reverts_to_base() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -243,6 +244,7 @@ async fn test_admin_v1_overlay_reset_stale_if_match_conflicts() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -337,6 +339,7 @@ async fn test_admin_v1_overlay_reset_empty_section_is_idempotent_noop() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -434,6 +437,7 @@ async fn test_admin_v1_overlay_reset_requires_full_scope() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -507,6 +511,7 @@ async fn test_admin_v1_config_settings_survives_a_real_store_reload() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -612,6 +617,7 @@ async fn test_admin_v1_config_settings_unresolvable_store_secret_warns_not_rejec
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -734,6 +740,7 @@ async fn test_admin_v1_config_settings_reset_reverts_to_base() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

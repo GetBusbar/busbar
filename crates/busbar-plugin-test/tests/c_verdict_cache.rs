@@ -479,9 +479,30 @@ fn identity_arms() {
 }
 
 #[test]
-#[ignore = "owner: W1-K8B; re-checked 2026-11-16: arm (i) needs crates/busbar-kernel/src/host_verify.rs gone, and it still exists (lib.rs:336, VerifyBook, used by crates/busbar/src/root/serve.rs); it goes with the service ABI deletion (busbar#268) and the auth switch-over (draft MR !2481, W2-SW-AUTH)"]
 fn one_verdict_cache_in_the_kernel() {
-    todo!("owner: W1-K8B (C-VERDICT-CACHE (i), busbar#268)")
+    // C-VERDICT-CACHE (i), busbar#268: the old service-ABI verdict cache (`host_verify.rs`, VerifyBook) is gone; the
+    // one verdict cache is `auth/verdicts.rs`.
+    fn find(dir: &std::path::Path, hits: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read the kernel source directory") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                find(&path, hits);
+            } else if path.file_name().is_some_and(|n| n == "host_verify.rs") {
+                hits.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../busbar-kernel/src");
+    let mut hits = Vec::new();
+    find(&src, &mut hits);
+    assert!(
+        hits.is_empty(),
+        "host_verify.rs must not exist under crates/busbar-kernel/src: {hits:?}"
+    );
+    assert!(
+        src.join("auth/verdicts.rs").is_file(),
+        "the one verdict cache is auth/verdicts.rs"
+    );
 }
 
 // Sibling arms: the parts of (a), (b), (d) and (e) that run over a core-built `Identity`

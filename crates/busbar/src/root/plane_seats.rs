@@ -1322,6 +1322,7 @@ fn breaker_policy(
 /// that reaches no destination would serve it uncapped.
 fn lifetime_budgets(
     catalog: Option<&CatalogSeat>,
+    retained: &super::adapters::RetainedBreaker,
 ) -> Result<
     Vec<(
         busbar_kernel_breaker::DestinationId,
@@ -1343,13 +1344,12 @@ fn lifetime_budgets(
             .associations
             .get(pair)
             .ok_or("a model's max_requests has no sealed destination to cap")?;
-        let budget = by_model.entry(target.model.as_str()).or_insert_with(|| {
-            Arc::new(busbar_kernel_breaker::budget::LifetimeBudget::limited(
-                target.max_requests,
-            ))
-        });
+        let budget = by_model
+            .entry(target.model.as_str())
+            .or_insert_with(|| retained.carried_budget(target.model.as_str(), target.max_requests));
         budgets.push((association.destination, Arc::clone(budget)));
     }
+    retained.keep_budgets_of(&by_model.keys().copied().collect());
     Ok(budgets)
 }
 
@@ -1484,7 +1484,7 @@ fn egress_of(
             (hard_down_cooldown_secs, max_honored_retry_after_secs),
         )
         .map_err(|why| format!("plane `{instance}`: {why}"))?;
-    for (destination, budget) in lifetime_budgets(catalog)? {
+    for (destination, budget) in lifetime_budgets(catalog, retained)? {
         breaker
             .share_budget(destination, budget)
             .map_err(|why| format!("plane `{instance}`: {why}"))?;
