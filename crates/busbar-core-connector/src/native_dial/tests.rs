@@ -97,6 +97,27 @@ fn a_scheme_core_does_not_dial_and_a_malformed_authority_are_refused() {
     }
 }
 
+/// A host is at most a DNS name's 253 bytes (255 with a trailing dot and room for an IPv6
+/// literal's brackets): the longest is located whole, with its port; one byte more names no host
+/// any resolver can find, and is refused before anything is held for it.
+#[test]
+fn a_host_longer_than_any_dns_name_is_refused_and_the_longest_is_located_whole() {
+    let label = "a".repeat(63);
+    let longest = format!("{label}.{label}.{label}.{label}");
+    assert_eq!(longest.len(), 255);
+    let target = format!("https://{longest}:65535/v1");
+    let located = locate(&target).unwrap_or_else(|why| panic!("{target}: {why}"));
+    assert_eq!(located.authority.as_str(), format!("{longest}:65535"));
+    assert_eq!(located.name(), Some(longest.as_str()));
+    let over = format!("https://{longest}x/v1");
+    assert!(locate(&over).is_err(), "a 256-byte host must be refused");
+    let ipv6 = "https://[fe80:0000:0000:0000:0000:0000:0000:0001%25eth0]:8443/";
+    assert_eq!(
+        locate(ipv6).unwrap().authority.as_str(),
+        "[fe80:0000:0000:0000:0000:0000:0000:0001%25eth0]:8443"
+    );
+}
+
 fn records(write: impl FnOnce(&mut Fixed<'_>)) -> Vec<u8> {
     let mut bytes = vec![0_u8; 4096];
     let len = {
