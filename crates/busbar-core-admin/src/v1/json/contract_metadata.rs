@@ -194,7 +194,18 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
                 .get_mut(RESPONSES_KEY)
                 .and_then(Value::as_object_mut)
             {
-                for response in responses.values_mut() {
+                for (status, response) in responses.iter_mut() {
+                    // RFC 6750 §3: the Bearer challenge of a refused admin credential. A 403 is an
+                    // authenticated credential below the scope the operation needs (owner rule 42).
+                    match status.as_str() {
+                        "401" => {
+                            response["headers"]["WWW-Authenticate"] = json!({"description":"The Bearer challenge (RFC 6750 §3): `Bearer`.","schema":{"type":"string"}});
+                        }
+                        "403" => {
+                            response["headers"]["WWW-Authenticate"] = json!({"description":"Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.","schema":{"type":"string"}});
+                        }
+                        _ => {}
+                    }
                     response["headers"]["Cache-Control"] = json!({"description":"Administrative responses, including credential issuance and replay, must not be stored.","schema":{"type":"string","const":"no-store"}});
                     // ADMIN-API-1.6-ONE-MODEL section 7: the correlation every answer carries.
                     response["headers"]["X-Request-Id"] = json!({"description":"The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.","schema":{"type":"string"}});

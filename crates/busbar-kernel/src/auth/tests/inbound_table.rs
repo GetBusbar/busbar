@@ -640,7 +640,7 @@ fn the_refusal_rows() {
         (Refusal::BodyTooLarge, "6", 413, false, None),
         (Refusal::DigestMismatch, "7", 401, true, None),
         (Refusal::Trailers, "8", 400, false, None),
-        (Refusal::ScopeDenied, "10", 403, false, None),
+        (Refusal::ScopeDenied, "10", 403, true, None),
         (Refusal::Unpriced, "12", 400, false, None),
         (Refusal::GroupFrozen, "13", 403, false, None),
         (Refusal::GroupUnknown, "14", 403, false, None),
@@ -752,6 +752,72 @@ fn the_one_401() {
             b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"".to_vec()
         )
     );
+}
+
+/// Owner rule 42 (RFC 6750 §3.1, MCP authorization): a verified key that holds no grant for what
+/// the request names is answered `403` with `error="insufficient_scope"` in the Bearer challenge
+/// and as the body's `error.code`, with a readable message. A declared Bearer challenge keeps its
+/// parameters (`resource_metadata`); a challenge in another scheme is not sent on the 403.
+#[test]
+fn a_key_without_the_grant_is_answered_insufficient_scope() {
+    let denied = Refusal::ScopeDenied;
+    let answer = core_answer::answer(denied, &denied.row(true), "", None);
+    assert_eq!(answer.status, 403);
+    assert_eq!(
+        answer.fields,
+        vec![
+            (b"content-type".to_vec(), b"application/json".to_vec()),
+            (
+                b"www-authenticate".to_vec(),
+                b"Bearer error=\"insufficient_scope\"".to_vec()
+            ),
+        ]
+    );
+    assert_eq!(
+        answer.body,
+        br#"{"error":{"code":"insufficient_scope","message":"Your API key does not have permission to access this resource."}}"#
+    );
+    let metadata =
+        "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"";
+    let declared = core_answer::answer(denied, &denied.row(true), "", Some(metadata));
+    assert_eq!(declared.body, answer.body);
+    assert_eq!(
+        declared.fields[1],
+        (
+            b"www-authenticate".to_vec(),
+            b"Bearer error=\"insufficient_scope\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"".to_vec()
+        )
+    );
+    assert_eq!(
+        core_answer::challenge_field(denied, Some(metadata)),
+        Some(declared.fields[1].1.clone()),
+        "the challenge a plane-rendered 403 carries is core's, the same bytes"
+    );
+    let other = core_answer::answer(denied, &denied.row(true), "", Some("Basic realm=\"gw\""));
+    assert!(
+        other
+            .fields
+            .iter()
+            .all(|(name, _)| name.as_slice() != b"www-authenticate"),
+        "insufficient_scope is the Bearer scheme's alone: {:?}",
+        other.fields
+    );
+    assert_eq!(
+        core_answer::challenge_field(denied, Some("Basic realm=\"gw\"")),
+        None
+    );
+    // The 403s that are not a missing grant carry no challenge.
+    for refusal in [
+        Refusal::KeyDisabled,
+        Refusal::GroupFrozen,
+        Refusal::GroupUnknown,
+    ] {
+        assert_eq!(
+            core_answer::challenge_field(refusal, None),
+            None,
+            "{refusal:?}"
+        );
+    }
 }
 
 #[test]
