@@ -1250,7 +1250,8 @@ fn build(
     let binder = super::min3_candidate_secrets::new_binder(cfg.grammar().map_err(|error| error.0)?);
     // The process's one secret kind, built over the binder and kept for the life of the process.
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
-    let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()));
+    let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
+        .with_plane_max_out(cfg.limits.request_body_max_bytes);
     // The process's one plugin metrics recorder: every instance opened from here on records its declared
     // METRIC observations into it, and `/metrics/hooks` serves its hooks scope (#456). Installed once.
     busbar_ports::metric::install(Arc::new(busbar_kernel::recorder::ProcessSinks));
