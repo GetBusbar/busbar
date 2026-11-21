@@ -450,6 +450,59 @@ pub(crate) fn bind_operator(plugins: &busbar_kernel::config::PluginsCfg) -> &'st
     })
 }
 
+/// The admin door the served generation answers one `method path` request presenting `bearer`
+/// with, judged as the admin listener judges a request: the request's charged snapshot handed to
+/// the published generation's native admin authority (`admin_verdict_for`). A header-only verdict
+/// (`admin_verdict`) never admits through a native position: it owns no admission to charge.
+pub(crate) async fn admin_door(
+    kept: &Kept,
+    method: &str,
+    path: &str,
+    bearer: &str,
+) -> busbar_kernel::auth::AdminDoor {
+    use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+    let value = format!("Bearer {bearer}");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        axum::http::HeaderValue::from_str(&value).expect("a header value"),
+    );
+    let process = ProcessAdmission::new(2);
+    let lease = process
+        .try_enter(AdmissionClass::Operator)
+        .expect("an operator admission");
+    let request = ChargedRequestSnapshot::capture(
+        SnapshotInput {
+            method,
+            path,
+            query: "",
+            query_present: false,
+            authority: "",
+            headers: std::iter::once(("authorization", value.as_bytes())),
+            peer: "",
+            tls_peer_cert: &[],
+            body: b"",
+            now_s: busbar_kernel::store::now(),
+        },
+        &lease,
+    )
+    .expect("the request snapshot");
+    let app = kept.current();
+    let id = busbar_kernel::state::InvocationId::from_request_id(
+        std::num::NonZeroU64::new(app.next_request_id()).expect("a request id"),
+    );
+    let invocation = busbar_kernel::auth::native_admin::Invocation {
+        handle: Arc::clone(kept.handle()),
+        selected: app,
+        id,
+        cx: busbar_kernel::auth::admin_call_context(id),
+        request,
+    };
+    busbar_kernel::auth::admin_verdict_for(invocation, &headers)
+        .await
+        .door
+}
+
 /// Boot `serving` in the production order and serve it on its native listeners.
 pub(crate) async fn serve(serving: AdminServing) -> ServedAdmin {
     let (app, prepared) = prepare(serving).await;
@@ -576,9 +629,15 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             as Arc<dyn busbar_kernel::host_services::DestJudge>),
         Arc::new(config_rules),
     ));
+    // Boot is a disk read: the built App holds the document's operator definitions as the operator
+    // file-policy reference, as `main` sets it (OPERATOR-FROM-ADMITTED-AUTH §000.1).
+    let mut boot_cfg = resolution.resolve().0;
+    boot_cfg.operator_file_defs = Some(Arc::new(busbar_kernel::config::OperatorFileDefs::of(
+        &resolution.deploy.identity_providers,
+    )));
     let (mut app, rotation, limits) =
         busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
-            cfg: resolution.resolve().0,
+            cfg: boot_cfg,
             judged: None,
             plugins_cfg: plugins.clone(),
             overlay_path: overlay,

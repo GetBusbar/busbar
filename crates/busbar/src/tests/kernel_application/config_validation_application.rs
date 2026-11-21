@@ -3646,7 +3646,15 @@ fn test_validate_role_binding_group_must_exist() {
 
 #[test]
 fn test_validate_role_binding_reserved_role_name_rejected() {
+    // The operator principal is the bound operator row's stated fact (OPERATOR-FROM-ADMITTED-AUTH):
+    // the process binds it at start, as `main` does. The deployment below activates no operator
+    // row (its chains are `keys` alone), and the principal id stays reserved.
     let mut cfg = make_root_cfg(valid_providers());
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    assert!(
+        !config::operator_principal_id().is_empty(),
+        "the linked operator row states its principal"
+    );
     cfg.auth = Some(auth_with_binding(
         &["keys"],
         "keys",
