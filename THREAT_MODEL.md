@@ -385,7 +385,7 @@ warns about (`crates/busbar-kernel/src/config/listener_acceptance.rs`). A TLS-ca
 adapter, valid TLS config and a crypto backend are not evidence that a live socket performed
 the required handshake.
 
-**Release gate:** every kind must verify TLS by default, with explicit, scoped and audited
+**Requirement:** every kind must verify TLS by default, with explicit, scoped and audited
 acceptance where verified TLS is impossible; the pin-only option (`verify: pin`) also needs
 runtime qualification. Qualify all ingress/egress paths, STARTTLS, datagrams, pool
 reuse and failure paths on the assembled runtime. These requirements remain required for 1.6.0;
