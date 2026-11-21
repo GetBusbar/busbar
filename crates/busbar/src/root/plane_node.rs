@@ -129,16 +129,17 @@ pub(crate) struct Node {
 
     /// The clock a unit's arrival is read from: once, at the door, and every window it is
     /// admitted and billed in is the one that reading names.
-    clock: Arc<dyn busbar_kernel::Clock>,
+    pub(in crate::root) clock: Arc<dyn busbar_kernel::Clock>,
 
     /// Where a native unit pins the rate-card history it is admitted under: the process's one
     /// history (`ROOT_CARD`), read once at the unit's open. Its record's card entry and policy
     /// generation are the ones in force at its arrival on that snapshot.
     cards: CardSource,
 
-    book: std::sync::OnceLock<Arc<Mutex<crate::root::durability::Durability>>>,
+    pub(in crate::root) book: std::sync::OnceLock<Arc<Mutex<crate::root::durability::Durability>>>,
 
-    lane: std::sync::OnceLock<Arc<busbar_kernel::persistence::journal::runtime::RuntimeJournal>>,
+    pub(in crate::root) lane:
+        std::sync::OnceLock<Arc<busbar_kernel::persistence::journal::runtime::RuntimeJournal>>,
     /// The money gate is in a refusal episode (logged once at its start and once at its end).
     money_refusing: std::sync::atomic::AtomicBool,
     /// Billable opens refused because the journal could not record money.
@@ -146,7 +147,7 @@ pub(crate) struct Node {
     response_intent: std::sync::OnceLock<ResponseIntentOwner>,
 
     /// The cores' audit state and the flusher that pulls it (design 2, A3).
-    cores: crate::root::durability::core_audit::CoreFlusher,
+    pub(in crate::root) cores: crate::root::durability::core_audit::CoreFlusher,
 
     /// The node the bound book seals as: the node half of every unit id this node stamps.
     sealing: std::sync::OnceLock<crate::root::durability::LineIdentity>,
@@ -474,89 +475,6 @@ impl Node {
         self.cores.core()
     }
 
-    /// ONE FLUSH (design 2, A3): pull every core, link each line into the chain in monotonic
-    /// order, write one aggregate line per non-zero (listener, reason) refusal count of the
-    /// interval, and commit the group with everything else the journal holds. The notary signs the
-    /// head this publishes. What could not be staged or committed is carried to the next flush;
-    /// waiters are released only by a commit that holds their item.
-    pub(crate) async fn flush_cores(&self) -> Result<(), String> {
-        let (Some(book), Some(journal)) = (self.book.get(), self.lane.get()) else {
-            return Ok(());
-        };
-        let (from_ms, to_ms) = self.cores.interval(self.clock.now());
-        let mut pulled = self.cores.pull();
-        // Judged without this flusher's own stall report, which must never stop its recovery.
-        if let Some(why) = journal.refuses_staging() {
-            self.cores.carry(pulled);
-            return Err(why);
-        }
-        let refusals = std::mem::take(&mut pulled.refusals);
-        // A stage the journal refuses after `refuses_staging` passed (its buffer filled during
-        // this pull, say) hands its line back: it and every line after it are kept, in order, for
-        // the next flush, and nothing of this pull is settled. A line is never dropped, so a later
-        // commit can never settle the waiter of a line it does not hold.
-        let mut refused = false;
-        let mut unstaged = Vec::new();
-        {
-            let mut held = book
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let pass = busbar_kernel::teller::verb_audit_pass(&self.kernel);
-            for prepared in std::mem::take(&mut pulled.kept) {
-                if refused {
-                    pulled.kept.push(prepared);
-                    continue;
-                }
-                if let Err(back) = held.stage_kept(prepared, &pass, &self.durability_token) {
-                    refused = true;
-                    pulled.kept.push(*back);
-                }
-            }
-            for (core, inputs) in std::mem::take(&mut pulled.lines) {
-                if refused {
-                    unstaged.push((core, inputs));
-                    continue;
-                }
-                let prepared = held.prepare_line(inputs);
-                if let Err(back) = held.stage_kept(prepared, &pass, &self.durability_token) {
-                    refused = true;
-                    pulled.kept.push(*back);
-                }
-            }
-            self.stage_refusal_lines(
-                &mut held,
-                refusals,
-                refused,
-                (from_ms, to_ms),
-                &mut pulled.refusals,
-            );
-        }
-        let flushed = journal.flush().await;
-        if refused || !pulled.refusals.is_empty() {
-            let kept = pulled.kept.len() + unstaged.len();
-            pulled.lines = unstaged;
-            self.cores.carry(pulled);
-            return Err(format!(
-                "audit staging refused ({kept} lines kept for the next flush)"
-            ));
-        }
-        match flushed {
-            Ok(()) => {
-                for (core, through) in pulled.cores {
-                    core.records().settled(through);
-                }
-                self.cores.good(tokio::time::Instant::now());
-                Ok(())
-            }
-            Err(error) => {
-                // Staged lines stay with the journal, which retries them; their waiters are
-                // released by the next flush that commits.
-                self.cores.carry(pulled);
-                Err(crate::root::cold::native_journal_refused(&error))
-            }
-        }
-    }
-
     /// The line a metered response hands over under `advanced.wait_for_commit` (design 2, A7):
     /// its principal, its unit, the time its response was registered (this node's one reading for
     /// it) and, filled at release, its status. Its unit's own line, with usage, follows after
@@ -608,65 +526,6 @@ impl Node {
                 ..busbar_kernel_audit::UnitFacts::at(registered.ms())
             },
         })
-    }
-
-    /// THE FLUSHER (design 2, A3): pulls every core every `advanced.usage_flush_interval_ms`
-    /// (read at each tick: a live change applies at the next one), or at once when an
-    /// administrative change or a metered request under `advanced.wait_for_commit` asks. A request
-    /// never wakes it otherwise. A flush that fails is retried at the next tick; the first failure
-    /// after a good flush is logged, and the stall is reported once it passes the stall limit.
-    pub(crate) async fn run_core_flusher(self: Arc<Self>) {
-        let shutdown = busbar_kernel::detached::worker_shutdown();
-        self.cores.started(tokio::time::Instant::now());
-        let mut failing = false;
-        let mut reported = false;
-        loop {
-            let every = std::time::Duration::from_millis(
-                busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000),
-            );
-            let stopping = tokio::select! {
-                biased;
-                () = busbar_kernel::detached::shutdown_fired(shutdown.clone()) => true,
-                () = self.cores.wake().notified() => false,
-                () = tokio::time::sleep(every) => false,
-            };
-            match self.flush_cores().await {
-                Ok(()) => {
-                    if let Some(journal) = self.lane.get() {
-                        journal.set_flusher_stalled(false);
-                    }
-                    if failing {
-                        tracing::info!("audit flusher committed again; durable service resumed");
-                    }
-                    (failing, reported) = (false, false);
-                }
-                Err(why) => {
-                    if !failing {
-                        tracing::warn!(reason = %why, "audit flusher could not commit; retrying each tick");
-                    }
-                    failing = true;
-                    let stalled = self.cores.stalled(tokio::time::Instant::now());
-                    if stalled {
-                        // The one flag the billable open's gate reads (`refuses_money`).
-                        if let Some(journal) = self.lane.get() {
-                            journal.set_flusher_stalled(true);
-                        }
-                    }
-                    if !reported && stalled {
-                        busbar_kernel::diag_error!(
-                            busbar_kernel::diagnostics::DURABILITY_STALLED,
-                            reason = %why,
-                            "records have not been committed for longer than the stall limit; \
-                             requests that need a record are refused"
-                        );
-                        reported = true;
-                    }
-                }
-            }
-            if stopping {
-                return;
-            }
-        }
     }
 
     fn seal_end(
@@ -783,7 +642,7 @@ impl Node {
                 unit_key: context.key,
                 incarnation: 0,
                 op_class: RecordOpClass::new(facts.op_class.as_str()),
-                destination: ran.destination(served).map(str::to_owned),
+                destination: ran.destination(served).map(std::borrow::Cow::Borrowed),
                 parent: match context.origin {
                     OriginKind::Nested { parent } => Some(parent),
                     _ => None,
@@ -1504,23 +1363,30 @@ fn seal_lanes(verified: &mut Vec<LaneId>, destinations: &[VerifiedDestination]) 
 }
 
 impl Ran {
-    fn destination<'s>(&self, served: Option<&'s str>) -> Option<&'s str> {
-        let lane = match (self.dialled, served) {
-            (Some(dialled), _) => Some(dialled.as_str()),
-            (None, Some(served)) if verified_lane(&self.verified, served) => Some(served),
-
-            (None, _) => match self.verified.as_slice() {
-                [only] => Some(only.as_str()),
-                _ => None,
-            },
-        };
-        lane
+    /// The lane the unit went to, in its declared words: the dialled lane; else the served lane
+    /// where it is one of the unit's verified lanes (read as that lane's own static words, so a
+    /// record borrows them); else the unit's only verified lane.
+    fn destination(&self, served: Option<&str>) -> Option<&'static str> {
+        if let Some(dialled) = self.dialled {
+            return Some(dialled.as_str());
+        }
+        if let Some(lane) = served.and_then(|served| verified_lane(&self.verified, served)) {
+            return Some(lane);
+        }
+        match self.verified.as_slice() {
+            [only] => Some(only.as_str()),
+            _ => None,
+        }
     }
 }
 
-/// Whether `lane` is one of the unit's own verified lanes (a handful, sealed per unit).
-fn verified_lane(verified: &[LaneId], lane: &str) -> bool {
-    verified.iter().any(|v| v.as_str() == lane)
+/// `lane` as one of the unit's own verified lanes (a handful, sealed per unit), in its declared
+/// words; `None` when it is none of them.
+fn verified_lane(verified: &[LaneId], lane: &str) -> Option<&'static str> {
+    verified
+        .iter()
+        .find(|v| v.as_str() == lane)
+        .map(|v| v.as_str())
 }
 
 #[cfg(test)]
@@ -1692,7 +1558,7 @@ impl Sealing {
         let refused = matches!(outcome, Outcome::Refused(..));
 
         let hook_failed = ran.hooks.iter().any(|hook| hook.failed);
-        let destination = ran.destination(served).map(str::to_owned);
+        let destination = ran.destination(served).map(std::borrow::Cow::Borrowed);
         let controls = Controls {
             policy_epoch: policy_in_force(card, arrived.ms()),
             hooks_applied: ran.hooks,
@@ -1798,21 +1664,25 @@ pub(crate) fn audit_finish(finish: busbar_contract::FinishClass) -> RecordFinish
     }
 }
 
+/// The record's usage lines: one per non-zero counted class, into a Vec sized once for the
+/// report's classes (no collect, no regrowth).
 fn report_lines(report: &Report) -> Vec<RecordLine> {
-    report
-        .usage
-        .usage_units
-        .iter()
-        .filter(|(_, count)| !count.is_zero())
-        .filter_map(|(class, count)| {
-            Some(RecordLine {
-                class: Registration::meter_class(class)?,
-                quantity: *count,
-                source: busbar_contract::caps::QuantitySource::Count,
-                estimated: false,
-            })
-        })
-        .collect()
+    let units = &report.usage.usage_units;
+    let mut lines = Vec::with_capacity(units.len());
+    lines.extend(
+        units
+            .iter()
+            .filter(|(_, count)| !count.is_zero())
+            .filter_map(|(class, count)| {
+                Some(RecordLine {
+                    class: Registration::meter_class(class)?,
+                    quantity: *count,
+                    source: busbar_contract::caps::QuantitySource::Count,
+                    estimated: false,
+                })
+            }),
+    );
+    lines
 }
 
 pub(crate) fn card_in_force(

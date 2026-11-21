@@ -405,6 +405,49 @@ fn served_openapi_equals_committed_file() {
     );
 }
 
+/// Core's admin wire speaks the seven kinds only (RULES D.1, D.6): the effective-config document
+/// carries each plane's configuration as that plane's own opaque section under `planes`, never a
+/// core-typed `pools` or `models` member, and the document defines no pool or model view of its own.
+#[test]
+fn effective_config_in_the_committed_openapi_names_no_pools_or_models_member() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/v1/json/openapi.json"
+    ))
+    .expect("read committed openapi");
+    let doc: serde_json::Value = serde_json::from_str(&text).expect("committed openapi parses");
+    let schemas = &doc["components"]["schemas"];
+    let view = &schemas["EffectiveConfigView"];
+    let properties = view["properties"]
+        .as_object()
+        .expect("EffectiveConfigView has properties");
+    for member in ["pools", "models"] {
+        assert!(
+            !properties.contains_key(member),
+            "EffectiveConfigView names a core `{member}` member: {view}"
+        );
+        assert!(
+            !view["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|r| r == member)),
+            "EffectiveConfigView requires a core `{member}` member: {view}"
+        );
+    }
+    assert_eq!(
+        properties
+            .get("planes")
+            .and_then(|planes| planes.get("type")),
+        Some(&json!("object")),
+        "each configured plane's section rides `planes`, opaque to core: {view}"
+    );
+    for schema in ["PoolView", "PoolMemberView", "ModelView"] {
+        assert!(
+            schemas.get(schema).is_none(),
+            "core-admin defines `{schema}`, a plane concept"
+        );
+    }
+}
+
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn restart_unreachable_is_documented_on_every_restart_scoped_route() {
@@ -463,7 +506,13 @@ fn openapi_every_operation_has_a_typed_response_schema() {
                 continue;
             };
             with_body += 1;
-            let schema = &by_status[status]["content"]["application/json"]["schema"];
+            // A live stream's body is `text/event-stream`; its schema is a component as well.
+            let content = &by_status[status]["content"];
+            let schema = if content["text/event-stream"].is_object() {
+                &content["text/event-stream"]["schema"]
+            } else {
+                &content["application/json"]["schema"]
+            };
 
             if path.ends_with("/openapi.json") {
                 assert_eq!(
@@ -1311,4 +1360,33 @@ async fn malformed_if_match_names_the_generation_etag() {
     );
     headers.clear();
     assert_eq!(if_match_version(&headers).unwrap(), None);
+}
+
+/// `POST /ledger/amend-rate-history` refuses a body without `effective_until` (an absent or null
+/// end is a validation error in the handler), and `docs/admin-api.md` says all three of
+/// `effective_from`, `effective_until` and `reason` are required. The committed document must say
+/// the same, so a generated client sends the end of the window instead of discovering the refusal.
+#[test]
+fn amend_rate_history_request_requires_the_window_end_the_handler_requires() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/v1/json/openapi.json");
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).expect("read the committed openapi.json"))
+            .expect("the committed document parses");
+    let schema = &doc["components"]["schemas"]["AmendRateHistoryReq"];
+    let mut required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("the request schema lists its required members")
+        .iter()
+        .map(|name| name.as_str().expect("a required member name"))
+        .collect();
+    required.sort_unstable();
+    assert_eq!(
+        required,
+        ["effective_from", "effective_until", "reason"],
+        "the committed AmendRateHistoryReq must require exactly what the handler requires"
+    );
+    assert_eq!(
+        schema["properties"]["effective_until"]["type"], "integer",
+        "a required end is a non-null integer: the handler refuses null"
+    );
 }

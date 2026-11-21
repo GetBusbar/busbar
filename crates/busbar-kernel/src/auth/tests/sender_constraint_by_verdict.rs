@@ -27,6 +27,7 @@ fn deployment(linked: bool) -> Arc<crate::state::App> {
     let fresh = Arc::get_mut(&mut app).expect("a fresh app");
     fresh.auth = Arc::new(AuthMiddleware {
         keys_in_chain: false,
+        native: false,
         chain: Vec::new(),
         readers: Vec::new(),
         reader_by_carrier: Default::default(),
