@@ -437,8 +437,26 @@ impl ScopedStore {
         mutations: &[MutationRow<'_>],
         time: Option<busbar_contract::persistence::TimeGuard>,
     ) -> Result<Outcome, Error> {
-        let (predicates, mutations) =
-            self.native_rows(predicates.iter().copied(), mutations.iter().copied(), None)?;
+        self.conditional_lent_timed(
+            op,
+            predicates.iter().copied(),
+            mutations.iter().copied(),
+            time,
+        )
+        .await
+    }
+
+    /// [`Self::conditional_rows_timed`] for a caller that lends its rows one at a time, in order,
+    /// without first listing them: the same submit under the same receipt identity `op`. The rows
+    /// are read once, before the first wait.
+    pub async fn conditional_lent_timed<'r>(
+        &self,
+        op: &Op,
+        predicates: impl Iterator<Item = PredicateRow<'r>>,
+        mutations: impl Iterator<Item = MutationRow<'r>>,
+        time: Option<busbar_contract::persistence::TimeGuard>,
+    ) -> Result<Outcome, Error> {
+        let (predicates, mutations) = self.native_rows(predicates, mutations, None)?;
         self.owner()?
             .conditional_native_timed(op, predicates, mutations, time)
             .await
