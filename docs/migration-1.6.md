@@ -12,6 +12,9 @@ the upgrade.
 
 ## Before you start
 
+- Leaving 1.4.x or older? Upgrade to 1.5.5 first ([Upgrade to 1.5.5](upgrade-to-1.5.5.md)), then start
+  1.6.0 on the result. A pre-1.5 config started directly on 1.6.0 is refused with an error that names
+  that path.
 - Get 1.6.0 builds of every external kind implementation you use: stores, authentication,
   secret sources, hooks, exports, planes and transports. A native library built for 1.5.5
   cannot be reused. Third-party authors must rebuild against the
@@ -188,15 +191,13 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 | Retired variable | What 1.6 does with it | Current configuration |
 |---|---|---|
 | `BUSBAR_PROVIDERS` | read as the catalog path, as 1.5.5 did, unless `--providers` names one | `providers_file:` or `--providers` |
-| `BUSBAR_WORKER_THREADS` | read as 1.5.5 did: it wins over `advanced.worker_threads` | `advanced.worker_threads` |
-| `TOKIO_WORKER_THREADS` | read as 1.5.5 did, below `advanced.worker_threads` | `advanced.worker_threads` |
+| `BUSBAR_WORKER_THREADS` | ignored | none: one data worker per CPU core |
+| `TOKIO_WORKER_THREADS` | ignored | none: one data worker per CPU core |
 | `BUSBAR_UPSTREAM_HTTP1_ONLY` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.http1_only` |
 | `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
 
-The data worker count is read once at start in 1.5.5's order: `BUSBAR_WORKER_THREADS`, then
-`advanced.worker_threads`, then `TOKIO_WORKER_THREADS`, then one worker per CPU core the process may
-use. A variable that is set but is not a positive integer is named in one warning and the next
-source decides.
+The data worker count is no longer configurable: 1.6.0 runs one data worker per CPU core the
+process may use (its CPU affinity and container CPU limit).
 
 `BUSBAR_CONFIG_OVERLAY` is read only on the one-time upgrade boot, to select the old overlay file
 (see [the old overlay moves into the Store](#the-old-overlay-moves-into-the-store)); it has no
@@ -362,12 +363,9 @@ listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific 
 admin_listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific justification>" }
 ```
 
-The reason is required (one printable line, at most 256 characters, not the `<why>` placeholder)
-and `plaintext` is the only word a listener accepts. A listener with TLS takes no acceptance:
-writing both is refused. The acceptance is file-only; the Store overlay cannot set it, and an
-overlay that sets TLS later makes a file acceptance inert (the boot warns that it can be removed).
-Each listener served in the clear under an acceptance prints an error banner at boot and writes a
-`config.insecure_transport_accepted` audit row with resource `listener:<setting>:accept=plaintext`.
+The upgrade writes this acceptance, with a reason, for each listener 1.5.5 served on the network
+without TLS. The rules for the acceptance (its reason, where it may be written, the boot banner and
+audit row) are in [Configuration: listeners without TLS](configuration.md#listeners-without-tls).
 An acceptance never implies admin mTLS: a network-exposed `admin_listen` without
 `admin_tls.client_ca` still refuses unless `admin_require_mtls: false` is set.
 
@@ -420,12 +418,8 @@ build. Update clients before accepting the upgrade.
 | `POST /signing-key/rotate` (it reported the key id and changed nothing) | None. Rotating the signing key is an operator action: replace `auth.signing_key`, restart every node in lockstep, and re-mint every key |
 
 Send the admin credential as `Authorization: Bearer <token>`, the only admin scheme in 1.6.0; the
-`x-admin-token` header is removed. A client still sending its token in `x-admin-token` (and no
-`Authorization` credential) is answered `401 unauthorized` whose message reads: the x-admin-token
-header is no longer accepted, send the token as `Authorization: Bearer <token>`. The header's value
-is never echoed, logged or audited (the admin audit log records `admin.retired_header`). A request
-carrying both is judged on `Authorization` alone. Busbar still strips `x-admin-token` from every
-forwarded request, so a token an old client sends there never reaches a plane or an upstream.
+`x-admin-token` header is removed. An old client still using it gets `401` with a message naming
+the fix; what is logged, audited and forwarded is in [Admin API: authentication](admin-api.md#authentication--scopes).
 
 Start with `GET /kinds`, then `GET /kinds/{kind}/instances`, then the instance and its advertised
 views and operations. Do not infer a kind name or operation from an artifact filename.
@@ -591,9 +585,9 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   the file. Keep the plaintext token wherever your clients read it from: Busbar no longer holds it.
 - **A reload no longer changes the admin credential.** In 1.5.5 a reload or apply that changed
   the admin token (its `token:` reference, or the secret behind it) took effect at once. In 1.6.0
-  the operator credential is bound at process start: a reload whose operator credential differs
-  from the running one, removes it, or adds one where the process started with none is refused
-  as a whole and the running credential keeps serving. Edit `config.yaml` and restart to change
+  the operator credential is bound at process start: a reload that would change, add or remove
+  the operator credential is refused and the running credential keeps serving
+  ([operator credential](operations.md#governance-and-the-admin-api)). Edit `config.yaml` and restart to change
   it.
 - **`keys` is still core's.** Virtual keys are minted only by `POST /api/v1/admin/keys` for a
   principal holding `full` admin scope. No authentication plugin mints keys.
@@ -656,11 +650,9 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   configuration (or settings overlay, or settings `PUT`) that carries the key still loads and
   applies: the value is ignored, never written back, and one warning line names the key at boot
   and on every apply. A value of `0`, which 1.5.5 refused, is ignored the same way.
-- `advanced.worker_threads` is still read, as a positive integer, in the order described under
-  [environment inputs](#environment-inputs); absent, one data worker runs per CPU core the process
-  may use (its CPU affinity and container CPU limit). 1.6.0 refuses `0`, which 1.5.5 ignored, so
-  the upgrade removes `advanced.worker_threads: 0` with one report line and the default count runs
-  as before.
+- `advanced.worker_threads` is removed: a configuration that carries it still loads, the value is
+  ignored with one warning, and the upgrade drops the key. One data worker runs per CPU core the
+  process may use.
 - Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
   `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
   `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
