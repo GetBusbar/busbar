@@ -288,25 +288,21 @@ pub(crate) fn boot_read(document: serde_json::Value) -> Result<config::DeployCfg
 /// plugin policy, and its read is admitted under it, so the build judges the policy its read
 /// was admitted under (a read admitted under another policy is refused at build).
 pub(crate) fn boot_read_under(
+    mut document: serde_json::Value,
+    plugins: &config::PluginsCfg,
+) -> Result<config::DeployCfg, Vec<String>> {
+    if document.get("plugins").is_none() {
+        document["plugins"] =
+            serde_json::to_value(crate::root::test_plugins::config_document(plugins))
+                .map_err(|e| vec![e.to_string()])?;
+    }
+    read_admitted_under(document, plugins)
+}
+
+fn read_admitted_under(
     document: serde_json::Value,
     plugins: &config::PluginsCfg,
 ) -> Result<config::DeployCfg, Vec<String>> {
-    let mut document =
-        busbar_contract::json::to_value(&document).map_err(|e| vec![e.to_string()])?;
-    if document["plugins"].is_null() {
-        document["plugins"] = crate::root::test_plugins::config_document(plugins);
-    }
-    read_admitted_under(&document, plugins)
-}
-
-fn read_admitted_under<'de, D>(
-    document: D,
-    plugins: &config::PluginsCfg,
-) -> Result<config::DeployCfg, Vec<String>>
-where
-    D: serde::Deserializer<'de>,
-    D::Error: std::fmt::Display,
-{
     crate::dist_root_install::install();
     let process = crate::root::boot::images::process().expect("the process plugin resources");
     let input = config::grammar::PhaseOneIn::of(plugins);
