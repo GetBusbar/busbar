@@ -54,6 +54,8 @@ struct Shape {
     no_governance: bool,
     /// The App has no writable overlay Store.
     no_overlay: bool,
+    /// The deployment installs the LLM plane (its `pools` block over one catalog provider).
+    llm_plane: bool,
 }
 
 struct Served {
@@ -224,6 +226,19 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         "module": operator,
         "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
+    // The LLM plane is installed by its `pools` block: one model over one catalog provider.
+    let catalog = if shape.llm_plane {
+        let key = directory.join("llm-provider-key");
+        std::fs::write(&key, "unused-provider-key").expect("write the provider key input");
+        document["providers"] = json::json!({ "spare": { "api_key": { "file": key } } });
+        document["pools"] = json::json!({
+            "models": { "a": { "provider": "spare" } },
+            "work": { "members": [{ "model": "a" }] },
+        });
+        json::json!({ "spare": { "protocol": "openai", "base_url": "http://127.0.0.1:1/" } })
+    } else {
+        json::json!({})
+    };
 
     // The App is started from files on disk, as a writable deployment is: every configuration
     // write builds its next generation on this base (an App started without files is the
@@ -235,12 +250,23 @@ async fn serve(tag: &str, shape: Shape) -> Served {
         json::to_string(&document).expect("the document serializes"),
     )
     .expect("write the config file");
-    std::fs::write(&providers_path, b"{}").expect("write the providers file");
+    std::fs::write(
+        &providers_path,
+        json::to_string(&catalog).expect("the catalog serializes"),
+    )
+    .expect("write the providers file");
     let started = document.clone();
     let serving = crate::distribution::rig::native_admin::AdminServing::new(
         document,
         crate::root::test_plugins::trusted_config(&directory),
     );
+    let serving = if shape.llm_plane {
+        serving.providers(
+            json::from_value(&catalog).expect("the provider catalog reads as definitions"),
+        )
+    } else {
+        serving
+    };
     let serving = if shape.no_overlay {
         serving.without_overlay()
     } else {
@@ -389,6 +415,7 @@ const BASE: Shape = Shape {
     ephemeral: false,
     no_governance: false,
     no_overlay: false,
+    llm_plane: false,
 };
 /// The root started without config files.
 const EPHEMERAL: Shape = Shape {
@@ -413,6 +440,11 @@ const NO_GOVERNANCE: Shape = Shape {
 /// The root with no writable overlay Store.
 const NO_OVERLAY: Shape = Shape {
     no_overlay: true,
+    ..BASE
+};
+/// The root that installs the LLM plane.
+const LLM_PLANE: Shape = Shape {
+    llm_plane: true,
     ..BASE
 };
 
@@ -2606,4 +2638,92 @@ async fn agent_approve_is_held_at_the_config_budget() {
     );
     s.finish();
     println!("{WITNESS}");
+}
+
+/// E:151: the served `GET /openapi.json` is core's document plus the admin fragments of the planes
+/// the deployment installs, and no other. Every core path is served as core wrote it; every other
+/// operation is marked `x-busbar-plane` and is one of the admin routes its plane instance's
+/// `/kinds` row says that instance's seats mount. The LLM plane is installed (its `pools` block),
+/// so its admin views are served under it; the linked tool and agent planes are not installed, so
+/// none of their admin verbs is.
+#[tokio::test]
+async fn served_openapi_lists_only_the_configured_planes() {
+    const OPERATIONS: [&str; 8] = [
+        "get", "put", "post", "delete", "options", "head", "patch", "trace",
+    ];
+    let s = serve("served-openapi-planes", LLM_PLANE).await;
+    let served = s.call("GET", "/openapi.json", None, None).await;
+    assert_eq!(served.status, 200, "GET /openapi.json: {}", served.text);
+    let core = json::parse_value(busbar_core_admin::test_support::openapi_json().as_bytes())
+        .expect("the core document is JSON");
+    for (path, item) in core["paths"].as_object().expect("core paths") {
+        assert_eq!(
+            &served.body["paths"][path], item,
+            "{path} is served as core wrote it"
+        );
+    }
+
+    let mut plane_operations = BTreeSet::new();
+    for (path, item) in served.body["paths"].as_object().expect("served paths") {
+        if !core["paths"][path].is_null() {
+            continue;
+        }
+        for (method, operation) in item.as_object().expect("a path item") {
+            if !OPERATIONS.contains(&method) {
+                continue;
+            }
+            let plane = operation["x-busbar-plane"].as_str().unwrap_or_else(|| {
+                panic!("{method} {path} is no core operation and names no plane: {operation}")
+            });
+            plane_operations.insert((
+                plane.to_owned(),
+                method.to_ascii_uppercase(),
+                path.to_owned(),
+            ));
+        }
+    }
+
+    let row = s.call("GET", "/kinds/llm/instances/llm", None, None).await;
+    assert_eq!(row.status, 200, "the installed llm instance: {}", row.text);
+    let mut mounted = BTreeSet::new();
+    for route in row.body["runtime"]["plane"]["routes"]
+        .as_array()
+        .expect("the llm row lists the admin routes its seats mount")
+    {
+        let path = route["path"].as_str().expect("a mounted route's path");
+        for method in route["methods"]
+            .as_array()
+            .expect("a mounted route's methods")
+        {
+            mounted.insert((
+                "llm".to_owned(),
+                method.as_str().expect("a method word").to_owned(),
+                path.to_owned(),
+            ));
+        }
+    }
+    for view in ["/models", "/pools"] {
+        let path = busbar_kernel::api::ap(view);
+        assert!(
+            mounted.contains(&("llm".to_owned(), "GET".to_owned(), path.clone())),
+            "the installed llm plane mounts GET {path}: {mounted:?}"
+        );
+    }
+    assert_eq!(
+        plane_operations, mounted,
+        "the served document's plane operations are exactly the installed llm plane's admin routes"
+    );
+    for verb in [
+        "/tools/{name}/health",
+        "/tools/{name}/changes",
+        "/tools/{name}/connect",
+        "/agents/{name}/connect",
+    ] {
+        let path = busbar_kernel::api::ap(verb);
+        assert!(
+            served.body["paths"][path.as_str()].is_null(),
+            "{path} belongs to a plane this deployment does not install, yet it is served"
+        );
+    }
+    s.finish();
 }
