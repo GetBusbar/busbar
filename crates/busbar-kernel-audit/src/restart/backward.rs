@@ -11,6 +11,7 @@ use crate::link::Fingerprint;
 use crate::record::{AuditBreakKind, AuditChain};
 use crate::sign::SIGNATURE_ALGORITHM;
 use crate::stamp::{BreakReason, Stamp, StampKind};
+use busbar_contract::crypto::{PublicKey, SigAlg};
 
 #[derive(Debug, Clone)]
 struct Line {
@@ -31,7 +32,14 @@ struct Resolved {
 #[derive(Debug)]
 struct Pending {
     stamp: Option<Stamp>,
+    /// The stamp row's WAL `node_seq` (0 for a legacy line candidate).
+    at: u64,
     resolved: Option<Result<Resolved, ()>>,
+    /// A certified page whose endpoint passed: its outcome, decided at its certificate line.
+    awaiting: Option<Resolved>,
+    /// A newer certificate, or a `final` or `after_restart` page, lies between the page and
+    /// the certificate it names: that certificate is no longer current for it.
+    ended: bool,
 }
 
 /// A backwards §3.6.0 walk, fed one decoded item at a time, newest first. Its line storage
@@ -166,12 +174,25 @@ impl BackwardWalk {
 
     /// Consume the next item from the backwards journal read.
     pub fn push(&mut self, item: &TailItem, cx: &WalkContext<'_>) -> WalkOutcome {
+        let wal = match item {
+            TailItem::Line { node_seq, .. }
+            | TailItem::Certificate { node_seq, .. }
+            | TailItem::Stamp { node_seq, .. }
+            | TailItem::Undecodable { node_seq } => *node_seq,
+        };
+        passed(&mut self.candidates, wal);
         let (line, node, link_line, digest_valid, legacy_candidate) = match item {
-            TailItem::Stamp { stamp, .. } => {
+            TailItem::Stamp { stamp, node_seq } => {
                 self.saw_candidate = true;
+                if matches!(stamp.kind, StampKind::Final | StampKind::AfterRestart) {
+                    end_older(&mut self.candidates, *node_seq);
+                }
                 self.candidates.push_back(Pending {
                     stamp: Some(stamp.clone()),
+                    at: *node_seq,
                     resolved: None,
+                    awaiting: None,
+                    ended: false,
                 });
                 return WalkOutcome::NeedMore;
             }
@@ -243,7 +264,7 @@ impl BackwardWalk {
             let Some(stamp) = candidate.stamp.as_ref() else {
                 continue;
             };
-            if candidate.resolved.is_some() {
+            if candidate.resolved.is_some() || candidate.awaiting.is_some() {
                 continue;
             }
             if stamp.sig_alg != SIGNATURE_ALGORITHM {
@@ -252,19 +273,32 @@ impl BackwardWalk {
             if stamp.to < line.seq {
                 continue;
             }
-            let result = if stamp.to == line.seq
+            let endpoint = stamp.to == line.seq
                 && stamp.node == cx.node
                 && node == cx.node
-                && stamp.key_cert == 0
-                && stamp.verify(cx.key).is_ok()
                 && digest_valid
-                && Fingerprint::from_hex(&line.hash) == Some(stamp.fingerprint)
+                && Fingerprint::from_hex(&line.hash) == Some(stamp.fingerprint);
+            if stamp.key_cert == 0 {
+                candidate.resolved = Some(if endpoint && stamp.verify(cx.key).is_ok() {
+                    Ok(self.resolve(line.seq, Some(stamp), cx))
+                } else {
+                    Err(())
+                });
+            } else if endpoint
+                && !candidate.ended
+                && matches!(stamp.kind, StampKind::Live | StampKind::Final)
+                && stamp.key_cert < candidate.at
+                && stamp.key_cert <= line.wal
             {
-                Ok(self.resolve(line.seq, Some(stamp), cx))
+                // A certified page is decided at its certificate line, which is at or before
+                // this endpoint; the outcome is fixed now, from the walk as it stands here.
+                candidate.awaiting = Some(self.resolve(line.seq, Some(stamp), cx));
             } else {
-                Err(())
-            };
-            candidate.resolved = Some(result);
+                candidate.resolved = Some(Err(()));
+            }
+        }
+        if let TailItem::Certificate { record, node_seq } = item {
+            certify(&mut candidates, record, *node_seq, cx);
         }
         self.candidates = candidates;
         if let Some(passes) = legacy_candidate {
@@ -276,7 +310,10 @@ impl BackwardWalk {
             };
             self.candidates.push_back(Pending {
                 stamp: None,
+                at: 0,
                 resolved: Some(resolved),
+                awaiting: None,
+                ended: false,
             });
         }
         let ready = self.ready();
@@ -357,5 +394,81 @@ impl BackwardWalk {
             first.map_or(0, |line| line.wal),
             BreakReason::Budget,
         ))
+    }
+}
+
+/// The walk has read back to WAL position `wal`: a certified page still waiting for a
+/// certificate newer than `wal` passed it without finding it, and fails.
+fn passed(candidates: &mut VecDeque<Pending>, wal: u64) {
+    for candidate in candidates.iter_mut() {
+        if candidate.resolved.is_none()
+            && candidate.awaiting.is_some()
+            && candidate
+                .stamp
+                .as_ref()
+                .is_some_and(|stamp| stamp.key_cert > wal)
+        {
+            candidate.awaiting = None;
+            candidate.resolved = Some(Err(()));
+        }
+    }
+}
+
+/// A `final` or `after_restart` page at `wal` ends the certificate in force before it: every
+/// newer certified page naming a certificate older than it is no longer under the current one.
+/// The page's own validity is not needed to apply this; the walk fails closed.
+fn end_older(candidates: &mut VecDeque<Pending>, wal: u64) {
+    for candidate in candidates.iter_mut() {
+        if candidate.resolved.is_none()
+            && candidate
+                .stamp
+                .as_ref()
+                .is_some_and(|stamp| stamp.key_cert != 0 && stamp.key_cert < wal)
+        {
+            candidate.ended = true;
+        }
+    }
+}
+
+/// THE CERTIFICATE LINE AT `wal` (delegated audit certificate v2): it decides each waiting page
+/// that names it, which must verify under the key it certifies, the certificate itself under the
+/// bound Bootstrap key, both for this node at their own WAL positions. It supersedes every
+/// certificate older than it for the newer pages already read.
+fn certify(
+    candidates: &mut VecDeque<Pending>,
+    record: &crate::notary_key::NotaryKeyRecord,
+    wal: u64,
+    cx: &WalkContext<'_>,
+) {
+    let bootstrap = hex::decode(cx.key.public_key_hex())
+        .ok()
+        .map(|bytes| PublicKey::new(SigAlg::Ed25519, &bytes));
+    for candidate in candidates.iter_mut() {
+        if candidate.resolved.is_some() {
+            continue;
+        }
+        let Some(stamp) = candidate.stamp.as_ref() else {
+            continue;
+        };
+        if stamp.key_cert == 0 || stamp.key_cert > wal {
+            continue;
+        }
+        if stamp.key_cert < wal {
+            candidate.ended = true;
+            if candidate.awaiting.take().is_some() {
+                candidate.resolved = Some(Err(()));
+            }
+            continue;
+        }
+        let Some(resolved) = candidate.awaiting.take() else {
+            continue;
+        };
+        let genuine = !candidate.ended
+            && bootstrap.as_ref().is_some_and(|bootstrap| {
+                record
+                    .verify_stamp_signature(cx.node, wal, candidate.at, stamp, bootstrap)
+                    .is_ok()
+            });
+        candidate.resolved = Some(if genuine { Ok(resolved) } else { Err(()) });
     }
 }
