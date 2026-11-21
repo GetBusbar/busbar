@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Off-path code of `crate::highwater`: raising the first-party anti-downgrade floor, once per
-//! plugin registry load (`boot`'s [`HighWaterMarks::record_registry`]), never per request.
+//! Off-path code of `crate::highwater`: raising the trusted-publisher anti-downgrade floor, once
+//! per plugin registry load (`boot`'s [`HighWaterMarks::record_registry`]), never per request.
 
 use crate::highwater::HighWaterMarks;
 use crate::registry::PluginRegistry;
@@ -22,16 +22,12 @@ impl HighWaterMarks {
         }
     }
 
+    /// Raise the mark of every TRUSTED load, Busbar's and configured publishers' alike. An
+    /// `allow_untrusted` load proves no version, so it never moves a mark.
     pub fn record_registry(&mut self, registry: &PluginRegistry) -> bool {
         let mut moved = false;
         for p in registry.loadable() {
-            if matches!(
-                p.verdict,
-                crate::sign::Verdict::Trusted {
-                    first_party: true,
-                    ..
-                }
-            ) {
+            if matches!(p.verdict, crate::sign::Verdict::Trusted { .. }) {
                 moved |= self.raise(&p.manifest.name, &p.manifest.version);
             }
         }
