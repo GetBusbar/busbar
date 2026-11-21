@@ -57,7 +57,7 @@ It names the repository, the commit and the pipeline that built the release.
 ## A container image
 
 ```sh
-cosign verify --key engine-artifacts.pub getbusbar/busbar:$V      # or ghcr.io/getbusbar/busbar:$V
+cosign verify --key engine-artifacts.pub getbusbar/busbar:$V
 ```
 
 cosign prints the verified image digest. Deploy **by that digest**, in compose and in Helm
@@ -71,7 +71,7 @@ apiVersion: policy.sigstore.dev/v1beta1
 kind: ClusterImagePolicy
 metadata: { name: busbar-release }
 spec:
-  images: [{ glob: "ghcr.io/getbusbar/busbar**" }, { glob: "index.docker.io/getbusbar/busbar**" }]
+  images: [{ glob: "index.docker.io/getbusbar/busbar**" }]
   authorities:
     - key:
         data: |
