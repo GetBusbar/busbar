@@ -609,7 +609,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
