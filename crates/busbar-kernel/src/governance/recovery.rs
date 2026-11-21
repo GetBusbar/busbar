@@ -832,6 +832,32 @@ impl RecoveryAdmin<'_> {
 }
 
 impl super::GovState {
+    /// Attach this process's recovery Store: replay and verify its selections, then restore
+    /// each selected operation's custody. Off the request path: called once at boot attach.
+    pub async fn attach_recovery_sink(
+        &self,
+        sink: std::sync::Arc<dyn RecoverySink>,
+    ) -> super::RecordStoreResult<()> {
+        self.recovery_book
+            .replay(sink)
+            .await
+            .map_err(super::store_error)?;
+        for event in self.selected_recovery_events() {
+            self.validate_recovery_origin(&event).await?;
+            match event.kind {
+                RecoveryKind::Correction => self.restore_correction_recovery(&event)?,
+                RecoveryKind::Usage | RecoveryKind::Metering => {
+                    self.restore_raw_recovery(&event)?
+                }
+            }
+        }
+
+        for event in self.selected_recovery_events() {
+            self.forget_confirmed_recovery(event.operation_id);
+        }
+        Ok(())
+    }
+
     /// `(staged, selected)` counts of recovery custody at a non-retired exit (SHUTDOWN-HANG §5).
     pub(super) fn recovery_custody_counts(&self) -> (usize, usize) {
         let entries = self

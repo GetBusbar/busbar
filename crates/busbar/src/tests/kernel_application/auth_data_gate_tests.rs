@@ -26,7 +26,7 @@ async fn test_audience_bound_token_is_rejected_on_the_data_plane() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -218,7 +218,7 @@ async fn test_governance_rejects_empty_token_even_if_empty_secret_key_exists() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -342,7 +342,7 @@ async fn test_governance_active_with_admin_token_rejects_missing_vkey() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -447,7 +447,7 @@ async fn test_1_5_2_keys_chain_disabled_vkey_rejected() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -577,7 +577,7 @@ async fn test_admin_prefix_is_boundary_safe() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -704,7 +704,7 @@ async fn test_unauthorized_body_carries_no_busbar_vocabulary_on_the_live_stack()
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");

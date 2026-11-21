@@ -395,10 +395,6 @@ criteria = "safe-to-run"
 version = "0.5.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.hmac]]
-version = "0.13.0"
-criteria = "safe-to-run"
-
 [[exemptions.http]]
 version = "1.5.0@git:7e71322105371bae475f8e68d86324e73f4a11c9"
 criteria = "safe-to-deploy"
@@ -665,10 +661,6 @@ criteria = "safe-to-deploy"
 version = "1.13.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.postgres-types]]
-version = "0.2.14"
-criteria = "safe-to-run"
-
 [[exemptions.ppv-lite86]]
 version = "0.2.21"
 criteria = "safe-to-deploy"
@@ -768,10 +760,6 @@ criteria = "safe-to-deploy"
 [[exemptions.rand]]
 version = "0.9.5"
 criteria = "safe-to-deploy"
-
-[[exemptions.rand]]
-version = "0.10.2"
-criteria = "safe-to-run"
 
 [[exemptions.rand_xoshiro]]
 version = "0.7.0"

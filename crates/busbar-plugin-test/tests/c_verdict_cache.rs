@@ -472,16 +472,198 @@ fn the_key_reads_only_the_declared_credential_headers() {
     assert_ne!(split, joined, "values are length-prefixed");
 }
 
+/// An auth image whose `verify` states F_CACHE_S and F_EXPIRES_AT_S as the request's `x-cache-s` and
+/// `x-expires-at-s` headers name them (neither is a credential header, so every case keys the same), and
+/// counts its calls. Its identity reaches the cache through the real adapter decode, facts and all.
+mod stated_auth {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use busbar_plugin_abi::auth::{self, AuthReq};
+    use busbar_plugin_abi::fail::refused::R_CONFIG;
+    use busbar_plugin_abi::fail::Fail;
+    use busbar_plugin_abi::host::Host;
+    use busbar_plugin_abi::need::ChainBytes;
+    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_abi::records::{tag, Out, Writer};
+
+    pub const SUBJECT: &str = "ada";
+    pub static VERIFIES: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct StatedAuth;
+    impl Open for StatedAuth {
+        async fn open(_: &'static Host, _: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+        fn check(_: &Host, _: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+            d.methods(auth::M_VERIFY);
+            d.item_text(auth::tag::D_CRED_HEADER, "authorization");
+        }
+    }
+    impl busbar_plugin_abi::Auth for StatedAuth {
+        fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+            VERIFIES.fetch_add(1, Ordering::SeqCst);
+            let stated = |name: &str| {
+                req.headers
+                    .get()
+                    .iter()
+                    .find(|pair| pair.name.get().eq_ignore_ascii_case(name))
+                    .and_then(|pair| core::str::from_utf8(pair.value.get()).ok())
+                    .and_then(|text| text.parse::<u64>().ok())
+            };
+            let full = |_| Fail::refused(R_CONFIG);
+            out.put_text(tag::ID_SUBJECT, SUBJECT).map_err(full)?;
+            if let Some(cache_s) = stated("x-cache-s") {
+                out.put_fact(auth::F_CACHE_S, cache_s).map_err(full)?;
+            }
+            if let Some(at) = stated("x-expires-at-s") {
+                out.put_fact(auth::F_EXPIRES_AT_S, at).map_err(full)?;
+            }
+            Ok(())
+        }
+    }
+    busbar_plugin_abi::plugin!(Auth, StatedAuth, name: "fixture-c-verdict-stated-auth");
+}
+
+/// (b) over identities an auth image answered: F_CACHE_S 60 with F_EXPIRES_AT_S now+30 is re-verified after
+/// 30 s; no F_CACHE_S lives 300 s; F_CACHE_S 99,999 is clamped to 3600 s; F_CACHE_S 0 is never cached.
 #[test]
-#[ignore = "owner: W1-K8B; re-checked 2026-11-16: Identity is real now (plugin-loader ports/auth.rs:39), so arm (a) second request served from the cache, (b) the default 300 s TTL, (d) capacity, eviction order and the 8 KiB identity cap, and (e) flush on refresh, on KEYS_STALE and against an in-flight lead run as the sibling tests below; still missing here: the 0-allocation hit (counting allocator), F_CACHE_S 60/99,999/0 and F_EXPIRES_AT_S (an Identity carries them only from the adapter decode, ports/auth.rs decode_verify_ok is crate-private and no auth fixture image exists), and the flush on reconfigure and close (the instance lifecycle is W2-SW-AUTH: the cache is not on the live request path, which is now the native data chain; the old AuthMiddleware::run_chain_on_request_path is deleted)"]
-fn identity_arms() {
-    todo!("owner: W1-K8B (C-VERDICT-CACHE (a), (b), (d), (e); W1-L5's Identity accessors)")
+fn the_stated_cache_facts_bound_each_entry() {
+    use busbar_kernel::plane_grants::KeyRefresh;
+    use busbar_plugin_test::suites::harness::Harness;
+    use busbar_plugin_test::FakeNeeds;
+
+    let h = Harness::admit(stated_auth::PLUGIN.plugin(), FakeNeeds::new())
+        .unwrap_or_else(|r| panic!("admit: {r:?}"));
+    let port = h
+        .open_auth("stated", b"{}")
+        .unwrap_or_else(|e| panic!("open: {e:?}"));
+    let rt = crate::k10_rig::runtime();
+    let caller = busbar_plugin_abi::host_side::caller::Caller {
+        plugin: "fixture-c-verdict-stated-auth",
+        kind: busbar_plugin_abi::types::KindCode::Auth,
+        name: "stated",
+        instance: 0,
+        slot: 0,
+        chain: 0,
+        deadline: cx().deadline,
+        stack: CallStack::default(),
+        out_of_process: false,
+        mono_ns: 0,
+        limits: Default::default(),
+    };
+    let keys = KeyRefresh::new(Duration::from_secs(30));
+    let cache = cache();
+    let verifies = || stated_auth::VERIFIES.load(Ordering::SeqCst);
+    // One instance id per case, so no case's entry answers another's (the key includes the instance).
+    let ask = |id: u64, headers: &[Pair<'_>], now_s: u64| {
+        let instance = ChainInstance {
+            id,
+            port: &*port,
+            caller: &caller,
+            keys: &keys,
+            holds: &[],
+        };
+        let outcome = rt.block_on(verify_cached(
+            &cache,
+            instance,
+            cx(),
+            &request_at(headers, now_s),
+        ));
+        subject_of(&outcome)
+    };
+    let admitted = Some(stated_auth::SUBJECT.to_owned());
+
+    // F_CACHE_S 60, F_EXPIRES_AT_S now+30: min(60, 30) = 30 s.
+    let short = [
+        pair("authorization", "Bearer stated"),
+        pair("x-cache-s", "60"),
+        pair("x-expires-at-s", "1030"),
+    ];
+    let start = verifies();
+    assert_eq!(ask(1, &short, 1_000), admitted);
+    assert_eq!(
+        ask(1, &short, 1_029),
+        admitted,
+        "served from the cache at 29 s"
+    );
+    assert_eq!(verifies() - start, 1);
+    assert_eq!(
+        ask(1, &short, 1_030),
+        None,
+        "at F_EXPIRES_AT_S the credential has expired"
+    );
+    assert_eq!(
+        verifies() - start,
+        2,
+        "re-verified after 30 s, not after 60 s"
+    );
+
+    // No F_CACHE_S: the 300 s default.
+    let plain = [pair("authorization", "Bearer stated")];
+    let start = verifies();
+    assert_eq!(ask(2, &plain, 1_000), admitted);
+    assert_eq!(ask(2, &plain, 1_299), admitted);
+    assert_eq!(verifies() - start, 1, "fresh at 299 s");
+    assert_eq!(ask(2, &plain, 1_300), admitted);
+    assert_eq!(verifies() - start, 2, "re-verified at 300 s");
+
+    // F_CACHE_S 99,999: clamped to max_ttl_s, 3600 s.
+    let long = [
+        pair("authorization", "Bearer stated"),
+        pair("x-cache-s", "99999"),
+    ];
+    let start = verifies();
+    assert_eq!(ask(3, &long, 1_000), admitted);
+    assert_eq!(ask(3, &long, 4_599), admitted);
+    assert_eq!(verifies() - start, 1, "fresh at 3599 s");
+    assert_eq!(ask(3, &long, 4_600), admitted);
+    assert_eq!(
+        verifies() - start,
+        2,
+        "re-verified at 3600 s, not at 99,999 s"
+    );
+
+    // F_CACHE_S 0: never cached.
+    let never = [
+        pair("authorization", "Bearer stated"),
+        pair("x-cache-s", "0"),
+    ];
+    let start = verifies();
+    assert_eq!(ask(4, &never, 1_000), admitted);
+    assert_eq!(ask(4, &never, 1_000), admitted);
+    assert_eq!(verifies() - start, 2, "F_CACHE_S 0: every request verifies");
+    assert_eq!(cache.keys(4), 0);
 }
 
 #[test]
-#[ignore = "owner: W1-K8B; re-checked 2026-11-16: arm (i) needs crates/busbar-kernel/src/host_verify.rs gone, and it still exists (lib.rs:336, VerifyBook, used by crates/busbar/src/root/serve.rs); it goes with the service ABI deletion (busbar#268) and the auth switch-over (draft MR !2481, W2-SW-AUTH)"]
 fn one_verdict_cache_in_the_kernel() {
-    todo!("owner: W1-K8B (C-VERDICT-CACHE (i), busbar#268)")
+    // C-VERDICT-CACHE (i), busbar#268: the old service-ABI verdict cache (`host_verify.rs`, VerifyBook) is gone; the
+    // one verdict cache is `auth/verdicts.rs`.
+    fn find(dir: &std::path::Path, hits: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read the kernel source directory") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                find(&path, hits);
+            } else if path.file_name().is_some_and(|n| n == "host_verify.rs") {
+                hits.push(path);
+            }
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../busbar-kernel/src");
+    let mut hits = Vec::new();
+    find(&src, &mut hits);
+    assert!(
+        hits.is_empty(),
+        "host_verify.rs must not exist under crates/busbar-kernel/src: {hits:?}"
+    );
+    assert!(
+        src.join("auth/verdicts.rs").is_file(),
+        "the one verdict cache is auth/verdicts.rs"
+    );
 }
 
 // Sibling arms: the parts of (a), (b), (d) and (e) that run over a core-built `Identity`
