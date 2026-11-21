@@ -70,7 +70,10 @@ models:
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
             .env_remove("BUSBAR_PROVIDERS")
             .env("BOOT_SEMANTIC_PASS_ONCE_KEY", "x")
-            .env("BOOT_SEMANTIC_PASS_ONCE_ADMIN_TOKEN", "boot-semantic-pass-once-admin-token")
+            .env(
+                "BOOT_SEMANTIC_PASS_ONCE_ADMIN_TOKEN",
+                "boot-semantic-pass-once-admin-token",
+            )
             .env("BUSBAR_TEST_SEMANTIC_PASS_PROBE", "1")
             .env("RUST_LOG", "info")
             .stdin(Stdio::null());
