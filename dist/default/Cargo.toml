@@ -592,7 +592,7 @@ members = ["."]
 
 [workspace.dependencies]
 busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "5e0afcdeaf1a8e5fd218e1ae122f08e17d5dc3cc" }
-busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "af810f4ab8152068aedfc4608f5207aaa826d618" }
+busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "866ba48118354123b06be367e9fc470b82dd94e0" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "ada0133f45a9a69a71a15615441aa0092038eb29" }
@@ -907,8 +907,6 @@ busbar-plugin-abi = { path = "../../crates/busbar-plugin-abi" }
 [patch.crates-io]
 # Adopted funded TLS output/ticket storage and actual wire provenance.
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "02181ad51e81f9cb33a0648117b03039274716a3" }
-# Dependency patches are effective only at the consuming workspace root.
-postgres-protocol = { git = "https://github.com/MattJackson/rust-postgres", rev = "247b38d60748e6b6157cdd3a8d9ee271fed6b16c" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
 h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
