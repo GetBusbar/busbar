@@ -83,10 +83,12 @@ impl rustls::client::danger::ServerCertVerifier for AcceptsAnyCertificate {
     }
 }
 
-/// A server-certificate verifier that runs the ordinary chain-and-name check AND then requires the
-/// peer's SubjectPublicKeyInfo to hash (SHA-256) to one of the pinned values. The pin is layered
-/// OVER the standard verification, never in place of it: a pinned key on an otherwise-invalid chain
-/// is still a refusal.
+/// A server-certificate verifier that runs `inner` AND then requires the peer's
+/// SubjectPublicKeyInfo to hash (SHA-256) to one of the pinned values. Over the ordinary
+/// chain-and-name verifier the pin is layered on top: a pinned key on an otherwise-invalid chain is
+/// still a refusal. Over the unverified verifier it is the pin-only verifier of a `verify: pin`
+/// destination (or holds an operator pin under an explicit `unverified_tls` waiver): the peer is
+/// trusted by its pinned key alone, and the handshake signature still proves it holds that key.
 #[derive(Debug)]
 pub(crate) struct PinnedKeyVerifier {
     pub(crate) inner: Arc<dyn rustls::client::danger::ServerCertVerifier>,
