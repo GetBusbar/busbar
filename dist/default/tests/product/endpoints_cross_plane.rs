@@ -52,6 +52,28 @@ fn vkey(allowed_pools: &[&str]) -> Arc<VirtualKey> {
     })
 }
 
+/// Reads `document` as boot reads it (the linked grammar and provider planes, bound operator) and
+/// resolves it, so the config carries the provider catalogs the llm plane's models and pools are
+/// served from: an unprepared read resolves no catalogs and `/stats` and `/v1/models` see no lanes.
+fn resolve_product(document: serde_json::Value) -> busbar_kernel::config::RootCfg {
+    let deploy = crate::distribution::config_validation_application::boot_read(document)
+        .expect("the product deployment parses");
+    let protocol = crate::distribution::config_validation_application::proto_a();
+    busbar_kernel::config::resolve_with_provider_planes(
+        &deploy,
+        &std::collections::HashMap::from([(
+            "fixture".to_string(),
+            busbar_contract::yaml::from_str(&format!(
+                "protocol: {protocol}\nbase_url: http://127.0.0.1:9\n"
+            ))
+            .expect("provider definition"),
+        )]),
+        &crate::distribution::config_validation_application::linked_provider_planes(),
+    )
+    .expect("the product deployment resolves")
+    .config
+}
+
 async fn topology_app() -> Arc<App> {
     static APP: tokio::sync::OnceCell<Arc<App>> = tokio::sync::OnceCell::const_new();
     APP.get_or_init(build_topology_app).await.clone()
@@ -95,22 +117,7 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
+    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
@@ -241,22 +248,7 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
+    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
@@ -384,22 +376,7 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
+    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
@@ -490,22 +467,7 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
+    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
@@ -848,22 +810,7 @@ pools:
     document["store"] = serde_json::json!({"module": module, "settings": settings});
     document["auth"] = serde_json::json!({"chain": []});
     document["advanced"] = serde_json::json!({});
-    // 1.6.0 always needs an admin credential: bind the linked operator before the read.
-    crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(
-        &deploy,
-        &std::collections::HashMap::from([(
-            "fixture".to_string(),
-            busbar_contract::yaml::from_str("protocol: openai\nbase_url: http://127.0.0.1:9\n")
-                .expect("provider definition"),
-        )]),
-    )
-    .expect("the product deployment resolves");
+    let config = resolve_product(document);
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
