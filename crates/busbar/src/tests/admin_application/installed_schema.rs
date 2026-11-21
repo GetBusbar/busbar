@@ -5,6 +5,8 @@ use crate::root::test_plugins as plugins;
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait};
 const TOKEN: &str = "admintok";
+/// The canonical name of the signed archive these tests install through the admin API.
+const CANDIDATE: &str = "installed-schema-target";
 
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {
@@ -52,13 +54,10 @@ async fn application() -> (
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    // The target plugin arrives through the admin install under test, so the configured
-    // publisher must name it; the staged-archive scan cannot know it.
-    let mut trust = crate::root::test_plugins::trusted_config(&directory);
-    trust.trust.publishers[0]
-        .plugins
-        .push("installed-schema-target".into());
-    let operator = crate::distribution::rig::native_admin::bind_operator(&trust);
+    // The fixture publisher also signs the candidate these tests install through the admin API.
+    let plugin_config =
+        crate::root::test_plugins::trusted_config_admitting(&directory, &[CANDIDATE]);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -70,7 +69,7 @@ async fn application() -> (
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let served = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(document, trust),
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
     )
     .await;
     let (addr, server, kept) = served.into_parts();
@@ -99,8 +98,7 @@ fn declaration_candidate(
     sections: &[(&str, u32)],
     claims: &[&str],
 ) -> Vec<u8> {
-    let mut manifest =
-        plugins::manifest(kind, "installed-schema-target", plugins::FIXTURE_PUBLISHER);
+    let mut manifest = plugins::manifest(kind, CANDIDATE, plugins::FIXTURE_PUBLISHER);
     // Encode the documented pointer-free canonical metadata format directly. This fixture
     // exercises signed archive inspection, never a plugin door or executable library. The real
     // canonical reader below verifies the byte structure before the archive is signed.
@@ -126,7 +124,7 @@ fn declaration_candidate(
     );
     word(&mut rendering, manifest.abi_version);
     word(&mut rendering, 1); // max_inflight
-    bytes(&mut rendering, b"installed-schema-target");
+    bytes(&mut rendering, CANDIDATE.as_bytes());
     bytes(&mut rendering, manifest.version.as_bytes());
     for _ in 0..8 {
         word(&mut rendering, 0);
@@ -159,7 +157,7 @@ fn declaration_candidate(
     }
     word(&mut rendering, 0); // measurement_classes (BBSTMT04, fba670826c)
     let facts = busbar_contract::rendering::read(&rendering).unwrap();
-    assert_eq!(facts.name, "installed-schema-target");
+    assert_eq!(facts.name, CANDIDATE);
     manifest.statement = Some(hex::encode(rendering));
     manifest.settings_schema = legacy.map(str::to_string);
     plugins::signed(

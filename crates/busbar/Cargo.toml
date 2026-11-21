@@ -95,6 +95,8 @@ busbar-kernel-audit = { path = "../busbar-kernel-audit", features = ["test-suppo
 # Root trust tests bind admin trust to one real KernelServices (kernel test fixtures).
 busbar-kernel = { path = "../busbar-kernel", default-features = false, features = ["test-support"] }
 busbar-core-admin = { path = "../busbar-core-admin", default-features = false, features = ["test-support"] }
+# First-party fixtures carry a real release seal (`sign::seal_test_artifact`); no admission bypass.
+busbar-plugin-loader = { path = "../plugin-loader", features = ["test-support"] }
 busbar-contract = { path = "../busbar-contract", features = ["tls", "stage-probe", "test-seal"] }
 # The seam's tests count busbar_migrate's entries (MIGRATE-ON-BOOT §9 C1 (sz2)).
 busbar-migrate = { path = "../busbar-migrate", features = ["counted"] }
