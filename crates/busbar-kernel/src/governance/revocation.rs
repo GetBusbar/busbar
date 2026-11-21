@@ -157,6 +157,11 @@ impl RevocationCut {
     /// Resolves once a cut ended this connection, with the subject and the reason. The earliest
     /// admitted expiry of a live request is waited on here, with the cut: when it passes the
     /// connection is cut as expired.
+    ///
+    /// The connection's supervisor holds ONE such wait across its loop passes (one timer, not one
+    /// per pass), so a request may end while the wait is armed for its expiry: an expiry is cut
+    /// for only while it is still listed (its watch not dropped); one that is gone cuts nothing,
+    /// and the wait goes on to the next.
     pub async fn revoked(&self) -> (&str, CutReason) {
         loop {
             if let Some((subject, why)) = self.revoked.get() {
@@ -168,14 +173,22 @@ impl RevocationCut {
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .min_by_key(|(_, at, _)| *at)
-                .map(|(_, at, subject)| (*at, Arc::clone(subject)));
+                .map(|(id, at, subject)| (*id, *at, Arc::clone(subject)));
             match next {
                 None => self.fired.notified().await,
-                Some((at, subject)) => {
+                Some((id, at, subject)) => {
                     tokio::select! {
                         () = self.fired.notified() => {}
                         () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {
-                            self.fire(&subject, CutReason::Expired);
+                            let listed = self
+                                .expiries
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .iter()
+                                .any(|(watch, _, _)| *watch == id);
+                            if listed {
+                                self.fire(&subject, CutReason::Expired);
+                            }
                         }
                     }
                 }
