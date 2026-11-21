@@ -15,7 +15,7 @@ use busbar_contract::config::UpstreamCreds;
 use busbar_contract::json::{
     self, JsonContainerTrait as _, JsonValueTrait as _, Map as JsonMap, Value as JsonValue,
 };
-use busbar_contract::secret_ref::SecretRef;
+use busbar_contract::secret_ref::{SecretRef, Sugars};
 use busbar_contract::yaml::{Value as YamlValue, ValueExt};
 use serde::Deserialize;
 
@@ -478,7 +478,12 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
 /// Parses `upstreams.<name>.auth` and `upstreams.<name>.upstream_credentials` (consumers W1-K1, W1-K6): an
 /// upstream with neither key has no entry. An entry that is not a map is left to
 /// [`crate::upstreams::ConfiguredUpstreams::from_config`], which refuses it with the rest of the entry grammar.
-pub fn parse_upstream_entry(at: &str, entry: &JsonValue) -> Result<UpstreamCfg, Vec<String>> {
+/// The auth form's secret reference is read under `sugars`, the grammar of the read the entry belongs to.
+pub fn parse_upstream_entry(
+    at: &str,
+    entry: &JsonValue,
+    sugars: &Sugars,
+) -> Result<UpstreamCfg, Vec<String>> {
     let mut refused = Vec::new();
     let Some(map) = entry.as_object() else {
         return Err(vec![format!("{at}: a registration must be an object")]);
@@ -498,7 +503,7 @@ pub fn parse_upstream_entry(at: &str, entry: &JsonValue) -> Result<UpstreamCfg, 
     };
     let auth = match map.get(&"auth").filter(|v| !v.is_null()) {
         None => None,
-        Some(value) => match upstream_auth(at, value) {
+        Some(value) => match upstream_auth(at, value, sugars) {
             Ok(auth) => Some(auth),
             Err(why) => {
                 refused.push(why);
@@ -534,7 +539,7 @@ const AUTH_FORMS: &str = "`bearer`, `api_key`, `token_exchange` or `connection`"
 
 /// `upstreams.<name>.auth` (`at` = `upstreams.<name>`): an auth instance name, or a map with exactly one
 /// core-vocabulary form and an optional `cache_max_s`. No refusal repeats a value (URLs and references stay out).
-fn upstream_auth(at: &str, value: &JsonValue) -> Result<UpstreamAuthCfg, String> {
+fn upstream_auth(at: &str, value: &JsonValue, sugars: &Sugars) -> Result<UpstreamAuthCfg, String> {
     if let Some(instance) = value.as_str() {
         if instance.is_empty() || instance.trim() != instance {
             return Err(format!(
@@ -583,12 +588,12 @@ fn upstream_auth(at: &str, value: &JsonValue) -> Result<UpstreamAuthCfg, String>
         ));
     };
     let form = match word {
-        "bearer" => UpstreamAuthForm::Bearer(auth_secret(at, "bearer", Some(form))?),
+        "bearer" => UpstreamAuthForm::Bearer(auth_secret(at, "bearer", Some(form), sugars)?),
         "api_key" => {
             let m = form_map(at, word, form, &["header", "secret"])?;
             UpstreamAuthForm::ApiKey {
                 header: auth_text(at, "api_key.header", m.get(&"header"))?,
-                secret: auth_secret(at, "api_key.secret", m.get(&"secret"))?,
+                secret: auth_secret(at, "api_key.secret", m.get(&"secret"), sugars)?,
             }
         }
         "token_exchange" => {
@@ -610,6 +615,7 @@ fn upstream_auth(at: &str, value: &JsonValue) -> Result<UpstreamAuthCfg, String>
                     at,
                     "token_exchange.subject_token",
                     m.get(&"subject_token"),
+                    sugars,
                 )?,
                 subject_token_type: match m.get(&"subject_token_type") {
                     None => None,
@@ -714,13 +720,28 @@ fn auth_text(at: &str, key: &str, value: Option<&JsonValue>) -> Result<Box<str>,
     }
 }
 
-/// A required secret reference of an auth form (`key` = its path under `auth`); `none` names no credential, so
-/// it is refused here (an upstream with no credential has no `auth`).
-fn auth_secret(at: &str, key: &str, value: Option<&JsonValue>) -> Result<SecretRef, String> {
+/// A required secret reference of an auth form (`key` = its path under `auth`), read under `sugars` (the
+/// grammar of the read the registration belongs to), so a shorthand the admitted secret modules declare
+/// reads as it does everywhere else in the document; `none` names no credential, so it is refused here (an
+/// upstream with no credential has no `auth`).
+fn auth_secret(
+    at: &str,
+    key: &str,
+    value: Option<&JsonValue>,
+    sugars: &Sugars,
+) -> Result<SecretRef, String> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Err(format!("`{at}.auth.{key}` must be a secret reference"));
     };
-    match json::from_value::<SecretRef>(value) {
+    let read = |value: &JsonValue| -> Result<SecretRef, json::Error> {
+        let text = json::to_vec(value)?;
+        let mut reader = json::Deserializer::from_slice(&text);
+        let reference: SecretRef =
+            busbar_contract::secret_ref::context::deserialize(&mut reader, sugars)?;
+        reader.end()?;
+        Ok(reference)
+    };
+    match read(value) {
         Ok(SecretRef::None) => Err(format!(
             "`{at}.auth.{key}` is `none`, which names no credential; drop `{at}.auth` for an upstream that takes none"
         )),
