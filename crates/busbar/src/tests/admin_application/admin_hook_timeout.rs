@@ -109,7 +109,7 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     );
     let mut document = json::json!({
         "providers": {},
-        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
         "identity-providers": {},
@@ -138,7 +138,36 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     let client = reqwest::Client::new();
     let endpoint = format!("http://{address}/api/v1/admin/hooks/receiver");
     let metrics = format!("http://{data_address}/capture");
-    let first_metrics = client.get(&metrics).send().await.unwrap();
+    // On the data listener every export route is a keyed core route: the data chain verifies the
+    // caller before the sink is called (`min3_physical::data_export_lines`). The scraper presents a
+    // client key minted through the admin API, as a real scraper does.
+    let minted = client
+        .post(format!("http://{address}/api/v1/admin/keys"))
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "scraper"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(minted.status().as_u16(), 201, "the scraper's key mints");
+    let minted: json::Value = json::parse_value(&minted.bytes().await.unwrap()).unwrap();
+    let scraper = format!(
+        "Bearer {}",
+        minted["token"]
+            .as_str()
+            .expect("the mint returns its token once")
+    );
+    let unkeyed = client.get(&metrics).send().await.unwrap();
+    assert_eq!(
+        unkeyed.status().as_u16(),
+        401,
+        "an export route on the data listener serves no unverified caller"
+    );
+    let first_metrics = client
+        .get(&metrics)
+        .header("authorization", &scraper)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(first_metrics.status().as_u16(), 200);
     let first_metrics = first_metrics.text().await.unwrap();
     assert!(
@@ -157,7 +186,9 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201, "the real gate opens");
+    let status = created.status().as_u16();
+    let body = created.text().await.unwrap();
+    assert_eq!(status, 201, "the real gate opens: {body}");
     let old = handle.load();
     let old_timeout = budget(&old);
     assert_eq!(old_timeout, std::time::Duration::from_millis(11));
@@ -176,7 +207,12 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
         !Arc::ptr_eq(&old, &next),
         "the accepted candidate publishes atomically"
     );
-    let retained_metrics = client.get(&metrics).send().await.unwrap();
+    let retained_metrics = client
+        .get(&metrics)
+        .header("authorization", &scraper)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         retained_metrics.status().as_u16(),
         200,
