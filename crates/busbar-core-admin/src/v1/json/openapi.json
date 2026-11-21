@@ -10118,6 +10118,13 @@
           "type": "object"
         },
         "noun": "store"
+      },
+      "store.restored": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "store"
       }
     },
     "x-busbar-plugin-refusals": [
