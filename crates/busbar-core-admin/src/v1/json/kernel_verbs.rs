@@ -572,10 +572,10 @@ pub(crate) struct AmendRateHistoryReq {
     /// The start of the corrected window, in the history's instant scale (milliseconds).
     #[serde(rename = "effective_from")]
     _effective_from: u64,
-    /// The end of the corrected window; when present it must lie strictly after
-    /// `effective_from`. Absent or null: open-ended.
-    #[serde(default, rename = "effective_until")]
-    _effective_until: Option<u64>,
+    /// The end of the corrected window. Required: it must lie strictly after
+    /// `effective_from` and not after the request's arrival. Absent or null is refused.
+    #[serde(rename = "effective_until")]
+    _effective_until: u64,
     /// Why. Required and non-empty; the record keeps its SHA-256, not the text.
     #[serde(rename = "reason")]
     _reason: String,
