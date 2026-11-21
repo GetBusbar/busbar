@@ -652,6 +652,10 @@ impl ClientSink for Seeing {
     fn routed(&self, member: Option<&str>) {
         self.seen.routed(member);
     }
+
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.inner.cut()
+    }
 }
 
 /// `client`, keeping the walk's route step in `seen` when the route headers are on (`Some`);

@@ -676,6 +676,10 @@ impl ClientSink for Watched {
     fn routed(&self, member: Option<&str>) {
         self.inner.routed(member);
     }
+
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.inner.cut()
+    }
 }
 
 #[cfg(test)]
