@@ -163,18 +163,25 @@ pub fn record_before_verification(refusal: Refusal) -> crate::refusal::ClientRef
     client_refusal(&refusal.row(false), "")
 }
 
-/// `core` with its body in a route's dialect: `rendered` is the route's plane rendering the same
-/// row (D_REFUSAL_ENVELOPE). Only the body and its content type are the plane's; the status, the
-/// challenge and the headers the row fixes stay core's, so every unverified caller of the route
-/// is given one answer whoever writes the body. A rendering of another status, with no body, or
-/// holding anything but its head, body pieces and the end is not used: `core` is returned as is.
+/// `core` (core's answer to `refusal`) in a route's dialect: `rendered` is the route's plane
+/// rendering the same row (D_REFUSAL_ENVELOPE). The body, its content type and the dialect's own
+/// head fields are the plane's; the challenge and every header the row fixes stay core's, so every
+/// unverified caller of the route is given one answer whoever writes the body. The status is
+/// core's, except that an unverified caller's refusal wears the status its dialect documents for
+/// one when that is a 4xx (Bedrock's 403): the refusal stays a refusal, decided by core. A
+/// rendering of any other status, with no body, or holding anything but its head, body pieces and
+/// the end is not used: `core` is returned as is.
 #[must_use]
-pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
+pub fn in_dialect(core: CoreAnswer, refusal: Refusal, rendered: Vec<ToClient>) -> CoreAnswer {
     let mut items = rendered.into_iter();
     let Some(ToClient::Head { status, fields }) = items.next() else {
         return core;
     };
-    if status != core.status {
+    let unverified = matches!(
+        refusal,
+        Refusal::Unverified { .. } | Refusal::DigestMismatch
+    );
+    if status != core.status && !(unverified && (400..500).contains(&status)) {
         return core;
     }
     let mut body = Vec::new();
@@ -188,20 +195,22 @@ pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
     if body.is_empty() {
         return core;
     }
-    let content_type = fields
-        .into_iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(CONTENT_TYPE))
-        .map(|(_, value)| value);
     let mut answer = core;
-    if let Some(content_type) = content_type {
-        if let Some((_, value)) = answer
+    for (name, value) in fields {
+        match answer
             .fields
             .iter_mut()
-            .find(|(name, _)| name.as_slice() == CONTENT_TYPE)
+            .find(|(fixed, _)| fixed.eq_ignore_ascii_case(&name))
         {
-            *value = content_type;
+            // The body's content type is the plane's; every other header the row fixes is core's.
+            Some((fixed, fixed_value)) if fixed.eq_ignore_ascii_case(CONTENT_TYPE) => {
+                *fixed_value = value;
+            }
+            Some(_) => {}
+            None => answer.fields.push((name, value)),
         }
     }
+    answer.status = status;
     answer.body = body;
     answer
 }
