@@ -44,7 +44,15 @@ async fn test_admin_v1_all_reads_require_admin_token() {
         .as_object()
         .expect("actual documented paths")
         .iter()
-        .filter(|(path, operations)| !path.contains('{') && operations["get"].is_object())
+        // Every read that requires a credential; the listener's probes declare none
+        // (`security: []`) and answer anyone.
+        .filter(|(path, operations)| {
+            !path.contains('{')
+                && operations["get"].is_object()
+                && operations["get"]["security"]
+                    .as_array()
+                    .is_none_or(|schemes| schemes.iter().next().is_some())
+        })
         .map(|(path, _)| path)
         .collect();
     assert!(
