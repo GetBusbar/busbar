@@ -196,7 +196,11 @@ async fn a_present_malformed_floor_is_never_treated_as_absence_or_echoed() {
         )
         .await
         .unwrap_err();
-        assert!(refused.contains("malformed"));
+        // The SEC-L11 refusal names the unreadable floor and its audited remedy (#359).
+        assert!(
+            refused.contains("does not read as a version") && refused.contains("plugins/rollback"),
+            "{refused}"
+        );
         assert!(!refused.contains("private-invalid"));
         assert_eq!(
             f.kept("node-a", "busbar-hook-x").await,
