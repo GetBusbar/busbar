@@ -130,8 +130,42 @@ impl<'a> Claims<'a> {
     /// The existing expiry boundary is inclusive: expiry == native now is live.
     /// A lapsed claim may be replaced, but only while both old and new temporal
     /// conditions still hold in the same transaction as the replacement.
+    ///
+    /// For a claim whose effect lives in the Store with it (an idempotency row, a counter slot): a
+    /// restore rewinds the claim and its effect together. A claim that guards something outside the
+    /// Store (a credential's single use) is [`Self::redeem_since`].
     pub(crate) async fn redeem(&self, token: &str, expires_at: u64) -> Result<Outcome, Error> {
         self.redeem_as(token, expires_at, &[]).await
+    }
+
+    /// [`Self::redeem`] for a SINGLE-USE claim guarding something outside the Store. `issued_at`
+    /// (store seconds) is the earliest instant an earlier spend of the token could still bind this
+    /// one: a token's issue time, or `now - window` for a claim that stands for a window from its
+    /// use. After a detected Store restore (#331) a claim binding back to before the restore was
+    /// detected may have been spent in the window the restore lost, so it is answered as
+    /// [`Outcome::AlreadyClaimed`] and nothing is written.
+    pub(crate) async fn redeem_since(
+        &self,
+        token: &str,
+        issued_at: u64,
+        expires_at: u64,
+    ) -> Result<Outcome, Error> {
+        self.redeem_as_since(token, issued_at, expires_at, &[])
+            .await
+    }
+
+    /// [`Self::redeem_since`] as one distinct attempt (see [`Self::redeem_as`]).
+    pub(crate) async fn redeem_as_since(
+        &self,
+        token: &str,
+        issued_at: u64,
+        expires_at: u64,
+        attempt: &[u8],
+    ) -> Result<Outcome, Error> {
+        if self.store.restore_may_have_spent(issued_at) {
+            return Ok(Outcome::AlreadyClaimed);
+        }
+        self.redeem_as(token, expires_at, attempt).await
     }
 
     /// [`Self::redeem`] as ONE DISTINCT ATTEMPT: `attempt` (random per caller) joins the logical
