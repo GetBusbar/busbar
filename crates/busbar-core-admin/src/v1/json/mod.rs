@@ -694,6 +694,10 @@ mod tests;
 #[path = "tests/envelope_reasons.rs"]
 mod envelope_reasons;
 
+#[cfg(all(test, feature = "openapi-schema"))]
+#[path = "tests/spec_truth.rs"]
+mod spec_truth;
+
 #[cfg(test)]
 #[path = "tests/operator_file_policy_tests.rs"]
 mod operator_file_policy_tests;
