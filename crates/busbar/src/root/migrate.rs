@@ -1034,23 +1034,40 @@ pub(crate) async fn normalize_settled(
         return Ok(());
     };
     tokio::task::spawn_blocking(move || {
-        let applied = busbar_migrate::apply_settled(seen.as_str(), &path, &settled, true, |name| {
-            std::env::var(name).ok()
+        normalize_in(&path, &seen, &settled, &|text| {
+            strict_parse(text, None)?;
+            candidate(text)
         })
-        .map_err(text_of)?;
-        strict_parse(applied.text(), None)?;
-        candidate(applied.text())?;
-        let wanted = SecureString::from(applied.text());
-        match busbar_migrate::write_back(&path, &busbar_migrate::digest(seen.as_str()), &|_| {
-            Ok(wanted.as_str().to_owned())
-        }) {
-            Ok(_) => {}
-            Err(_) => tracing::warn!(
-                "the validated normalization could not be written; the authored file is kept"
-            ),
-        }
-        Ok(())
     })
     .await
     .map_err(|_| "the normalization writer did not finish".to_owned())?
+}
+
+/// [`normalize_settled`] once the document was read: apply the settled answers to `seen`, check
+/// the result with `check`, then write it back over `path` when it is still `seen`.
+fn normalize_in(
+    path: &Path,
+    seen: &SecureString,
+    settled: &[busbar_migrate::Settled],
+    check: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let applied = busbar_migrate::apply_settled(seen.as_str(), path, settled, true, |name| {
+        std::env::var(name).ok()
+    })
+    .map_err(text_of)?;
+    check(applied.text())?;
+    let wanted = SecureString::from(applied.text());
+    // The secret files are written first, under the same lock and only when config.yaml is still
+    // the document read: config.yaml never names a `.secret` file that was not written.
+    match busbar_migrate::write_back(path, &busbar_migrate::digest(seen.as_str()), &|_| {
+        busbar_migrate::write_secrets(applied.secrets())?;
+        Ok(wanted.as_str().to_owned())
+    }) {
+        Ok(_) => {}
+        Err(refusal) => tracing::warn!(
+            reason = %text_of(refusal),
+            "the validated normalization could not be written; the authored file is kept"
+        ),
+    }
+    Ok(())
 }
