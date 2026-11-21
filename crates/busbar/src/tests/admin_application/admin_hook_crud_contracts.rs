@@ -107,6 +107,7 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen": "127.0.0.1:0",
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -587,6 +588,7 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen": "127.0.0.1:0",
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1103,6 +1105,7 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen": "127.0.0.1:0",
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -1358,6 +1361,7 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen": "127.0.0.1:0",
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
