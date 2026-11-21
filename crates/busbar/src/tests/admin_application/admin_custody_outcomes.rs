@@ -238,9 +238,18 @@ fn isolated() -> bool {
             .args(["--exact", &name, "--nocapture"])
             .env(CHILD, "1")
             .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap(),
     );
+    // The child's panic is on its stderr: drained while it runs (a full pipe would stall it) and
+    // carried, location first, in the failure this test reports.
+    let mut errors = child.0.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut text = String::new();
+        errors.read_to_string(&mut text).map(|_| text)
+    });
     let until = std::time::Instant::now() + Duration::from_secs(120);
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
@@ -253,9 +262,13 @@ fn isolated() -> bool {
                 .unwrap()
                 .read_to_string(&mut output)
                 .unwrap();
+            let errors = errors.join().unwrap().unwrap();
+            let panic = errors
+                .split_once("panicked at ")
+                .map_or("", |(_, panic)| panic);
             assert!(
                 status.success(),
-                "actual custody child failed: {status}: {output}"
+                "actual custody child failed: {status}: {panic}\n--- stderr:\n{errors}\n--- stdout:\n{output}"
             );
             assert!(
                 output.contains("custody assertions completed"),
@@ -510,7 +523,7 @@ async fn abandoned_mint_finishes_replay_and_durable_settlement() {
     );
     assert_eq!(audit_rows("custody:mint", "key.create", "applied"), 1);
     assert!(matches!(
-        busbar_core_admin::idempotency::durable::claim(
+        busbar_core_admin::idempotency::durable::claim_held(
             &busbar_core_admin::idempotency::durable::scoped_store(
                 store.core.get().unwrap().clone()
             )
@@ -930,11 +943,13 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
         audit_rows("custody:applied-refresh", "key.create", "rejected"),
         0
     );
-    assert!(matches!(busbar_core_admin::idempotency::durable::claim(
+    assert!(
+        matches!(busbar_core_admin::idempotency::durable::claim_held(
         &busbar_core_admin::idempotency::durable::scoped_store(store.core.get().unwrap().clone()).unwrap(),
         &(common::credentials::principal_id("custody:applied-refresh"), create_replay_key("applied-refresh")),
         busbar_kernel::store::now(),
-    ).await, Err(busbar_core_admin::idempotency::durable::Refused::Applied(what)) if what == format!("key:{id}")));
+    ).await, Err(busbar_core_admin::idempotency::durable::Refused::Applied(what)) if what == format!("key:{id}"))
+    );
     store.fail_list.store(false, Ordering::SeqCst);
     store
         .fail_refresh_after_write
@@ -994,7 +1009,7 @@ async fn a_store_error_cannot_spoof_the_typed_committed_mint_outcome() {
         0
     );
     assert!(matches!(
-        busbar_core_admin::idempotency::durable::claim(
+        busbar_core_admin::idempotency::durable::claim_held(
             &busbar_core_admin::idempotency::durable::scoped_store(
                 store.core.get().unwrap().clone()
             )

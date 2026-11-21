@@ -133,6 +133,22 @@ fn openapi_paths_annotate_required_scope() {
                 ext if ext.starts_with("x-") => continue,
                 other => panic!("unexpected method {other} on {path}"),
             };
+            // The listener's probes take no credential, so they require no scope; nothing else
+            // is anonymous.
+            if op["security"] == serde_json::json!([]) {
+                assert!(
+                    [
+                        busbar_kernel::auth::HEALTHZ_PATH,
+                        busbar_kernel::auth::LIVEZ_PATH,
+                        busbar_kernel::auth::READYZ_PATH,
+                    ]
+                    .contains(&path.as_str())
+                        && method == "get"
+                        && op.get("x-busbar-required-scope").is_none(),
+                    "{method} {path} takes no credential but is no probe"
+                );
+                continue;
+            }
             let annotated = op["x-busbar-required-scope"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{method} {path} missing scope annotation"));
@@ -185,7 +201,7 @@ fn openapi_error_enum_matches_admin_error_codes() {
     use std::collections::BTreeSet;
     let doc = openapi_doc();
     let enum_codes: BTreeSet<String> = doc["components"]["schemas"]["Error"]["properties"]["error"]
-        ["properties"]["code"]["enum"]
+        ["properties"]["code"]["x-busbar-known-values"]
         .as_array()
         .unwrap()
         .iter()
@@ -229,8 +245,8 @@ fn openapi_error_enum_matches_admin_error_codes() {
 #[test]
 fn openapi_documents_the_loops_503_on_every_operation_it_walks() {
     let doc = openapi_doc();
-    let codes =
-        &doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]["code"]["enum"];
+    let codes = &doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]["code"]
+        ["x-busbar-known-values"];
     assert!(
         codes
             .as_array()
@@ -506,9 +522,23 @@ fn openapi_every_operation_has_a_typed_response_schema() {
                 continue;
             };
             with_body += 1;
+            let content = by_status[status]["content"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{method} {path} {status} declares no body"));
             // A live stream's body is `text/event-stream`; its schema is a component as well.
+            let streamed = content.contains_key("text/event-stream");
+            if !streamed && !content.contains_key("application/json") {
+                // A text body (the listener's probes): every representation is a typed string.
+                for (media, entry) in content {
+                    assert!(
+                        media.starts_with("text/") && entry["schema"]["type"] == "string",
+                        "{method} {path} {status} {media} is neither JSON nor a typed text body"
+                    );
+                }
+                continue;
+            }
             let content = &by_status[status]["content"];
-            let schema = if content["text/event-stream"].is_object() {
+            let schema = if streamed {
                 &content["text/event-stream"]["schema"]
             } else {
                 &content["application/json"]["schema"]
@@ -1360,4 +1390,33 @@ async fn malformed_if_match_names_the_generation_etag() {
     );
     headers.clear();
     assert_eq!(if_match_version(&headers).unwrap(), None);
+}
+
+/// `POST /ledger/amend-rate-history` refuses a body without `effective_until` (an absent or null
+/// end is a validation error in the handler), and `docs/admin-api.md` says all three of
+/// `effective_from`, `effective_until` and `reason` are required. The committed document must say
+/// the same, so a generated client sends the end of the window instead of discovering the refusal.
+#[test]
+fn amend_rate_history_request_requires_the_window_end_the_handler_requires() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/v1/json/openapi.json");
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).expect("read the committed openapi.json"))
+            .expect("the committed document parses");
+    let schema = &doc["components"]["schemas"]["AmendRateHistoryReq"];
+    let mut required: Vec<&str> = schema["required"]
+        .as_array()
+        .expect("the request schema lists its required members")
+        .iter()
+        .map(|name| name.as_str().expect("a required member name"))
+        .collect();
+    required.sort_unstable();
+    assert_eq!(
+        required,
+        ["effective_from", "effective_until", "reason"],
+        "the committed AmendRateHistoryReq must require exactly what the handler requires"
+    );
+    assert_eq!(
+        schema["properties"]["effective_until"]["type"], "integer",
+        "a required end is a non-null integer: the handler refuses null"
+    );
 }

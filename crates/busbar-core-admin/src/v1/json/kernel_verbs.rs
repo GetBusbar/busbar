@@ -469,6 +469,21 @@ pub(crate) struct OperationView {
     audit_seq: Option<u64>,
     /// The stored response body; `null` while in flight.
     response: Value,
+    /// What serves once an applied operation has completed, worked out when read; `null` while
+    /// in flight, when rejected, and while an accepted restart is still draining.
+    result: Option<OperationResult>,
+}
+
+/// A completed operation's outcome, so a client never re-reads `GET /info` to learn completion.
+#[cfg(feature = "openapi-schema")]
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct OperationResult {
+    /// The incarnation a restart's new process serves as (the reply's `incarnation_before` is
+    /// the one that drained); `null` for an operation that did not change process.
+    incarnation: Option<String>,
+    /// For a restart, the new process's configuration generation; for any other operation, the
+    /// generation it left.
+    config_generation: u64,
 }
 
 /// Where an idempotent operation stands.
@@ -572,10 +587,10 @@ pub(crate) struct AmendRateHistoryReq {
     /// The start of the corrected window, in the history's instant scale (milliseconds).
     #[serde(rename = "effective_from")]
     _effective_from: u64,
-    /// The end of the corrected window; when present it must lie strictly after
-    /// `effective_from`. Absent or null: open-ended.
-    #[serde(default, rename = "effective_until")]
-    _effective_until: Option<u64>,
+    /// The end of the corrected window. Required: it must lie strictly after
+    /// `effective_from` and not after the request's arrival. Absent or null is refused.
+    #[serde(rename = "effective_until")]
+    _effective_until: u64,
     /// Why. Required and non-empty; the record keeps its SHA-256, not the text.
     #[serde(rename = "reason")]
     _reason: String,
