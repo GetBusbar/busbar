@@ -452,6 +452,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
 
     /// A dial to `key` began; `conn` is its connection, joinable once the key is known to
     /// multiplex.
+    #[cfg(test)]
     pub(crate) fn dial_began(&mut self, key: &K, conn: &C) {
         let keyed = self.keys.entry(key.clone()).or_default();
         keyed.entry.dial_began();
@@ -462,6 +463,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
     }
 
     /// The dial's session began and stated `session`.
+    #[cfg(test)]
     pub(crate) fn dial_opened(&mut self, key: &K, session: &Session) {
         if let Some(keyed) = self.keys.get_mut(key) {
             // `dial_opened` counts the connection; `dial_began` already holds its handle.
@@ -501,6 +503,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
     /// A connection of `key` left use (failed, closed, or went idle); `same` tells its handle
     /// from the others. `dialling` = it never opened a session. The key's entry is removed with
     /// its last connection, and with it what was known of the key.
+    #[cfg(test)]
     pub(crate) fn left(&mut self, key: &K, same: impl Fn(&C) -> bool, dialling: bool) {
         let Some(keyed) = self.keys.get_mut(key) else {
             return;
@@ -537,6 +540,7 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
     }
 
     /// Keys with something in use.
+    #[cfg(test)]
     pub(crate) fn keys(&self) -> usize {
         self.keys.len()
     }

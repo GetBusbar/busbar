@@ -38,6 +38,25 @@ pub struct AuditTail {
     pub fp: [u8; 32],
 }
 
+/// One record body a base keeps (§3.9 "Kept rows first"), held in wiping custody: the base row
+/// is read from the store as a [`Secret`], and a kept copy carved out of it stays one until a
+/// walk hands it over (moved, never copied) as the [`Record`] it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub(crate) node_seq: u64,
+    body: Secret<Vec<u8>>,
+}
+
+impl From<Record> for Kept {
+    /// A live record kept for a future base: its body moves into custody (same allocation).
+    fn from(record: Record) -> Self {
+        Self {
+            node_seq: record.node_seq,
+            body: Secret::new(record.body),
+        }
+    }
+}
+
 /// The decoded `B@0` row.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Base {
@@ -46,7 +65,7 @@ pub(crate) struct Base {
     pub(super) tail: AuditTail,
     /// Copies of the few record bodies below the base that readers above it still name, in
     /// `node_seq` order. Context only: a copy is never a chain line.
-    pub(super) keep: Vec<Record>,
+    pub(super) keep: Vec<Kept>,
 }
 
 impl std::fmt::Debug for Base {
@@ -82,8 +101,23 @@ impl Base {
         self.tail
     }
 
+    /// The kept copies as the `node` records a walk feeds first: each body is MOVED out of its
+    /// custody (the same allocation, never a copy).
+    pub(super) fn into_kept_records(self, node: u64) -> Vec<Record> {
+        let seal = crate::seal::lend();
+        self.keep
+            .into_iter()
+            .map(|kept| Record::new(node, kept.node_seq, kept.body.into_exposed(&seal)))
+            .collect()
+    }
+
     pub(super) fn encode(&self) -> Result<Secret<Vec<u8>>> {
-        let kept: usize = self.keep.iter().map(|record| 4 + record.body.len()).sum();
+        let seal = crate::seal::lend();
+        let kept: usize = self
+            .keep
+            .iter()
+            .map(|kept| 4 + kept.body.expose(&seal).len())
+            .sum();
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(BASE_FIXED + kept)
@@ -98,10 +132,11 @@ impl Base {
         bytes.extend_from_slice(&self.tail.fp);
         let count = u32::try_from(self.keep.len()).map_err(|_| Error::Budget)?;
         bytes.extend_from_slice(&count.to_le_bytes());
-        for record in &self.keep {
-            let len = u32::try_from(record.body.len()).map_err(|_| Error::Budget)?;
+        for kept in &self.keep {
+            let body = kept.body.expose(&seal);
+            let len = u32::try_from(body.len()).map_err(|_| Error::Budget)?;
             bytes.extend_from_slice(&len.to_le_bytes());
-            bytes.extend_from_slice(&record.body);
+            bytes.extend_from_slice(body);
         }
         Ok(Secret::new(bytes))
     }
@@ -146,7 +181,11 @@ impl Base {
                 return Err(Error::Corrupt);
             }
             previous = decoded.node_seq;
-            keep.push(Record::new(node, decoded.node_seq, body));
+            // The kept body is copied out of the exposed row straight into wiping custody.
+            keep.push(Kept {
+                node_seq: decoded.node_seq,
+                body: Secret::new(body.to_vec()),
+            });
         }
         if at != bytes.len() {
             return Err(Error::Corrupt);

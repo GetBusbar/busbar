@@ -812,7 +812,7 @@ impl Harness {
             Refusal::new(
                 RefusalCode::Integrity,
                 "process",
-                error.clone(),
+                error.to_string(),
                 "process resources",
             )
         })?;

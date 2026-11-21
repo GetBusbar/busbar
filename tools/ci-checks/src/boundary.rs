@@ -21,12 +21,16 @@
 //!   unpacking, signature check), no branch (`if`/`while` conditions incl. `let` patterns, `match` scrutinee,
 //!   arms and guards, `matches!`) reads whether a plugin was linked or dropped in
 //!   (owner, ONE-PATH.md: "core <> 7 kinds <> drop in or compiled in (same thing)").
+//! - S12 issuer-plane-blind: `busbar-core-oauth2` (tests included) names no plane word; S2 allows `oauth`,
+//!   `dpop`, `cimd` inside that crate only. R22 keeps the kernel's `oauth_as:` block, so S12 does not ask the
+//!   kernel to drop that identifier.
 //!
 //! Over a plugin repository (`plugin-boundary <repo-dir>`, run from the plugin's CI):
 //! - S7 planes-no-auth: a plane names no authn item or word outside a third-party payload module;
 //! - S8 auth-no-planes: an auth plugin names no plane and no route;
 //! - S9 plugin-deps: `Cargo.lock` holds no other plugin's repository, no `busbar-ports`, one engine rev, and
-//!   the repo's own crates depend on no engine crate but `busbar-plugin-abi`, `busbar-plugin-test`,
+//!   no auth repo carries a `*-oauth-as` crate or states `D_SERVE_PUBLIC` with a well-known
+//!   authorization-server path, and the repo's own crates depend on no engine crate but `busbar-plugin-abi`, `busbar-plugin-test`,
 //!   `busbar-crypto-backend`;
 //! - S10 fs-by-capability: file access only in a repo whose manifest declares the filesystem need
 //!   (`[package.metadata.busbar] needs = ["filesystem"]`), never by repo name (CC-64).
@@ -122,6 +126,16 @@ const PLUGIN_ENGINE_DEPS: [&str; 3] = [
 const NEVER_IN_PLUGIN: [&str; 1] = ["busbar-ports"];
 /// S10: the manifest need that grants file access.
 const FS_NEED: &str = "filesystem";
+/// S2/S12: core's own issuance crate. The words in [`ISSUER_WORDS`] are core's protocol words inside it only.
+const ISSUER_CRATE: &str = "crates/busbar-core-oauth2/";
+/// S2: the concept words (the oauth auth plugin's vocabulary) that are core's own issuance protocol words
+/// inside [`ISSUER_CRATE`]; everywhere else in the S1 scope, the kernel included, they stay refused.
+const ISSUER_WORDS: [&str; 3] = ["oauth", "dpop", "cimd"];
+/// S9: a crate name an auth repo never carries (core serves the authorization server, not a plugin), and the
+/// well-known authorization-server paths an auth repo never serves on the public listener.
+const AUTH_NEVER_CRATE_SUFFIX: &str = "-oauth-as";
+const AUTH_SERVER_PATHS: [&str; 2] = ["oauth-authorization-server", "openid-configuration"];
+const SERVE_PUBLIC: &str = "D_SERVE_PUBLIC";
 
 // ---- the generated vocabulary ---------------------------------------------------------------------------------
 
@@ -318,6 +332,46 @@ pub(crate) fn concept_hits(
         }
     }
     hits
+}
+
+/// The concept words as S2 reads them inside the issuer crate: core's issuance protocol words are allowed.
+fn issuer_concept(list: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut out = list.clone();
+    for word in ISSUER_WORDS {
+        out.remove(&normalize(word));
+    }
+    out
+}
+
+/// S12 issuer-plane-blind: the issuer crate (tests included) holds no plane root term, plane key or plane name
+/// (the generated word list of S2, plus the planes' names). The issuance words of [`ISSUER_WORDS`] are its own.
+/// DESIGN-REFINE R22 keeps the kernel's top-level `oauth_as:` block, so the kernel is not asked to drop that
+/// identifier here; the kernel's oauth words stay refused by S2.
+pub(crate) fn issuer_blind(root: &Path, vocab: &Vocab) -> Outcome {
+    let dir = root.join(ISSUER_CRATE.trim_end_matches('/'));
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut list = issuer_concept(&vocab.concept);
+    list.extend(vocab.planes.clone());
+    let mut files = Vec::new();
+    walk_repo(&dir, &mut files)?;
+    let mut findings = Vec::new();
+    for file in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+    {
+        let relative = rel(root, file);
+        let text = std::fs::read_to_string(file).map_err(|error| format!("{relative}: {error}"))?;
+        // No parse: test items and files are read too, so no test range is skipped.
+        for (line, word) in concept_hits(&text, None, &list) {
+            findings.push(format!(
+                "{relative}:{line}: the plane word `{word}` in the issuer crate \
+                 (S12 issuer-plane-blind)"
+            ));
+        }
+    }
+    Ok(findings)
 }
 
 // ---- S3: no plane string branch --------------------------------------------------------------------------------
@@ -882,7 +936,14 @@ pub(crate) fn core_file_findings(rel: &str, text: &str, vocab: &Vocab) -> Vec<St
             Err(error) => findings.push(format!("{rel}: {error}")),
         }
     }
-    let concept: Vec<(usize, String)> = concept_hits(text, file, &vocab.concept)
+    let issuer_list;
+    let list = if rel.starts_with(ISSUER_CRATE) {
+        issuer_list = issuer_concept(&vocab.concept);
+        &issuer_list
+    } else {
+        &vocab.concept
+    };
+    let concept: Vec<(usize, String)> = concept_hits(text, file, list)
         .into_iter()
         .map(|(line, word)| (line, format!("`{word}`")))
         .collect();
@@ -975,6 +1036,7 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
         findings.extend(core_file_findings(&relative, &text, vocab));
     }
     findings.extend(foreign_kinds(root)?);
+    findings.extend(issuer_blind(root, vocab)?);
     Ok(findings)
 }
 
@@ -1298,6 +1360,19 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
         .to_string();
     let kind = own.split('-').nth(1).unwrap_or("").to_string();
     let mut findings = Vec::new();
+    if kind == "auth" {
+        for path in paths.iter().filter(|p| p.ends_with("Cargo.toml")) {
+            if let Some(name) = package_name(&read(path)?) {
+                if name.ends_with(AUTH_NEVER_CRATE_SUFFIX) {
+                    findings.push(format!(
+                        "{}: an auth repo carries the crate `{name}`; core serves the authorization \
+                         server, never a plugin (S9 plugin-deps)",
+                        rel(repo, path)
+                    ));
+                }
+            }
+        }
+    }
     let lock = repo.join("Cargo.lock");
     if lock.is_file() {
         findings.extend(lock_findings(&read(&lock)?, &own));
@@ -1352,6 +1427,19 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
         };
         for (line, note, rule) in hits {
             findings.push(format!("{relative}:{line}: {note} ({rule})"));
+        }
+        if kind == "auth" {
+            let live = production_live(&file);
+            let serves = live.iter().find(|(_, text)| text == SERVE_PUBLIC);
+            let path = live.iter().any(|(_, text)| {
+                text.contains('"') && AUTH_SERVER_PATHS.iter().any(|p| text.contains(p))
+            });
+            if let (Some((line, _)), true) = (serves, path) {
+                findings.push(format!(
+                    "{relative}:{line}: an auth plugin states `{SERVE_PUBLIC}` with a well-known \
+                     authorization-server path; core serves it (S9 plugin-deps)"
+                ));
+            }
         }
     }
     Ok(findings)

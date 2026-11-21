@@ -89,7 +89,7 @@ impl RootListener {
 
     /// The WARN line of this listener bound at the loopback `address` with neither TLS nor an acceptance.
     #[must_use]
-    pub fn loopback_line(&self, address: &str) -> String {
+    fn loopback_line(&self, address: &str) -> String {
         format!(
             "`{setting}` {address} has no TLS: it serves in the clear to this host only (it is bound to a \
              loopback address). Add `{tls}:` to secure it",

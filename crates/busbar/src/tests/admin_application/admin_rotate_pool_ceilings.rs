@@ -39,8 +39,6 @@ async fn proof_role_pool_ceiling_refuses_an_over_ceiling_rotate() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-        // The IdP is a loopback JWKS: 1.6.0 admits a private identity provider only with the
-        // private-address refusal off (docs/configuration.md `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
@@ -163,8 +161,6 @@ async fn proof_role_pool_ceiling_rotates_an_in_ceiling_key() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-        // The IdP is a loopback JWKS: 1.6.0 admits a private identity provider only with the
-        // private-address refusal off (docs/configuration.md `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
@@ -278,8 +274,6 @@ async fn a_past_ceiling_rotate_releases_its_idempotency_claim() {
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-        // The IdP is a loopback JWKS: 1.6.0 admits a private identity provider only with the
-        // private-address refusal off (docs/configuration.md `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });

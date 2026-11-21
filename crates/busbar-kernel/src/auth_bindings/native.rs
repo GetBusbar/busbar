@@ -51,7 +51,7 @@ pub struct NativeBinding {
 }
 
 /// The audit action of every BUSBAR-8026/8027 report and of a recovery.
-pub const REFRESH_ACTION: &str = "upstream_credential.refresh";
+const REFRESH_ACTION: &str = "upstream_credential.refresh";
 
 /// Names a binding's member in its credential reports. Its source is the auth instance that mints the value: the
 /// members it serves share one BUSBAR-8026 rate. Never carries the credential or a digest of it.
