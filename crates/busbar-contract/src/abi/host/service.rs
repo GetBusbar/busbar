@@ -202,10 +202,7 @@ pub mod op {
     pub const VERIFY_LOOKUP: u32 = 13;
     /// `verify.store`: RETIRED, reserved like [`VERIFY_LOOKUP`].
     pub const VERIFY_STORE: u32 = 14;
-    /// `content.scan`.
-    pub const CONTENT_SCAN: u32 = 15;
-    /// `hook.call`.
-    pub const HOOK_CALL: u32 = 16;
+    // 15 (`content.scan`) and 16 (`hook.call`): RETIRED with the door hook services. The numbers stay reserved and are never reused, so every later op keeps its number.
     /// `random.fill`.
     pub const RANDOM_FILL: u32 = 17;
     /// `need.admit`.
