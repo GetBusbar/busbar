@@ -10,7 +10,7 @@ pull `latest` or download a binary without verifying it, you are trusting the re
 
 | Key | Signs | Where it lives | Where you get it |
 |---|---|---|---|
-| **Engine artifacts key** (ECDSA P-256, cosign) | `SHA256SUMS` (bundle `SHA256SUMS.sigstore.json`), the build provenance over it (`busbar-v<V>.provenance.sigstore.json`), and the container images on Docker Hub and GHCR | A protected variable of the release pipeline's production environment. The release jobs refuse to sign unless the key's public half equals the committed public key | [`release/engine-artifacts.pub`](../release/engine-artifacts.pub), at the release tag |
+| **Engine artifacts key** (ECDSA P-256, cosign) | `SHA256SUMS` (bundle `SHA256SUMS.sigstore.json`), the build provenance over it (`busbar-v<V>.provenance.sigstore.json`), and the container images on Docker Hub | A protected variable of the release pipeline's production environment. The release jobs refuse to sign unless the key's public half equals the committed public key | [`release/engine-artifacts.pub`](../release/engine-artifacts.pub), at the release tag |
 | **Plugin root keys** `busbar-plugins-root` and `busbar-plugins-2026a` (ECDSA P-256) | Plugin **keys documents** only: each names the current plugin release signer, with an expiry and a version that only rises, and carries signed revocations | `busbar-plugins-root`: Cloud KMS at the HSM protection level, non-exportable. `busbar-plugins-2026a`: PIV slot 9C of the founder's YubiKey (PIN and touch on every signature) | **Compiled into the busbar binary** at build time from the `BUSBAR_RELEASE_PUBKEY` build input (a CI variable, not a committed file; [`.cargo/config.toml`](../.cargo/config.toml) says so), embedded verbatim, so `strings busbar \| grep busbar-plugins-` shows it. Take the list to compare against from the release notes |
 | **Plugin release signer** (named by the current keys document) | One **release manifest** per release, listing every first-party plugin artefact (name, version, target, SHA-256) | A P-256 key in our CI's secret store, vouched for by a keys document that expires after 90 days. Replacing it needs a new keys document, not a new busbar binary | Inside every plugin tarball, in the keys document a root signed ([design](design/release-trust.md)) |
 
@@ -57,7 +57,7 @@ It names the repository, the commit and the pipeline that built the release.
 ## A container image
 
 ```sh
-cosign verify --key engine-artifacts.pub getbusbar/busbar:$V      # or ghcr.io/getbusbar/busbar:$V
+cosign verify --key engine-artifacts.pub getbusbar/busbar:$V
 ```
 
 cosign prints the verified image digest. Deploy **by that digest**, in compose and in Helm
@@ -71,7 +71,7 @@ apiVersion: policy.sigstore.dev/v1beta1
 kind: ClusterImagePolicy
 metadata: { name: busbar-release }
 spec:
-  images: [{ glob: "ghcr.io/getbusbar/busbar**" }, { glob: "index.docker.io/getbusbar/busbar**" }]
+  images: [{ glob: "index.docker.io/getbusbar/busbar**" }]
   authorities:
     - key:
         data: |

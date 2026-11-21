@@ -692,15 +692,15 @@ async fn a_login_state_is_single_use() {
     let guard = LoginGuard::with_sink(no_audit);
     let expires = crate::store::now() + 600;
     assert_eq!(
-        claim_state_in(&guard, &store, "state-1", expires).await,
+        claim_state_in(&guard, &store, "state-1", expires - 600, expires).await,
         StateClaim::Fresh
     );
     assert_eq!(
-        claim_state_in(&guard, &store, "state-1", expires).await,
+        claim_state_in(&guard, &store, "state-1", expires - 600, expires).await,
         StateClaim::Replayed
     );
     assert_eq!(
-        claim_state_in(&guard, &store, "state-2", expires).await,
+        claim_state_in(&guard, &store, "state-2", expires - 600, expires).await,
         StateClaim::Fresh
     );
 }
@@ -798,7 +798,7 @@ async fn concurrent_replays_of_one_login_state_have_exactly_one_winner() {
     for _ in 0..8 {
         let (guard, store) = (guard.clone(), store.clone());
         tasks.push(tokio::spawn(async move {
-            claim_state_in(&guard, &store, "raced-state", expires).await
+            claim_state_in(&guard, &store, "raced-state", expires - 600, expires).await
         }));
     }
     let mut fresh = 0;
