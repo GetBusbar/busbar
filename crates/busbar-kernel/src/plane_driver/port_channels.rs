@@ -11,13 +11,13 @@
 //!   [`UpstreamChannels`]; its calls are awaited on the session's task. A held channel is a trait object the
 //!   session keeps by exchange, so its calls box their futures (CHANNEL routes only, never a plain request).
 //! * [`demux`] is the sessionless `PlanePort::demux`: where one inbound channel message goes.
-//! * [`decode_tick`] reads the `ADMIN_TICK` answer: PUSH and EMIT records only.
+//! * [`read_tick`] reads the `ADMIN_TICK` answer: PUSH and EMIT records only.
 //!
 //! The carrier driver that spawns the child, frames the stream and builds the generations is
 //! [`crate::channels::carrier`]; the session loop that delivers what the channels receive is [`super::port_carrier`].
 //! This file is the plane-facing half of both ([`PortDemuxer`] is the plane's `demux` for the carrier).
 
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::Arc;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
@@ -49,7 +49,7 @@ pub trait Held: Send {
         Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
     }
     /// Why the last `remote` was refused, in core's words (a mirror failure names the lines), if it says.
-    fn refusal(&self) -> Option<String> {
+    fn refusal(&self) -> Option<&str> {
         None
     }
     /// The next message from the far end, or the end of what this holds (`ChannelMsg::Ended`: a channel's generation
@@ -283,73 +283,69 @@ pub fn demux(
     Ok(found)
 }
 
-/// What an `ADMIN_TICK` answer asks core to do, read off the answer itself in answer order: no
-/// push or emit is copied out of it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TickOut {
-    answer: Vec<u8>,
-}
+/// What an `ADMIN_TICK` answer asks core to do, read off the answer itself (checked whole by [`read_tick`]): its
+/// PUSHes and its EMITs, each in answer order, borrowed, never copied.
+#[derive(Debug, Clone, Copy)]
+pub struct Tick<'a>(&'a [u8]);
 
-impl TickOut {
-    /// (ttl_s, the nested push records) for the push queue, in answer order.
-    pub fn pushes(&self) -> impl Iterator<Item = (u64, &[u8])> {
-        self.items().filter_map(|item| match item {
-            TickItem::Push(ttl_s, nested) => Some((ttl_s, nested)),
-            TickItem::Emit(..) => None,
-        })
+impl<'a> Tick<'a> {
+    /// (ttl_s, the nested push records) for the push queue.
+    pub fn pushes(self) -> impl Iterator<Item = (u64, &'a [u8])> {
+        Records::new(self.0)
+            .filter_map(Result::ok)
+            .filter(|rec| rec.tag == t::PUSH)
+            .filter_map(|rec| rec.pod_tail::<PushRec>().ok())
+            .map(|(push, nested)| (push.ttl_s, nested))
     }
 
-    /// (carrier, bytes) for `LineCarriers::emit_from_plane`, in answer order.
-    pub fn emits(&self) -> impl Iterator<Item = (u64, &[u8])> {
-        self.items().filter_map(|item| match item {
-            TickItem::Emit(carrier, bytes) => Some((carrier, bytes)),
-            TickItem::Push(..) => None,
-        })
-    }
-
-    /// Every PUSH and EMIT of the answer ([`decode_tick`] read each one whole).
-    fn items(&self) -> impl Iterator<Item = TickItem<'_>> {
-        tick_items(&self.answer).filter_map(Result::ok)
+    /// (carrier, bytes) for `LineCarriers::emit_from_plane`.
+    pub fn emits(self) -> impl Iterator<Item = (u64, &'a [u8])> {
+        Records::new(self.0)
+            .filter_map(Result::ok)
+            .filter(|rec| rec.tag == t::EMIT)
+            .filter_map(|rec| rec.pod_tail::<EmitRec>().ok())
+            .map(|(emit, bytes)| (emit.carrier, bytes))
     }
 }
 
-/// One PUSH or EMIT of an `ADMIN_TICK` answer, lent from it.
-enum TickItem<'a> {
-    Push(u64, &'a [u8]),
-    Emit(u64, &'a [u8]),
-}
-
-/// The PUSHes and EMITs of `answer`, in order; anything else is skipped.
-fn tick_items(answer: &[u8]) -> impl Iterator<Item = Result<TickItem<'_>, RecErr>> {
-    Records::new(answer).filter_map(|rec| {
-        let rec = match rec {
-            Ok(rec) => rec,
-            Err(error) => return Some(Err(error)),
-        };
-        match rec.tag {
-            t::PUSH => Some(
-                rec.pod_tail::<PushRec>()
-                    .map(|(push, nested)| TickItem::Push(push.ttl_s, nested)),
-            ),
-            t::EMIT => Some(
-                rec.pod_tail::<EmitRec>()
-                    .map(|(emit, bytes)| TickItem::Emit(emit.carrier, bytes)),
-            ),
-            _ => None,
-        }
-    })
-}
-
-/// Reads the answer of `admin(ADMIN_TICK)`, kept whole: its PUSHes and EMITs are read off it where they
-/// are used. The adapter admits PUSH and EMIT only; anything else here is a core bug and is skipped.
+/// Reads the answer of `admin(ADMIN_TICK)`: every record must frame, and every PUSH and EMIT read, before any is
+/// acted on. The adapter admits PUSH and EMIT only; anything else here is a core bug and is skipped.
 ///
 /// # Errors
 /// The bytes do not frame as records.
-pub fn decode_tick(answer: Vec<u8>) -> Result<TickOut, RecErr> {
-    if let Some(error) = tick_items(&answer).find_map(Result::err) {
-        return Err(error);
+pub fn read_tick(answer: &[u8]) -> Result<Tick<'_>, RecErr> {
+    for rec in Records::new(answer) {
+        let rec = rec?;
+        match rec.tag {
+            t::PUSH => {
+                rec.pod_tail::<PushRec>()?;
+            }
+            t::EMIT => {
+                rec.pod_tail::<EmitRec>()?;
+            }
+            _ => {}
+        }
     }
-    Ok(TickOut { answer })
+    Ok(Tick(answer))
+}
+
+/// An `ADMIN_TICK` answer [`read_tick`] checked, kept whole: what it asks is read off it ([`TickAnswer::tick`]).
+#[derive(Debug)]
+pub struct TickAnswer(Vec<u8>);
+
+impl TickAnswer {
+    /// # Errors
+    /// The bytes do not frame as records ([`read_tick`]).
+    pub fn read(answer: Vec<u8>) -> Result<Self, RecErr> {
+        read_tick(&answer)?;
+        Ok(Self(answer))
+    }
+
+    /// What the answer asks, borrowed from it.
+    #[must_use]
+    pub fn tick(&self) -> Tick<'_> {
+        Tick(&self.0)
+    }
 }
 
 #[cfg(test)]
