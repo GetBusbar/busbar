@@ -16,7 +16,7 @@ use busbar_kernel::plane_driver::port_duplex::{ClientEvent, ClientMessages, Endi
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
 use busbar_plugin_abi::transport::{MSG_BINARY, MSG_FIN, MSG_TEXT};
 
-use super::{event_of, handed_on, UpgradePipe, ADOPTED_STREAM};
+use super::{event_of, handed_on, handed_target, UpgradePipe, ADOPTED_STREAM};
 
 /// The data path's sink, as the pipe sees it: it takes every item (or none more, once `full`).
 #[derive(Default)]
@@ -467,4 +467,24 @@ fn client_credentials_never_forwarded_to_the_adopting_transport_on_an_anonymous_
         .map(|(name, _)| name)
         .collect();
     assert_eq!(handed, ["sec-websocket-key", "upgrade"]);
+}
+
+/// C18: a query parameter an admitted auth instance declares a carrier (`CF_QUERY`) is the
+/// caller's credential: the adopting transport builds the upstream upgrade from the target it is
+/// handed, so the target carries every parameter but that one, raw or form-encoded.
+#[test]
+fn a_declared_query_carrier_is_never_handed_to_the_adopting_transport() {
+    busbar_kernel::plane_driver::port::declare_query_carriers(["x_handover_query_token"]);
+    assert_eq!(
+        handed_target(
+            "/v1/realtime",
+            Some("model=m&x_handover_query_token=secret&x%5Fhandover_query_token=coded")
+        ),
+        "/v1/realtime?model=m"
+    );
+    assert_eq!(
+        handed_target("/v1/realtime", Some("model=m")),
+        "/v1/realtime?model=m"
+    );
+    assert_eq!(handed_target("/v1/realtime", None), "/v1/realtime");
 }
