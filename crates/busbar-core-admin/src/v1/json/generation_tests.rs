@@ -250,14 +250,15 @@ fn served_schema(name: &str) -> busbar_contract::json::Value {
         .clone()
 }
 
-/// The strings of the `enum` of the served schema `name`.
+/// The known values of the served open enum `name` (CONSOLE-API-GAPS #3: an extensible enum is
+/// served as a string that lists them).
 #[cfg(feature = "openapi-schema")]
 fn documented_enum(name: &str) -> Vec<String> {
     let schema = served_schema(name);
     let values = schema
-        .get("enum")
+        .get("x-busbar-known-values")
         .and_then(|values| values.as_array())
-        .unwrap_or_else(|| panic!("{name} documents an enum"));
+        .unwrap_or_else(|| panic!("{name} documents its known values"));
     values
         .iter()
         .map(|value| value.as_str().unwrap().to_string())
