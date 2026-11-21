@@ -319,7 +319,7 @@ fn register_root() {
 }
 
 fn register_diagnostics() {
-    root::linked::register_diagnostics(&LINKED);
+    root::linked::register_diagnostics();
 }
 
 /// The cores this process may use, read once from the operating system
