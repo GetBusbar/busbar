@@ -51,6 +51,35 @@ fn binding(grants: &[(&str, &[&str])]) -> RoleBindingCfg {
 /// earned from `grant`, bound to `audience` or to none. The route selects nothing: the request
 /// is admitted through its plane's own `request`, which this fixture never reaches.
 fn kinded(grant: RoleBindingCfg, kind: &str, audience: Option<&str>) -> Fixture {
+    kinded_record(
+        grant,
+        RouteRecord::stated(
+            RouteClass::Data,
+            Who::PRINCIPAL,
+            Scope::walk(kind),
+            Money::Unit,
+        ),
+        audience,
+    )
+}
+
+/// The listing of a plane whose walk kind is `kind` (`ROUTE_CATALOG`: no unit, nothing selected),
+/// otherwise as [`kinded`].
+fn listing_of(grant: RoleBindingCfg, kind: &str, audience: Option<&str>) -> Fixture {
+    kinded_record(
+        grant,
+        RouteRecord::stated(
+            RouteClass::Catalog,
+            Who::PRINCIPAL,
+            Scope::walk(kind),
+            Money::None,
+        ),
+        audience,
+    )
+}
+
+/// [`kinded`] for any principal `record`.
+fn kinded_record(grant: RoleBindingCfg, record: RouteRecord, audience: Option<&str>) -> Fixture {
     declare_stub_planes();
     let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
     let core = Arc::new(KernelServices::new());
@@ -74,12 +103,6 @@ fn kinded(grant: RoleBindingCfg, kind: &str, audience: Option<&str>) -> Fixture 
         )]),
     ));
     let app = Arc::new(app);
-    let record = RouteRecord::stated(
-        RouteClass::Data,
-        Who::PRINCIPAL,
-        Scope::walk(kind),
-        Money::Unit,
-    );
     let mounted = Mounted {
         record: record.clone(),
         route: 3,
@@ -89,7 +112,7 @@ fn kinded(grant: RoleBindingCfg, kind: &str, audience: Option<&str>) -> Fixture 
         effective: AUTH_PRINCIPAL,
         pattern: "/resource".into(),
         cred_header: None,
-        catalog: false,
+        catalog: record.class == RouteClass::Catalog,
         resource_kinds: Vec::<Box<str>>::new().into(),
     };
     let line = Line {
@@ -255,6 +278,35 @@ async fn a_key_granted_the_routes_kind_passes_the_kind_judgement() {
     }
 }
 
+/// (h) A listing is judged like every other kinded route: a key that holds no grant of the
+/// listing's walk kind (granted only another kind, or no list at all) is refused 403 at Approve,
+/// before the plane renders anything and before any replay claim, whatever audience the listing
+/// is bound to. Red before (AUTHZ-LAND 2b596c2b95): a listing required no kind, so such a key was
+/// served a 200 with an empty list where the audience-bound plane had refused it 403.
+#[tokio::test]
+async fn a_key_without_the_listings_kind_is_refused_before_the_plane_renders_it() {
+    for audience in [None, Some(YAKS_AUDIENCE)] {
+        for (stream, grant) in [(1, binding(&[("allowed_zeds", &["*"])])), (3, binding(&[]))] {
+            let f = listing_of(grant, YAK, audience);
+            assert_eq!(
+                f.route.record().class,
+                RouteClass::Catalog,
+                "the fixture is a listing"
+            );
+            assert_eq!(
+                completed(&f, stream).await,
+                Err(DataRefused::Scope),
+                "{audience:?} stream {stream}"
+            );
+            assert_eq!(
+                f.replay.0.load(Ordering::SeqCst),
+                0,
+                "{audience:?} stream {stream}: refused before its replay claim"
+            );
+        }
+    }
+}
+
 /// (e) On the production path: a verified caller whose key holds no grant of the route's kind
 /// is answered 403 where its upgrade request (or its body) would otherwise be refused first.
 /// Red before: 400 `NotAnUpgrade`. A key granted the kind keeps the input's own row.
@@ -365,20 +417,31 @@ fn a_kind_declared_after_the_key_was_written_is_held_by_no_existing_key() {
     }
 }
 
-/// A route that names no kind requires none, and a listing shows only what the grant reaches
-/// (it reaches no resource itself): the kind judgement refuses neither.
+/// A route that names no kind requires none: the kind judgement refuses no key there.
 #[test]
-fn a_route_that_names_no_kind_and_a_listing_require_no_kind() {
+fn a_route_that_names_no_kind_requires_none() {
     let free = RouteRecord::stated(RouteClass::Data, Who::PRINCIPAL, Scope::none(), Money::Unit);
+    for scopes in [None, Some(&[][..]), Some(&[(ZED, "*")][..])] {
+        assert!(holds_record_scope(&free, &key(scopes)), "{scopes:?}");
+    }
+}
+
+/// A listing names its walk kind and is judged by the one grant rule like any kinded route: a key
+/// granted that kind (a name or `*`) holds it; a key with no list, `[]`, or only another kind
+/// holds none. Red before: a listing required no kind.
+#[test]
+fn a_listing_requires_a_grant_of_its_walk_kind() {
     let listing = RouteRecord::stated(
         RouteClass::Catalog,
         Who::PRINCIPAL,
         Scope::walk(YAK),
         Money::None,
     );
-    for scopes in [None, Some(&[][..]), Some(&[(ZED, "*")][..])] {
-        assert!(holds_record_scope(&free, &key(scopes)), "{scopes:?}");
+    for scopes in [Some(&[(YAK, "y1")][..]), Some(&[(YAK, "*")][..])] {
         assert!(holds_record_scope(&listing, &key(scopes)), "{scopes:?}");
+    }
+    for scopes in [None, Some(&[][..]), Some(&[(ZED, "*")][..])] {
+        assert!(!holds_record_scope(&listing, &key(scopes)), "{scopes:?}");
     }
 }
 
