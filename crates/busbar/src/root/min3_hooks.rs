@@ -13,6 +13,8 @@ mod tests;
 /// Configuration captured before App construction consumes the candidate RootCfg.
 pub(crate) struct Plan {
     inputs: BTreeMap<String, Inputs>,
+    /// The hooks whose reject MESSAGE the operator shows the caller (`hooks.<name>.expose_message`).
+    exposed: BTreeSet<String>,
 }
 
 impl Plan {
@@ -67,7 +69,13 @@ impl Plan {
                 }
             }
         }
-        Ok(Self { inputs })
+        let exposed = cfg
+            .hooks
+            .iter()
+            .filter(|(_, hook)| hook.expose_message)
+            .map(|(name, _)| name.clone())
+            .collect();
+        Ok(Self { inputs, exposed })
     }
 
     fn check_instances(&self, instances: &[Configured]) -> Result<(), String> {
@@ -112,6 +120,17 @@ impl Environment {
             amendments: Arc::clone(&app.amendments),
             call_budget: crate::root::min3_boot::DEFAULT_CALL_BUDGET,
         })
+    }
+
+    /// Core's refusal map for a plane of this generation: the fixed texts, and the MESSAGE of every
+    /// hook the operator exposed (`hooks.<name>.expose_message: true`); every other hook's reject is
+    /// stated in core's words only.
+    pub(super) fn refusals(&self) -> busbar_kernel::refusal::CoreRefusals {
+        let mut refusals = busbar_kernel::refusal::CoreRefusals::new();
+        for hook in &self.plan.exposed {
+            refusals.expose_hook_message(hook.as_str());
+        }
+        refusals
     }
 
     pub(super) fn bind(
