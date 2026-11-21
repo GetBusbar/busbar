@@ -68,6 +68,7 @@ pub(super) struct Isolation {
 
 /// The parent side of `isolated!`: run this exact test in a child and judge it.
 pub(super) fn run_isolated(child_var: &str, witness: &str, isolation: Isolation) {
+    use std::io::Read as _;
     struct Child(std::process::Child);
     impl Drop for Child {
         fn drop(&mut self) {
@@ -84,22 +85,31 @@ pub(super) fn run_isolated(child_var: &str, witness: &str, isolation: Isolation)
             .args(["--exact", &name, "--nocapture"])
             .env(child_var, "1")
             .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .expect(isolation.spawn),
     );
+    let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let out = drain(child.0.stdout.take().map(|p| Box::new(p) as _));
+    let err = drain(child.0.stderr.take().map(|p| Box::new(p) as _));
     let until = std::time::Instant::now() + isolation.timeout;
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
-            use std::io::Read;
-            let mut output = String::new();
-            child
-                .0
-                .stdout
-                .take()
-                .unwrap()
-                .read_to_string(&mut output)
-                .unwrap();
-            assert!(status.success(), "{}: {status}: {output}", isolation.failed);
+            let output = out.join().unwrap();
+            let errors = err.join().unwrap();
+            assert!(
+                status.success(),
+                "{}: {status}: {output}\n{errors}",
+                isolation.failed
+            );
             assert!(
                 output.contains(witness),
                 "the exact child did not complete its assertions: {output}"
