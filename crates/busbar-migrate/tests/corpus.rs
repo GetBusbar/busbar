@@ -912,6 +912,7 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
         open_units: case.facts.open_units.clone(),
         catalog_keys: case.facts.catalog_keys.clone(),
         env: case_env,
+        providers_env: "BUSBAR_PROVIDERS",
         cwd: dir.to_path_buf(),
         ephemeral_stores: case.facts.ephemeral_stores.clone(),
         moves: Moves::default(),
