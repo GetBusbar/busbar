@@ -42,7 +42,7 @@ async fn deployment(pool: &str) -> Arc<App> {
     let deploy = crate::distribution::config_validation_application::boot_read_under(serde_json::json!({
         "providers": {"local": {"protocol": "anthropic", "base_url": "http://127.0.0.1:1", "api_key": {"file": credential}}},
         "pools": {"models": {"m": {"provider": "local"}}, pool: {"members": ["m"]}},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }), &plugin_config)

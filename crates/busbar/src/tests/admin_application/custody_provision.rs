@@ -288,6 +288,10 @@ async fn auto_provision_stops_at_the_group_ceiling() {
         .expect("the product deployment resolves");
     config.limits.max_auto_provisioned_groups = 2;
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    // The start stage over this plugins: block, as main runs it before any configuration is
+    // read: the dropped-in OIDC image is published as a native auth image, so its module word
+    // answers the admin chain.
+    crate::root::test_plugins::bind_operator_with_plugins(&plugin_config);
     let crate::root::min3_boot::fixture::Admitted {
         core: anchor,
         rules,

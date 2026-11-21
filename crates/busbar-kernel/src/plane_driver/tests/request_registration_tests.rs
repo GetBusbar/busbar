@@ -8,6 +8,7 @@ fn definition(name: &str, command: bool) -> Arc<UpstreamDef> {
         name: name.into(),
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         url: (!command).then(|| "https://upstream.example".into()),
         command: command.then(|| StdioCommand {
             argv: vec!["/usr/bin/true".into()],

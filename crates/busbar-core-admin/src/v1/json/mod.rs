@@ -100,6 +100,8 @@ impl AdminTransport for JsonV1 {
             .route("/usage", get(get_usage))
             .route("/config", get(get_config))
             .route("/audit", get(get_audit))
+            .route("/audit/stream", get(live::audit_stream))
+            .route("/records/stream", get(live::records_stream))
             .route(PATH_CONFIG_VALIDATE, post(validate_config))
             .route("/config/tree", get(config_tree::get))
             .route("/config/versions", get(list_config_versions))
@@ -384,6 +386,7 @@ fn base_owned(kind: &str, name: &str) -> AdminError {
         "{kind} `{name}` is defined in the base config file; edit config.yaml (the API cannot \
          silently shadow operator file config)"
     ))
+    .declared(Cond::BaseDefined)
 }
 
 fn json_body<T: serde::de::DeserializeOwned>(body: &[u8], what: &str) -> Result<T, Box<Response>> {
@@ -667,6 +670,7 @@ pub(crate) mod generation;
 mod hook_attachments;
 mod instance_settings;
 pub(crate) mod kinds;
+pub mod live;
 pub mod trust_inventory;
 mod views;
 pub(crate) use hook_attachments::attachments_of;
@@ -693,6 +697,10 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/envelope_reasons.rs"]
 mod envelope_reasons;
+
+#[cfg(all(test, feature = "openapi-schema"))]
+#[path = "tests/spec_truth.rs"]
+mod spec_truth;
 
 #[cfg(test)]
 #[path = "tests/operator_file_policy_tests.rs"]
