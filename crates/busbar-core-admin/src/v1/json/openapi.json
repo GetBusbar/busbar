@@ -396,14 +396,10 @@
             }
           },
           "effective_until": {
-            "default": null,
-            "description": "The end of the corrected window; when present it must lie strictly after\n`effective_from`. Absent or null: open-ended.",
+            "description": "The end of the corrected window. Required: it must lie strictly after\n`effective_from` and not after the request's arrival. Absent or null is refused.",
             "format": "uint64",
             "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "x-busbar-exact-number": {
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
@@ -447,6 +443,7 @@
         },
         "required": [
           "effective_from",
+          "effective_until",
           "reason"
         ],
         "type": "object"
@@ -9868,6 +9865,20 @@
         "noun": "config"
       },
       "config.egress_proxy": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "config"
+      },
+      "config.insecure_transport_accepted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "config"
+      },
+      "config.insecure_transport_removed": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -40178,7 +40189,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: invalid config; nothing changed",
+            "description": "`invalid_request`: invalid config; nothing changed, a plugin refused the request in its own words (its text and condition are in `details`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
