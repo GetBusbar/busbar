@@ -386,6 +386,7 @@ fn base_owned(kind: &str, name: &str) -> AdminError {
         "{kind} `{name}` is defined in the base config file; edit config.yaml (the API cannot \
          silently shadow operator file config)"
     ))
+    .declared(Cond::BaseDefined)
 }
 
 fn json_body<T: serde::de::DeserializeOwned>(body: &[u8], what: &str) -> Result<T, Box<Response>> {
