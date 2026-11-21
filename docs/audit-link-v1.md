@@ -7,7 +7,9 @@ This page is the whole contract for checking a busbar audit chain from the outsi
 line, its fingerprint, the page stamp and the break notice that vouch for lines, and the
 `notary_key` certificate line. The offline verifier, `busbar-audit-verify`
 ([audit-verify.md](audit-verify.md)), embeds this page and reads its field table; nothing else
-is needed.
+is needed. A line that carries selected billing evidence is sealed under
+`busbar.audit.link.v2` (journal tag `audit.v9`) instead; its fields are on
+[audit-link-v2.md](audit-link-v2.md), and it is vouched for by the page stamps on this page.
 
 The link line (journal tag `audit.v8`) is the audit line every unit seals. It is linked to its
 predecessor by a fingerprint and carries no signature of its own. Authorship is proven for a whole
