@@ -357,6 +357,10 @@ struct FeeAccount {
     state: Mutex<FeeState>,
     /// Where the final fee result is published (read by selected checkpoints without participating).
     completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
+    /// The admission's grant, whose `concurrent` slots are freed when its last participant (the
+    /// owner and every child or reservation sharing it) has settled: the same step that settles
+    /// the fee (SESSION-SLOT-ORDER). Weak: the account never keeps the grant, nor its drain hold.
+    grant: std::sync::Weak<AdmitGrant>,
 }
 
 struct FeeParticipation {
@@ -416,6 +420,11 @@ impl Drop for FeeParticipation {
         }
         // Counts alone are not completion: publish only after the existing refund mutations.
         if let Some(result) = result {
+            // Every participant has settled: the admission's slots are free in this same step,
+            // before its record can be read, never before (SESSION-SLOT-ORDER).
+            if let Some(grant) = self.account.grant.upgrade() {
+                grant.settled();
+            }
             self.account.completion.complete(result);
         }
     }
@@ -761,6 +770,9 @@ impl PlaneMoney {
                 child_incurred: false,
             }),
             completion: Arc::default(),
+            grant: grant
+                .as_ref()
+                .map_or_else(std::sync::Weak::new, Arc::downgrade),
         });
         let open = Open::new(
             money,
