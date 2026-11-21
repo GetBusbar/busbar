@@ -8,6 +8,7 @@ use crate::persistence::{
     host_records::tests::{attach, Backend},
     scoped::{migration_address, ScopedStore},
 };
+use busbar_contract::json;
 use busbar_contract::kinds::codes::KindCode;
 use std::sync::{atomic::Ordering, Arc};
 
@@ -201,6 +202,54 @@ fn wrong_store_namespace_and_missing_quiescence_do_not_consume_receipt() {
             .is_err());
     }
     fixture.arm(&host).unwrap();
+}
+
+/// The runbook's only shipped source of the store binding is `--transition-action inspect`, which
+/// prints the canonical principal-transition digest of the typed effective Store. The cold
+/// receipt must bind that exact value, from the typed view or any key order of its JSON, and
+/// the runbook must tell the operator to take it from that command.
+#[test]
+fn cold_receipt_binds_the_store_config_sha256_printed_by_inspect() {
+    const STORE: &str = r#"{"module":"opaque-store","settings":{"z":1,"nested":{"b":2,"a":1}}}"#;
+    let settings: json::Value = json::parse_typed(STORE.as_bytes()).unwrap();
+    let reordered: json::Value = json::parse_typed(
+        r#"{"settings":{"nested":{"a":1,"b":2},"z":1},"module":"opaque-store"}"#.as_bytes(),
+    )
+    .unwrap();
+    let seal = crate::seal::acquire();
+    let typed: Option<crate::config::StoreCfg> =
+        Some(busbar_contract::yaml::from_str(STORE).unwrap());
+    let typed = typed.as_ref().map(|store| store.authoring(&seal));
+    // The exact value `inspect` prints, and the Value startup fingerprints (main.rs).
+    let inspected = crate::governance::principal_transition::store_fingerprint(&typed).unwrap();
+    // Independent of both functions: sha256 of the canonical text
+    // `{"module":"opaque-store","settings":{"nested":{"a":1,"b":2},"z":1}}` (keys sorted, compact).
+    assert_eq!(
+        inspected,
+        "f3a8e54689e5907d3888777dcf52e7416f85b0510447d44fb703ea51068aec86"
+    );
+    assert_eq!(store_fingerprint(&typed).unwrap(), inspected);
+    assert_eq!(store_fingerprint(&reordered).unwrap(), inspected);
+    assert_eq!(store_fingerprint(&settings).unwrap(), inspected);
+
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    let mut receipt = fixture.receipt();
+    receipt.store_config_sha256 = inspected;
+    fixture
+        .arm_receipt(&host, receipt, &store_fingerprint(&typed).unwrap())
+        .unwrap();
+
+    // An operator cannot call a Rust function: the runbook names the shipped command and field.
+    const RUNBOOK: &str = include_str!("../../../../docs/operations/cold-record-bootstrap.md");
+    assert!(
+        RUNBOOK.contains("--principal-transition - --transition-action inspect"),
+        "cold-record runbook must name the shipped command that prints store_config_sha256"
+    );
+    assert!(
+        !RUNBOOK.contains("host_record_bootstrap::store_fingerprint"),
+        "cold-record runbook must not ask the operator to run an internal function"
+    );
 }
 
 #[test]
