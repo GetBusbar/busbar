@@ -1030,7 +1030,12 @@ fn export_restart_metadata_compares_boot_membership_module_and_effective_project
     let mut narrowed = desired.clone();
     narrowed.streams = Some(vec!["events".into()]);
     assert!(definition_requires_restart("sink", boot, Some(&narrowed)));
-    narrowed.fields = Some(vec!["seq".into(), "ts".into(), "prev_hash".into()]);
+    narrowed.fields = Some(vec![
+        "seq".into(),
+        "ts".into(),
+        "prev_hash".into(),
+        "node_id".into(),
+    ]);
     let events_projection = resolve_projection(
         "sink",
         "neutral-sink",
