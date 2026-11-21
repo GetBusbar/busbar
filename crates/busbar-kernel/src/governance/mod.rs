@@ -936,8 +936,8 @@ pub use state::identity_runtime::{IdentityClaimKey, IdentityMutationGuard};
 pub(crate) use state::key_row_expired;
 pub(crate) use state::native_runtime::{model_lanes, KeyScrape};
 pub use state::{
-    metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyMutationError, MintError,
-    PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
+    metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyEdit, KeyMutationError,
+    MintError, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 pub(crate) use state::{money_refusal, money_view};
 
