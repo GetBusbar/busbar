@@ -37,6 +37,29 @@ fn the_const_block_matches_export_stream() {
     assert_eq!(ExportStream::ALL.len(), STREAM_COUNT as usize);
 }
 
+/// PROMPTS (7) and COMPLETIONS (8) are reserved, never produced (the config-load refusal of a
+/// subscription to either is busbar-kernel's `producerless_stream_is_a_loud_config_error`). They keep
+/// their numbers and tokens, CONTENT stays 9 after them, and an image that names them in D_STREAMS
+/// still decodes: they are still in the 1.6.0 interface.
+#[test]
+fn prompts_and_completions_are_reserved_numbers() {
+    assert_eq!((STREAM_PROMPTS, STREAM_COMPLETIONS), (7, 8));
+    assert_eq!((STREAM_CONTENT, STREAM_COUNT), (9, 10));
+    for (id, token) in [
+        (STREAM_PROMPTS, "prompts"),
+        (STREAM_COMPLETIONS, "completions"),
+    ] {
+        let stream = ExportStream::ALL[id as usize];
+        assert_eq!(stream.as_token(), token);
+        assert_eq!(ExportStream::from_token(token), Some(stream));
+    }
+    let w = describe(&[&[STREAM_PROMPTS as u8, STREAM_COMPLETIONS as u8]]);
+    let streams = decode_describe(Records::new(w.as_bytes()), M_DELIVER, 0)
+        .unwrap()
+        .streams;
+    assert_eq!(streams, (1 << STREAM_PROMPTS) | (1 << STREAM_COMPLETIONS));
+}
+
 fn describe(bodies: &[&[u8]]) -> Reply {
     let mut w = Reply::new();
     for body in bodies {

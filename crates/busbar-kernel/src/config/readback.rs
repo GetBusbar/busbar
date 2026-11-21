@@ -316,6 +316,20 @@ impl ConfiguredView {
     }
 }
 
+/// THE CONFIG DIGEST of `app`'s generation (`GET /info` and `GET /config` `config_digest`): lowercase
+/// hex SHA-256 of the canonical JSON of its [`ConfiguredView`] with the live registries refreshed,
+/// the same projection the settings readback serves. Canonical because every object is key-sorted
+/// and every member's order is fixed by the projection. The view carries a secret only as its
+/// reference or presence, so the digest moves when a section changes and never with a secret
+/// value. `None` when the generation captured no view.
+#[must_use]
+pub fn config_digest(app: &crate::state::App) -> Option<String> {
+    let mut view = ConfiguredView::clone(app.configured_view.as_deref()?);
+    view.refresh_mutable_registries(app);
+    let canonical = serde_json::to_vec(&view).ok()?;
+    Some(hex::encode(crate::hashing::Sha256::digest(&canonical)))
+}
+
 // Each projection names its fields explicitly. New config members remain hidden until reviewed.
 fn health_view(health: Option<&super::HealthCfg>) -> Value {
     health.map(|h| json!({"mode": h.mode, "interval_secs": h.interval_secs, "timeout_secs": h.timeout_secs})).unwrap_or(Value::Null)
