@@ -2502,11 +2502,7 @@ async fn auth_middleware_held(
         }
 
         let method = req.method();
-        let is_mutation = method == axum::http::Method::POST
-            || method == axum::http::Method::PUT
-            || method == axum::http::Method::PATCH
-            || method == axum::http::Method::DELETE;
-        if is_mutation {
+        if crate::ratelimit::admin_request_spends_budget(&app.port_seats, method.as_str(), path) {
             let class =
                 crate::ratelimit::classify_admin_mutation(&app.port_seats, method.as_str(), path);
             let actor = principal.id.as_str();

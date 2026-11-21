@@ -16,9 +16,9 @@ use busbar_contract::SecretRef;
 #[serde(deny_unknown_fields)]
 pub struct OauthAsCfg {
     /// The 1.6-dev spelling of the issuer identity, accepted so a block written then loads
-    /// unchanged. The identity is `public_url`: a value here that names anything else leaves the
-    /// issuer serving nothing (with a boot line saying why) rather than changing an identity clients
-    /// already discovered.
+    /// unchanged. The identity is `public_url`: a value here that names anything else (or is
+    /// written with no `public_url`) refuses boot and the apply, naming this key, rather than
+    /// changing an identity clients already discovered.
     #[serde(default)]
     pub issuer: Option<String>,
 
@@ -26,9 +26,10 @@ pub struct OauthAsCfg {
     ///
     /// ABSENT: the issuer generates one key, once, for the whole deployment, and keeps it in the
     /// core store SEALED under core's at-rest key, so every node on that store signs with it and a
-    /// restart or a reload voids no token. With no at-rest key in core custody it generates none
-    /// and serves nothing. There is never a DEFAULT key: that would be a published private key that
-    /// signs valid tokens for every deployment that never set this field.
+    /// restart or a reload voids no token. With no at-rest key in core custody it generates none,
+    /// and a written block is refused, naming this key. There is never a DEFAULT key: that would be
+    /// a published private key that signs valid tokens for every deployment that never set this
+    /// field.
     #[serde(default)]
     pub signing_key: Option<SecretRef>,
 

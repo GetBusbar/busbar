@@ -578,6 +578,12 @@ path = "tests/apply_serves_the_new_providers_and_pools.rs"
 name = "e2e_1_5_5_fee_migrates"
 path = "tests/e2e_1_5_5_fee_migrates.rs"
 
+# Boots the real binary on a 1.5.5 document with root `models:` and no `pools:`, and reads the
+# config.yaml the first boot's upgrade writes.
+[[test]]
+name = "a_1_5_5_root_models_upgrade_is_written"
+path = "tests/a_1_5_5_root_models_upgrade_is_written.rs"
+
 # Boots the image's shipped default, which names the operator credential (`admin-tokens`).
 [[test]]
 name = "default_config_no_outbound"
@@ -665,7 +671,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "ec8f403c00b4887da45d0f6dd32b398be5a1ff7f" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header.
-busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "bda6b36db127a22136b2003f0a9a7b6b9bf0ea1c" }
+busbar-plane-mcp = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "c283684658ea1b6c8cdf31a5a6e7b0d8aa0487ae" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "d73ca0639049ca5c51545d752dd224cec5c2adbd" }
