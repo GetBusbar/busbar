@@ -47,16 +47,23 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
+    // The admin credential: 1.6 refuses a deployment with no operator row and no
+    // `auth.admin_auth` (BUSBAR-3115). Bind the linked first-party operator as process start
+    // binds it, and name it with settings.
+    let operator = plugins::bind_operator();
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&operator_token, "admintok").expect("write the configured operator token");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "identity-providers": {
-            "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) }
+            "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) },
+            (operator): { "module": operator, "settings": { "sha256": plugins::operator_sha256_of(&operator_token) } }
         },
         "auth": {
-            "chain": ["corp"], "signing_key": { "file": signing },
+            "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": { "corp": { "eng": { "group": "team" } } }
         },

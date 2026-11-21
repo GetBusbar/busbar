@@ -456,7 +456,7 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -602,7 +602,10 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
         "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}}),
-        "auth": { "chain": ["ordinary-oidc"], "signing_key": {"file": signing},
+        // No operator credential is bound or configured. 1.6 then refuses a deployment that leaves
+        // auth.admin_auth unset (BUSBAR-3115: there would be no admin credential), so the admin
+        // providers are listed explicitly: the same ordinary OIDC provider.
+        "auth": { "chain": ["ordinary-oidc"], "admin_auth": ["ordinary-oidc"], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
         "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
