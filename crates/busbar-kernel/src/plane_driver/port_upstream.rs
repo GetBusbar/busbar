@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
-use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
+use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
     P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY,
@@ -318,6 +318,12 @@ pub trait Members: Send {
     fn refusal(&self) -> Option<u32> {
         None
     }
+    /// The attempt just made was refused for want of the caller's own connection to a caller-mode
+    /// member's upstream (IF §12.12): the `RF_CONNECT_URL` core minted for the caller (empty = none could
+    /// be). The exchange then fails with it ([`run_attempts`]). `None` = it was not (the default).
+    fn connect_required(&self) -> Option<Box<str>> {
+        None
+    }
 }
 
 /// The far end's reply to an exchange, whole.
@@ -478,6 +484,14 @@ pub enum Attempted {
     },
     /// No member is left.
     Exhausted { attempts: u32, local_quota: bool },
+    /// Core failed the exchange before anything was sent, for want of the caller's own connection to a
+    /// caller-mode member's upstream (`piece(FROM_UPSTREAM, 0, P_ERROR, REFUSAL R_CONNECT_REQUIRED,
+    /// RF_CONNECT_URL)`, IF §12.12), and the plane answered the client with it: what the client sees so far.
+    /// No member served and nothing is billed to one.
+    Refused {
+        client: Vec<ToClient>,
+        attempts: u32,
+    },
 }
 
 /// The reply's head as the piece it is fed in: H_STATUS, PAIR*.
@@ -694,6 +708,38 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
     }
 }
 
+/// The exchange in hand failed for want of the caller's own connection (IF §12.12): the plane is told
+/// `piece(FROM_UPSTREAM, 0, P_ERROR)` with one REFUSAL `R_CONNECT_REQUIRED` and, when core minted one, the
+/// `RF_CONNECT_URL` where the caller consents. `Some` = the plane answered the client with it (what is left
+/// to hand out); `None` = it failed the attempt instead, and the walk moves on.
+async fn connect_refused<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    url: &str,
+    resolver: &Resolver<'_>,
+    effects: &dyn Effects,
+) -> Result<Option<Vec<ToClient>>, SessionError> {
+    let refusal = crate::refusal::ClientRefusal {
+        status: 403,
+        code: R_CONNECT_REQUIRED,
+        text: std::borrow::Cow::Borrowed("a connection to the upstream is required"),
+    };
+    let mut bytes = Reply::new();
+    crate::connections::connect_required(&mut bytes, &refusal, url)
+        .map_err(|_| SessionError::Encode)?;
+    let mut fed = Fed::default();
+    step(
+        task,
+        &mut fed,
+        P_ERROR,
+        bytes.as_bytes(),
+        Some(resolver),
+        effects,
+    )
+    .await?;
+    let answered = fed.began || !fed.client.is_empty() || fed.gone;
+    Ok((answered && !failing(fed.attempt.as_ref())).then_some(fed.client))
+}
+
 fn exchange_zero(exchanges: Vec<UpExchange>) -> Result<UpExchange, SessionError> {
     exchanges
         .into_iter()
@@ -804,6 +850,12 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 }
                 Err(_) => {
                     task.finish_attempt()?;
+                    if let Some(url) = members.connect_required() {
+                        if let Some(client) = connect_refused(task, &url, resolver, effects).await?
+                        {
+                            return Ok(Attempted::Refused { client, attempts });
+                        }
+                    }
                     members.failed(&member, &unsent);
                     continue;
                 }
@@ -822,6 +874,11 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             let exchange = exchange_zero(answer.exchanges)?;
             effects.dialled();
             let Ok(reply) = send.open(&member, exchange).await else {
+                if let Some(url) = members.connect_required() {
+                    if let Some(client) = connect_refused(task, &url, resolver, effects).await? {
+                        return Ok(Attempted::Refused { client, attempts });
+                    }
+                }
                 members.failed(&member, &unsent);
                 continue;
             };

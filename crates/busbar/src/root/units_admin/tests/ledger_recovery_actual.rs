@@ -269,6 +269,7 @@ async fn actual_retained_usage_resolution(compatibility_history: bool) {
         bare_admin,
         crate::root::kernel::new_kernel(),
         1 << 20,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         |dispatch| {
             crate::root::kernel::ProductionUnits::admin_over_book(
                 dispatch,

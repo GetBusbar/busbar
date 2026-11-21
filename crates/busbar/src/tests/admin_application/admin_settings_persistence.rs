@@ -805,7 +805,7 @@ async fn test_admin_v1_config_settings_restart_only_refused_on_ephemeral_store()
         |rules| rules,
     )
     .await;
-    let client = reqwest::Client::new();
+    let client = crate::root::test_plugins::operator_client();
     let endpoint = format!("http://{}/api/v1/admin/config/settings", fixture.addr);
     let set = json::Map::from_iter([(
         "/advanced/response_headers/server_timing",

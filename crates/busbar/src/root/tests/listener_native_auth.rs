@@ -1273,6 +1273,65 @@ async fn an_audience_bound_token_is_confined_to_its_door_plane() {
     );
 }
 
+/// CORE-SERVE-PRM: the RFC 9728 protected-resource metadata document of a plane bound to an
+/// audience under the deployment's public URL is core's: core mounts it on the data listener at
+/// the well-known path the route's 401 names (`{public_url}/.well-known/oauth-protected-resource`
+/// followed by the resource's path), public, and answers it itself; the plane states no route for
+/// it. Its `resource` is exactly the audience the seat is bound to (RFC 9728 section 3.3), and the
+/// only bearer method core reads is the `Authorization` header. A plane bound to no audience has no
+/// document.
+#[tokio::test]
+async fn core_serves_the_protected_resource_metadata_of_an_audience_bound_plane() {
+    #[derive(serde::Deserialize)]
+    struct Document {
+        resource: String,
+        bearer_methods_supported: Vec<String>,
+    }
+    const METADATA: &str = "/.well-known/oauth-protected-resource/aud";
+    let rig = Rig::new().await;
+    let lines = crate::root::min3_listener_plan::core_lines(&rig.handle.load(), &rig.served);
+    assert!(
+        lines.iter().any(|(path, method, auth)| path == METADATA
+            && *method == busbar_contract::route::RouteMethod::Get
+            && *auth == RouteAuth::None),
+        "core declares the audience-bound plane's metadata document, public: {lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|(path, _, _)| path == "/.well-known/oauth-protected-resource"),
+        "the plane bound to no audience has no document"
+    );
+
+    let (request, _owner) = rig.arrive_get(21, METADATA, Vec::new());
+    assert!(
+        matches!(
+            request.binding().route().target(),
+            RouteTarget::Core(RouteAuth::None)
+        ),
+        "the document is core's public route, not a plane's and not unrouted"
+    );
+    let served = request
+        .complete_public()
+        .expect("a public core route completes");
+    let answer = Answer::of(
+        served
+            .http_response()
+            .await
+            .expect("the document is answered"),
+    )
+    .await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(
+        answer.header("content-type"),
+        Some(&b"application/json"[..])
+    );
+    let document: Document =
+        busbar_contract::json::parse(&answer.body).expect("the document is JSON");
+    assert_eq!(document.resource, AUDIENCE, "RFC 9728 section 3.3");
+    assert_eq!(document.bearer_methods_supported, ["header"]);
+}
+
 /// P058B (PROOF-058 / LEDGER S-C8, the listener's half). An anonymous caller (no credential) on a
 /// principal-required route is refused with the one 401, and the listener's delivery of that
 /// refusal writes its audit count: one (listener, Authenticate, Unauthenticated, 401) count on
@@ -2656,6 +2715,7 @@ mod native_images {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            route_auth: None,
             store_migration: None,
         }
     }

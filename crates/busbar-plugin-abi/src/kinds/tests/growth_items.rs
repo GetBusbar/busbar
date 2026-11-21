@@ -262,17 +262,40 @@ fn plane_retain_max() {
     );
 }
 
+/// DESIGN-REFINE MONEY-DECLARED-UNITS: a route's money units, the next free number after D_RETAIN_MAX.
+#[test]
+fn plane_route_charges() {
+    use plane::tag as p;
+    assert_eq!(p::D_ROUTE_CHARGES, 0x01AD);
+    assert!(is_describe(p::D_ROUTE_CHARGES) && p::LIST.contains(&p::D_ROUTE_CHARGES));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_ROUTE_CHARGES));
+    assert_ne!(p::D_ROUTE_CHARGES, p::D_ROUTE_SPAN);
+    assert_ne!(p::D_ROUTE_CHARGES, p::D_RETAIN_MAX);
+}
+
+/// D6: the plane's mount, the path of the one protected resource it is, the next free number after
+/// D_ROUTE_CHARGES (ABI batch 1 numbering: money first).
+#[test]
+fn plane_mount() {
+    use plane::tag as p;
+    assert_eq!(p::D_MOUNT, 0x01AE);
+    assert!(is_describe(p::D_MOUNT) && p::LIST.contains(&p::D_MOUNT));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_MOUNT));
+    assert_ne!(p::D_MOUNT, p::D_RETAIN_MAX);
+    assert_ne!(p::D_MOUNT, p::D_ROUTE_CHARGES);
+}
+
 /// OBS-HEADER-ENTRY: the head-field rules of the entry-span choice, the next free numbers after
-/// D_RETAIN_MAX.
+/// D_MOUNT (ABI batch 1 numbering).
 #[test]
 fn plane_head_span() {
     use plane::tag as p;
     for (name, got, frozen) in [
-        ("D_HEAD_SPAN", p::D_HEAD_SPAN, 0x01AD),
-        ("HS_FIELD", p::HS_FIELD, 0x01AE),
-        ("HS_PREFIX", p::HS_PREFIX, 0x01AF),
-        ("HS_SPAN", p::HS_SPAN, 0x01B0),
-        ("HS_ROUTE", p::HS_ROUTE, 0x01B1),
+        ("D_HEAD_SPAN", p::D_HEAD_SPAN, 0x01AF),
+        ("HS_FIELD", p::HS_FIELD, 0x01B0),
+        ("HS_PREFIX", p::HS_PREFIX, 0x01B1),
+        ("HS_SPAN", p::HS_SPAN, 0x01B2),
+        ("HS_ROUTE", p::HS_ROUTE, 0x01B3),
     ] {
         assert_eq!(got, frozen, "plane::{name}");
         assert!(is_describe(got) && p::LIST.contains(&got), "plane::{name}");
