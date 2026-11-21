@@ -3,8 +3,9 @@
 # A SELF-CONTAINED workspace (the empty `[workspace]` table below): not a member of the root
 # workspace, so it never touches a normal `cargo build`/`cargo test`. It builds in the
 # busbar-release `fuzz` job (time-capped, scheduled and promotion pipelines; `[ci fuzz]` on a card
-# branch), or under `cargo fuzz` by hand. Harnesses depend on the target crates by path and change
-# no crate source. Cargo.lock is the root lock plus libfuzzer-sys, resolved by CI.
+# branch), or under `cargo fuzz` by hand. Harnesses depend on the target crates by path; private
+# parsers are reached through a default-off `fuzz` feature (busbar-core-oauth2, busbar-core-admin)
+# that adds no logic. Cargo.lock is the root lock plus libfuzzer-sys, resolved by CI.
 [package]
 name = "busbar-engine-fuzz"
 version = "0.0.0"
@@ -17,6 +18,9 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+busbar-artifact-verifier = { path = "../crates/busbar-artifact-verifier" }
+busbar-core-admin = { path = "../crates/busbar-core-admin", features = ["fuzz"] }
+busbar-core-oauth2 = { path = "../crates/busbar-core-oauth2", features = ["fuzz"] }
 busbar-json = { path = "../crates/busbar-json" }
 busbar-kernel-audit = { path = "../crates/busbar-kernel-audit" }
 busbar-kernel-wal = { path = "../crates/busbar-kernel-wal" }
@@ -40,6 +44,27 @@ bench = false
 [[bin]]
 name = "audit_linked_record"
 path = "fuzz_targets/audit_linked_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oauth2_login_cookie"
+path = "fuzz_targets/oauth2_login_cookie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "admin_cursor"
+path = "fuzz_targets/admin_cursor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact_verifier"
+path = "fuzz_targets/artifact_verifier.rs"
 test = false
 doc = false
 bench = false
