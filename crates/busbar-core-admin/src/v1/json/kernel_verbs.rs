@@ -1685,8 +1685,7 @@ fn records_doc(schema: Value) -> VerbDoc {
         ),
     ];
     for name in [
-        "kind", "instance", "key", "group", "model", "provider", "target", "outcome", "reason",
-        "unit",
+        "kind", "instance", "key", "group", "provider", "target", "outcome", "reason", "unit",
     ] {
         query.push(text(
             name,
@@ -1701,7 +1700,10 @@ fn records_doc(schema: Value) -> VerbDoc {
              the feed starts at the oldest retained record. A request scans at most \
              {RECORDS_SCAN_BOUND} sealed records, so a filtered page may be short or empty with a \
              cursor that continues. Records are per node: the `core/process` view `nodes` lists every node. Spend \
-             is priced at read by the rule `GET /usage` uses. A read: it mutates nothing and is \
+             is priced at read by the rule `GET /usage` uses. A record's plane facts are its \
+             `attributes`, as its kind's `/kinds` row declares them (`record_attributes`); \
+             `attr.<name>=<value>` filters on one exactly, and an attribute no plane declares (or \
+             the `kind` filter's plane does not) is refused. A read: it mutates nothing and is \
              never posture-gated."
         ),
         success: Success::Json(schema, "One page of records"),
