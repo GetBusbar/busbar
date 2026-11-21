@@ -39,7 +39,7 @@ use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::codec::plane::decode_provider_schema;
 use busbar_ports::plane::{
-    PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, FactRef, PortError};
@@ -98,7 +98,7 @@ pub struct PlaneDescribe {
     /// written before the item), and an LK_RETAIN STORE fails.
     pub retain_max: Option<u64>,
     /// D_REQUIRES_SECTION*: the top-level config sections this plane requires a document to carry, in
-    /// declared order, at most [`MAX_REQUIRED_SECTIONS`]. Empty: the plane requires none (a describe written
+    /// declared order, none twice. Empty: the plane requires none (a describe written
     /// before the item). Core refuses a document omitting one with the grammar's missing-field text.
     pub required_sections: Vec<Box<str>>,
     /// D_CHECKED_KIND, one per kind: the scope kinds the plane checks a caller's grant under that no
@@ -130,10 +130,10 @@ pub struct PlaneDescribe {
     /// per name at bind and reads no word of it. Empty: the plane states none (a describe written before
     /// the item), and its routes open core's `forward` span alone.
     pub route_spans: Vec<(u32, Box<str>)>,
+    /// D_HEAD_SPAN*: the head-field rules of the entry-span choice, in describe order, at most 64.
+    /// Empty: the plane states none, and its routes open their D_ROUTE_SPAN alone.
+    pub head_spans: Vec<HeadSpan>,
 }
-
-/// The most D_REQUIRES_SECTION items one describe may state.
-pub const MAX_REQUIRED_SECTIONS: usize = 8;
 
 /// The spans core opens itself: a plane may not state either as a route's entry span.
 const CORE_SPANS: [&str; 2] = ["forward", "forward_once"];
@@ -145,6 +145,66 @@ fn name_ok(w: &str, max: usize, extra: &[u8]) -> bool {
         && b[0].is_ascii_lowercase()
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
+}
+
+/// One D_HEAD_SPAN rule, its nested records in order: HS_FIELD, HS_PREFIX?, HS_SPAN?, HS_ROUTE+. A
+/// field name off `[a-z0-9-]{1,128}`, a prefix outside 1..=128 bytes, a span name off D_ROUTE_SPAN's
+/// grammar or one of core's own spans, an `own` other than 0 or 1, a route named twice, no route
+/// or a record out of that order is refused. Whether each route is declared is judged once the
+/// describe is whole.
+fn head_span(body: &[u8]) -> Result<HeadSpan, DescribeInvalid> {
+    let bad = DescribeInvalid("describe.head_span");
+    let parts = Records::new(body)
+        .collect::<Result<Vec<Rec<'_>>, RecErr>>()
+        .map_err(|_| bad)?;
+    let mut at = 0;
+    let mut next_if = |tag: u16| {
+        let r = parts.get(at).filter(|r| r.tag == tag)?;
+        at += 1;
+        Some(r)
+    };
+    let field = next_if(t::HS_FIELD).ok_or(bad)?.text().map_err(|_| bad)?;
+    let lower = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
+    if !(1..=128).contains(&field.len()) || !field.bytes().all(lower) {
+        return Err(bad);
+    }
+    let prefix = match next_if(t::HS_PREFIX) {
+        Some(r) => {
+            let prefix = r.text().map_err(|_| bad)?;
+            if !(1..=128).contains(&prefix.len()) {
+                return Err(bad);
+            }
+            Some(prefix.into())
+        }
+        None => None,
+    };
+    let span = match next_if(t::HS_SPAN) {
+        Some(r) => {
+            let name = r.text().map_err(|_| bad)?;
+            if !name_ok(name, 32, b"_") || CORE_SPANS.contains(&name) {
+                return Err(bad);
+            }
+            Some(name.into())
+        }
+        None => None,
+    };
+    let mut routes: Vec<(u32, bool)> = Vec::new();
+    while let Some(r) = next_if(t::HS_ROUTE) {
+        let on: p::HeadRouteRec = r.pod().map_err(|_| bad)?;
+        if on.own > 1 || routes.iter().any(|(route, _)| *route == on.route) {
+            return Err(bad);
+        }
+        routes.push((on.route, on.own == 1));
+    }
+    if routes.is_empty() || at != parts.len() {
+        return Err(bad);
+    }
+    Ok(HeadSpan {
+        field: field.into(),
+        prefix,
+        span,
+        routes: routes.into(),
+    })
 }
 
 /// A dotted config path (D_ADOPTS_ROOT): 1..=128 bytes of dot-separated `[a-z0-9_-]` segments.
@@ -366,7 +426,6 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.requires_section");
                 let section = rec.text().map_err(|_| bad)?;
                 if !name_ok(section, 32, b"_")
-                    || d.required_sections.len() == MAX_REQUIRED_SECTIONS
                     || d.required_sections.iter().any(|s| s.as_ref() == section)
                 {
                     return Err(bad);
@@ -502,6 +561,13 @@ pub fn decode_describe(
                 }
                 d.route_spans.push((h.route, name.into()));
             }
+            t::D_HEAD_SPAN => {
+                let rule = head_span(rec.body)?;
+                if d.head_spans.len() == 64 {
+                    return Err(DescribeInvalid("describe.head_span"));
+                }
+                d.head_spans.push(rule);
+            }
             t::D_LEGACY_CLASS => {
                 let bad = DescribeInvalid("describe.legacy_class");
                 let mut parts = Records::new(rec.body);
@@ -600,6 +666,14 @@ pub fn decode_describe(
         .all(|(route, _)| d.routes.iter().any(|r| r.route == *route))
     {
         return Err(DescribeInvalid("describe.route_span"));
+    }
+    if !d
+        .head_spans
+        .iter()
+        .flat_map(|rule| rule.routes.iter())
+        .all(|(route, _)| d.routes.iter().any(|r| r.route == *route))
+    {
+        return Err(DescribeInvalid("describe.head_span"));
     }
     for (route, name) in headers {
         let r = d.routes.iter_mut().find(|r| r.route == route);
@@ -2106,6 +2180,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             .iter()
             .find(|(declared, _)| *declared == route)
             .map(|(_, name)| &**name)
+    }
+
+    fn head_spans(&self) -> &[HeadSpan] {
+        &self.describe.head_spans
     }
 
     fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {

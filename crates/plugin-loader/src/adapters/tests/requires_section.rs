@@ -3,9 +3,9 @@
 
 //! D_REQUIRES_SECTION (ENGINE-DESCRIBE-REQUIRES-SECTION): a described plane names the top-level config sections
 //! it requires a document to carry (the llm plane: `providers`). The loader keeps them in declared order, refuses a
-//! malformed name, a repeat and more than MAX_REQUIRED_SECTIONS, and a describe written without it still loads.
+//! malformed name and a repeat, and a describe written without it still loads.
 
-use crate::adapters::plane::{decode_describe, DescribeInvalid, MAX_REQUIRED_SECTIONS};
+use crate::adapters::plane::{decode_describe, DescribeInvalid};
 use busbar_plugin_abi::plane::{self as p, tag as t};
 use busbar_plugin_abi::records::{Records, Reply, Writer};
 
@@ -46,17 +46,11 @@ fn a_describe_without_the_item_still_loads_and_requires_nothing() {
 }
 
 #[test]
-fn a_malformed_repeated_or_excess_section_is_refused() {
+fn a_malformed_or_repeated_section_is_refused() {
     let bad = Err(DescribeInvalid("describe.requires_section"));
     let long = "a".repeat(33);
     for name in ["", "Providers", "1providers", "pro-viders", long.as_str()] {
         assert_eq!(describe(&[name]), bad, "{name:?}");
     }
     assert_eq!(describe(&["providers", "providers"]), bad, "none twice");
-    let many: Vec<String> = (0..=MAX_REQUIRED_SECTIONS)
-        .map(|i| format!("s{i}"))
-        .collect();
-    let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    assert_eq!(describe(&many), bad, "at most {MAX_REQUIRED_SECTIONS}");
-    assert!(describe(&many[..MAX_REQUIRED_SECTIONS]).is_ok());
 }
