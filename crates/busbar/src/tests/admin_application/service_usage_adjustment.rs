@@ -224,8 +224,15 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status().as_u16(), 200);
-        json::parse_value(&response.bytes().await.unwrap()).unwrap()["total"].clone()
+        let status = response.status().as_u16();
+        let body = response.bytes().await.unwrap();
+        assert_eq!(
+            status,
+            200,
+            "the usage read answers: {}",
+            String::from_utf8_lossy(&body)
+        );
+        json::parse_value(&body).unwrap()["total"].clone()
     }
     let before = total(&client, addr, day).await;
     assert_eq!(
