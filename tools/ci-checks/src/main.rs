@@ -117,7 +117,7 @@ const SEAM: &str = "busbar-crypto";
 /// The backend inside the seam: a private build swaps it by `[patch]`.
 const BACKEND: &str = "busbar-crypto-backend";
 /// Crypto crates reachable only through the seam. `sha2`, `hmac` and `md-5` are what
-/// `postgres-protocol`'s SCRAM builds itself (#289).
+/// a SCRAM client builds itself (#289; the postgres store authenticates through the host).
 const SEAM_ONLY: [&str; 8] = [
     "ring",
     "sha2",
