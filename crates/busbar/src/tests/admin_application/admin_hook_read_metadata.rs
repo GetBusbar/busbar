@@ -150,8 +150,8 @@ async fn test_admin_v1_hooks_read_surface() {
     assert_eq!(h["transport"]["kind"], "plugin");
     assert_eq!(h["transport"]["target"], "webrequest");
     assert_eq!(
-        h["global"], true,
-        "named in global_hooks → reported as globally wired"
+        h["global"], false,
+        "a hook wired through pools.hooks is not a global attach (1.6 has no config key for one)"
     );
 
     let one = client

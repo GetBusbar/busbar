@@ -90,7 +90,7 @@ async fn test_admin_v1_info_reports_version_features_and_topology() {
     assert_eq!(
         body["warnings"],
         json::json!([]),
-        "a boot without --ignore-overlay carries no overlay_ignored warning"
+        "a boot without --config-only carries no overlay_ignored warning"
     );
 
     let deployment_id = body["deployment_id"].as_str().expect("deployment_id");
