@@ -1353,4 +1353,93 @@ mod driven {
         assert!(!conn.live(), "a closed session carries no other exchange");
         assert!(!conn.reusable(), "and is never lent");
     }
+
+    /// Every E_HEAD records run [`heading`] was handed, in order.
+    static HEADS: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+
+    /// [`answer_by_close`], each E_HEAD's records kept in [`HEADS`].
+    fn heading(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        if let Call::Emit { piece, parts, .. } = call {
+            if piece & wire::E_HEAD != 0 {
+                let head = parts.head.unwrap_or_default().to_vec();
+                HEADS.lock().expect("the heads").push(head);
+            }
+        }
+        answer_by_close(call, sink);
+    }
+
+    /// The tags of `head`'s records and the value of each U64 one (`H_BUDGET_NS`, `H_BODY_LEN`).
+    fn tags_of(head: &[u8]) -> Vec<(u16, Option<u64>)> {
+        let mut out = Vec::new();
+        let mut recs = Records::new(head);
+        while let Some(rec) = recs.next_rec() {
+            let rec = rec.expect("a well-formed head");
+            let value = matches!(rec.tag, tag::H_BUDGET_NS | tag::H_BODY_LEN)
+                .then(|| rec.pod::<U64Rec>().expect("a U64 record").value);
+            out.push((rec.tag, value));
+        }
+        out
+    }
+
+    /// The E_HEAD of one dialled exchange of `head`, as the framer received it.
+    async fn the_head_framed(sent: NativeHead, body_follows: bool) -> Vec<u8> {
+        let (addr, far) = plain_far_end(hold);
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        let mut drives = Drives::default();
+        drives
+            .until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        framed(&mut conn, heading);
+        HEADS.lock().expect("the heads").clear();
+        let mut head = Some(sent);
+        let stream = drives
+            .until(|cx| conn.poll_send_head(cx, &mut head, body_follows))
+            .await
+            .expect("the head goes");
+        let framed = HEADS
+            .lock()
+            .expect("the heads")
+            .pop()
+            .expect("the framer was handed the head");
+        conn.reset(stream);
+        drop(conn);
+        far.join().expect("the far end");
+        framed
+    }
+
+    /// C-GRPC-DEADLINE (round 22, IF §3 H_BUDGET_NS, §8.7 `emit`), the core arm: a client E_HEAD of a
+    /// request with a deadline and a fixed body ends in core's H_BUDGET_NS, then H_BODY_LEN, the budget
+    /// being what remains of the request's deadline when the head goes (never above it, at least 1 ns) and
+    /// the length the body's; a request with no deadline and a streamed body states neither record. The
+    /// `grpc-timeout` the framer derives from it is transport-grpc's P arm.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_client_head_ends_in_the_budget_then_the_body_length() {
+        let within = Duration::from_secs(5);
+        let mut budgeted = head();
+        budgeted.budget = Some(within);
+        budgeted.body_len = Some(4);
+        let tags = tags_of(&the_head_framed(budgeted, true).await);
+        let n = tags.len();
+        assert!(n >= 2, "{tags:?}");
+        assert_eq!(
+            (tags[n - 2].0, tags[n - 1].0),
+            (tag::H_BUDGET_NS, tag::H_BODY_LEN),
+            "core's two records end the head, the budget first: {tags:?}"
+        );
+        let budget = tags[n - 2].1.expect("a budget");
+        assert!(
+            (1..=u64::try_from(within.as_nanos()).expect("ns")).contains(&budget),
+            "the budget is never above the request's deadline: {budget} ns"
+        );
+        assert_eq!(tags[n - 1].1, Some(4), "the fixed body's length");
+
+        let plain = tags_of(&the_head_framed(head(), false).await);
+        assert!(
+            plain
+                .iter()
+                .all(|(tag, _)| !matches!(*tag, tag::H_BUDGET_NS | tag::H_BODY_LEN)),
+            "no deadline and no fixed body: neither record: {plain:?}"
+        );
+    }
 }
