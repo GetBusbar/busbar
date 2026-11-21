@@ -7,7 +7,7 @@ use crate::abi::mechanism::call::AbiStr;
 
 pub use crate::abi::host::service::{ServiceFn, ServiceHead, ServiceOut};
 
-/// The index of each slot in [`IoSlots`], in table order.
+/// The number of each host I/O service.
 pub mod op {
     /// `io.open`.
     pub const OPEN: u32 = 0;
@@ -31,9 +31,6 @@ pub mod op {
     pub const ENDS: u32 = 9;
 }
 
-/// How many slots [`IoSlots`] holds.
-pub const SLOTS: u32 = 10;
-
 /// The most bytes an address the host writes may take: the caller lends at least this many.
 pub const MAX_ADDR: usize = 256;
 
@@ -41,37 +38,6 @@ pub const MAX_ADDR: usize = 256;
 #[must_use]
 pub const fn may_pend(slot: u32) -> bool {
     matches!(slot, op::ACCEPT | op::READ | op::WRITE | op::READY)
-}
-
-/// THE HOST'S I/O TABLE: one [`ServiceFn`] per [`op`], in index order. A NULL slot is one this host
-/// does not offer.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct IoSlots {
-    /// `size_of::<IoSlots>()`.
-    pub size: u32,
-    /// [`SLOTS`].
-    pub slots: u32,
-    /// [`op::OPEN`], in `OpenIn`.
-    pub open: Option<ServiceFn>,
-    /// [`op::LISTEN`], in [`ListenIn`].
-    pub listen: Option<ServiceFn>,
-    /// [`op::ACCEPT`], in `AddrIn`.
-    pub accept: Option<ServiceFn>,
-    /// [`op::READ`], in [`ReadIn`].
-    pub read: Option<ServiceFn>,
-    /// [`op::WRITE`], in [`WriteIn`].
-    pub write: Option<ServiceFn>,
-    /// [`op::READY`], in `ReadyIn`.
-    pub ready: Option<ServiceFn>,
-    /// [`op::SHUT`], in `ShutIn`.
-    pub shut: Option<ServiceFn>,
-    /// [`op::CLOSE`], in `HandleIn`.
-    pub close: Option<ServiceFn>,
-    /// [`op::SPAWN`], in `SpawnIn`.
-    pub spawn: Option<ServiceFn>,
-    /// [`op::ENDS`], in `AddrIn`.
-    pub ends: Option<ServiceFn>,
 }
 
 /// `io.listen`'s `in`.

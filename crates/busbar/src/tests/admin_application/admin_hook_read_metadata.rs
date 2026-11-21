@@ -320,25 +320,15 @@ async fn test_admin_v1_plugins_catalog_by_type() {
         .expect("the built-in keys verifier is always listed");
     assert_eq!(keys["loader"], "compiled-in");
     assert_eq!(keys["type"], "auth");
-    let admin_tokens = a_items.iter().find(|p| {
-        p["name"]
-            == crate::distribution::rig::native_admin::bind_operator(
-                &crate::root::test_plugins::trusted_config(&directory),
-            )
-    });
-    assert_eq!(
-        admin_tokens.is_some(),
-        busbar_kernel::preflight::linked_auth_names().contains(
-            &crate::distribution::rig::native_admin::bind_operator(
-                &crate::root::test_plugins::trusted_config(&directory)
-            )
-        ),
-        "the operator credential is listed iff linked"
+    // The old door's linked auth rows are gone (OLD-DOOR-RETIRE): nothing links the operator
+    // credential in, so the catalog never lists it as a linked row.
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
     );
-    if let Some(admin_tokens) = admin_tokens {
-        assert_eq!(admin_tokens["loader"], "compiled-in");
-        assert_eq!(admin_tokens["type"], "auth");
-    }
+    assert!(
+        a_items.iter().all(|p| p["name"] != operator),
+        "the operator credential is never listed as a linked row: {a_items:?}"
+    );
 
     let hooks: json::Value = get("hooks").await.json().await.unwrap();
     let h_items = hooks["items"].as_array().unwrap();
