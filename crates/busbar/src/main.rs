@@ -2208,6 +2208,11 @@ pub(crate) mod native_listener_fixture;
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
 
+/// The per-request work-budget gate (`perf/work-budget.toml`), on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/work_budget.rs"]
+mod work_budget;
+
 /// MONEY, LEDGER M-3 (PROOF-082): an uncounted native local answer is charged nothing, on the fixture.
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_local_money.rs"]
