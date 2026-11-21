@@ -20,8 +20,7 @@ use crate::plane_driver::port::PortDriver;
 use crate::plane_driver::port_auth::NoTickets;
 use crate::plane_driver::port_routes::{plan, Mounted, PortRoutes, RouteRefused};
 use crate::plane_driver::timing::{
-    Entry, Segment, Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX,
-    FORWARD_TARGET, SPAN_FIELDS_MAX,
+    Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX, FORWARD_TARGET,
 };
 use crate::plane_driver::CoreAudit;
 use crate::refusal::RefusalMap;
@@ -78,8 +77,8 @@ impl PortDriver {
 /// The spans the driver opens (DESIGN-REFINE section 14), built once as it binds: `forward` with
 /// core's two fields and one per FK_LABEL fact the plane declared (the first
 /// [`FORWARD_LABELS_MAX`], in describe order; a label named as one of core's fields, or twice, is
-/// not one), and one entry callsite per mounted route that states D_ROUTE_SPAN. Core reads no
-/// word of either: names and fields are the plane's data.
+/// not one), and one field-less entry callsite per mounted route that states D_ROUTE_SPAN. Core reads no
+/// word of either: the entry names are the plane's data.
 fn bind_spans(port: &dyn PlanePort, mounted: &BTreeMap<u32, Arc<Mounted>>) -> Spans {
     use busbar_plugin_abi::plane::FK_LABEL;
     let mut fields: Vec<&str> = FORWARD_FIELDS.to_vec();
@@ -93,63 +92,16 @@ fn bind_spans(port: &dyn PlanePort, mounted: &BTreeMap<u32, Arc<Mounted>>) -> Sp
     }
     let forward = site(FORWARD_TARGET, "forward", &fields);
     let mut entries = BTreeMap::new();
-    for (route, at) in mounted {
+    for route in mounted.keys() {
         let Some(name) = port.route_span(*route) else {
             continue;
         };
         if name.is_empty() || CORE_SPANS.contains(&name) {
             continue;
         }
-        let (segments, names) = pattern_fields(&at.pattern);
-        entries.insert(
-            *route,
-            Entry {
-                site: site(ENTRY_TARGET, name, &names),
-                segments,
-            },
-        );
+        entries.insert(*route, site(ENTRY_TARGET, name, &[]));
     }
     Spans { forward, entries }
-}
-
-/// A route pattern's segments and the field names its placeholders give, in pattern order: one
-/// `{name}` per segment (with literal text around it) or a final `{*name}`. A placeholder named
-/// twice, or past [`SPAN_FIELDS_MAX`], fills no field.
-fn pattern_fields(pattern: &str) -> (Box<[Segment]>, Vec<&str>) {
-    let mut names: Vec<&str> = Vec::new();
-    let mut segments = Vec::new();
-    let path = pattern.strip_prefix('/').unwrap_or(pattern);
-    for part in path.split('/') {
-        let placeholder = part.find('{').and_then(|open| {
-            let close = open + part[open..].find('}')?;
-            Some((open, close))
-        });
-        let Some((open, close)) = placeholder else {
-            segments.push(Segment::Literal);
-            continue;
-        };
-        let inner = &part[open + 1..close];
-        let (catch_all, name) = match inner.strip_prefix('*') {
-            Some(name) => (true, name),
-            None => (false, inner),
-        };
-        if name.is_empty() || names.contains(&name) || names.len() == SPAN_FIELDS_MAX {
-            segments.push(Segment::Literal);
-            continue;
-        }
-        let field = names.len();
-        names.push(name);
-        segments.push(if catch_all {
-            Segment::CatchAll { field }
-        } else {
-            Segment::Param {
-                prefix: part[..open].into(),
-                suffix: part[close + 1..].into(),
-                field,
-            }
-        });
-    }
-    (segments.into_boxed_slice(), names)
 }
 
 /// The bound span callsites, one per distinct (target, name, fields): a plane bound again in a
