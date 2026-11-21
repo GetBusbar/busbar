@@ -1084,8 +1084,8 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
             "{url}: {refusal}"
         );
     }
-    assert!(provider_acceptance_refusal("p", None)
-        .is_some_and(|r| r.contains("the provider has no token_url")));
+    // PV-2: with no token endpoint the acceptance is the connection's own, for its own destination alone.
+    assert_eq!(provider_acceptance_refusal("p", None), None);
     // Config load judges the effective token_url (the catalog's here) and never takes the consent from
     // the catalog.
     let catalog = |extra: &str| {
