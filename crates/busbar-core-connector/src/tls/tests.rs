@@ -44,10 +44,9 @@ impl TlsFixture {
         let mut bindings = Vec::new();
         let mut bind = |role: &str, value: Result<&str, &str>| {
             let module = format!("test-tls-{id}-{role}");
-            let settings: busbar_contract::plugin_settings::Settings = serde_json::from_value(
-                serde_json::json!({"descriptor":"PRIVATE_FIXTURE_DESCRIPTOR"}),
-            )
-            .unwrap();
+            let settings: busbar_contract::plugin_settings::Settings =
+                busbar_contract::json::parse_str(r#"{"descriptor":"PRIVATE_FIXTURE_DESCRIPTOR"}"#)
+                    .unwrap();
             bindings.push((
                 module.clone(),
                 settings.clone(),
