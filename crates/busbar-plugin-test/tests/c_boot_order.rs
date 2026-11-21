@@ -54,6 +54,7 @@ fn spec<'a>(identity: &'a str, name: &'a str, config: &'a [u8]) -> InstanceSpec<
         limits: InstanceLimits::default(),
         public_url: None,
         caller_upstreams: &[],
+        route_auth: None,
     }
 }
 
