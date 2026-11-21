@@ -1757,9 +1757,10 @@ fn provider_credentials_resolve(
 /// section 2: always present, no enable switch), with the accepted `oauth_as:` settings block when
 /// the operator wrote one and with none otherwise. The build never fails for a missing
 /// precondition: the owner answers with a handle that serves nothing until public_url, a core store
-/// and a protected resource are all there. `None` only when this build links no owner (the
-/// composition root always installs one); a block no owner accepted was refused by `resolve`, and
-/// is refused here too, never ignored.
+/// and a protected resource are all there. What the owner refuses (a written block it cannot build,
+/// a reload it cannot apply) refuses boot and the apply, naming the key. `None` only when this
+/// build links no owner (the composition root always installs one); a block no owner accepted was
+/// refused by `resolve`, and is refused here too, never ignored.
 pub(crate) async fn build_issuer(
     block: Option<&config::CheckedIssuance>,
     resolve_secret: impl Fn(
@@ -1804,7 +1805,7 @@ pub(crate) async fn build_issuer(
             admin_origin,
             custody,
         })
-        .await,
+        .await?,
     ))
 }
 
@@ -2046,8 +2047,9 @@ async fn build_app_native(
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
     // The protected resources are the settled route audiences of the plane instances whose admitted
-    // images serve HTTP routes (r3 section 2.3); the grammar carries that judgement. Taken here,
-    // while `cfg` is whole.
+    // images serve HTTP routes (r3 section 2.3; `<term>.routes.<id>.audience`, D6, CC-53): the same
+    // audiences the seats are bound to. The grammar carries the HTTP judgement. Taken here, while
+    // `cfg` is whole.
     let protected_resources: Vec<String> =
         config::recognizer::plane_audiences(&cfg.min3.route_audiences, |instance| {
             cfg.grammar()
