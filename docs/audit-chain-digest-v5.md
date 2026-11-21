@@ -88,7 +88,7 @@ Changing any key byte or the presence flag changes the preimage.
 
 ## Journal representation
 
-This is verify-only: this build seals every new record as [V7](audit-chain-digest-v7.md). A V5 record
+This is verify-only: 1.6.0 seals every new line as a [link line](audit-link-v1.md). A V5 record
 uses tag `audit.v5` and recipe `busbar.audit.digest.v5`. The old common
 prefix and suffix remain, except that the ordinal slot is replaced by a presence
 number 0 or 1 and, only when present, a u32-length-prefixed binary blob of exactly
