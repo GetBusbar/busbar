@@ -647,6 +647,16 @@ pub trait ClientSink: Send + Sync {
     /// the walk (refused at admission, or answered by its plane alone) tells nothing. Default: not
     /// kept.
     fn routed(&self, _member: Option<&str>) {}
+
+    /// THE CORE-DECIDED END of this client side, where it has one: fired when core ends the
+    /// request itself (its key revoked, disabled, rotated or expired, a drain, a deadline, its
+    /// connection gone). A session waiting on its far end lets the far end go when it fires, as
+    /// when the client went away, so the unit settles at the cut, billed the usage its plane
+    /// stated before it, and not when the far end next speaks. Default: none (the session learns
+    /// the client is gone only at its next item).
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        None
+    }
 }
 
 /// A running session goes on only while its unit is within budget: once the money cut the unit at its spend
@@ -1488,24 +1498,25 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if req.identity != data.identity().identity_records() {
                 return Err(not_driven("the plane input carries another identity"));
             }
-            if req.method != data.snapshot().method()
-                || req.path != data.snapshot().path()
-                || req.query != data.snapshot().query()
-            {
-                return Err(not_driven("the plane input names another method or target"));
-            }
-            if body != data.snapshot().body() {
-                return Err(not_driven("the plane input carries another body"));
-            }
-            // The plane is lent the snapshot's fields by the one rule that lends them (`HttpIn::each_header`):
-            // never a client credential field nor a declared carrier, whatever the route's chain read, and never
-            // the route's withheld carriers. No credential is ever lent to make the two heads equal.
+            // The plane is lent the snapshot's query and fields by the one rule that lends them (`HttpIn::query`,
+            // `HttpIn::each_header`): never a client credential field nor a declared carrier, whatever the
+            // route's chain read, and never the route's withheld carriers. No credential is ever lent to make
+            // the two heads equal.
             let mut admitted = super::port::HttpIn::new(
                 super::port::HttpHead::Snapshot(Arc::clone(data.snapshot())),
                 bytes::Bytes::new(),
                 req.request_id,
             );
             admitted.withhold(Arc::clone(data.withheld()));
+            if req.method != data.snapshot().method()
+                || req.path != data.snapshot().path()
+                || req.query != &*admitted.query()
+            {
+                return Err(not_driven("the plane input names another method or target"));
+            }
+            if body != data.snapshot().body() {
+                return Err(not_driven("the plane input carries another body"));
+            }
             let mut lent = req.headers.iter();
             let mut same = true;
             admitted.each_header(|name, value| {
@@ -1574,7 +1585,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
-            held: Channels::new(),
+            held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
             labels,
@@ -1616,7 +1627,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
-            held: Channels::new(),
+            held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
             labels: super::port_serve::Labels::new(),
@@ -2079,14 +2090,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     answer.audits.push(AuditRow {
                         verdict: AUDIT_DEGRADED,
                         action: super::port_money::ACTION_ROUNDED.into(),
-                        resource: format!(
-                            "unit:{} class:{class}",
+                        resource: crate::cold::plane_driver::rounded_class_resource(
                             self.invocation
                                 .as_ref()
                                 .expect("committed task has invocation")
-                                .unit()
-                        )
-                        .into(),
+                                .unit(),
+                            class,
+                        ),
                     });
                 }
             }
@@ -2109,14 +2119,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.audits.push(AuditRow {
                     verdict: AUDIT_DEGRADED,
                     action: super::port_money::ACTION_ROUNDED.into(),
-                    resource: format!(
-                        "unit:{} class:{class}",
+                    resource: crate::cold::plane_driver::rounded_class_resource(
                         self.invocation
                             .as_ref()
                             .expect("selected task has invocation")
-                            .unit()
-                    )
-                    .into(),
+                            .unit(),
+                        class,
+                    ),
                 });
             }
         }
