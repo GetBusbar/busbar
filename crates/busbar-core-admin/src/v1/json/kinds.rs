@@ -274,6 +274,28 @@ fn plane_config(sections: &Map, decl: &PlaneDecl) -> Value {
     Value::from(config)
 }
 
+/// Each configured plane's own configuration keyed by its instance id, as `GET /config` carries
+/// it: the same `config` the plane's instance serves here, under the same secret rule, opaque to
+/// core (RULES D.1: a plane's block is handed over whole; core has no pools or models section).
+pub(crate) fn plane_configs(
+    app: &App,
+) -> Result<std::collections::BTreeMap<String, serde_json::Value>, AdminError> {
+    let sections = super::config_tree::under_rule(app, |rule| {
+        super::config_tree::projected_sections(app, rule)
+    });
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .copied()
+        .filter(|decl| app.plane_configured(decl))
+        .map(|decl| {
+            let bytes = busbar_contract::json::to_vec(&plane_config(&sections, decl))
+                .map_err(|_| AdminError::Internal)?;
+            let config = serde_json::from_slice(&bytes).map_err(|_| AdminError::Internal)?;
+            Ok((decl.key.to_owned(), config))
+        })
+        .collect()
+}
+
 fn sha(bytes: &[u8]) -> String {
     busbar_contract::redacted::sha256_hex(bytes)
 }

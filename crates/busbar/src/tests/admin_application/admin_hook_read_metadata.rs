@@ -470,10 +470,12 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
+    // An LLM-plane dialect: pool `p` is the llm plane's section, and the first linked dialect
+    // may belong to another plane (gemini-decisions), which the llm plane refuses to serve.
     let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
-        .next()
-        .expect("a linked provider dialect");
+        .find(|protocol| *protocol == "openai")
+        .expect("the linked openai provider dialect");
     let definitions = std::collections::HashMap::from([(
         "prov".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
@@ -514,16 +516,25 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
 
     assert_eq!(body["version"], 0, "fresh config is version 0");
     assert!(body["auth"]["chain"].is_array());
-    assert!(body["pools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["name"] == "p"));
-    assert!(body["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["model"] == "m"));
+    // Core's admin wire speaks the seven kinds (RULES D.1, D.6): pools and models are the LLM
+    // plane's own section, carried opaque under `planes`, never core-typed members.
+    for member in ["pools", "models"] {
+        assert!(
+            body.get(member).is_none(),
+            "the effective config names a core `{member}` member: {text}"
+        );
+    }
+    let llm = &body["planes"]["llm"]["pools"];
+    assert!(
+        llm["p"]["members"]
+            .as_array()
+            .is_some_and(|members| members.iter().any(|m| m["model"] == "m")),
+        "the llm plane's own section carries pool `p`: {text}"
+    );
+    assert_eq!(
+        llm["models"]["m"]["provider"], "prov",
+        "the llm plane's own section carries model `m`: {text}"
+    );
     assert!(body["providers"]
         .as_array()
         .unwrap()
