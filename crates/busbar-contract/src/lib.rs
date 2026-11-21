@@ -61,7 +61,52 @@ pub mod size_census {
         }
     }
 
+    /// Stacks of 177..=192 B allocations made while `TRACE` is set, with their counts.
+    pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static STACKS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+    thread_local! { static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+    fn trace(size: usize) {
+        if !(177..=192).contains(&size) || !TRACE.load(Ordering::Relaxed) {
+            return;
+        }
+        if INSIDE
+            .try_with(|inside| inside.replace(true))
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let text = std::backtrace::Backtrace::force_capture().to_string();
+        let frames: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("busbar") || line.contains("tokio"))
+            .filter(|line| !line.contains("size_census"))
+            .take(14)
+            .collect();
+        let key = frames.join("\n");
+        if let Ok(mut stacks) = STACKS.lock() {
+            match stacks.iter_mut().find(|(seen, _)| *seen == key) {
+                Some(row) => row.1 += 1,
+                None => stacks.push((key, 1)),
+            }
+        }
+        let _ = INSIDE.try_with(|inside| inside.set(false));
+    }
+
+    /// The stacks traced so far with their counts, most frequent first; clears them.
+    pub fn take_stacks() -> Vec<(String, u32)> {
+        let mut rows = STACKS
+            .lock()
+            .map(|mut s| std::mem::take(&mut *s))
+            .unwrap_or_default();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+        rows
+    }
+
     fn note(size: usize, sign: i64) {
+        if sign > 0 {
+            trace(size);
+        }
         let at = slot(size);
         COUNT[at].fetch_add(sign, Ordering::Relaxed);
         BYTES[at].fetch_add(sign * size as i64, Ordering::Relaxed);
