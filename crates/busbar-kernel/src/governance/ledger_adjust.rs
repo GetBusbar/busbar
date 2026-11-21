@@ -24,7 +24,7 @@ pub(crate) fn on_lane(model: &str, provider: &str, lane: &str) -> bool {
         return model == lane;
     }
     match crate::plane_driver::registry::plane_decl_for(provider) {
-        Some(decl) if !decl.fallback => {
+        Some(decl) => {
             let plane: &str = decl.key;
             lane.strip_prefix(plane)
                 .and_then(|rest| rest.strip_prefix(PLANE_LANE_SEP))
