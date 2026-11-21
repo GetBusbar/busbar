@@ -2291,6 +2291,24 @@ pub fn resolve_with_provider_planes(
         let Some(provider) = resolved_providers.get(name) else {
             continue;
         };
+        // Every error_map class word is a StatusClass the engine can act on; any other word is
+        // refused here, naming the valid set (the refusal validate carried before KA-F34).
+        for (code, class) in provider.error_map() {
+            if busbar_contract::upstream::StatusClass::parse(class).is_none() {
+                let valid = busbar_contract::upstream::StatusClass::ALL
+                    .iter()
+                    .map(|c| c.token())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                errors.push(
+                    coded::config_provider_invalid(format!(
+                        "provider '{name}' error_map code '{code}': invalid StatusClass \
+                         '{class}', must be one of: {valid}"
+                    ))
+                    .into(),
+                );
+            }
+        }
         // An absent protocol is refused by the catalog as a missing core field.
         if provider.dialect().is_empty() {
             continue;
