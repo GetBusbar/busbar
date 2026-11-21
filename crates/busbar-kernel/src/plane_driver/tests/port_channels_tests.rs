@@ -511,16 +511,18 @@ fn demux_answers_the_slot_flags_and_tail_and_no_record_is_slot_zero() {
         demux: r.as_bytes().to_vec(),
         tick: Vec::new(),
     };
-    let d = demux(&port, "mcp", b"{}").unwrap().unwrap();
+    let mut tail = Vec::new();
+    let d = demux(&port, "mcp", b"{}", &mut tail).unwrap().unwrap();
     assert_eq!(
-        (d.slot, d.flags, &d.tail[..]),
+        (d.slot, d.flags, &tail[..]),
         (0, DX_OUTSTANDING, &b"fallback"[..])
     );
     let none = FakePort {
         demux: Vec::new(),
         tick: Vec::new(),
     };
-    assert!(demux(&none, "mcp", b"{}").unwrap().is_none());
+    assert!(demux(&none, "mcp", b"{}", &mut tail).unwrap().is_none());
+    assert!(tail.is_empty(), "no DEMUX leaves no tail");
 }
 
 #[test]
@@ -532,10 +534,10 @@ fn a_tick_answer_is_pushes_and_emits_in_order() {
         .unwrap();
     r.put_pod_tail(t::EMIT, &EmitRec { carrier: 7 }, b"line one")
         .unwrap();
-    let out = decode_tick(r.as_bytes()).unwrap();
-    assert_eq!(out.pushes.len(), 1);
-    assert_eq!(out.pushes[0].0, 60);
-    assert_eq!(out.pushes[0].1, nested.as_bytes());
-    assert_eq!(out.emits, vec![(7, b"line one".to_vec())]);
-    assert!(decode_tick(&[]).unwrap().pushes.is_empty());
+    let out = decode_tick(r.as_bytes().to_vec()).unwrap();
+    let pushes: Vec<_> = out.pushes().collect();
+    assert_eq!(pushes, [(60, nested.as_bytes())]);
+    let emits: Vec<_> = out.emits().collect();
+    assert_eq!(emits, [(7, &b"line one"[..])]);
+    assert_eq!(decode_tick(Vec::new()).unwrap().pushes().count(), 0);
 }

@@ -105,7 +105,7 @@ struct Projection {
     conversation: Option<Arc<SecureVec>>,
     /// The type the plane declared for its CONTENT (D_CONTENT_TYPE); `None` = the document is a
     /// CONVERSATION (`conversation1`).
-    content_type: Option<Box<str>>,
+    content_type: Option<Arc<str>>,
     expects: Vec<ExpectItem>,
 }
 
@@ -172,7 +172,7 @@ impl Projection {
         }
         if let Some((content_type, content)) = &answer.content {
             self.conversation = Some(Arc::new(content.clone()));
-            self.content_type = Some(content_type.clone());
+            self.content_type = Some(Arc::clone(content_type));
         }
         for expected in &answer.expects {
             self.expects.retain(|held| held.class != expected.class);
@@ -222,40 +222,50 @@ impl Projection {
 #[derive(Clone)]
 struct CandidateView {
     facts: CandidateFacts,
-    lane: String,
+    /// The member's pricing lane: its name in the pool, shared.
+    lane: busbar_contract::kept::Text,
 }
 
-/// The stage's candidate list: one allocation, made when the stage is built and shared by count
-/// with every hook call's worker and every tap that holds it; released with its last holder.
-/// `live` is how many of its members are still candidates (the front of the list).
+/// The stage's candidate list: made when the stage is built and shared by count with every hook
+/// call's worker and every tap that holds it; released with its last holder. `live` is how many
+/// of its members are still candidates (the front of the list).
 #[derive(Clone)]
 struct Candidates {
-    all: Arc<[CandidateView]>,
+    all: Arc<CandidateList>,
     live: usize,
 }
 
+/// The list a [`Candidates`] shares: the stage's own, moved in whole (no member is copied into
+/// the shared holder).
+struct CandidateList(Vec<CandidateView>);
+
+/// The stage's expected quantity per declared class ([`quantities`]): worked out once and shared
+/// by count with every hook call's worker, moved in whole (no entry is copied into the shared
+/// holder).
+#[derive(Default)]
+struct Quantities(Vec<(Box<str>, f64)>);
+
 impl Candidates {
-    /// The stage's list, moved into its one shared allocation.
+    /// The stage's list, moved into its shared holder.
     fn new(list: Vec<CandidateView>) -> Self {
         let live = list.len();
         Self {
-            all: Arc::from(list),
+            all: Arc::new(CandidateList(list)),
             live,
         }
     }
 
-    /// Keep only the candidates `kept` names, in their order. Nothing is done when every member
+    /// Keep only the candidates `keeps` holds to, in their order. Nothing is done when every member
     /// is kept. While the stage is the only holder, the kept members are moved to the front of the
     /// list in place (the ones passed over stay in the allocation until it is released); with a
     /// hook call or a tap still holding the list, the kept members are copied into a list of the
     /// stage's own and the holder keeps the old one.
-    fn keep_only(&mut self, kept: &[usize]) {
-        let keeps = |candidate: &CandidateView| kept.contains(&candidate.facts.idx);
-        if self.iter().all(keeps) {
+    fn keep_only(&mut self, keeps: impl Fn(&CandidateView) -> bool) {
+        if self.iter().all(&keeps) {
             return;
         }
         let live = self.live;
-        if let Some(list) = Arc::get_mut(&mut self.all) {
+        if let Some(CandidateList(list)) = Arc::get_mut(&mut self.all) {
             let mut front = 0;
             for at in 0..live {
                 if keeps(&list[at]) {
@@ -275,7 +285,7 @@ impl Candidates {
 impl std::ops::Deref for Candidates {
     type Target = [CandidateView];
     fn deref(&self) -> &[CandidateView] {
-        &self.all[..self.live]
+        &self.all.0[..self.live]
     }
 }
 
