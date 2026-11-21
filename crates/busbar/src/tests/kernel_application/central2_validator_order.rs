@@ -40,6 +40,7 @@ fn secrets_block_rejects_builtin_resolver_names() {
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
         "auth": { "chain": [] },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }), &crate::root::boot::axis_test_grammar())
@@ -124,6 +125,7 @@ fn one_validator_refuses_in_one_order() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
         "auth": { "chain": [] },
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }), &crate::root::boot::axis_test_grammar())
