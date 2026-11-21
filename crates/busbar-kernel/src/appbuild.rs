@@ -1757,9 +1757,10 @@ fn provider_credentials_resolve(
 /// section 2: always present, no enable switch), with the accepted `oauth_as:` settings block when
 /// the operator wrote one and with none otherwise. The build never fails for a missing
 /// precondition: the owner answers with a handle that serves nothing until public_url, a core store
-/// and a protected resource are all there. `None` only when this build links no owner (the
-/// composition root always installs one); a block no owner accepted was refused by `resolve`, and
-/// is refused here too, never ignored.
+/// and a protected resource are all there. What the owner refuses (a written block it cannot build,
+/// a reload it cannot apply) refuses boot and the apply, naming the key. `None` only when this
+/// build links no owner (the composition root always installs one); a block no owner accepted was
+/// refused by `resolve`, and is refused here too, never ignored.
 pub(crate) async fn build_issuer(
     block: Option<&config::CheckedIssuance>,
     resolve_secret: impl Fn(
@@ -1804,7 +1805,7 @@ pub(crate) async fn build_issuer(
             admin_origin,
             custody,
         })
-        .await,
+        .await?,
     ))
 }
 
@@ -2114,6 +2115,9 @@ async fn build_app_native(
     };
     // #359 SEC-L1: a root listener served in the clear under its acceptance is bannered and audited.
     crate::config::listener_acceptance::announce(&cfg);
+    // TRANSPORT-SECURITY-POLICY §4: every non-plane instance acceptance is logged (BUSBAR-3162) and audited; a
+    // plane's is its seat's (`plane_seats::audit_acceptance`).
+    crate::config::min3::announce_instances(&cfg);
     let plaintext_listeners: Vec<&'static str> = crate::config::listener_acceptance::accepted(&cfg)
         .into_iter()
         .map(|(listener, _)| listener.setting)
