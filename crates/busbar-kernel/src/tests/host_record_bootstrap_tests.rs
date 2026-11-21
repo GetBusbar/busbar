@@ -216,7 +216,8 @@ fn cold_receipt_binds_the_store_config_sha256_printed_by_inspect() {
         json::parse_str(r#"{"settings":{"nested":{"a":1,"b":2},"z":1},"module":"opaque-store"}"#)
             .unwrap();
     let seal = crate::seal::acquire();
-    let typed: Option<crate::config::StoreCfg> = Some(json::parse_str(STORE).unwrap());
+    let typed: Option<crate::config::StoreCfg> =
+        Some(busbar_contract::yaml::from_str(STORE).unwrap());
     let typed = typed.as_ref().map(|store| store.authoring(&seal));
     // The exact value `inspect` prints, and the Value startup fingerprints (main.rs).
     let inspected = crate::governance::principal_transition::store_fingerprint(&typed).unwrap();
