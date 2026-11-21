@@ -1082,6 +1082,64 @@ mod driven {
         far.join().expect("the far end");
     }
 
+    /// The proxy's answer that opens the tunnel is the last thing the far end sends until it hears
+    /// the target's ClientHello: the drive that reads that answer writes the ClientHello itself, for
+    /// no later readiness will come to wake another drive.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_drive_that_opens_the_tunnel_writes_the_client_hello() {
+        let pki = pki();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the proxy");
+        let proxy = listener.local_addr().expect("its address");
+        let (_target_listener, target) = untouched();
+        let config = pki.server();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            tcp.set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("a read bound");
+            let connect = read_head(&mut tcp);
+            assert!(
+                connect.starts_with(b"CONNECT "),
+                "the tunnel is asked first"
+            );
+            tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                .expect("the tunnel");
+            let mut tls = rustls::ServerConnection::new(config).expect("a session");
+            tls.complete_io(&mut tcp)
+                .expect("the dial's ClientHello arrives with nothing more sent to it")
+        });
+        let start = Instant::now();
+        let mut conn = dial(
+            &format!("https://localhost:{}/", target.port()),
+            proxy,
+            Some(pki.client()),
+            Duration::from_secs(4),
+            Some(tunnel(proxy, target)),
+        );
+        let noop = &mut Context::from_waker(Waker::noop());
+        while conn.phase != Phase::Handshaking {
+            assert!(
+                conn.poll_flushed(noop).is_pending(),
+                "nothing opens before the tunnel"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "the proxy answered the CONNECT at once"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            conn.out.is_empty(),
+            "the ClientHello queued when the tunnel opened went to the socket in that same drive \
+             ({} bytes left queued)",
+            conn.out.len()
+        );
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the target's handshake ends inside the tunnel");
+        assert_eq!(conn.cause(), None);
+        far.join().expect("the far end");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unanswered_connect_still_has_its_own_bound() {
         const OPEN: Duration = Duration::from_secs(1);
@@ -1356,6 +1414,68 @@ mod driven {
         framed(&mut conn, closing_after_its_answer);
         let stream = sent(&mut conn).await;
         // The answer and the far end's end are both on the carrier before the first read.
+        far.join().expect("the far end");
+        let mut buf = [0_u8; 64];
+        let head = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the head the session closed with is read");
+        assert_eq!(
+            (head.kind, head.status_code, head.len),
+            (PieceKind::Fields, Some(204), 0),
+            "one empty Fields piece with its status"
+        );
+        let end = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the answer completes");
+        assert_eq!(end.kind, PieceKind::Completion);
+        assert_eq!(conn.cause(), None, "nothing failed");
+        assert!(!conn.live(), "a closed session carries no other exchange");
+        assert!(!conn.reusable(), "and is never lent");
+    }
+
+    /// The same over TLS (CIMD-TLS-FETCH, the issuer's client metadata document fetch): the far end's
+    /// whole answer and its close_notify arrive in one read, so the session's CLOSE and the far end's
+    /// authenticated end are met in one feed. The session that closed with its answer is not handed
+    /// that end; the answer is read whole, never failed as "a call after the session was over".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tls_answer_whose_session_closes_with_it_is_read_whole_past_its_close_notify() {
+        let pki = pki();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+        let addr = listener.local_addr().expect("its address");
+        let config = pki.server();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            let mut tls = rustls::ServerConnection::new(config).expect("a session");
+            {
+                let mut secure = rustls::Stream::new(&mut tls, &mut tcp);
+                assert_eq!(read_head(&mut secure), REQUEST);
+            }
+            // The answer and the close_notify are queued together and written as one run.
+            tls.writer()
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("the answer");
+            tls.send_close_notify();
+            let mut run = Vec::new();
+            while tls.wants_write() {
+                tls.write_tls(&mut run).expect("the records");
+            }
+            tcp.write_all(&run)
+                .expect("the answer and its close_notify");
+            tcp.flush().expect("flushed");
+        });
+        let mut conn = dial(
+            &format!("https://localhost:{}/", addr.port()),
+            addr,
+            Some(pki.client()),
+            HANG,
+            None,
+        );
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the handshake ends");
+        framed(&mut conn, closing_after_its_answer);
+        let stream = sent(&mut conn).await;
+        // The answer, its close_notify and the carrier's end are all on the socket before the first read.
         far.join().expect("the far end");
         let mut buf = [0_u8; 64];
         let head = piece(&mut conn, stream, &mut buf)
