@@ -5263,14 +5263,87 @@ pub(crate) fn openapi_json() -> String {
     out
 }
 
-/// `GET /openapi.json`: the one generated document, unfiltered (ADMIN-API-1.6 r5, #304). It is
-/// inflated off the async worker.
-pub(crate) async fn openapi() -> Response {
-    render_openapi().await
+/// The OpenAPI extension on each operation a seated plane's D_ADMIN_OPENAPI fragment adds to the
+/// served document: the plane instance that answers it.
+const PLANE_EXTENSION: &str = "x-busbar-plane";
+
+/// The served document: the embedded core document, then each seated plane's ROUTE_ADMIN fragment
+/// (its paths under the admin mount, each operation marked [`PLANE_EXTENSION`], and its
+/// `components.schemas`). A path or schema the core document already names stays core's. With no
+/// fragment seated it is the core document byte for byte.
+pub(crate) fn openapi_json_for(seats: &[busbar_kernel::plane_driver::port::PortSeat]) -> String {
+    let core = openapi_json();
+    let mut fragments = seats
+        .iter()
+        .filter_map(|seat| {
+            seat.driver
+                .routes()
+                .admin_openapi
+                .as_deref()
+                .map(|fragment| (seat.instance.as_str(), fragment))
+        })
+        .peekable();
+    if fragments.peek().is_none() {
+        return core;
+    }
+    let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&core) else {
+        return core;
+    };
+    for (plane, fragment) in fragments {
+        merge_plane_fragment(&mut doc, plane, fragment);
+    }
+    serde_json::to_string(&doc).unwrap_or(core)
 }
 
+/// Folds one plane's D_ADMIN_OPENAPI fragment (paths relative to the admin mount, plus
+/// `components`) into the served document.
+fn merge_plane_fragment(doc: &mut serde_json::Value, plane: &str, fragment: &str) {
+    let Ok(serde_json::Value::Object(blob)) = serde_json::from_str::<serde_json::Value>(fragment)
+    else {
+        return;
+    };
+    for (rel, mut item) in blob {
+        if rel == "components" {
+            if let (Some(serde_json::Value::Object(schemas)), Some(into)) = (
+                item.get_mut("schemas").map(serde_json::Value::take),
+                doc["components"]["schemas"].as_object_mut(),
+            ) {
+                for (name, schema) in schemas {
+                    into.entry(name).or_insert(schema);
+                }
+            }
+            continue;
+        }
+        if let Some(operations) = item.as_object_mut() {
+            for operation in operations.values_mut() {
+                if let Some(operation) = operation.as_object_mut() {
+                    operation.insert(PLANE_EXTENSION.to_owned(), json!(plane));
+                }
+            }
+        }
+        if let Some(paths) = doc
+            .get_mut("paths")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            paths.entry(ap(&rel)).or_insert(item);
+        }
+    }
+}
+
+/// `GET /openapi.json`: the one generated document, unfiltered (ADMIN-API-1.6 r5, #304), with the
+/// seated planes' admin routes ([`openapi_json_for`]). It is built off the async worker.
+pub(crate) async fn openapi(State(handle): State<Arc<AppHandle>>) -> Response {
+    let app = handle.load();
+    render_openapi_with(move || openapi_json_for(&app.port_seats)).await
+}
+
+/// The core document alone (no seat), built the way the handler builds its document.
 pub(super) async fn render_openapi() -> Response {
-    match tokio::task::spawn_blocking(openapi_json).await {
+    render_openapi_with(openapi_json).await
+}
+
+async fn render_openapi_with(build: impl FnOnce() -> String + Send + 'static) -> Response {
+    match tokio::task::spawn_blocking(build).await {
         Ok(body) => openapi_document_response(body),
         Err(join_err) => {
             diag_error!(
