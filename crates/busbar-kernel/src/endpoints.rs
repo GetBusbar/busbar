@@ -120,7 +120,7 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
 
 /// The grant kind of core's own pool table (`allowed_pools`, `governance::pool_allowed`): the kind
 /// a catalog judges with where no seat declares a walk kind.
-const CORE_POOL_KIND: &str = "pool";
+pub const CORE_TABLE_KIND: &str = "pool";
 
 /// `qualifier` is the door's card qualifier (`DoorFacts.plane`), not a plane key: the catalogue is
 /// the plane it names ([`LaneQualifier::plane_key`](crate::plane_driver::dispatch::LaneQualifier::plane_key)).
@@ -148,10 +148,10 @@ pub fn catalog_names(
     // A name is listed exactly when admission would approve the key's call of it (Approve, ONE
     // PATH step 3: `plane_grants::grant::approves`, deny by default, `["*"]` = every item), so
     // the catalog never shows a name its caller cannot call. No seat declares a walk kind for
-    // core's own table, so core's pool kind judges it (`CORE_POOL_KIND`).
+    // core's own table, so core's pool kind judges it (`CORE_TABLE_KIND`).
     let visible = |name: &str| -> bool {
         match gov.key.as_deref() {
-            Some(key) => crate::plane_grants::grant::approves(key, Some(CORE_POOL_KIND), name),
+            Some(key) => crate::plane_grants::grant::approves(key, Some(CORE_TABLE_KIND), name),
             None => true,
         }
     };
@@ -241,19 +241,15 @@ pub async fn readyz_route(
     readyz(current, probes).await
 }
 
-/// A side-effect-free snapshot of this process's current admission eligibility.
+/// A side-effect-free snapshot of this process's current admission eligibility. Its plane part is
+/// `/healthz`'s: a configured plane is unready only when its door slot did not open; a plane served
+/// through its port seats alone has no door slot and is judged by its seats (NEEDS 893).
 pub async fn readyz(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
 ) -> Response {
     let ready = probes.is_some_and(|axum::Extension(probes)| probes.permits(&app))
-        && crate::plane_driver::registry::plane_decls()
-            .iter()
-            .filter(|decl| !decl.fallback && app.plane_configured(decl))
-            .all(|decl| {
-                app.plane_slot(decl.key)
-                    .is_some_and(|slot| crate::plane_driver::door::opened(slot.as_ref()))
-            })
+        && first_unopened_plane(&app).is_none()
         && seats_usable(&app, now()) != Some(false);
     if ready {
         (StatusCode::OK, "ok").into_response()

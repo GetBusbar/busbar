@@ -14,6 +14,7 @@ pub(crate) mod exports;
 pub(crate) mod hooks;
 pub(crate) mod listener;
 pub(crate) mod native_nests;
+pub(crate) mod native_secrets;
 pub(crate) mod plane_node;
 pub(crate) mod serve;
 pub(crate) mod serve_lines;

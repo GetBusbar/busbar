@@ -5,7 +5,7 @@
 //! boot writes `settings: {sha256: <digest>}` in its place, the written file holds no reference and
 //! no token, `config.yaml.1.5.5` keeps the original, and the restarted (stamped) boot reads it.
 
-use busbar_contract::yaml::{Value as Yaml, ValueExt as _};
+use busbar_contract::yaml::Value as Yaml;
 
 use super::*;
 use crate::scratch::{accept, facts, Scratch};
