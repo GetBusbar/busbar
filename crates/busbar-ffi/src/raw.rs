@@ -633,6 +633,7 @@ impl ChainId {
 /// Sets `CURRENT` for one poll and restores the previous value on return and on unwind (IF §6.2, the
 /// one restore).
 pub(crate) struct CurrentGuard {
+    #[cfg_attr(busbar_abi_test_bare_current, allow(dead_code))]
     prev: Option<ChainId>,
 }
 impl CurrentGuard {
@@ -644,6 +645,10 @@ impl CurrentGuard {
 }
 impl Drop for CurrentGuard {
     fn drop(&mut self) {
+        // C-STALE-PANIC's negative control (IF §14, round 13): the test-only build
+        // `--cfg busbar_abi_test_bare_current` leaves the bare store of `enter` in place (no restore), and
+        // busbar-plugin-test's case must then fail (CI job `ffi`). No shipped build sets this cfg.
+        #[cfg(not(busbar_abi_test_bare_current))]
         CURRENT.set(self.prev);
     }
 }
