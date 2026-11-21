@@ -76,7 +76,7 @@ pub struct PortRoutes {
 /// admin gate. Its one value is the config class's label (`"config"`): a plane may hold its own
 /// verb to the tighter config budget (a trust verb that reaches an operator-named endpoint and
 /// replaces the recorded observation), never loosen one. Absent: the path's class.
-pub const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
+const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
 
 /// One admin route's DECLARED mutation budget class, for the methods whose operation declares it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,10 +311,11 @@ fn refuse_reserved<'a>(
 /// conflict; a parameter beside a catch-all, or two catch-alls, conflict. Two different patterns that
 /// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
 /// twice is a conflict only when the routes share a method (distinct methods merge on one path).
-fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<(), RouteRefused> {
-    let seen: Vec<&Mounted> = mounted.collect();
-    for (i, a) in seen.iter().enumerate() {
-        for b in &seen[i + 1..] {
+fn refuse_conflicts<'a>(
+    mounted: impl Iterator<Item = &'a Mounted> + Clone,
+) -> Result<(), RouteRefused> {
+    for (i, a) in mounted.clone().enumerate() {
+        for b in mounted.clone().skip(i + 1) {
             let clash = if a.pattern == b.pattern {
                 a.methods & b.methods != 0
             } else {
@@ -329,6 +330,19 @@ fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The route method bit of an OpenAPI operation key, its case ignored: the key is upper-cased in a
+/// buffer of the longest method's length (`OPTIONS`, `CONNECT`); a longer key names no method.
+fn method_bit_of(op: &str) -> u32 {
+    const LONGEST_METHOD: usize = "OPTIONS".len();
+    let mut upper = [0u8; LONGEST_METHOD];
+    let Some(held) = upper.get_mut(..op.len()) else {
+        return 0;
+    };
+    held.copy_from_slice(op.as_bytes());
+    held.make_ascii_uppercase();
+    std::str::from_utf8(held).map_or(0, busbar_contract::route::method_bit)
 }
 
 /// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
@@ -421,7 +435,7 @@ fn declared_rates(
             let refused = || RouteRefused::AdminRate {
                 pattern: pattern.into(),
             };
-            let bit = method_bit(&op.to_ascii_uppercase());
+            let bit = method_bit_of(op);
             if bit & mutating == 0 || declared.as_str() != Some(MutationClass::Config.label()) {
                 return Err(refused());
             }

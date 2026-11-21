@@ -17,7 +17,6 @@
 //! verifier did not admit is answered by core under `refuse_signed` and serves nothing.
 
 use std::sync::{Arc, PoisonError};
-use std::time::Instant;
 
 use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS};
 
@@ -133,7 +132,9 @@ impl CompletingPhysicalRequest {
         {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         *phase = Phase::Executing {
@@ -161,28 +162,6 @@ impl CompletingPhysicalRequest {
         self.enter_unbilled(PreparationState::Authorized)?;
         self.binding
             .watch_revocation(authorization.key(), authorization.standing_until());
-        self.cancel_on_drop = false;
-        Ok(PhysicalUnbilledExecution {
-            binding: self.binding.clone(),
-            proof: UnbilledProof::Verified {
-                _authorization: authorization,
-            },
-        })
-    }
-
-    /// Answer a refusal decided after this route's authorization on a route that moves money,
-    /// before any unit exists (the key is disabled, the caller is shared on a route that keeps
-    /// state per caller). The authorization is consumed: nothing can be served from it.
-    pub fn refuse_authorized(
-        mut self,
-        authorization: DataAuthorization,
-    ) -> Result<PhysicalUnbilledExecution, ArrivalRefusal> {
-        if !Arc::ptr_eq(&self.binding, authorization.binding())
-            || !Arc::ptr_eq(&self.binding, authorization.preparation().binding())
-        {
-            return Err(ArrivalRefusal::ForeignInput);
-        }
-        self.enter_unbilled(PreparationState::Authorized)?;
         self.cancel_on_drop = false;
         Ok(PhysicalUnbilledExecution {
             binding: self.binding.clone(),
@@ -304,7 +283,9 @@ impl CompletingPhysicalRequest {
             {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Refusing;
@@ -450,7 +431,9 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Refusing;

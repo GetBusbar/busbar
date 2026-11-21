@@ -3,13 +3,14 @@
 #
 # Verified provider catalog for busbar.
 #
-# Each entry maps a provider NAME to its wire `protocol`, `base_url`, and an optional `error_map`
+# Each entry maps a provider NAME to its wire `protocol`, its destination (`base_url`, or `url`, the
+# same key; or a `command`), and an optional `error_map`
 # (provider-specific JSON error code -> canonical disposition: billing | rate_limit). Operators
 # deploy by referencing a provider name in config.yaml and supplying its key via an env var.
 #
 # busbar's thesis is "protocols, not providers": it implements a small set of wire protocols
 # (anthropic, openai, gemini, bedrock, responses, cohere for LLMs; jev and openai-decisions for the decisions
-# plane, in the last section) natively on both sides, and any provider speaking one of
+# plane; mcp for MCP servers, in the last two sections) natively on both sides, and any provider speaking one of
 # those protocols is just a catalog entry here - no new code. The words are the ones the loaded planes declare. A client speaking any protocol can
 # target any provider; busbar translates through its superset IR when they differ.
 #
@@ -979,4 +980,39 @@ openrouter-decisions:
 ollama-cloud-decisions:
   protocol: jev
   base_url: https://ollama.com
+  auth: bearer
+
+# -- MCP servers (mcp) ----------------------------------------------------------------------------
+# Entries for the MCP plane: remote Model Context Protocol servers over Streamable HTTP. An entry is a
+# connection plus `protocol`, written with `url` (the connection library's spelling of the
+# destination; `base_url` is the same key). It carries no type, plane or kind key: the plane that
+# declares the word `mcp` judges it, and until a loaded plane declares it the entry does nothing.
+# A server that needs a credential takes the operator's own, stated under `providers.<name>` in
+# config.yaml (`api_key`); the catalog never holds one. Each source is the server owner's own page.
+# No public A2A agent is listed: none was verified.
+
+# Microsoft Learn docs: no authentication.
+# Source: https://learn.microsoft.com/en-us/training/support/mcp
+microsoft-learn-mcp:
+  protocol: mcp
+  url: https://learn.microsoft.com/api/mcp
+
+# Cloudflare documentation: no authentication.
+# Source: https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/
+cloudflare-docs-mcp:
+  protocol: mcp
+  url: https://docs.mcp.cloudflare.com/mcp
+
+# GitHub (remote server): the operator's own GitHub token, as a bearer.
+# Source: https://github.com/github/github-mcp-server (README, remote server)
+github-mcp:
+  protocol: mcp
+  url: https://api.githubcopilot.com/mcp/
+  auth: bearer
+
+# Stripe: the operator's own Stripe key (a restricted key is recommended), as a bearer.
+# Source: https://docs.stripe.com/mcp
+stripe-mcp:
+  protocol: mcp
+  url: https://mcp.stripe.com
   auth: bearer

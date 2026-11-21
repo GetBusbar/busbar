@@ -12,7 +12,7 @@ A source presented `auth.login_limits.admin.max_failures` admin credentials that
 
 ## How to fix it
 
-Check who is guessing the admin credential from that source. Use a long random operator token (see BUSBAR-4042).
+Check who is guessing the admin credential from that source. Use a long random operator token: at least 32 random bytes (for example `openssl rand -hex 32`).
 
 ---
 

@@ -15,7 +15,7 @@ mod common;
 mod e2e_support;
 
 use busbar_contract::json::{json, JsonValueTrait as _, Value};
-use e2e_support::{Deployment, Node, Scripted};
+use e2e_support::{bearer, send, Deployment, Node, Reply, Scripted};
 
 /// The registered agent.
 const AGENT: &str = "billing";
@@ -122,4 +122,78 @@ fn trust_book_boot_the_admin_verbs_and_the_native_trust_check_share_one_book() {
     );
     assert_eq!(revoked.status, 200, "revoked: {}", revoked.text());
     assert_eq!(connect(&node).1, "pending", "a revoked card is refused");
+}
+
+/// A bearer no one issued as an admin token.
+const WRONG_TOKEN: &str = "trust-book-boot-wrong-admin-token";
+
+/// One admin `POST` holding `credential` as its bearer, or no `Authorization` at all.
+fn posted_as(node: &Node, path: &str, credential: Option<&str>, body: &str) -> Reply {
+    let authorization = credential.map(bearer);
+    let mut headers = vec![("Content-Type", "application/json")];
+    if let Some(authorization) = &authorization {
+        headers.push(("Authorization", authorization.as_str()));
+    }
+    send(node.admin, "POST", path, &headers, body.as_bytes())
+}
+
+/// SECURITY-OWED row 37 (cut-root TESTS.tsv:628, PROOF-093 G:173): each agent trust verb, `connect` served by
+/// the A2A plane image and `approve` by core over the same book, refuses a caller holding no admin token or the
+/// wrong one with the admin `401` envelope and its Bearer challenge, echoes nothing of the card, and decides
+/// nothing: the card stays pending until the operator's own token approves the very fingerprint the refused
+/// callers presented.
+#[test]
+fn the_agent_trust_verbs_refuse_a_caller_holding_no_admin_token_or_the_wrong_one() {
+    let agent = Scripted::start(200, &card("1"));
+    let node = boot(&agent);
+
+    // The operator's connect sights the card, so a refused approve holds a fingerprint it could approve.
+    let (fingerprint, state) = connect(&node);
+    assert_eq!(state, "pending", "an unapproved card is refused");
+    let approving = json!({ "fingerprint": fingerprint }).to_string();
+
+    for (verb, body) in [("connect", ""), ("approve", approving.as_str())] {
+        let path = format!("/api/v1/admin/agents/{AGENT}/{verb}");
+        for (caller, credential) in [
+            ("no admin token", None),
+            ("the wrong admin token", Some(WRONG_TOKEN)),
+        ] {
+            let refused = posted_as(&node, &path, credential, body);
+            assert_eq!(
+                refused.status,
+                401,
+                "POST {path} [{caller}] is refused: {}",
+                refused.text()
+            );
+            assert!(
+                refused
+                    .header("www-authenticate")
+                    .is_some_and(|challenge| challenge
+                        .get(..6)
+                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))),
+                "POST {path} [{caller}]: the Bearer challenge: {:?}",
+                refused.header("www-authenticate")
+            );
+            assert!(
+                refused.text().contains(r#""code":"unauthorized""#),
+                "POST {path} [{caller}]: the admin error envelope's `unauthorized`: {}",
+                refused.text()
+            );
+            assert!(
+                !refused.text().contains(&fingerprint),
+                "POST {path} [{caller}]: the refusal echoes nothing of the card: {}",
+                refused.text()
+            );
+            assert_eq!(
+                connect(&node),
+                (fingerprint.clone(), "pending".to_owned()),
+                "POST {path} [{caller}]: the refused verb decided nothing"
+            );
+        }
+    }
+
+    // The control: the operator's own token approves the fingerprint the refused callers held.
+    let (status, body) = approve(&node, &fingerprint);
+    assert_eq!(status, 200, "the operator approves: {body}");
+    assert_eq!(connect(&node), (fingerprint, "approved".to_owned()));
 }

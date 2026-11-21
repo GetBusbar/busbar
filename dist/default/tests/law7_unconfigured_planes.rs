@@ -74,9 +74,15 @@ fn boot_1_5_5(name: &str) -> (PathBuf, common::chat_spend::Gateway) {
         config_1_5_5(data, admin, &signing.display().to_string()),
     )
     .expect("write config.yaml");
-    let upstream = common::chat_spend::chat_upstream(serde_json::json!({
-        "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2
-    }));
+    let upstream = common::chat_spend::chat_upstream(
+        busbar_contract::json::parse_foreign(
+            &busbar_contract::json::to_vec(&busbar_contract::json::json!({
+                "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2
+            }))
+            .expect("the usage is JSON"),
+        )
+        .expect("the usage reads as the upstream's"),
+    );
     let providers = dir.join("providers.yaml");
     // `error_map` is required on a written catalog entry (the plane's provider schema).
     std::fs::write(
