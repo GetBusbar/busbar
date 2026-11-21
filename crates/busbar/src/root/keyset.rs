@@ -250,7 +250,8 @@ impl std::fmt::Debug for BoundKey {
 
 /// BIND THE DEPLOYMENT KEYSET AND SPLIT THE KEY (production): the book is bound to the public
 /// half, and the key is consumed into the notary's and the Bootstrap signer's grants, after the
-/// crypto backend approved the signer (a refusal stops boot).
+/// crypto backend approved both signers (a refusal stops boot). The notary's grant holds a fresh
+/// per-boot delegated key, never the deployment key.
 pub(crate) async fn bind_split(
     durability: &mut Durability,
     identity: &BootIdentity,
@@ -272,8 +273,13 @@ pub(crate) async fn bind_split(
         deployment_id.as_bytes(),
         super::records_capture::USER_KEY_INFO,
     ));
+    // Live and final pages are signed by a fresh per-boot key that the Bootstrap key certifies
+    // (delegated audit certificate v2, bound to this node, chain sequence and predecessor) before
+    // the notary signs its first live page; the deployment key itself signs only Bootstrap work.
+    let live = busbar_contract::crypto::DelegatedSigner::generate()
+        .map_err(|e| KeysetError::Store(format!("the per-boot audit notary key: {e}")))?;
     let (notary, bootstrap) = key
-        .into_grants(LiveSigner::SameAsBootstrap)
+        .into_grants(LiveSigner::Delegated(Box::new(live)))
         .map_err(|e| KeysetError::Store(e.to_string()))?;
     durability.record = std::mem::take(&mut durability.record).bound_to(public);
     Ok((

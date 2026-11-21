@@ -385,8 +385,8 @@ pub fn reference_walk_tail(items: &[TailItem], cx: &WalkContext<'_>) -> WalkOutc
 /// Whether one stamp candidate passes step 1 against its line `to`.
 #[cfg(feature = "test-support")]
 fn stamp_passes(stamp: &Stamp, line: &AuditRecord, cx: &WalkContext<'_>) -> bool {
-    // Only Bootstrap-keyed stamps (`key_cert = 0`) are resolvable: no build of this release
-    // writes a `notary_key` certificate line, so a certified key can never be shown genuine here.
+    // This pre-certificate oracle resolves only Bootstrap-keyed stamps (`key_cert = 0`); certified
+    // pages are decided by `BackwardWalk` at their certificate line.
     if stamp.key_cert != 0 || stamp.node != cx.node || line.node != cx.node {
         return false;
     }
