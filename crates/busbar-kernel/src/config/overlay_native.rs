@@ -243,15 +243,39 @@ impl NativeOverlay {
         }
     }
 
+    /// The Store overlay as a read (boot, reload) takes it: an overlay from a newer busbar is
+    /// BUSBAR-3006; an unreadable one is refused uncoded (it never fails soft onto base config).
     fn decode(bytes: Option<Vec<u8>>) -> Result<Option<OverlayDoc>, String> {
         match super::overlay::classify_bytes(bytes) {
             OverlayReadState::Absent => Ok(None),
             OverlayReadState::Loaded(doc) => Ok(Some(*doc)),
             OverlayReadState::Unreadable => Err(
-                "config overlay in Store is unreadable; use --ignore-overlay to boot on base config without it".into(),
+                "config overlay in Store is unreadable; use --config-only to boot on config.yaml without it".into(),
             ),
-            OverlayReadState::VersionTooNew(version) => Err(format!(
-                "config overlay version {version} is newer than this binary; use --ignore-overlay to boot on base config without it"
+            OverlayReadState::VersionTooNew(version) => Err(crate::diagnostics::coded(
+                &crate::diagnostics::CONFIG_OVERLAY_VERSION_TOO_NEW,
+                format_args!(
+                    "config overlay version {version} is newer than this binary; use --config-only to boot on config.yaml without it"
+                ),
+            )),
+        }
+    }
+
+    /// The Store overlay as a read-modify-write apply takes it: an unreadable one (BUSBAR-3003)
+    /// or one from a newer busbar (BUSBAR-3004) is never overwritten, so the apply is refused.
+    fn decode_for_write(bytes: Option<Vec<u8>>) -> Result<Option<OverlayDoc>, String> {
+        match super::overlay::classify_bytes(bytes) {
+            OverlayReadState::Absent => Ok(None),
+            OverlayReadState::Loaded(doc) => Ok(Some(*doc)),
+            OverlayReadState::Unreadable => Err(crate::diagnostics::coded(
+                &crate::diagnostics::CONFIG_OVERLAY_CORRUPT_REFUSE_WRITE,
+                "config overlay in Store is unreadable; refusing to overwrite it, so this change was not persisted",
+            )),
+            OverlayReadState::VersionTooNew(version) => Err(crate::diagnostics::coded(
+                &crate::diagnostics::CONFIG_OVERLAY_VERSION_TOO_NEW_RMW,
+                format_args!(
+                    "config overlay version {version} was written by a newer busbar; refusing to overwrite it, so this change was not persisted"
+                ),
             )),
         }
     }
@@ -444,7 +468,7 @@ impl NativeOverlay {
                 operation.needs_reload = true;
                 return Err("config overlay changed since this App generation was recovered; reload before mutation".into());
             }
-            let mut doc = Self::decode(bytes)?.unwrap_or_default();
+            let mut doc = Self::decode_for_write(bytes)?.unwrap_or_default();
             edit(&mut doc);
             doc.version = super::overlay::OVERLAY_VERSION;
             let bytes = serde_json::to_vec(&doc.authoring(&crate::seal::acquire()))
