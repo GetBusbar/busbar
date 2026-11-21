@@ -887,6 +887,8 @@ impl Drop for WorkOpening {
 type NativeClaimKey = (Arc<str>, RecordSchemaId, String);
 #[derive(Clone, Copy)]
 struct NativeClaimAttempt {
+    /// The earliest instant an earlier spend of the key binds this claim (store seconds).
+    issued_at: u64,
     expires_at: u64,
     pending: Option<crate::persistence::scoped::PendingClaim>,
     driving: bool,
@@ -3126,10 +3128,13 @@ impl KernelServices {
             let Some(pool) = self.pool() else {
                 return Ran::Now(failed(NO_POOL));
             };
-            let Some(expires_ms) = (self.wall_ms)().checked_add(ttl_ms) else {
+            let wall_ms = (self.wall_ms)();
+            let Some(expires_ms) = wall_ms.checked_add(ttl_ms) else {
                 return Ran::Now(Stored::refused(EXPIRY_OVERFLOW));
             };
             let expires_at = expires_ms.div_ceil(1000);
+            // A spend of the same key binds this claim when it fell inside the window before now.
+            let issued_at = wall_ms.saturating_sub(ttl_ms) / 1000;
             if store
                 .register_claim_scope(caller.namespace(), kind)
                 .is_err()
@@ -3154,6 +3159,7 @@ impl KernelServices {
                 let attempt = claims
                     .entry(claim_key.clone())
                     .or_insert(NativeClaimAttempt {
+                        issued_at,
                         expires_at,
                         pending: None,
                         driving: false,
@@ -3181,7 +3187,12 @@ impl KernelServices {
                     Some(pending) => scoped.retry_claim(kind.as_str(), pending).await,
                     None => {
                         scoped
-                            .redeem(kind.as_str(), token, attempt.expires_at)
+                            .redeem_since(
+                                kind.as_str(),
+                                token,
+                                attempt.issued_at,
+                                attempt.expires_at,
+                            )
                             .await
                     }
                 };
