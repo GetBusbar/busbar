@@ -33,6 +33,8 @@ fn the_production_pgo_trainer_configuration_validates() {
         ])
         .arg(generator)
         .env("WORK", &dir)
+        // The trainer writes its operator credential as this bearer's SHA-256.
+        .env("PGO_ADMIN_TOKEN", "pgo-test-admin")
         .output()
         .expect("generate the production trainer configuration");
     assert!(
@@ -66,9 +68,12 @@ fn the_production_pgo_trainer_configuration_validates() {
 /// (`gateways/busbar/{config,providers}.gen.yaml.tmpl` at 725ded1e0d; it may not be changed): a catalog
 /// entry states only `protocol` and `base_url`, which is all docs/providers.md requires (`error_map`
 /// and `auth` are optional), and the keys come from `config.yaml` `providers.<name>.api_key {env}`.
+/// The catalog is accepted as written. The deployment writes no `auth:` block, the open relay 1.5.5
+/// ran: boot refuses it (BUSBAR-8014, a security refusal the upgrade never writes around) and so
+/// does `--validate`; that is the one refusal, and it names the fix.
 #[cfg(all(unix, linked_section_pools))]
 #[test]
-fn the_published_benchmark_configuration_validates() {
+fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
     let dir = fixture_dir("benchmark-busbar");
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/benchmark-busbar");
@@ -97,12 +102,20 @@ fn the_published_benchmark_configuration_validates() {
         .expect("validate the benchmark's deployment");
     let stdout = String::from_utf8_lossy(&validated.stdout);
     let stderr = String::from_utf8_lossy(&validated.stderr);
-    assert!(
-        validated.status.success(),
+    assert_eq!(
+        validated.status.code(),
+        Some(1),
         "stdout={stdout} stderr={stderr}"
     );
-    assert!(!stderr.contains("schema /required"), "{stderr}");
-    assert!(stdout.contains("ok: config valid"), "{stdout}");
+    assert!(
+        !stderr.contains("schema /required") && !stderr.contains("error_map"),
+        "the catalog is accepted as written: {stderr}"
+    );
+    let refusals: Vec<&str> = stderr.lines().filter(|l| l.starts_with("  - ")).collect();
+    assert!(
+        refusals.len() == 1 && refusals[0].contains("BUSBAR-8014"),
+        "the one refusal is the open relay: {stderr}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -116,7 +129,10 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
     let dir = fixture_dir("validate-migrates-1-5-5");
     let golden =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/no_store_1_5_5.yaml");
-    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config");
+    // The golden document plus the `auth:` a 1.5.5 deployment states (an omitted one is the open
+    // relay boot refuses, BUSBAR-8014).
+    let authored = std::fs::read_to_string(golden).expect("the 1.5.5 golden config")
+        + "auth:\n  chain: [anonymous]\n";
     std::fs::write(dir.join("config.yaml"), &authored).unwrap();
     std::fs::write(
         dir.join("providers.yaml"),
@@ -214,6 +230,17 @@ fn store_unless_written(extra: &str) -> &'static str {
     }
 }
 
+/// A deployment states its `auth:`: an omitted one is the open relay 1.5.5 ran, which boot (and so
+/// `--validate`, which judges the document boot's upgrade plans) refuses (BUSBAR-8014). A fixture that
+/// writes none serves callers that present no credential, explicitly.
+fn auth_unless_written(extra: &str) -> &'static str {
+    if extra.lines().any(|l| l.starts_with("auth:")) {
+        ""
+    } else {
+        "auth: { chain: [anonymous] }\n"
+    }
+}
+
 fn write_configs(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("providers.yaml"),
@@ -233,8 +260,9 @@ providers:
 models:
   test-model:
     provider: mock
-{}{extra}"#,
-            store_unless_written(extra)
+{}{}{extra}"#,
+            store_unless_written(extra),
+            auth_unless_written(extra)
         ),
     )
     .unwrap();
@@ -251,8 +279,9 @@ fn write_tools_only_configs(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:0\"\n{catalog}{}{extra}",
-            store_unless_written(extra)
+            "listen: \"127.0.0.1:0\"\n{catalog}{}{}{extra}",
+            store_unless_written(extra),
+            auth_unless_written(extra)
         ),
     )
     .unwrap();
@@ -379,7 +408,8 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
     std::fs::write(
         &config,
         format!(
-            "listen: '127.0.0.1:0'\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\n{catalog}"
+            // Current documents: `--providers` is a 1.6 flag the one-time upgrade refuses.
+            "config_version: 1\nlisten: '127.0.0.1:0'\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\n{catalog}"
         ),
     )
     .unwrap();
@@ -473,6 +503,13 @@ fn print_metadata_blocklist_prints_builtin_plus_blocked() {
     );
     let (code, stdout, stderr) = run_busbar(&dir, &["--print-metadata-blocklist"]);
     assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    // The command names no parse error (it may hold a secret); `--validate` says why a read failed.
+    let stderr = if stderr.contains("did not parse") {
+        let (_, validated, refused) = run_busbar(&dir, &["--validate"]);
+        format!("{stderr} --validate: {validated} {refused}")
+    } else {
+        stderr
+    };
     let printed: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         printed,
@@ -823,8 +860,11 @@ fn list_plugins_reports_statuses_without_loading() {
             plugins_block(&dir, true, true)
         ),
     );
-    let (code, stdout, _stderr) = run_busbar(&dir, &["--list-plugins"]);
-    assert_eq!(code, 0, "list-plugins is informational: {stdout}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(
+        code, 0,
+        "list-plugins is informational: {stdout} stderr={stderr}"
+    );
     assert!(
         stdout.contains("LOADS (store.module: docstore)"),
         "the selected store row: {stdout}"
@@ -907,8 +947,8 @@ fn list_plugins_selected_row_requires_every_conjunct() {
             plugins_block(&dir, true, true)
         ),
     );
-    let (code, stdout, _stderr) = run_busbar(&dir, &["--list-plugins"]);
-    assert_eq!(code, 0, "{stdout}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(code, 0, "{stdout} stderr={stderr}");
     assert!(
         stdout.contains("LOADS (store.module: docstore)"),
         "a NAME match alone (alias differs) must still select: {stdout}"
@@ -924,8 +964,8 @@ fn list_plugins_selected_row_requires_every_conjunct() {
             plugins_block(&dir, true, false)
         ),
     );
-    let (code, stdout, _stderr) = run_busbar(&dir, &["--list-plugins"]);
-    assert_eq!(code, 0, "{stdout}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(code, 0, "{stdout} stderr={stderr}");
     assert!(
         !stdout.contains("LOADS"),
         "a name/alias match with a non-\"ready\" status must NOT select: {stdout}"
@@ -941,8 +981,8 @@ fn list_plugins_selected_row_requires_every_conjunct() {
             plugins_block(&dir, false, true)
         ),
     );
-    let (code, stdout, _stderr) = run_busbar(&dir, &["--list-plugins"]);
-    assert_eq!(code, 0, "{stdout}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
+    assert_eq!(code, 0, "{stdout} stderr={stderr}");
     assert!(
         !stdout.contains("LOADS"),
         "plugins.enabled: false must suppress selection even on an otherwise-matching row: {stdout}"
@@ -1301,6 +1341,10 @@ fn validate_deprecated_overlay_env_does_not_override_or_mutate_the_store_only_ro
 #[test]
 fn validate_fails_on_unresolvable_browser_login_client_secret() {
     const UNSET_VAR: &str = "BUSBAR_TEST_B1_OIDC_CLIENT_SECRET_NEVER_SET";
+    // The 1.6 operator credential (docs/migration-1.6.md#operator-credential): the SHA-256 of
+    // "test-admin-token", so the refusal under test is the browser_login secret alone.
+    const OPERATOR_DIGEST: &str =
+        "17d6bfe05d1b1fb7bc499f8e3f639c7b3eda4c40f321eef8887a0c04c89a99c5";
     let dir = fixture_dir("b1-browser-login-secret");
     write_configs(
         &dir,
@@ -1309,7 +1353,7 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
              identity-providers:\n\
              \x20 admin-tokens:\n\
              \x20   module: admin-tokens\n\
-             \x20   token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
+             \x20   settings: {{ sha256: \"{OPERATOR_DIGEST}\" }}\n\
              \x20   browser_login:\n\
              \x20     client_secret: {{ env: {UNSET_VAR} }}\n\
              auth:\n\
@@ -1510,7 +1554,11 @@ fn providers_flag_overrides_providers_file_and_default() {
     let config = cfgdir.join("config.yaml");
     std::fs::write(
         &config,
-        "listen: \"127.0.0.1:0\"\n\
+        // `--providers` is a 1.6 flag: the document is current (`config_version: 1`); a 1.5.5 one is
+        // upgraded from the catalog 1.5.5 read and refuses the flag (busbar-migrate PROVIDERS_TEXT).
+        "config_version: 1\n\
+         listen: \"127.0.0.1:0\"\n\
+         auth: { chain: [anonymous] }\n\
          store: {module: memory}\n\
          providers:\n\
          \x20 mock:\n\

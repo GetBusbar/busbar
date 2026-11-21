@@ -24,8 +24,19 @@ pgo_model_for() { # pgo_model_for <egress dialect> -> the trained model routed t
   esac
 }
 
+pgo_sha256() { # pgo_sha256 <text> -> its SHA-256, 64 lower-case hex
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf %s "$1" | sha256sum | cut -d' ' -f1
+  else
+    printf %s "$1" | shasum -a 256 | cut -d' ' -f1
+  fi
+}
+
 write_run_configs() {
-  local run_port="$1" run_mock_port="$2" d
+  local run_port="$1" run_mock_port="$2" d admin_digest
+  # The 1.6 operator credential is the token's SHA-256 (docs/diagnostics.md BUSBAR-3115/3030), never
+  # the token: the trainer's admin bearer is PGO_ADMIN_TOKEN, written here as its digest.
+  admin_digest="$(pgo_sha256 "${PGO_ADMIN_TOKEN:?PGO_ADMIN_TOKEN names the trainer admin bearer}")"
   {
     cat <<YAML
 listen: "127.0.0.1:$run_port"
@@ -47,7 +58,7 @@ advanced:
 # The trainer mints one throwaway key per run against its own admin listener (the store is
 # in-memory, so the binding row only exists inside this process - exactly right for a trainer).
 identity-providers:
-  admin-tokens: { module: admin-tokens, token: { env: PGO_ADMIN_TOKEN } }
+  admin-tokens: { module: admin-tokens, settings: { sha256: "$admin_digest" } }
 auth:
   chain: [keys]
   admin_auth: [admin-tokens]

@@ -366,7 +366,22 @@ fn ordinary_cli_flags_of(argv: &Argv) -> Option<i32> {
             }
             let mut entries = config_validate::metadata_enforced_entries();
             let config_path = resolve_config_path(argv.config.as_deref());
-            if let Ok(raw) = std::fs::read_to_string(&config_path) {
+            // Old settings are migrated, never refused (UD-66): an unstamped (1.5.5) config.yaml is
+            // read as the document boot's upgrade plans in memory; nothing is written, and the plan's
+            // report is not printed (stdout is the denylist alone). A refused plan leaves the file as
+            // written, whose read then fails into the warning below.
+            let path = std::path::Path::new(&config_path);
+            let _ = crate::root::migrate::plan_for_validate(
+                path,
+                argv.providers_flag_given(),
+                false,
+                "read",
+            );
+            let document = match crate::root::migrate::held(path) {
+                Some(held) => Ok(String::from(&*held)),
+                None => std::fs::read_to_string(path),
+            };
+            if let Ok(raw) = document {
                 match config::interpolate_env(&raw) {
                     Ok(interpolated) => {
                         match crate::root::boot::start_grammar().and_then(|grammar| {
@@ -838,11 +853,21 @@ fn list_plugins_config(
             let store = l.deploy.store.as_ref().map(|g| g.module.clone());
             Ok((l.deploy.plugins, store))
         }
-        Err(e) => Err(diagnostics::CLI_LIST_PLUGINS_CONFIG_UNREADABLE.coded(format_args!(
-            "config {} exists but is not readable ({e}); refusing to inventory the default plugins block",
-            config_path.display()
-        ))
-        .to_string()),
+        // Start refused the plugins directory, so the document may name words only a dropped-in
+        // module declares (`store.module: <plugin>`): the inventory still reads its own `plugins:`
+        // block and `store.module` without any module's words (the start refusal is printed as an
+        // inventory line by [`list_plugins_command`]). A file that does not read even so is refused.
+        Err(e) => crate::root::boot::start_refusal()
+            .and_then(|_| crate::root::boot::inventory_block(config_path))
+            .ok_or_else(|| {
+                diagnostics::CLI_LIST_PLUGINS_CONFIG_UNREADABLE
+                    .coded(format_args!(
+                        "config {} exists but is not readable ({e}); refusing to inventory the \
+                         default plugins block",
+                        config_path.display()
+                    ))
+                    .to_string()
+            }),
     }
 }
 
