@@ -357,14 +357,12 @@ fn mapping_key_repr(key: &busbar_contract::yaml::Value) -> String {
 pub type ResolvedProviders = foldhash::HashMap<String, ResolvedProvider>;
 
 /// The issuer settings block its owner ACCEPTED ([`crate::issuer::seam::IssuerSeam::check`]), carried
-/// by `RootCfg`: the opaque block itself, the secret references the owner listed in it, and the
-/// admin listener's origin (or why busbar cannot know it, which the owner judges: it is not a
-/// configuration error). `resolve` makes one only from a block that passed.
+/// by `RootCfg`: the opaque block itself and the secret references the owner listed in it.
+/// `resolve` makes one only from a block that passed.
 #[derive(Debug)]
 pub struct CheckedIssuance {
     pub block: busbar_contract::yaml::Value,
     pub secret_refs: Vec<(String, SecretRef)>,
-    pub admin_origin: Result<String, String>,
 }
 
 /// The fully-resolved runtime config. NOT deserialized from YAML: the on-disk shape is `DeployCfg`
@@ -598,6 +596,20 @@ pub fn resolve_auth(
                 .into(),
             );
         }
+        // The issued credentials' reserved provider name: a provider answering to it would earn
+        // the scopes bound under `role_bindings.oauth_as`.
+        let issued = crate::auth::native_chain::ISSUED;
+        if name == issued || def.module.trim() == issued {
+            errors.push(
+                coded::config_auth_chain_invalid(format!(
+                    "identity-providers.{name}: `{issued}` is the reserved provider name of the \
+                     credentials core's issuer issues (their scopes are bound under \
+                     role_bindings.{issued}); no identity provider may be named or be a module \
+                     called `{issued}`. Name `keys` in auth.chain to admit those credentials."
+                ))
+                .into(),
+            );
+        }
     }
     let mut resolve_one = |plane: &str, name: &String| -> AuthChainEntry {
         match providers.get(name) {
@@ -798,6 +810,12 @@ pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_cont
 /// sees them, and judged by [`min3::parse_min3`].
 pub type PlaneRoutes = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
 
+/// Each registration's own `hooks:` attach list, by instance name and then `<term>/<member>`
+/// ([`min3::RegistrationHooks`]): lifted off every registration at the pointers the plane declares
+/// (`D_UPSTREAM_PATH`) by the pre-pass, so the plane never sees the word, and judged by [`resolve`]
+/// against the top-level `hooks:` map like the block's section-level `hooks`.
+pub type PlaneRegistrationHooks = std::collections::BTreeMap<&'static str, min3::RegistrationHooks>;
+
 /// A plane section's reserved `fees:` (#44: `{ per_request | per_session }`), in minor units; an
 /// absent key is a fee of 0. Never rounded, never divided — each is one flat fee per unit.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -957,6 +975,10 @@ pub struct DeployCfg {
     /// `insecure_transport`. [`min3::parse_min3`] judges it into [`RootCfg::min3`].
     #[serde(skip)]
     pub plane_routes: PlaneRoutes,
+    /// Every registration's own `hooks` (DESIGN-REVIEW M4): core's word, lifted off each
+    /// registration of a plane section like the section's `routes`. [`resolve`] judges each name.
+    #[serde(skip)]
+    pub plane_registration_hooks: PlaneRegistrationHooks,
     /// THE RECOGNIZER MAP: each admitted plane instance's section by instance name
     /// ([`recognizer`], WP1-GAP-plane-sections r3), with its core-owned `rate_card`, `fees` and
     /// `insecure_transport` lifted off into [`DeployCfg::plane_rate_cards`],
@@ -1703,23 +1725,20 @@ pub fn resolve_export_in(
 }
 
 pub use busbar_kernel::config::limits::{
-    default_default_max_tokens, default_hard_down_cooldown_secs, default_key_gauge_limit,
-    default_max_auto_provisioned_groups, default_max_honored_retry_after_secs,
-    default_max_inbound_concurrent, default_max_keys_per_principal, default_pool_idle_timeout_secs,
-    default_pool_max_idle_per_host, default_probe_interval_secs, default_probe_timeout_secs,
-    default_reasoning_high, default_reasoning_low, default_reasoning_medium,
-    default_reasoning_minimal, default_request_body_max_bytes,
+    default_hard_down_cooldown_secs, default_key_gauge_limit, default_max_auto_provisioned_groups,
+    default_max_honored_retry_after_secs, default_max_inbound_concurrent,
+    default_max_keys_per_principal, default_pool_idle_timeout_secs, default_pool_max_idle_per_host,
+    default_probe_interval_secs, default_probe_timeout_secs, default_request_body_max_bytes,
     default_request_body_read_timeout_secs, default_tls_handshake_timeout_secs,
     default_upstream_error_body_max_bytes, default_upstream_request_timeout_secs,
     default_usage_flush_interval_ms, ExportLimits, HealthDefaultsCfg, LimitsCfg, LimitsResolved,
-    ReasoningEffortBudgets, RoutingCfg, TelemetryCfg, DEFAULT_DEFAULT_MAX_TOKENS,
-    DEFAULT_HARD_DOWN_COOLDOWN_SECS, DEFAULT_KEY_GAUGE_LIMIT, DEFAULT_MAX_HONORED_RETRY_AFTER_SECS,
-    DEFAULT_MAX_INBOUND_CONCURRENT, DEFAULT_PLUGIN_FETCH_MAX_BYTES, DEFAULT_POOL_IDLE_TIMEOUT_SECS,
-    DEFAULT_POOL_MAX_IDLE_PER_HOST, DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_PROBE_TIMEOUT_SECS,
-    DEFAULT_REQUEST_BODY_MAX_BYTES, DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS,
-    DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS, DEFAULT_UPSTREAM_ERROR_BODY_MAX_BYTES,
-    DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS, DEFAULT_USAGE_FLUSH_INTERVAL_MS,
-    REQUEST_BODY_MAX_BYTES_CEIL, REQUEST_BODY_MAX_BYTES_FLOOR,
+    RoutingCfg, TelemetryCfg, DEFAULT_HARD_DOWN_COOLDOWN_SECS, DEFAULT_KEY_GAUGE_LIMIT,
+    DEFAULT_MAX_HONORED_RETRY_AFTER_SECS, DEFAULT_MAX_INBOUND_CONCURRENT,
+    DEFAULT_PLUGIN_FETCH_MAX_BYTES, DEFAULT_POOL_IDLE_TIMEOUT_SECS, DEFAULT_POOL_MAX_IDLE_PER_HOST,
+    DEFAULT_PROBE_INTERVAL_SECS, DEFAULT_PROBE_TIMEOUT_SECS, DEFAULT_REQUEST_BODY_MAX_BYTES,
+    DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS, DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS,
+    DEFAULT_UPSTREAM_ERROR_BODY_MAX_BYTES, DEFAULT_UPSTREAM_REQUEST_TIMEOUT_SECS,
+    DEFAULT_USAGE_FLUSH_INTERVAL_MS, REQUEST_BODY_MAX_BYTES_CEIL, REQUEST_BODY_MAX_BYTES_FLOOR,
 };
 
 fn default_plugins_dir() -> String {
@@ -1737,11 +1756,8 @@ fn hook_cfg_from_def(def: &HookDefCfg) -> Result<HookCfg, String> {
         kind: def.kind.unwrap_or(HookKind::Gate),
         plugin,
         timeout_ms: def.timeout_ms.unwrap_or(DEFAULT_POLICY_TIMEOUT_MS),
-        on_error: def
-            .on_error
-            .as_ref()
-            .map(|o| o.as_name().to_string())
-            .unwrap_or_else(default_on_error),
+        // Absent stays absent: `HookCfg::on_error` gives the default for the hook's prompt grant.
+        on_error: def.on_error.as_ref().map(|o| o.as_name().to_string()),
         prompt: def.prompt.unwrap_or_default(),
         user: def.user.unwrap_or_default(),
         priority: def.priority.unwrap_or(0),
@@ -1838,6 +1854,14 @@ pub fn resolve_with_provider_planes(
         };
 
         let merged = merge_provider_fallback(def, deploy_cfg);
+        // The provider's own plaintext acceptance is for a loopback token endpoint alone.
+        if deploy_cfg.insecure_transport.is_some() {
+            if let Some(refusal) =
+                min3::provider_acceptance_refusal(deploy_name, merged.token_url.as_deref())
+            {
+                errors.push(refusal.into());
+            }
+        }
         resolved_providers.insert(deploy_name.clone(), merged);
     }
 
@@ -1863,8 +1887,25 @@ pub fn resolve_with_provider_planes(
     }
 
     // A-C2: the section-level `hooks` of every recognized plane section is core vocabulary, so
-    // core judges its references against the top-level `hooks:` map. Per-entry `hooks` stay with
-    // the plane's own check over the ABI.
+    // core judges its references against the top-level `hooks:` map. So is each registration's
+    // own `hooks` (DESIGN-REVIEW M4): the read took it off at the plane's declared registration
+    // pointers, already held to bare names on no other section; here each name must be defined.
+    for attached in deploy.plane_registration_hooks.values() {
+        for (registration, listed) in attached {
+            for hook in listed
+                .iter()
+                .filter(|hook| !deploy.hooks.contains_key(*hook))
+            {
+                errors.push(
+                    coded::config_hook_invalid(format!(
+                        "{registration}: `hooks:` names `{hook}`, which is not defined in the \
+                         top-level `hooks:` map. Define it there, or remove the reference."
+                    ))
+                    .into(),
+                );
+            }
+        }
+    }
     let instance_names: Vec<&'static str> = deploy.instance_sections.keys().copied().collect();
     for (instance, written) in &deploy.instance_sections {
         let Some(listed) = busbar_contract::yaml::ValueExt::get(written, "hooks") else {
@@ -2072,17 +2113,7 @@ pub fn resolve_with_provider_planes(
                 return None;
             };
             match (seam.check)(&block) {
-                Ok(secret_refs) => Some(CheckedIssuance {
-                    block,
-                    secret_refs,
-                    // #140: the operator approval pages live on the admin listener, whose address
-                    // busbar knows only when it is loopback. An unknown one is the owner's to
-                    // judge (it refuses the flows that need the pages), never a boot refusal.
-                    admin_origin: crate::issuer::seam::admin_origin(
-                        &deploy.admin_listen,
-                        deploy.admin_tls.is_some(),
-                    ),
-                }),
+                Ok(secret_refs) => Some(CheckedIssuance { block, secret_refs }),
                 Err(refused) => {
                     errors.push(coded::config_section_invalid(refused).into());
                     None
@@ -2444,6 +2475,7 @@ impl std::fmt::Debug for DeployCfg {
             .field("plane_fees", &self.plane_fees)
             .field("plane_insecure_transport", &self.plane_insecure_transport)
             .field("plane_routes", &self.plane_routes)
+            .field("plane_registration_hooks", &self.plane_registration_hooks)
             .field("instance_sections", &self.instance_sections)
             .field("store", &self.store)
             .field("secrets", &self.secrets)

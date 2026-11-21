@@ -312,7 +312,7 @@ impl busbar_kernel::appbuild::RootRules for Rules {
 
     fn check(&self, cfg: &busbar_kernel::config::RootCfg) -> Result<(), String> {
         self.reader.check(cfg)?;
-        offline_root_rules(cfg).map_err(|e| e.join("\n"))
+        crate::root::door_steps::offline_root_rules(cfg).map_err(|e| e.join("\n"))
     }
 
     fn destinations_applied(&self, destinations: &busbar_kernel::config::Destinations) {
@@ -326,16 +326,6 @@ impl busbar_kernel::appbuild::RootRules for Rules {
     ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
         Some(crate::root::plane_node::fee_debt_owner())
     }
-}
-
-/// The composition root's rules that read only the resolved config: no I/O, no loaded plugin
-/// state. Boot/apply (`Rules::check`) and `--validate` both run exactly this, so they agree.
-pub(crate) fn offline_root_rules(cfg: &busbar_kernel::config::RootCfg) -> Result<(), Vec<String>> {
-    kernel_sections(cfg).map_err(|e| vec![e])?;
-    if let Some(url) = cfg.public_url.as_deref() {
-        busbar_core_admin::config::validate_public_url(url, &cfg.blocked_metadata_hosts)?;
-    }
-    Ok(())
 }
 
 /// Project the kernel-owned configuration without passing JSON's arbitrary-precision
@@ -368,34 +358,10 @@ pub(crate) fn kernel_sections(
         );
         providers.insert_key(Value::from(name.clone()), Value::Map(m));
     }
-    let limits = section_map([
-        (
-            "default_max_tokens",
-            Value::from(cfg.limits.default_max_tokens),
-        ),
-        (
-            "request_body_max_bytes",
-            Value::from(cfg.limits.request_body_max_bytes as u64),
-        ),
-        (
-            "reasoning_effort_budgets",
-            section_map([
-                (
-                    "minimal",
-                    Value::from(cfg.limits.reasoning_effort_budgets.minimal),
-                ),
-                ("low", Value::from(cfg.limits.reasoning_effort_budgets.low)),
-                (
-                    "medium",
-                    Value::from(cfg.limits.reasoning_effort_budgets.medium),
-                ),
-                (
-                    "high",
-                    Value::from(cfg.limits.reasoning_effort_budgets.high),
-                ),
-            ]),
-        ),
-    ]);
+    let limits = section_map([(
+        "request_body_max_bytes",
+        Value::from(cfg.limits.request_body_max_bytes as u64),
+    )]);
     if !providers.is_empty() {
         out.insert(
             busbar_contract::plugin::Kind::Transport.root(),

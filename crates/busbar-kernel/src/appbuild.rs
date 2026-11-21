@@ -24,8 +24,9 @@ pub const ENV_CONFIG: &str = "BUSBAR_CONFIG";
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/busbar/config.yaml";
 
-/// The explicit open posture (`auth: { chain: [anonymous] }`) boots bannered. A configuration with no `auth:`
-/// block never reaches here: validation refuses it (#358).
+/// The banner for a chain with no members. An empty chain is refused at load (`EMPTY_CHAIN_REFUSED`: the
+/// open form is `auth: { chain: [anonymous] }`), and a configuration with no `auth:` block is refused by
+/// validation (#358, `OPEN_RELAY_REMEDY`); neither boots.
 pub fn open_relay_banner(chain_empty: bool) -> Option<&'static str> {
     chain_empty.then_some(
         "auth is DISABLED (auth.chain is empty) — busbar is running as an OPEN RELAY; do not run this in production",
@@ -450,7 +451,7 @@ impl RawDocuments<'_> {
     }
 
     /// Phase 1 over this read's own block alone: its own directory, no pins, no fetch.
-    pub fn own_grammar(&self) -> Result<config::Grammar, String> {
+    fn own_grammar(&self) -> Result<config::Grammar, String> {
         let plugins = self.plugins_block()?;
         config::grammar::grammar_for(
             &config::grammar::PhaseOneIn::of(&plugins),
@@ -1550,7 +1551,7 @@ pub fn bootstrap_dependency_names_from_metadata(
     modules
 }
 
-pub fn validate_bootstrap_artifacts(
+fn validate_bootstrap_artifacts(
     registry: &dyn busbar_contract::plugin_rows::PluginRows,
     dependencies: &std::collections::BTreeSet<String>,
     plugins: &config::PluginsCfg,
@@ -1750,6 +1751,62 @@ fn provider_credentials_resolve(
             })?;
     }
     Ok(())
+}
+
+/// The issuer of core credentials for one generation, built on EVERY boot and reload (OAUTH-CORE
+/// section 2: always present, no enable switch), with the accepted `oauth_as:` settings block when
+/// the operator wrote one and with none otherwise. The build never fails for a missing
+/// precondition: the owner answers with a handle that serves nothing until public_url, a core store
+/// and a protected resource are all there. What the owner refuses (a written block it cannot build,
+/// a reload it cannot apply) refuses boot and the apply, naming the key. `None` only when this
+/// build links no owner (the composition root always installs one); a block no owner accepted was
+/// refused by `resolve`, and is refused here too, never ignored.
+pub(crate) async fn build_issuer(
+    block: Option<&config::CheckedIssuance>,
+    resolve_secret: impl Fn(
+        &busbar_contract::SecretRef,
+    ) -> Result<busbar_contract::secure::SecureString, String>,
+    public_url: Option<String>,
+    admin_origin: Result<String, String>,
+    resources: Vec<String>,
+    prior: Option<crate::issuer::seam::IssuerHandle>,
+    governance: Option<&governance::GovState>,
+) -> Result<Option<crate::issuer::seam::IssuerHandle>, String> {
+    let Some(seam) = crate::issuer::seam::seam() else {
+        return match block {
+            None => Ok(None),
+            Some(_) => {
+                Err("oauth_as: no issuer of core credentials accepted this block".to_owned())
+            }
+        };
+    };
+    let secrets = block
+        .map_or(&[][..], |checked| checked.secret_refs.as_slice())
+        .iter()
+        .map(|(path, reference)| {
+            resolve_secret(reference)
+                .map(|value| (path.clone(), value))
+                .map_err(|e| format!("{path}: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let store = governance
+        .map(|gov| gov.core_store_handle())
+        .transpose()
+        .map_err(|error| format!("core issuer store: {error}"))?;
+    let custody = governance.and_then(|gov| gov.at_rest_keys());
+    Ok(Some(
+        (seam.build)(crate::issuer::seam::IssuerBuild {
+            block: block.map(|checked| checked.block.clone()),
+            secrets,
+            public_url,
+            resources,
+            prior,
+            store,
+            admin_origin,
+            custody,
+        })
+        .await?,
+    ))
 }
 
 #[cold]
@@ -1990,13 +2047,17 @@ async fn build_app_native(
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
     // The protected resources are the audiences of the recognized plane instances whose admitted
-    // images serve HTTP routes (r3 section 2.3); the grammar carries that judgement. Taken here,
-    // while `cfg` is whole.
-    let protected_resources: Vec<String> =
-        config::recognizer::plane_audiences(&cfg.instance_sections(), |instance| {
+    // images serve HTTP routes (r3 section 2.3), each section's `canonical_uri` and each route
+    // audience (`<term>.routes.<id>.audience`, D6) alike: the same audiences the seats are bound
+    // to. The grammar carries the HTTP judgement. Taken here, while `cfg` is whole.
+    let protected_resources: Vec<String> = config::recognizer::plane_audiences(
+        &cfg.instance_sections(),
+        &cfg.min3.route_audiences,
+        |instance| {
             cfg.grammar()
                 .is_ok_and(|grammar| grammar.serves_http(instance))
-        });
+        },
+    );
 
     let transition_requirements =
         governance::principal_transition::requirements(&cfg, plugin_registry.as_ref())?;
@@ -2054,6 +2115,9 @@ async fn build_app_native(
     };
     // #359 SEC-L1: a root listener served in the clear under its acceptance is bannered and audited.
     crate::config::listener_acceptance::announce(&cfg);
+    // TRANSPORT-SECURITY-POLICY §4: every non-plane instance acceptance is logged (BUSBAR-3162) and audited; a
+    // plane's is its seat's (`plane_seats::audit_acceptance`).
+    crate::config::min3::announce_instances(&cfg);
     let plaintext_listeners: Vec<&'static str> = crate::config::listener_acceptance::accepted(&cfg)
         .into_iter()
         .map(|(listener, _)| listener.setting)
@@ -2470,58 +2534,28 @@ async fn build_app_native(
     let fallback = crate::plane_driver::dispatch::fallback_decl();
     let fallback_runtime_key = crate::state::runtime_slot_key(fallback.map_or("", |d| d.key));
 
-    // The issuer of core credentials, built from the accepted settings block. The build never
-    // fails for a missing precondition: the owner answers with a handle that serves nothing until
-    // public_url, a core store and a protected resource are all there.
-    let oauth_as_plane = match cfg.oauth_as.as_ref() {
-        None => None,
-        Some(checked) => {
-            let seam = crate::issuer::seam::seam().ok_or_else(|| {
-                "oauth_as: configured, but this binary links no issuer of core credentials \
-                 (busbar-core-oauth2)"
-                    .to_string()
-            })?;
-            let secrets = checked
-                .secret_refs
-                .iter()
-                .map(|(path, reference)| {
-                    secret_resolver
-                        .resolve_string_at_config(
-                            reference,
-                            &busbar_contract::config_time::ConfigScope::config_time(),
-                        )
-                        .map(|value| {
-                            (
-                                path.clone(),
-                                busbar_contract::secure::SecureString::from(
-                                    value.expose(&crate::seal::lend()).as_str(),
-                                ),
-                            )
-                        })
-                        .map_err(|e| format!("{path}: {e}"))
+    // The issuer of core credentials, built on every boot and reload, block or none.
+    let issuer = build_issuer(
+        cfg.oauth_as.as_ref(),
+        |reference| {
+            secret_resolver
+                .resolve_string_at_config(
+                    reference,
+                    &busbar_contract::config_time::ConfigScope::config_time(),
+                )
+                .map(|value| {
+                    busbar_contract::secure::SecureString::from(
+                        value.expose(&crate::seal::lend()).as_str(),
+                    )
                 })
-                .collect::<Result<Vec<_>, _>>()?;
-            let store = governance
-                .as_ref()
-                .map(|gov| gov.core_store_handle())
-                .transpose()
-                .map_err(|error| format!("oauth_as store: {error}"))?;
-            let custody = governance.as_ref().and_then(|gov| gov.at_rest_keys());
-            Some(
-                (seam.build)(crate::issuer::seam::IssuerBuild {
-                    block: Some(checked.block.clone()),
-                    secrets,
-                    public_url: cfg.public_url.clone(),
-                    resources: protected_resources,
-                    prior: prior.and_then(state::App::oauth_as_any).cloned(),
-                    store,
-                    admin_origin: checked.admin_origin.clone(),
-                    custody,
-                })
-                .await,
-            )
-        }
-    };
+        },
+        cfg.public_url.clone(),
+        crate::issuer::seam::admin_origin(&cfg.admin_listen, cfg.admin_tls.is_some()),
+        protected_resources,
+        prior.and_then(state::App::issuer).cloned(),
+        governance.as_deref(),
+    )
+    .await?;
 
     let limits_resolved = cfg.limits.clone();
 
@@ -2595,8 +2629,6 @@ async fn build_app_native(
             auth_mw.keys_in_chain,
         )?
     });
-
-    let oauth_as = oauth_as_plane.clone();
 
     let demotion_record = prior.map_or_else(
         || Arc::new(crate::trust::demotion::DemotionRecord::new()),
@@ -2696,7 +2728,7 @@ async fn build_app_native(
             public_url,
             planes,
             plane_slots,
-            oauth_as,
+            issuer,
             demotion_record,
             amendments,
             auth_scope_caps,

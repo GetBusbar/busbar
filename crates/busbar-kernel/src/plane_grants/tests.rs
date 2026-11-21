@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-K10: entitlements, tickets, host signing, replay claims and the Standard Webhooks verifier (IF §12.11).
+//! W1-K10: entitlements, tickets, host signing and replay claims (IF §12.11). Core holds no signed-ingress
+//! verifier (D6): a signed route is verified by its bound auth instance.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use busbar_contract::crypto::{self, LocalSigner, Signer};
-use busbar_contract::secret_ref::SecretRef;
+use busbar_contract::crypto::{LocalSigner, Signer};
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::types::{Bytes, KindCode, Pair, Str};
+use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
+use busbar_plugin_abi::types::KindCode;
 
 use super::*;
 use crate::ingress::replay::StoreReplay;
-use crate::ingress::signed_ingress::{admit, check, Refused, RouteSecrets, StandardWebhooks};
 use crate::plugin_records::{PluginRecords, StoreRecords};
 
 const NOW: u64 = 1_800_000_000;
@@ -36,6 +35,7 @@ fn caller<'a>(plugin: &'a str, name: &'a str) -> Caller<'a> {
         deadline: std::time::Instant::now(),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -266,133 +266,4 @@ async fn host_signer_makes_compact_and_detached_jws() {
     assert_eq!(&*protected, parts[0]);
     // Ed25519 is deterministic: the detached signature is the compact one.
     assert_eq!(&*signature, parts[2]);
-}
-
-// ---- SIGNED INGRESS ----
-
-struct Fixed(Vec<u8>);
-impl RouteSecrets for Fixed {
-    fn resolve<'a>(&'a self, _reference: &'a SecretRef) -> BoxFut<'a, Option<SecureVec>> {
-        Box::pin(async move { Some(SecureVec::from(self.0.as_slice())) })
-    }
-}
-
-struct Unresolved;
-impl RouteSecrets for Unresolved {
-    fn resolve<'a>(&'a self, _reference: &'a SecretRef) -> BoxFut<'a, Option<SecureVec>> {
-        Box::pin(async { None })
-    }
-}
-
-const KEY: &[u8] = b"route-secret";
-
-fn sign(key: &[u8], id: &str, ts: &str, body: &[u8]) -> String {
-    let mut msg = format!("{id}.{ts}.").into_bytes();
-    msg.extend_from_slice(body);
-    format!(
-        "v1,{}",
-        STANDARD.encode(crypto::hmac_sha256(key, &msg).unwrap())
-    )
-}
-
-fn pairs<'a>(id: &'a str, ts: &'a str, sig: &'a str) -> [Pair<'a>; 3] {
-    [
-        Pair {
-            name: Str::new("Webhook-Id"),
-            value: Bytes::new(id.as_bytes()),
-        },
-        Pair {
-            name: Str::new("webhook-timestamp"),
-            value: Bytes::new(ts.as_bytes()),
-        },
-        Pair {
-            name: Str::new("webhook-signature"),
-            value: Bytes::new(sig.as_bytes()),
-        },
-    ]
-}
-
-#[test]
-fn standard_webhooks_accepts_a_good_signature_and_refuses_the_rest() {
-    let ts = NOW.to_string();
-    let body = b"{\"event\":1}";
-    let good = sign(KEY, "msg_1", &ts, body);
-    assert!(check(KEY, &pairs("msg_1", &ts, &good), body, NOW).is_some());
-    // Any one of several space-separated signatures may match.
-    let many = format!("v1,AAAA {good} v2,xx");
-    assert!(check(KEY, &pairs("msg_1", &ts, &many), body, NOW).is_some());
-    // Wrong body, id, key, version.
-    assert!(check(KEY, &pairs("msg_1", &ts, &good), b"other", NOW).is_none());
-    assert!(check(KEY, &pairs("msg_2", &ts, &good), body, NOW).is_none());
-    assert!(check(b"other-key", &pairs("msg_1", &ts, &good), body, NOW).is_none());
-    let v2 = good.replacen("v1,", "v2,", 1);
-    assert!(check(KEY, &pairs("msg_1", &ts, &v2), body, NOW).is_none());
-    // Tolerance: 300 s either side, not beyond.
-    assert!(check(KEY, &pairs("msg_1", &ts, &good), body, NOW + 300).is_some());
-    assert!(check(KEY, &pairs("msg_1", &ts, &good), body, NOW + 301).is_none());
-    assert!(check(KEY, &pairs("msg_1", &ts, &good), body, NOW - 300).is_some());
-    assert!(check(KEY, &pairs("msg_1", &ts, &good), body, NOW - 301).is_none());
-    // A missing header.
-    assert!(check(KEY, &pairs("msg_1", &ts, &good)[..2], body, NOW).is_none());
-}
-
-/// The signature is compared whole: a prefix of the right tag, the right tag with a byte added, and
-/// an empty tag verify nothing, alone or beside each other; the right tag still verifies after them.
-#[test]
-fn standard_webhooks_refuses_a_tag_of_another_length() {
-    let ts = NOW.to_string();
-    let body = b"{\"event\":1}";
-    let mut msg = format!("msg_1.{ts}.").into_bytes();
-    msg.extend_from_slice(body);
-    let tag = crypto::hmac_sha256(KEY, &msg).unwrap();
-    let short = format!("v1,{}", STANDARD.encode(&tag[..16]));
-    let mut longer = tag.to_vec();
-    longer.push(0);
-    let long = format!("v1,{}", STANDARD.encode(&longer));
-    for refused in [short.as_str(), long.as_str(), "v1,"] {
-        assert!(check(KEY, &pairs("msg_1", &ts, refused), body, NOW).is_none());
-    }
-    let none = format!("{short} {long} v1,");
-    assert!(check(KEY, &pairs("msg_1", &ts, &none), body, NOW).is_none());
-    let last = format!("{short} {long} v1,{}", STANDARD.encode(tag));
-    assert!(check(KEY, &pairs("msg_1", &ts, &last), body, NOW).is_some());
-}
-
-#[test]
-fn standard_webhooks_whsec_keys_are_base64() {
-    let raw = b"0123456789abcdef";
-    let secret = format!("whsec_{}", STANDARD.encode(raw));
-    let ts = NOW.to_string();
-    let sig = sign(raw, "m", &ts, b"b");
-    assert!(check(secret.as_bytes(), &pairs("m", &ts, &sig), b"b", NOW).is_some());
-}
-
-#[tokio::test]
-async fn signed_ingress_is_admitted_once_and_fails_closed() {
-    let verifier = StandardWebhooks::new(Fixed(KEY.to_vec()));
-    let guard = StoreReplay::new(records().await);
-    let who = caller("plane-x", "p");
-    let reference = SecretRef::None;
-    let ts = NOW.to_string();
-    let body = b"payload";
-    let sig = sign(KEY, "msg_9", &ts, body);
-    let headers = pairs("msg_9", &ts, &sig);
-    assert_eq!(
-        admit(&verifier, &guard, &who, &reference, &headers, body, NOW).await,
-        Ok(())
-    );
-    assert_eq!(
-        admit(&verifier, &guard, &who, &reference, &headers, body, NOW).await,
-        Err(Refused::Replayed)
-    );
-    let bad = pairs("msg_9", &ts, "v1,AAAA");
-    assert_eq!(
-        admit(&verifier, &guard, &who, &reference, &bad, body, NOW).await,
-        Err(Refused::BadCredential)
-    );
-    let closed = StandardWebhooks::new(Unresolved);
-    assert_eq!(
-        admit(&closed, &guard, &who, &reference, &headers, body, NOW).await,
-        Err(Refused::BadCredential)
-    );
 }

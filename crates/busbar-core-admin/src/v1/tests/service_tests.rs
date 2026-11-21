@@ -12,7 +12,7 @@ pub(crate) fn hook(kind: HookKind, global: bool) -> HookCfg {
         kind,
         plugin: "test-hook".to_string(),
         timeout_ms: 5,
-        on_error: "weighted".to_string(),
+        on_error: Some("weighted".to_string()),
         prompt: PromptAccess::No,
         user: UserAccess::No,
         priority: 0,
@@ -1764,7 +1764,6 @@ static CLASS_PARENT_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
 

@@ -1144,13 +1144,6 @@ fn outcome(result: WriteResult) -> Result<(), Failed> {
 
 #[async_trait]
 impl UnitCheckpointSink for StoreUnitCheckpoints {
-    #[cfg(feature = "test-support")]
-    fn census(&self) -> Vec<(&'static str, usize)> {
-        vec![(
-            "checkpoints.carried",
-            self.carried.lock().unwrap_or_else(|p| p.into_inner()).len(),
-        )]
-    }
     async fn persist(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
         self.persist_rows(std::slice::from_ref(snapshot))
             .await

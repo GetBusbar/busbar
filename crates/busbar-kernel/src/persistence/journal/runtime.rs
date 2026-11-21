@@ -404,19 +404,6 @@ impl RuntimeJournal {
     pub fn durability(&self) -> busbar_contract::persistence::Durability {
         self.store.info().durability
     }
-    /// Test probe (RSS-PER-CALL): what the journal state holds in RAM.
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn census(&self) -> Vec<(&'static str, usize)> {
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        vec![
-            ("journal.pending", state.pending.len()),
-            ("journal.records", state.records),
-            ("journal.bytes", state.bytes),
-            ("journal.seq_map", state.seq_map.len()),
-        ]
-    }
-
     /// Display/cursor boundary, including memory-only reservations. It is never
     /// used as a durable receipt or as a replacement for a completed proof.
     pub fn next_seq(&self) -> u64 {

@@ -118,6 +118,10 @@ pub struct CoreStore {
     pub(super) first_start: std::sync::OnceLock<Arc<super::first_start::FirstStart>>,
     /// Receipt identities in generations, and their sweeps (DES-264).
     pub(super) record_ops: super::record_ops::RecordOps,
+    /// The store second a restore of this dataset was detected at (#331), `0` while none was: a
+    /// single-use claim that binds back to before it may have been spent in the window the restore
+    /// lost.
+    restored_at: std::sync::atomic::AtomicU64,
 }
 
 impl CoreStore {
@@ -198,6 +202,7 @@ impl CoreStore {
             claim_maintenance: Mutex::default(),
             first_start: std::sync::OnceLock::new(),
             record_ops: super::record_ops::RecordOps::default(),
+            restored_at: std::sync::atomic::AtomicU64::new(0),
             exhausted: AtomicBool::new(false),
             pending: Mutex::new(Pending {
                 authority,
@@ -209,6 +214,20 @@ impl CoreStore {
                 settle_cursor: 0,
             }),
         })
+    }
+
+    /// Take the dataset's restore band (boot, after the restore check).
+    pub(crate) fn note_restore(&self, band: super::restore::RestoreBand) {
+        if band.epoch != 0 {
+            self.restored_at.fetch_max(band.at, Ordering::AcqRel);
+        }
+    }
+
+    /// Whether a single-use claim whose earliest binding instant is `issued_at` (store seconds)
+    /// may have been spent in the window a detected restore lost.
+    #[must_use]
+    pub(crate) fn restore_may_have_spent(&self, issued_at: u64) -> bool {
+        issued_at < self.restored_at.load(Ordering::Acquire)
     }
 
     /// Whether every queue slot is held. One relaxed load; no lock.
@@ -754,21 +773,6 @@ impl CoreStore {
 
     fn lock(&self) -> Result<MutexGuard<'_, Pending>, AccessError> {
         self.pending.lock().map_err(|_| AccessError::Corrupt)
-    }
-
-    /// Test probe (RSS-PER-CALL): the retained attempts and logical claims.
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn census(&self) -> Vec<(&'static str, usize)> {
-        self.lock().map_or_else(
-            |_| Vec::new(),
-            |pending| {
-                vec![
-                    ("store.attempts", pending.attempts.len()),
-                    ("store.logical", pending.logical.len()),
-                ]
-            },
-        )
     }
 }
 

@@ -925,7 +925,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                 )
                 .await;
             }
-            KernelVerb::AgentApprove => {
+            KernelVerb::MemberApprove => {
                 let Some(actor) = self.resolved_principal.as_deref() else {
                     return Ok(bound::trust_actor_unresolved(verb));
                 };
@@ -947,7 +947,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                             Ok(guard) => guard,
                             Err(answer) => return Ok(bound::EffectAnswer::unapplied(answer)),
                         };
-                        crate::root::agents_approve::approve(
+                        crate::root::member_approve::approve(
                             self.trust.as_deref(),
                             self.request.path(),
                             request,
@@ -2658,7 +2658,7 @@ fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
     // (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.2). Refusals before the kernel leave the flag unset.
     let trust_typed = matches!(
         kernel_verb(resolved),
-        Some(KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::AgentApprove)
+        Some(KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::MemberApprove)
     ) && walk.trust_audited.load(std::sync::atomic::Ordering::SeqCst);
     if trust_typed {
         return;
@@ -2757,8 +2757,8 @@ mod records_tests;
 mod ledger_recovery_actual;
 
 #[cfg(test)]
-#[path = "tests/agent_approve.rs"]
-mod agent_approve_tests;
+#[path = "tests/member_approve.rs"]
+mod member_approve_tests;
 
 /// Test transport boundary: use actual process admission and gathering, never a fabricated lease.
 /// These service fixtures exercise the Admin consumer, not native socket/physical admission.
