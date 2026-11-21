@@ -13,6 +13,12 @@
 //! The 1.5.5 tests these replace ran each sink "through either door" (a linked row and a dropped-in
 //! one). 1.6.0 has one arrival: a dropped-in image is served exactly as a compiled-in one would be
 //! (drop-in = compiled-in, ARCH D.3), so each claim is made once, on the native image.
+//!
+//! The request-log-webhook export image (G:186) is dropped in the same way, from the variable
+//! `scripts/test-libs.sh` names it by (`export-webhook`), for its `--validate` refusals.
+//!
+//! The prometheus export image (G:176) is dropped in the same way (`export-prometheus`), for the
+//! reload that removes the scrape sink.
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -21,7 +27,7 @@ mod common;
 mod e2e_support;
 
 use busbar_contract::json::json;
-use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Scripted};
+use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
 use opentelemetry_proto::tonic::common::v1::any_value::Value as AnyValue;
 use opentelemetry_proto::tonic::trace::v1::Span;
 use std::path::{Path, PathBuf};
@@ -30,8 +36,13 @@ use std::time::{Duration, Instant};
 
 /// The variable a runner names the dropped-in OTLP export image by (`scripts/test-libs.sh` row).
 const OTLP_IMAGE: &str = "BUSBAR_TEST_EXPORT_OTLP_CDYLIB";
+/// The variable a runner names the dropped-in webhook export image by.
+const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
 /// How long the collector is waited on: delivery is off the request path, batched.
 const HEARD: Duration = Duration::from_secs(30);
+
+/// The variable a runner names the dropped-in prometheus image by (`scripts/test-libs.sh` row).
+const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
 /// The image `variable` names. Unset is this test's failure, never a skip: the default
 /// distribution links no exporter, so the image is the only way the sink exists.
@@ -471,9 +482,6 @@ fn real_producer_span_records_survive_both_otlp_doors() {
     );
 }
 
-/// The variable a runner names the dropped-in webhook export image by.
-const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
-
 /// A scratch directory holding `plugins/`.
 fn scratch(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -594,4 +602,112 @@ fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The prometheus sink as an operator configures it (operations.md: the data listener's `/metrics`
+/// exists only when a Prometheus export is configured).
+const SCRAPE_SINK: &str = "  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }\n";
+
+/// The exposition content type of both scrape paths.
+const EXPOSITION: &str = "text/plain; version=0.0.4";
+
+/// A node with the prometheus image dropped in as the release's own (only a first-party image is
+/// granted the host recorder `/metrics` renders) and the scrape sink configured.
+fn prometheus_node(tag: &str, upstream: &Scripted) -> Node {
+    image(PROMETHEUS_IMAGE);
+    served(tag, upstream, "")
+        .staged_release_image("export", PROMETHEUS_IMAGE)
+        .section(&format!("export:\n{SCRAPE_SINK}"))
+        .boot()
+}
+
+fn scrape(node: &Node, path: &str, token: &str) -> Reply {
+    let authorization = bearer(token);
+    send(
+        node.data,
+        "GET",
+        path,
+        &[("Authorization", authorization.as_str())],
+        &[],
+    )
+}
+
+/// The scrape of `path` once the sink's registry has its first snapshot (until then it is 503).
+fn settled(node: &Node, path: &str, token: &str) -> Reply {
+    let deadline = Instant::now() + e2e_support::WAIT;
+    loop {
+        let reply = scrape(node, path, token);
+        if reply.status != 503 {
+            return reply;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "GET {path} never left 503: {}",
+            reply.text()
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// G:176. A reload that removes the scrape sink keeps `/metrics/hooks` and drops `/metrics`, as
+/// 1.5.5 did; a reload that names a scrape sink again serves `/metrics` again. The export is the
+/// dropped-in prometheus image.
+#[test]
+fn a_reload_that_removes_the_scrape_sink_keeps_metrics_hooks_and_drops_metrics_as_1_5_5_did() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = prometheus_node("metrics-reload", &upstream);
+    let token = key(&node, "metrics-reload");
+    let exposition = |reply: &Reply, path: &str| {
+        assert_eq!(reply.status, 200, "GET {path}: {}", reply.text());
+        assert!(
+            reply
+                .header("content-type")
+                .is_some_and(|value| value.starts_with(EXPOSITION)),
+            "GET {path} is the exposition: {:?}",
+            reply.header("content-type")
+        );
+    };
+    exposition(&settled(&node, "/metrics", &token), "/metrics");
+    exposition(&settled(&node, "/metrics/hooks", &token), "/metrics/hooks");
+
+    let reload = |what: &str| {
+        let reply = node.operator("POST", "/api/v1/admin/config/reload", None);
+        assert!(
+            reply.status < 300,
+            "the reload {what} applies: {} {}",
+            reply.status,
+            reply.text()
+        );
+        assert!(
+            !reply.text().contains("/metrics"),
+            "no scrape path awaits a restart after the reload {what}: {}",
+            reply.text()
+        );
+    };
+    let config = std::fs::read_to_string(node.config_path()).expect("the booted config");
+    let without = config.replace(&format!("export:\n{SCRAPE_SINK}"), "");
+    assert_ne!(without, config, "the fixture names the export block");
+    std::fs::write(node.config_path(), &without).expect("write the config without the sink");
+    reload("that removes the scrape sink");
+    let metrics = scrape(&node, "/metrics", &token);
+    assert_eq!(
+        metrics.status,
+        404,
+        "/metrics followed the configuration in 1.5.5: removed, it is not found: {}",
+        metrics.text()
+    );
+    exposition(&scrape(&node, "/metrics/hooks", &token), "/metrics/hooks");
+
+    std::fs::write(
+        node.config_path(),
+        config.replace(
+            "  metrics: { module: prometheus",
+            "  metrics2: { module: prometheus",
+        ),
+    )
+    .expect("write the config naming a scrape sink again");
+    reload("that names a scrape sink again");
+    let metrics = settled(&node, "/metrics", &token);
+    exposition(&metrics, "/metrics");
+    assert!(metrics.text().contains("# TYPE "), "{}", metrics.text());
 }

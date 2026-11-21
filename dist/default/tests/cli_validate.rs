@@ -537,6 +537,53 @@ fn validate_accepts_root_pools_named_after_a_reserved_sub_key_as_1_5_5_did() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One `context_max` per model across pools (BUSBAR-3102) is the llm plane's check over its own block
+/// (plane-llm `pools_block::the_plane_refuses_what_core_refused`); core's group grammar no longer
+/// states it (E08). `--validate` runs the plane's check, so the operator still gets the refusal, and an
+/// identical or an absent window is no conflict (NEEDS 925: no plane-llm case holds those two).
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_conflicting_context_max_through_the_plane() {
+    let run = |tag: &str, a: &str, b: &str| {
+        let dir = fixture_dir(tag);
+        write_configs(
+            &dir,
+            &format!(
+                "pools:\n  pool-a:\n    members: [{{model: test-model{a}}}]\n  pool-b:\n    \
+                 members: [{{model: test-model{b}}}]\n"
+            ),
+        );
+        let out = run_busbar(&dir, &["--validate"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        out
+    };
+    let (code, stdout, stderr) = run(
+        "context-max-conflict",
+        ", context_max: 128000",
+        ", context_max: 200000",
+    );
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stderr.contains("model 'test-model' has conflicting context_max across pools"),
+        "the plane's refusal names the model: {stderr}"
+    );
+    for (tag, a, b) in [
+        (
+            "context-max-identical",
+            ", context_max: 128000",
+            ", context_max: 128000",
+        ),
+        ("context-max-absent", ", context_max: 128000", ""),
+    ] {
+        let (code, stdout, stderr) = run(tag, a, b);
+        assert_eq!(code, 0, "{tag}: stdout={stdout} stderr={stderr}");
+        assert!(
+            !stderr.contains("conflicting context_max"),
+            "{tag}: {stderr}"
+        );
+    }
+}
+
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_notes_unset_interpolated_env_vars_by_name() {

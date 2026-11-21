@@ -1514,9 +1514,10 @@ crate::kind! {
             /// method takes `&mut self`, and its `Drop` is the only cancel (busbar-ffi's `Session`), so a cancel cannot
             /// race a method and two entries on one token need two `&mut` borrows, which the borrow checker refuses (I6).
             #[cfg(feature = "host")]
+            /// Field order is drop order: the session cancels while `inst` still holds its instance and slot.
             pub struct SessionHandle {
-                inst: std::sync::Arc<crate::host_side::driver::Instance>,
                 session: busbar_ffi::host::Session<Marker>,
+                inst: std::sync::Arc<crate::host_side::driver::Instance>,
             }
 
             #[cfg(feature = "host")]
