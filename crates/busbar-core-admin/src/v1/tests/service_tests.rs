@@ -12,7 +12,7 @@ pub(crate) fn hook(kind: HookKind, global: bool) -> HookCfg {
         kind,
         plugin: "test-hook".to_string(),
         timeout_ms: 5,
-        on_error: "weighted".to_string(),
+        on_error: Some("weighted".to_string()),
         prompt: PromptAccess::No,
         user: UserAccess::No,
         priority: 0,
