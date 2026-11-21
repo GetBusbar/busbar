@@ -109,7 +109,11 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
     .section(&unprompted_gate_hook(&gate))
     .section(&realtime_section("  hooks: [gate]\n"))
     .boot();
-    let key = node.mint(&json!({ "name": "e2e-gate-unbilled" }));
+    // Granted the stream it mints for (1.6 one-grant rule): only the gate may hold the mint back.
+    let key = node.mint(&json!({
+        "name": "e2e-gate-unbilled",
+        "allowed_streams": ["test-model"]
+    }));
     let mint = br#"{"session":{"type":"realtime","model":"test-model"}}"#;
 
     let refused = post_json(node.data, "/v1/realtime/client_secrets", &key.token, mint);
