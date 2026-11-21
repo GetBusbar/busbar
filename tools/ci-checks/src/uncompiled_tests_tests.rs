@@ -102,3 +102,16 @@ fn the_real_tree_has_no_uncompiled_test_file() {
     let findings = no_uncompiled_tests(&repo_root()).expect("the tree reads");
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }
+
+#[test]
+fn an_example_target_path_compiles_a_test_fixture() {
+    let root = scratch("example");
+    write(
+        &root,
+        "crates/c/Cargo.toml",
+        &format!("{AUTO}\n[[example]]\nname = \"probe\"\npath = \"tests/fixtures/probe.rs\"\n"),
+    );
+    write(&root, "crates/c/tests/a.rs", "");
+    write(&root, "crates/c/tests/fixtures/probe.rs", "");
+    assert_eq!(no_uncompiled_tests(&root), Ok(Vec::new()));
+}
