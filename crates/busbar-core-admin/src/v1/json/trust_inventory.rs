@@ -40,12 +40,18 @@ pub struct TrustKeyRow {
     pub seen: Option<String>,
 }
 
-/// `GET /trust`: every trust key, counterparty rows before their items. Unpaged (r3 §0).
+/// `GET /trust`: one keyset page of the trust keys, ordered by instance, counterparty and item,
+/// each counterparty before its items; the list envelope every admin list speaks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct TrustListView {
-    pub keys: Vec<TrustKeyRow>,
+    pub items: Vec<TrustKeyRow>,
+    /// The cursor for the next page, or null after the last key.
+    pub next_cursor: Option<String>,
 }
+
+/// The operation a `GET /trust` cursor is bound to.
+pub const TRUST_LIST_OP: &str = "trust";
 
 /// The `core/trust` `state` (r3 §3.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -158,12 +164,35 @@ fn key_rows(readout: &TrustReadout) -> Vec<TrustKeyRow> {
     readout.rows().iter().map(key_row).collect()
 }
 
-/// The `GET /trust` body, for the root's `GetTrust` arm (its one serving point, r3 §3.1).
-/// `Err` when no native trust custody is installed: never an empty success.
-pub fn trust_list_body(readout: Option<&TrustReadout>) -> Result<Vec<u8>, Unavailable> {
+/// The keyset sort key of one trust key: instance, counterparty, then item, NUL-separated, so a
+/// counterparty row sorts directly before its own items (a `/`-joined `key` would not: `cp-2`
+/// sorts between `cp` and `cp/item`).
+fn trust_sort_key(row: &TrustKeyRow) -> String {
+    match &row.item {
+        None => format!("{}\u{0}{}", row.instance, row.counterparty),
+        Some(item) => format!("{}\u{0}{}\u{0}{item}", row.instance, row.counterparty),
+    }
+}
+
+/// The `GET /trust` page for `window` (parsed by `cursor::window` under [`TRUST_LIST_OP`]), for
+/// the root's `GetTrust` arm (its one serving point, r3 §3.1). `Err` when no native trust custody
+/// is installed: never an empty success.
+pub fn trust_list_body(
+    readout: Option<&TrustReadout>,
+    window: &super::cursor::Window,
+) -> Result<Vec<u8>, Unavailable> {
     let readout = readout.ok_or_else(|| Unavailable(NOT_INSTALLED.into()))?;
+    let page = super::cursor::keyset(
+        key_rows(readout),
+        window,
+        TRUST_LIST_OP,
+        "",
+        trust_sort_key,
+        false,
+    );
     json::to_vec(&TrustListView {
-        keys: key_rows(readout),
+        items: page.items,
+        next_cursor: page.next_cursor,
     })
     .map_err(|why| Unavailable(format!("the trust list could not be encoded: {why}")))
 }
