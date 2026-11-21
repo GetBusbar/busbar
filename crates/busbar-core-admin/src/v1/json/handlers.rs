@@ -1687,10 +1687,11 @@ pub(crate) async fn get_audit(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     use busbar_kernel::audit::auditlog::{AuditQuery, AUDIT_LOG};
+    use busbar_kernel::audit_ring::AuditPosition;
     let filter = cursor::filter_digest(
         &q,
         &[
-            "action", "resource", "order", "severity", "kind", "instance",
+            "action", "resource", "order", "severity", "kind", "instance", "chain",
         ],
     );
     let w = ok_or_respond!(boxed cursor::window(
@@ -1718,6 +1719,10 @@ pub(crate) async fn get_audit(
         Some("asc") => false,
         Some(_) => return invalid("order: expected asc|desc"),
     };
+    let chain = match q.get("chain").map(String::as_str) {
+        Some("") => return invalid("chain: expected a node id or `admin`"),
+        chain => chain,
+    };
     let wait = match q.get("wait") {
         None => 0,
         Some(v) => match v.parse::<u64>() {
@@ -1727,9 +1732,9 @@ pub(crate) async fn get_audit(
     };
     let after = match &w.after {
         None => None,
-        Some(key) => match key.parse::<u64>() {
-            Ok(seq) => Some(seq),
-            Err(_) => {
+        Some(key) => match AuditPosition::parse(key) {
+            Some(at) => Some(at),
+            None => {
                 return err_json_cond(
                     &AdminError::Validation("invalid pagination cursor".into()),
                     Cond::MalformedCursor,
@@ -1755,6 +1760,7 @@ pub(crate) async fn get_audit(
         severity,
         kind: q.get("kind").map(String::as_str),
         instance: q.get("instance").map(String::as_str),
+        chain,
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     let page = loop {
@@ -1763,12 +1769,8 @@ pub(crate) async fn get_audit(
         tokio::pin!(notified);
         notified.as_mut().enable();
         match AUDIT_LOG.list_after_store(&read).await {
-            Err(oldest) => {
-                return cursor::expired(cursor::encode(
-                    "audit",
-                    &filter,
-                    &cursor::numeric_key(oldest),
-                ))
+            Err(restart) => {
+                return cursor::expired(cursor::encode("audit", &filter, &restart.key()))
             }
             Ok(page) if !page.items.is_empty() || descending || wait == 0 => break page,
             Ok(page) => {
@@ -1783,23 +1785,20 @@ pub(crate) async fn get_audit(
         }
     };
     // A list ends with a null cursor. A feed always carries one: past the last row served, or, when
-    // nothing matched, past everything scanned, so the next read neither repeats nor misses a row.
+    // nothing matched, past everything scanned, so the next read never repeats a row.
     let next_cursor = if descending {
         page.truncated
-            .then(|| page.items.last())
+            .then_some(page.last_position.as_ref())
             .flatten()
-            .map(|e| cursor::encode("audit", &filter, &cursor::numeric_key(e.seq)))
+            .map(|at| cursor::encode("audit", &filter, &at.key()))
     } else {
-        let past = match page.items.last() {
-            Some(e) => e.seq,
-            None => page
-                .retained_to
-                .as_deref()
-                .and_then(|seq| seq.parse::<u64>().ok())
-                .or(after)
-                .unwrap_or(0),
-        };
-        Some(cursor::encode("audit", &filter, &cursor::numeric_key(past)))
+        let past = page
+            .last_position
+            .clone()
+            .or_else(|| page.scanned_to.clone())
+            .or_else(|| read.after.clone())
+            .unwrap_or_default();
+        Some(cursor::encode("audit", &filter, &past.key()))
     };
     let mut body = json!(page);
     body["next_cursor"] = json!(next_cursor);
@@ -4330,6 +4329,11 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 (
                     "wait",
                     "Seconds (0..30) to hold an `order=asc` read open for the next row when none is ready",
+                    false,
+                ),
+                (
+                    "chain",
+                    "Read one chain only (a node id, or `admin` for the single chain from before per-node chains), in `seq` order. Without it the read is the fleet view: every node's chain merged by time",
                     false,
                 ),
             ],
