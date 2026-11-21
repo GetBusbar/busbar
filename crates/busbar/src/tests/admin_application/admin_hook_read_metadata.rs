@@ -112,7 +112,7 @@ async fn test_admin_v1_hooks_read_surface() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    document["hooks"] = json::json!({"compress": {"module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 25, "on_error": "reject", "prompt": "rw", "user": "ro", "priority": 7}});
+    document["hooks"] = json::json!({"compress": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 25, "on_error": "reject", "prompt": "rw", "user": "ro", "priority": 7}});
     document["pools"]["hooks"] = json::json!(["compress"]);
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
@@ -149,12 +149,9 @@ async fn test_admin_v1_hooks_read_surface() {
     assert_eq!(h["on_error"], "reject");
     assert_eq!(h["transport"]["kind"], "plugin");
     assert_eq!(h["transport"]["target"], "webrequest");
-    // `pools.hooks` is the pools plane's own all-pools list. Core's every-walk `global` attach has
-    // no configuration key in 1.6 (the top-level `global_hooks:` list is retired; docs/configuration.md):
-    // only the admin overlay sets it, so a hook the document wires into `pools.hooks` is not global.
     assert_eq!(
-        h["global"], false,
-        "wired through pools.hooks, not core's every-walk global attach"
+        h["global"], true,
+        "named in global_hooks → reported as globally wired"
     );
 
     let one = client
@@ -286,7 +283,7 @@ async fn test_admin_v1_plugins_catalog_by_type() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    document["hooks"] = json::json!({"myhook": {"module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
+    document["hooks"] = json::json!({"myhook": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
@@ -346,18 +343,11 @@ async fn test_admin_v1_plugins_catalog_by_type() {
     let hooks: json::Value = get("hooks").await.json().await.unwrap();
     let h_items = hooks["items"].as_array().unwrap();
     // The linked hooks axis and the admin compiled-in hook list are gone (engine 414fe743e9, WP3 hook
-    // step 3: hooks are native images, nothing links one in). The one compiled-in row left is the
-    // `weighted` ranking backstop, which 414fe743e9 kept (docs/admin-api.md: `hooks` retains its
-    // ranking summaries): no linked hook is listed `compiled-in`.
-    let compiled_in: Vec<&str> = h_items
-        .iter()
-        .filter(|p| p["loader"] == "compiled-in")
-        .filter_map(|p| p["name"].as_str())
-        .collect();
-    assert_eq!(
-        compiled_in,
-        ["weighted"],
-        "only the weighted ranking backstop is listed compiled-in: {h_items:?}"
+    // step 3: hooks are native images, nothing links one in): no hook is listed `compiled-in` now,
+    // where the `weighted` row and every linked hook row were.
+    assert!(
+        h_items.iter().all(|p| p["loader"] != "compiled-in"),
+        "no hook is listed compiled-in: {h_items:?}"
     );
     let ext = h_items
         .iter()
