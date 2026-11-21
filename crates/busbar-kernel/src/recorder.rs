@@ -415,6 +415,85 @@ pub fn process() -> &'static Recorder {
     PROCESS.get_or_init(Recorder::new)
 }
 
+/// The metric instances one candidate generation's opens declared, held off the live table until that generation
+/// is published ([`StagedMetrics::publish`]); dropped unpublished, they leave the live series untouched
+/// (DES-NATIVE-HOOKS-PARITY §B.2(5), B-3).
+#[derive(Default)]
+pub struct StagedMetrics {
+    instances: Vec<Arc<InstanceMetrics>>,
+}
+
+tokio::task_local! {
+    /// The staged instances of the candidate whose opens run in this task ([`staging`]).
+    static STAGE: std::cell::RefCell<Vec<Arc<InstanceMetrics>>>;
+}
+
+/// Runs a candidate generation's `opens`, staging every sink [`ProcessSinks`] hands out inside them: each is a
+/// fresh instance outside the live table, so nothing the candidate declares touches a live series. Opens outside
+/// any staging (a test harness, a lone reopen) declare onto the live table as before.
+pub async fn staging<F: std::future::Future>(opens: F) -> (F::Output, StagedMetrics) {
+    STAGE
+        .scope(std::cell::RefCell::new(Vec::new()), async {
+            let out = opens.await;
+            let instances = STAGE.with(std::cell::RefCell::take);
+            (out, StagedMetrics { instances })
+        })
+        .await
+}
+
+impl StagedMetrics {
+    /// Publishes the staged instances into `recorder`, once the generation they belong to serves: each adopts
+    /// the live series of every declaration whose name, kind and label keys are unchanged, then replaces the live
+    /// entry of its (kind, name), in one step under the table lock.
+    pub fn publish(self, recorder: &Recorder) {
+        if self.instances.is_empty() {
+            return;
+        }
+        let mut table = recorder.lock();
+        for staged in self.instances {
+            let key = (staged.kind, staged.name.clone());
+            if let Some(live) = table.get(&key) {
+                staged.adopt(live);
+            }
+            table.insert(key, staged);
+        }
+    }
+}
+
+impl InstanceMetrics {
+    /// A fresh instance holding `decls`, outside any table (cold: at a candidate's open).
+    fn staged(
+        kind: KindCode,
+        name: &str,
+        decls: &[MetricDeclIn<'_>],
+    ) -> Result<Self, DeclareError> {
+        let staged = Self {
+            kind,
+            name: name.into(),
+            book: Mutex::new(Book::default()),
+        };
+        staged.declare(decls)?;
+        Ok(staged)
+    }
+
+    /// Takes over `live`'s series of every declaration this instance holds unchanged (same name, kind and keys).
+    /// `self` is unpublished, so no request records into it while both books are held.
+    fn adopt(&self, live: &Self) {
+        let mut old = live.lock();
+        let mut book = self.lock();
+        for (name, series) in &mut book.series {
+            if let Some(kept) = old
+                .series
+                .get_mut(name)
+                .filter(|kept| kept.kind == series.kind && kept.keys == series.keys)
+            {
+                series.sets = std::mem::take(&mut kept.sets);
+                series.capped = kept.capped;
+            }
+        }
+    }
+}
+
 /// The audit reason written the first time an instance reports a metric id it did not declare (records.rs METRIC).
 pub(crate) const UNDECLARED_REASON: &str = "plugin_metric_undeclared";
 
@@ -483,15 +562,29 @@ impl busbar_ports::metric::MetricSinks for ProcessSinks {
                 label_keys: d.label_keys,
             })
             .collect();
+        let refused = |why: DeclareError| {
+            busbar_ports::metric::DeclareRefused(format!(
+                "{} `{instance}` declared metrics the recorder refuses: {why:?}",
+                kind.word()
+            ))
+        };
+        // A candidate's open (inside `staging`) gets a fresh instance, published with its generation.
+        let staged = STAGE.try_with(|stage| {
+            InstanceMetrics::staged(kind, instance, &decls).map(|staged| {
+                let staged = Arc::new(staged);
+                stage.borrow_mut().push(Arc::clone(&staged));
+                staged
+            })
+        });
+        if let Ok(staged) = staged {
+            return staged
+                .map(|metrics| Some(metrics as Arc<dyn busbar_ports::metric::MetricSink>))
+                .map_err(refused);
+        }
         process()
             .declare(kind, instance, &decls)
             .map(|metrics| Some(metrics as Arc<dyn busbar_ports::metric::MetricSink>))
-            .map_err(|why| {
-                busbar_ports::metric::DeclareRefused(format!(
-                    "{} `{instance}` declared metrics the recorder refuses: {why:?}",
-                    kind.word()
-                ))
-            })
+            .map_err(refused)
     }
 }
 
@@ -731,6 +824,70 @@ mod tests {
                 min: 1.0,
                 max: 8.0
             }
+        );
+    }
+
+    /// B.4(10, 11): a candidate generation's opens stage their sinks. A refused candidate (its staged metrics
+    /// dropped) leaves the live hook's series as they were, even when it re-declared the metric differently; a
+    /// published one adopts the live series of every unchanged declaration, and its own sink records on from them.
+    #[tokio::test]
+    async fn a_refused_candidate_leaves_the_live_series_and_a_published_one_adopts_them() {
+        use busbar_ports::metric::{MetricDecl, MetricSinks as _};
+        let name = "staged-ranker";
+        let hits_of = |want: &str| {
+            process()
+                .snapshot(Scope::Hooks)
+                .into_iter()
+                .filter(|f| f.name == "hits_total")
+                .flat_map(|f| f.samples)
+                .find(|s| {
+                    s.labels
+                        .iter()
+                        .any(|(k, v)| k == INSTANCE_LABEL && v == want)
+                })
+                .map(|s| s.value)
+        };
+        let live = process()
+            .declare(KindCode::Hook, name, &[HITS])
+            .expect("declare");
+        assert_eq!(live.observe(1, MX_ADD, 3.0, &["a"]), Observed::Recorded);
+
+        let changed = [MetricDecl {
+            id: 1,
+            kind: MX_GAUGE,
+            name: "hits_total",
+            label_keys: &["route"],
+        }];
+        let (refused, staged) =
+            staging(async { ProcessSinks.sink(KindCode::Hook, name, &changed) }).await;
+        assert!(refused.expect("the candidate's sink").is_some());
+        drop(staged);
+        assert_eq!(
+            hits_of(name),
+            Some(Value::Counter(3.0)),
+            "a refused candidate's re-declaration reset the live series"
+        );
+
+        let unchanged = [MetricDecl {
+            id: 1,
+            kind: MX_COUNTER,
+            name: "hits_total",
+            label_keys: &["route"],
+        }];
+        let (sink, staged) =
+            staging(async { ProcessSinks.sink(KindCode::Hook, name, &unchanged) }).await;
+        let sink = sink.expect("the candidate's sink").expect("declared");
+        assert_eq!(
+            hits_of(name),
+            Some(Value::Counter(3.0)),
+            "an unpublished candidate is not served"
+        );
+        staged.publish(process());
+        busbar_ports::metric::MetricSink::observe(&*sink, 1, MX_ADD, 2.0, &["a"]);
+        assert_eq!(
+            hits_of(name),
+            Some(Value::Counter(5.0)),
+            "the published sink records on from the adopted series"
         );
     }
 

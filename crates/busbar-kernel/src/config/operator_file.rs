@@ -248,7 +248,7 @@ pub fn stored_document_patch(
     Err(format!(
         "{} The Store holds this document_patch from an earlier binary at {}. Remove those paths \
          with PUT /config/settings and `reset_document_paths`, or start once with \
-         --ignore-overlay; the patch is never applied or dropped silently.",
+         --config-only; the patch is never applied or dropped silently.",
         refusal.text,
         refusal.paths.join(", ")
     ))
