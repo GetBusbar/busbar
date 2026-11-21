@@ -1194,10 +1194,10 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
     row.insert("category", Value::from(category));
     // A plane kind names the one root config term its image declared (D4): read from the
     // registered declaration, never from a list core keeps.
-    if let Some(decl) = busbar_kernel::plane_driver::registry::plane_decls()
+    let decl = busbar_kernel::plane_driver::registry::plane_decls()
         .iter()
-        .find(|decl| plane_kind(decl.key) == kind)
-    {
+        .find(|decl| plane_kind(decl.key) == kind);
+    if let Some(decl) = decl {
         row.insert("root_term", Value::from(decl.config_section));
     }
     row.insert("display", Value::from(display));
@@ -1209,13 +1209,31 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
             _ => Vec::new(),
         }),
     );
-    let mut attributes = Map::new();
-    attributes.insert("type", Value::from("object"));
-    row.insert("record_attributes", Value::from(attributes));
+    row.insert(
+        "record_attributes",
+        record_attributes(decl.map_or(&[][..], |decl| decl.record_attributes)),
+    );
     row.insert("descriptors_uniform", Value::from(uniform));
     let digest = digest_of(&Value::from(row.clone()));
     row.insert("etag", Value::from(quoted(&digest[..32]).as_str()));
     Value::from(row)
+}
+
+/// THE JSON SCHEMA OF A KIND'S RECORD ATTRIBUTES (§5.2 `record_attributes`): an object of the
+/// facts the plane declared its records carry, each the plane's text, by the plane's name and
+/// nothing else. Core names none of them: a kind that declares none is the empty object.
+pub(crate) fn record_attributes(declared: &[busbar_contract::plane::RecordAttribute]) -> Value {
+    let mut properties = Map::new();
+    for attribute in declared {
+        let mut text = Map::new();
+        text.insert("type", Value::from("string"));
+        properties.insert(attribute.name, Value::from(text));
+    }
+    let mut schema = Map::new();
+    schema.insert("type", Value::from("object"));
+    schema.insert("properties", Value::from(properties));
+    schema.insert("additionalProperties", Value::from(false));
+    Value::from(schema)
 }
 
 fn digest_views(views: &[Descriptor]) -> String {
