@@ -117,6 +117,7 @@ hooks.*.child_dispatch.max_output_bytes: integer
 hooks.*.child_dispatch.max_children: integer
 hooks.*.child_dispatch.timeout_ms: integer
 hooks.*.child_dispatch.max_budget_micros: integer
+hooks.*.expose_message: bool
 groups: map
 groups.*: struct, closed
 groups.*.parent: string

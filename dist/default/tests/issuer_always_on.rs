@@ -191,7 +191,8 @@ fn a_1_5_5_config_with_oauth_as_boots_after_migrate() {
 #[test]
 fn a_1_6_0_config_with_oauth_as_boots_unchanged_and_auth_issuance_is_refused() {
     let deployment = Deployment::new("issuer-1-6-0").section(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n\
+        "tools:\n  canonical_uri: \"http://127.0.0.1:{data_port}/mcp\"\n  \
+         routes:\n    \"2\": { audience: \"http://127.0.0.1:{data_port}/mcp\" }\n\
          oauth_as: { default_grant: [read] }\n",
     );
     let public_url = deployment.public_url();

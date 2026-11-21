@@ -266,7 +266,7 @@ pub(super) fn request_schema() -> Value {
 
 #[cfg(feature = "openapi-schema")]
 pub(super) fn management_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,
+    json!({"type":"object",
         "required":["available","reason","plugin_schema_scope"],
         "properties":{
             "available":{"type":"boolean"},
@@ -280,7 +280,7 @@ pub(super) fn management_schema() -> Value {
 
 #[cfg(feature = "openapi-schema")]
 pub(super) fn action_schema() -> Value {
-    json!({"type":"object","additionalProperties":false,
+    json!({"type":"object",
         "required":["id","method","href","operation_id","verb","required_scope","effect",
             "request_mode","etag","target_revision","source","semantics","input_schema","output_schema_ref"],
         "properties":{
@@ -290,7 +290,7 @@ pub(super) fn action_schema() -> Value {
             "required_scope":{"const":"full"},"effect":{"const":"mutation"},
             "request_mode":{"const":"instance_edit"},"etag":{"type":"string"},
             "target_revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-            "source":{"type":"object","additionalProperties":false,"required":["document","pointer","authority"],
+            "source":{"type":"object","required":["document","pointer","authority"],
                 "properties":{"document":{"const":"config"},"pointer":{"type":"string"},"authority":{"const":"kind_root"}}},
             "semantics":{"const":"explicit_top_level_set_remove"},"input_schema":{"type":"object"},
             "output_schema_ref":{"const":"#/components/schemas/ConfigDocumentMutationView"}

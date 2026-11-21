@@ -961,8 +961,10 @@ fn plugin_secret_paths_cannot_authorize_consumed_core_nonsecret_fields() {
     );
 }
 
-/// LEGACY-KEYFILE-MARKER r2 §6: an auth binding's settled answer is filed as its `config:` object
-/// at `auth.<name>`, the path core authors, never chosen by the plugin.
+/// LEGACY-KEYFILE-MARKER r2 §6: an auth instance's settled answer is filed at the path core authors,
+/// never chosen by the plugin: `identity-providers.<name>`'s `settings`, the only place the 1.6
+/// reader takes an authored auth instance from (`auth:` is the inbound chain and refuses any other
+/// key, `AuthDeployCfg` `deny_unknown_fields`).
 #[test]
 fn an_auth_settlement_files_the_bindings_config_object() {
     let instance = Configured {
@@ -991,8 +993,8 @@ fn an_auth_settlement_files_the_bindings_config_object() {
         answered: true,
     };
     let answer = settlement::answer(3, &instance, &described, raw).expect("auth settles");
-    assert_eq!(answer.path, ["auth", "p-outbound"]);
-    assert_eq!(answer.placement, busbar_migrate::BagPlacement::Config);
+    assert_eq!(answer.path, ["identity-providers", "p-outbound"]);
+    assert_eq!(answer.placement, busbar_migrate::BagPlacement::Settings);
 }
 
 /// The step-5 writer files a Config placement under the binding's `config:` key, beside its

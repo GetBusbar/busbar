@@ -11,6 +11,8 @@ mod pem;
 mod pointer;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wipe_tests;
 
 pub(crate) use binder::check_projection;
 pub use binder::{Binder, MAX_BINDINGS};
