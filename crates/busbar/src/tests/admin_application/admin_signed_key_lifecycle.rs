@@ -709,3 +709,149 @@ async fn test_admin_v1_audit_records_key_mutations() {
     handle.abort();
     println!("{WITNESS}");
 }
+
+/// CONSOLE-API-GAPS #13: `PATCH /keys/{id}` narrows a key's grant in place. A stale If-Match is
+/// refused (409) and changes nothing; a current one replaces `allowed_pools`, the key the plane
+/// resolves from its token holds the narrowed grant at once, and the audit row carries the grant
+/// before and after.
+#[tokio::test]
+async fn a_patch_narrowing_allowed_pools_refuses_the_key_at_once_and_audits_the_change() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_7A3E5D19C0B4";
+    const WITNESS: &str = "actual root case a_patch_narrowing_allowed_pools_refuses_the_key_at_once_and_audits_the_change completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) =
+        crate::distribution::rig::actual_store("a_patch_narrowing_allowed_pools-actual-store");
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
+    )
+    .await;
+    let gov = app
+        .governance
+        .clone()
+        .expect("the deployment opens governance");
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+    let admin = |req: reqwest::RequestBuilder| {
+        req.header("authorization", "Bearer admintok")
+            .header("content-type", "application/json")
+    };
+
+    let minted = admin(client.post(format!("http://{addr}/api/v1/admin/keys")))
+        .body(json::json!({"name": "narrowed", "allowed_pools": ["pa"]}).to_string())
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let minted = json::parse_value(&minted).unwrap();
+    let id = minted["id"].as_str().unwrap().to_string();
+    let token = minted["token"].as_str().unwrap().to_string();
+    let resolved = |gov: &busbar_kernel::governance::GovState| {
+        gov.verify_token(&token, busbar_kernel::store::now(), None)
+            .expect("the key's token resolves on the plane")
+    };
+    assert!(
+        busbar_kernel::governance::pool_allowed(&resolved(&gov), "pa"),
+        "the mint grants pool pa"
+    );
+
+    let got = admin(client.get(format!("http://{addr}/api/v1/admin/keys/{id}")))
+        .send()
+        .await
+        .unwrap();
+    let etag = got
+        .headers()
+        .get(axum::http::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_string();
+    let narrow = json::json!({"allowed_pools": []}).to_string();
+    let stale = admin(client.patch(format!("http://{addr}/api/v1/admin/keys/{id}")))
+        .header("if-match", "\"deadbeefdeadbeef\"")
+        .body(narrow.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status().as_u16(), 409, "a stale If-Match conflicts");
+    assert!(
+        busbar_kernel::governance::pool_allowed(&resolved(&gov), "pa"),
+        "a refused PATCH leaves the grant as it was"
+    );
+
+    let fresh = admin(client.patch(format!("http://{addr}/api/v1/admin/keys/{id}")))
+        .header("if-match", etag)
+        .body(narrow)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fresh.status().as_u16(), 200, "a current If-Match applies");
+    let view = json::parse_value(&fresh.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        view["allowed_pools"],
+        json::json!([]),
+        "the view holds the narrowed grant: {view}"
+    );
+    assert!(
+        !busbar_kernel::governance::pool_allowed(&resolved(&gov), "pa"),
+        "the plane resolves the narrowed grant at once: the key is refused pool pa"
+    );
+
+    let audit = admin(client.get(format!("http://{addr}/api/v1/admin/audit")))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let audit = json::parse_value(&audit).unwrap();
+    let patched = audit["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["resource"] == format!("key:{id}")
+                && e["action"] == "key.patch"
+                && e["outcome"] == "applied"
+        })
+        .expect("the applied PATCH is recorded in the audit log");
+    assert_eq!(
+        patched["data"]["before"]["allowed_pools"],
+        json::json!(["pa"]),
+        "{patched}"
+    );
+    assert_eq!(
+        patched["data"]["after"]["allowed_pools"],
+        json::json!([]),
+        "{patched}"
+    );
+
+    handle.abort();
+    println!("{WITNESS}");
+}
