@@ -138,12 +138,11 @@ impl Fixture {
         let _admitted = gov
             .try_admit(&cost, &key, "", now)
             .expect("the actual enforcement book admits the seeded posting");
-        gov.record_usage_served_in_era(
+        gov.record_usage_enforced_in_era(
             &cost,
             &key,
             "",
             &lane(),
-            None,
             &BTreeMap::from([(UNIT_INPUT.into(), initial)]),
             now,
             raw_era,
