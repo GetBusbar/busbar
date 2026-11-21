@@ -725,14 +725,16 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
 
 /// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry, the
 /// instance's served seat and the refresh report. `routes` is the engine's own route listing
-/// (ARCH-DECISIONS 3): the routes core mounted on the data listeners for this instance, as its
-/// plane declared them; empty when no seat of the instance is served.
+/// (ARCH-DECISIONS 3): the data and upgrade routes this instance's plane declared for its served
+/// seat; empty when no seat of the instance is served. A declared route the listener plan withholds
+/// (no auth instance reads its credential header, an unbound signed route, a ticket route with no
+/// signing key) is still listed here; the boot log names each withheld route.
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
     let routes = app
         .port_seats
         .iter()
         .find(|seat| seat.instance == decl.key)
-        .map(|seat| mounted_routes(seat.driver.routes()))
+        .map(|seat| declared_routes(seat.driver.routes()))
         .unwrap_or_default();
     let refresh = app
         .plane_refresh
@@ -752,11 +754,11 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
     Value::from(plane)
 }
 
-/// One row per route a plane instance is served on by the data listeners: its data routes and its
-/// ROUTE_UPGRADE routes (`surface`), each with the HTTP methods it is mounted on, its path pattern as
+/// One row per route a plane instance declares for the data listeners: its data routes and its
+/// ROUTE_UPGRADE routes (`surface`), each with the HTTP methods it declares, its path pattern as
 /// the plane declared it and the auth classes it runs under (§12.11). Admin, line and recovery
 /// routes are not on the data listeners and are not listed here.
-fn mounted_routes(routes: &busbar_kernel::plane_driver::port_routes::PortRoutes) -> Vec<Value> {
+fn declared_routes(routes: &busbar_kernel::plane_driver::port_routes::PortRoutes) -> Vec<Value> {
     use busbar_contract::route::{
         METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT,
     };
