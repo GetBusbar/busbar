@@ -526,13 +526,16 @@ mod nest_custody {
     }
 
     /// How a rig is built: the node its nests post to, its seat's walk (`None`: it forwards
-    /// nothing), its one route's auth class, its money's cost model and the plane's usage classes.
+    /// nothing), its one route's auth class, its money's cost model, the plane's usage classes and
+    /// whether its seat is published with billing (`false`: its parents still open money on the
+    /// rig's own book, but the serving snapshot carries none).
     struct Setup {
         node: Arc<crate::root::plane_node::Node>,
         upstream: Option<Arc<dyn PortUpstream>>,
         auth: u32,
         cost: Arc<CostModel>,
         classes: Vec<UsageClass>,
+        billed: bool,
     }
 
     impl Setup {
@@ -543,6 +546,7 @@ mod nest_custody {
                 auth: AUTH_PUBLIC,
                 cost: Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
                 classes: Vec::new(),
+                billed: true,
             }
         }
     }
@@ -637,6 +641,7 @@ mod nest_custody {
             auth,
             cost,
             classes,
+            billed,
         } = setup;
         // Two requests at most, one of them Data: a second Data request is refused while one
         // admitted request is held by anything.
@@ -723,7 +728,7 @@ mod nest_custody {
         let snapshot = Arc::new(DispatchSnapshot {
             served: Served {
                 ports: vec![seat],
-                billing: Some(billing.clone()),
+                billing: billed.then(|| billing.clone()),
                 ..Default::default()
             },
             post: Arc::new(crate::root::plane_node::NodeEndPost::new(node)),
@@ -756,17 +761,28 @@ mod nest_custody {
         fn parent(&self, key: Option<&Arc<VirtualKey>>) -> Parent {
             let unit = key.map(|key| {
                 self.billing
-                    .open(Admit {
-                        instance: "seat",
-                        classes: Arc::from(Vec::<String>::new()),
-                        key: Arc::clone(key),
-                        cost: Arc::clone(&self.cost),
-                        mode: ExhaustionMode::FinishUnit,
-                        arrived: ARRIVED,
-                    })
+                    .open(self.admit(key))
                     .ok()
                     .expect("the keyed parent opens its unit")
             });
+            self.registered(key, unit)
+        }
+
+        /// An ordinary admission of `key` on the seat, at the rig's cost, in the parent's window.
+        fn admit(&self, key: &Arc<VirtualKey>) -> Admit<'static> {
+            Admit {
+                instance: "seat",
+                classes: Arc::from(Vec::<String>::new()),
+                key: Arc::clone(key),
+                cost: Arc::clone(&self.cost),
+                mode: ExhaustionMode::FinishUnit,
+                arrived: ARRIVED,
+            }
+        }
+
+        /// A parent on `key` registered as [`Self::parent`] does, its money unit `unit` (`None`
+        /// for a keyed parent: it holds no money admission at all, it is unpriced).
+        fn registered(&self, key: Option<&Arc<VirtualKey>>, unit: Option<Unit>) -> Parent {
             let id = unit.as_ref().map_or(1, |unit| unit.ctx.key.get());
             self.core.units().admitted_for(
                 id,
@@ -809,6 +825,59 @@ mod nest_custody {
                 &*self.audit,
             )
             .await
+        }
+
+        /// A live child of `parent`, as the nest's run opens one: a money unit on the parent's
+        /// admission, a unit record one level deeper on the same key, its retained frame on the
+        /// parent's admitted request, and its own invocation context to nest from.
+        fn child_of(&self, parent: &Parent, key: &Arc<VirtualKey>) -> Parent {
+            let unit = self
+                .billing
+                .child(
+                    UnitKey::new(parent.id),
+                    key,
+                    "seat",
+                    Arc::from(Vec::<String>::new()),
+                )
+                .ok()
+                .expect("the child opens on its parent's admission");
+            let id = unit.ctx.key.get();
+            self.core.units().admitted_for(
+                id,
+                &self.caller,
+                UnitRecord {
+                    principal: Some(Arc::clone(key)),
+                    depth: 1,
+                },
+            );
+            self.snapshot.frames.lock().unwrap().insert(
+                id,
+                DispatchFrame {
+                    request: parent.lease.clone(),
+                },
+            );
+            let context =
+                InvocationContext::new(Arc::clone(&self.generation), self.caller.clone(), id)
+                    .unwrap();
+            Parent {
+                id,
+                context,
+                lease: parent.lease.clone(),
+                _unit: Some(unit),
+            }
+        }
+
+        /// One ordinary request of `key` spends its group's whole budget (one flat fee on the core
+        /// lane), after which a new request of that key is refused on budget.
+        fn spend_budget(&self, key: &Arc<VirtualKey>) {
+            assert!(
+                self.gov.try_admit(&self.cost, key, "", ARRIVED).is_ok(),
+                "the budget covers exactly one flat fee"
+            );
+            assert!(
+                self.billing.open(self.admit(key)).is_err(),
+                "precondition: the group's budget is spent"
+            );
         }
 
         /// The key's whole-window spend (cents) and request count, as the ledger derives them.
@@ -1806,6 +1875,255 @@ mod nest_custody {
             "the parent is untouched"
         );
         drop(child);
+    }
+
+    /// Group `g` limited to `amount` of `metric` (monthly, but for the concurrency gauge), every
+    /// core request charging a flat fee of 5 cents: a budget of 5 is spent by one such request.
+    fn grouped(
+        metric: busbar_kernel::config::groups::LimitMetric,
+        amount: u64,
+    ) -> std::collections::BTreeMap<String, busbar_kernel::config::groups::GroupCfg> {
+        use busbar_kernel::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+        std::collections::BTreeMap::from([(
+            "g".to_string(),
+            GroupCfg {
+                limits: vec![LimitCfg {
+                    selected: None,
+                    metric,
+                    amount,
+                    per: (metric != LimitMetric::Concurrent).then_some(LimitWindow::Month),
+                    scope: None,
+                    on_exhaust: None,
+                    downgrade_to: None,
+                }],
+                ..GroupCfg::default()
+            },
+        )])
+    }
+
+    /// The payer, a member of group `g`.
+    fn grouped_payer() -> Arc<VirtualKey> {
+        Arc::new(VirtualKey {
+            id: "nest-grouped".into(),
+            enabled: true,
+            group: Some("g".into()),
+            ..Default::default()
+        })
+    }
+
+    /// The rig over a pooled walk of `m-anthropic`, its money priced by `cost`.
+    async fn pooled_priced(cost: Arc<CostModel>) -> (Rig, Arc<Pooled>) {
+        let pooled = Pooled::new(&["m-anthropic"]);
+        let rig = seat_rig_set(Setup {
+            cost,
+            ..Setup::walking(Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>))
+        })
+        .await;
+        assert!(pooled.money.set(Arc::clone(&rig.money)).is_ok());
+        (rig, pooled)
+    }
+
+    /// The ordinary nest of `of`'s (a live unit `depth - 1` deep) on `key`.
+    fn nest_at(of: &Parent, key: &Arc<VirtualKey>, depth: u32) -> Nest {
+        let mut child = nest(of.id, Some(Arc::clone(key)));
+        child.depth = depth;
+        child
+    }
+
+    /// MONEY, issue #409 (v1.5.5 `a_child_nested_after_the_budget_is_spent_is_refused_and_charged_nothing`,
+    /// LEDGER M-5/F-10) on the checked native nest, for the children the host-bound case
+    /// (`a_host_bound_child_after_its_callers_budget_is_spent_is_refused_with_nothing_opened`) does
+    /// not reach: an ordinary child nested after the budget its parent was admitted on is spent, and
+    /// a grandchild (a nest of a live child opened while the budget held), are both refused
+    /// OVER_BUDGET, judged in the original parent's window, never on a fresh admission. Nothing
+    /// runs or is walked, no money unit, input or frame opens, and the ledger is unchanged.
+    #[tokio::test]
+    async fn an_ordinary_child_or_grandchild_after_the_budget_is_spent_is_refused_over_budget() {
+        use busbar_kernel::config::groups::LimitMetric;
+        let key = grouped_payer();
+
+        let (rig, pooled) = pooled_priced(priced(5, grouped(LimitMetric::Budget, 5))).await;
+        let parent = rig.parent(Some(&key));
+        rig.spend_budget(&key);
+        let before = rig.ledger(&key).await;
+        assert_eq!(
+            rig.run(&parent, Some(Arc::clone(&key))).await,
+            NestReply::Unserved(OVER_BUDGET),
+            "an ordinary child after the budget is spent"
+        );
+        rig.nothing_ran_or_charged(1, &[parent.id], "ordinary child over budget");
+        assert!(pooled.walks.lock().unwrap().is_empty(), "nothing is walked");
+        assert_eq!(rig.ledger(&key).await, before, "charged nothing");
+
+        let (rig, pooled) = pooled_priced(priced(5, grouped(LimitMetric::Budget, 5))).await;
+        let parent = rig.parent(Some(&key));
+        let child = rig.child_of(&parent, &key);
+        rig.spend_budget(&key);
+        let before = rig.ledger(&key).await;
+        assert_eq!(
+            rig.run_nest(&child, &nest_at(&child, &key, 2)).await,
+            NestReply::Unserved(OVER_BUDGET),
+            "a grandchild is judged on the original parent's budget"
+        );
+        rig.nothing_ran_or_charged(2, &[parent.id, child.id], "grandchild over budget");
+        assert!(pooled.walks.lock().unwrap().is_empty(), "nothing is walked");
+        assert_eq!(rig.ledger(&key).await, before, "charged nothing");
+    }
+
+    /// MONEY, issue #409: an unpriced child is never served. A keyed parent with no money admission
+    /// of its own (no unit on the book), and a parent whose serving seat is published with no
+    /// billing, both refuse their child PARENT_ADMISSION before anything runs, is walked or opens.
+    #[tokio::test]
+    async fn an_unpriced_child_is_refused_before_anything_opens() {
+        let key = payer();
+
+        let (rig, pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let parent = rig.registered(Some(&key), None);
+        assert_eq!(
+            rig.run(&parent, Some(Arc::clone(&key))).await,
+            NestReply::Unserved(PARENT_ADMISSION),
+            "a keyed parent with no money admission"
+        );
+        rig.nothing_ran_or_charged(0, &[parent.id], "parent with no money admission");
+        assert!(pooled.walks.lock().unwrap().is_empty(), "nothing is walked");
+
+        let rig = seat_rig_set(Setup {
+            billed: false,
+            ..Setup::walking(None)
+        })
+        .await;
+        let parent = rig.parent(Some(&key));
+        assert_eq!(
+            rig.run(&parent, Some(Arc::clone(&key))).await,
+            NestReply::Unserved(PARENT_ADMISSION),
+            "a seat published with no billing"
+        );
+        rig.nothing_ran_or_charged(1, &[parent.id], "seat with no billing");
+    }
+
+    /// MONEY, issue #409: a grandchild (a nest of a live, accrued child) is served on the very
+    /// admission its original parent was admitted on: one more unit sharing that admission, never a
+    /// second request admission, fee or concurrency hold. Group `g` admits one request at a time;
+    /// the parent holds it, so a fresh admission of the key is refused throughout, yet the
+    /// grandchild is served, and once every unit of the lineage settles the one hold is free again.
+    /// The original parent retiring first changes nothing: the live child still carries the
+    /// admission its descendants ride.
+    #[tokio::test]
+    async fn a_grandchild_rides_its_original_parents_admission_and_takes_no_second_one() {
+        use busbar_kernel::config::groups::LimitMetric;
+        let key = grouped_payer();
+
+        let (rig, pooled) = pooled_priced(priced(5, grouped(LimitMetric::Concurrent, 1))).await;
+        let parent = rig.parent(Some(&key));
+        let child = rig.child_of(&parent, &key);
+        assert!(
+            rig.billing.open(rig.admit(&key)).is_err(),
+            "precondition: the parent holds the group's one request"
+        );
+        let served = rig.run_nest(&child, &nest_at(&child, &key, 2)).await;
+        assert!(
+            !matches!(served, NestReply::Unserved(_)),
+            "the grandchild is served on the original admission: {served:?}"
+        );
+        assert_eq!(rig.plane.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            pooled.walks.lock().unwrap().first().map(|walk| walk.1),
+            Some(3),
+            "walked under the parent's, the child's and its own unit"
+        );
+        assert_eq!(rig.money.open_units(), 2, "the grandchild's unit settled");
+        assert_eq!(rig.frames(), [parent.id, child.id]);
+        assert_eq!(rig.budget.used(), (0, 0));
+        assert!(
+            rig.billing.open(rig.admit(&key)).is_err(),
+            "the parent still holds the one request: the grandchild took no hold of its own"
+        );
+        rig.billing
+            .settle(UnitKey::new(child.id), end_of(200, true));
+        rig.billing
+            .settle(UnitKey::new(parent.id), end_of(200, true));
+        assert_eq!(rig.money.open_units(), 0);
+        assert!(
+            rig.billing.open(rig.admit(&key)).is_ok(),
+            "the lineage held exactly the one original request, released once it all settled"
+        );
+
+        // The original parent retires while its child is live: the grandchild still rides the
+        // admission the child carries.
+        let (rig, pooled) = pooled_priced(priced(5, grouped(LimitMetric::Concurrent, 1))).await;
+        let parent = rig.parent(Some(&key));
+        let child = rig.child_of(&parent, &key);
+        rig.billing
+            .settle(UnitKey::new(parent.id), end_of(200, true));
+        rig.core.units().ended(parent.id);
+        rig.snapshot.frames.lock().unwrap().remove(&parent.id);
+        let served = rig.run_nest(&child, &nest_at(&child, &key, 2)).await;
+        assert!(
+            !matches!(served, NestReply::Unserved(_)),
+            "the grandchild of a retired parent's live child is served: {served:?}"
+        );
+        assert_eq!(
+            pooled.walks.lock().unwrap().first().map(|walk| walk.1),
+            Some(2),
+            "walked under the child's and its own unit"
+        );
+        assert!(
+            rig.billing.open(rig.admit(&key)).is_err(),
+            "the live child still holds the original request"
+        );
+        rig.billing
+            .settle(UnitKey::new(child.id), end_of(200, true));
+        assert_eq!(rig.money.open_units(), 0);
+        assert!(
+            rig.billing.open(rig.admit(&key)).is_ok(),
+            "released once the whole lineage settled"
+        );
+    }
+
+    /// MONEY + SECURITY, issue #409: a reload publishes a new generation (its own snapshot, seat and
+    /// billing book) while a parent of the old one is in flight. The parent's nest is served by the
+    /// generation it retains and billed on that generation's book, the parent's own; the new
+    /// generation never adopts it (a foreign book): run there, the nest is refused NEST_PARENT_GONE
+    /// and the new generation runs, opens and charges nothing.
+    #[tokio::test]
+    async fn a_retained_generation_serves_its_parents_child_on_its_own_book_across_reload() {
+        let key = payer();
+        let old = seat_rig().await;
+        let parent = old.parent(Some(&key));
+        let new = seat_rig().await;
+
+        assert_eq!(
+            new.run(&parent, Some(Arc::clone(&key))).await,
+            NestReply::Unserved(NEST_PARENT_GONE),
+            "the new generation does not adopt a parent of the old one"
+        );
+        new.nothing_ran_or_charged(0, &[], "the new generation");
+
+        let books = Arc::new(Mutex::new(None));
+        {
+            let books = Arc::clone(&books);
+            let old_money = Arc::clone(&old.money);
+            let new_money = Arc::clone(&new.money);
+            *old.plane.on_enter.lock().unwrap() =
+                Some(Box::new(move |_: &Arc<DispatchSnapshot>| {
+                    *books.lock().unwrap() = Some((old_money.open_units(), new_money.open_units()));
+                }));
+        }
+        let served = old.run(&parent, Some(Arc::clone(&key))).await;
+        assert!(
+            !matches!(served, NestReply::Unserved(_)),
+            "the retained generation serves its parent's child: {served:?}"
+        );
+        assert_eq!(old.plane.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(new.plane.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            *books.lock().unwrap(),
+            Some((2, 0)),
+            "the child's unit opened on the parent's own book, none on the new one"
+        );
+        assert_eq!(old.money.open_units(), 1, "the child settled on its book");
+        assert_eq!(new.money.open_units(), 0);
+        assert_eq!(old.frames(), [parent.id]);
     }
 }
 
