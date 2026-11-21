@@ -413,7 +413,8 @@ fn ignore_overlay_with_a_pending_overlay_is_refused() {
     let refused = planned_with(&path, &|_| None, true).unwrap_err();
     assert_eq!(refused.word(), "CONFIG");
     assert!(
-        refused.to_string().contains("--ignore-overlay"),
+        refused.to_string().contains("without --config-only")
+            && !refused.to_string().contains("--ignore-overlay"),
         "{refused}"
     );
     assert_eq!(
