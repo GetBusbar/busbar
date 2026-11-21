@@ -51,6 +51,7 @@ fn a_prompt_rw_hook_that_names_no_on_error_rejects() {
             priority: None,
             insecure_transport: None,
             child_dispatch: None,
+            expose_message: false,
         };
         let hook = crate::config::hook_cfg_from_def(&def).unwrap();
         assert_eq!(

@@ -257,9 +257,10 @@ pub struct RuntimeJournal {
     node: u64,
     budget: BufferBudget,
     state: Mutex<State>,
-    /// `state.refusal(..).is_some()`, stored under the `state` lock by every change that can
-    /// move it ([`Self::mark`]), so the request path reads it with one load and no lock.
-    refusing: AtomicBool,
+    /// Unix ms `state.refusal(..)` became `Some`, 0 while it is `None`; stored under the `state`
+    /// lock by every change that can move it ([`Self::mark`]), so the request path reads it with
+    /// one load and no lock.
+    refusing_ms: std::sync::atomic::AtomicU64,
     driving: tokio::sync::Mutex<()>,
     progress: tokio::sync::watch::Sender<Progress>,
     /// Confirmations that fell back to the publication driver (SHUTDOWN-HANG F1, counted).
@@ -356,7 +357,7 @@ impl RuntimeJournal {
             }),
             // A fresh state accepts, has not failed, holds no conditional slot and no record
             // (the budget is nonzero above): it admits money.
-            refusing: AtomicBool::new(false),
+            refusing_ms: std::sync::atomic::AtomicU64::new(0),
             driving: tokio::sync::Mutex::new(()),
             progress: tokio::sync::watch::Sender::new(Progress::default()),
             lane_fallbacks: std::sync::atomic::AtomicU64::new(0),
@@ -394,14 +395,23 @@ impl RuntimeJournal {
         });
     }
 
-    /// Mirror whether `state` refuses money into `refusing`. Called with `state` still locked
+    /// Mirror whether `state` refuses money into `refusing_ms`. Called with `state` still locked
     /// after every change to `accepting`, `failed`, `conditional`, `records` or `bytes` (directly,
     /// or through [`Self::publish`]), so the last store always describes the last change.
+    /// The clock is read only on the edge where the refusal begins.
     fn mark(&self, state: &State) {
-        self.refusing.store(
-            state.refusal(&self.budget).is_some(),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        let refusing = state.refusal(&self.budget).is_some();
+        let since = self.refusing_ms.load(std::sync::atomic::Ordering::Relaxed);
+        if refusing == (since != 0) {
+            return;
+        }
+        let next = if refusing {
+            crate::store::now_ms().max(1)
+        } else {
+            0
+        };
+        self.refusing_ms
+            .store(next, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Record a sticky failure and publish it to every confirm waiter.
@@ -492,6 +502,18 @@ impl RuntimeJournal {
         self.refusal_reason(true)
     }
 
+    /// Unix ms the refusal [`Self::refuses_money`] states began, while it stands: the earlier of
+    /// the store's slot queue filling and this journal's own refusal (its stall report counted).
+    #[must_use]
+    pub fn refuses_money_since_ms(&self) -> Option<u64> {
+        let own = Some(self.refusing_ms.load(std::sync::atomic::Ordering::Relaxed))
+            .filter(|since| *since != 0);
+        match (self.store.exhausted_since_ms(), own) {
+            (Some(store), Some(own)) => Some(store.min(own)),
+            (store, own) => store.or(own),
+        }
+    }
+
     /// Whether this journal refuses to stage now, judged without the flusher's own stall report:
     /// the flusher asks this before it stages, so its report never stops its own recovery.
     pub fn refuses_staging(&self) -> Option<String> {
@@ -526,7 +548,7 @@ impl RuntimeJournal {
     /// re-checks every cause under the lock.
     #[inline]
     pub fn admits_money(&self) -> bool {
-        !self.refusing.load(std::sync::atomic::Ordering::Relaxed) && !self.store.exhausted()
+        self.refusing_ms.load(std::sync::atomic::Ordering::Relaxed) == 0 && !self.store.exhausted()
     }
 
     /// Read a whole verified native selected history within an explicit host
