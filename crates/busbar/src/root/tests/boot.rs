@@ -1208,6 +1208,7 @@ async fn host_keyed_plugin_floors_are_carried_into_the_deployment_slot_on_boot()
         version,
         file: "busbar-store-sqlite.so",
         first_party: true,
+        trusted: true,
         linked: false,
         rollback_pinned: false,
     };

@@ -96,13 +96,15 @@ impl AuthMiddleware {
 
     /// The data chain: `keys` is judged by the chain itself; `anonymous` and a module a native auth
     /// image answers open nothing here; any other module is refused once its settings resolve (no
-    /// `kind: auth` plugin answers it).
+    /// `kind: auth` plugin answers it). A native image's position keeps this chain closed: only
+    /// the root's native data chain judges it, so on its own this chain admits nothing.
     pub fn build_on(
         cfg: &AuthCfg,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
         let mut keys_in_chain = false;
+        let mut native = false;
         for entry in &cfg.chain {
             match entry.module.as_str() {
                 crate::config::KEYS_MODULE => {
@@ -116,7 +118,7 @@ impl AuthMiddleware {
                 crate::auth::native_chain::ANONYMOUS => {}
                 // A native (MIN-3) auth image's data chain is the root's native one (min3_auth), built over its
                 // opened instance; the door axis does not answer it, so it opens nothing here.
-                other if crate::preflight::native_auth_answers(other) => {}
+                other if crate::preflight::native_auth_answers(other) => native = true,
                 other => {
                     instances::provider_settings(
                         other,
@@ -133,7 +135,7 @@ impl AuthMiddleware {
             }
         }
 
-        if !keys_in_chain {
+        if !keys_in_chain && !native {
             diag_warn!(
                 AUTH_CHAIN_OPEN_RELAY,
                 "auth.chain is empty (open relay) - only acceptable for dev; reject in production"
@@ -142,6 +144,7 @@ impl AuthMiddleware {
 
         Ok(Self {
             keys_in_chain,
+            native,
             chain: Vec::new(),
             readers: Vec::new(),
             reader_by_carrier: foldhash::HashMap::default(),
