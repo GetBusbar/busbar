@@ -21,8 +21,8 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **A plane member's upstream credential rides out a source outage until its lease ends.**
   1.6.0 Changed: a renewal that cannot read the source (unavailable, internal fault, an empty or non-text value) keeps the held credential until `lease_ttl_ms` runs out and retries with a jittered backoff, reported as `BUSBAR-8026`; a source that answers not-found or permission-denied twice, one second apart, drops it at once (`BUSBAR-8027`, cause `revoked-at-source`), and a lease that ends unrenewed reports `BUSBAR-8027` when it ends. Renewal runs at half the lease, at most every five minutes, on a bounded pool so one hung source never delays another member (owner-signed 2026-11-12).
-- **A secret or auth plugin's own rotating credential is re-lent without a reload.**
-  1.6.0 Changed: every 30 seconds busbar re-reads the secret references a secret or auth plugin instance was opened with (a workload-identity token file, for example); a changed value is handed to the plugin's `refresh`, or, for a plugin with no `refresh`, to a new instance of the same artifact that is swapped in. A refusal keeps the running instance (`BUSBAR-8028`). Secret plugins may open in two steps (PENDING), and their `tick` is driven; a failed tick is retried rather than ending the schedule (`BUSBAR-8029`).
+- **A secret or auth plugin's own rotating credential is not re-lent in place.**
+  1.6.0 Changed: busbar does not poll the secret references a secret or auth plugin instance was opened with and drives no `tick` for it; a plugin that refreshes its own credential reports its failures under its own `BUSBAR-<plugin>-NNNN` codes. `BUSBAR-8028` and `BUSBAR-8029` are retired (nothing emits them). Secret plugins may open in two steps (PENDING).
 
 - **`GET /stats` lanes drop the `limit` alias.**
   1.6.0 Removed: `limit` is gone from each lane record (owner CLEAN-1.6, no aliases); read `max_concurrent`, which carries the same value.
@@ -883,8 +883,8 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   to one refuses startup (BUSBAR-3134). `security.blocked_metadata_hosts` still extends the
   denylist. BUSBAR-5045 is retired. Signed by the owner on 2026-11-13.
 - 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); `dest.judge` refuses the operator-infrastructure class and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
-  `UPGRADE_VERIFY_OFF` and a CA PEM through `trust_from` stay honoured in 1.6.x, deprecated and
-  refused from 1.7.0; a used `UPGRADE_VERIFY_OFF` is flagged once per instance (BUSBAR-6015).
+  The 1.6.0 ABI has no `UPGRADE_VERIFY_OFF` flag (BUSBAR-6015 is retired: nothing emits it); a CA
+  PEM through `trust_from` stays honoured in 1.6.x, deprecated and refused from 1.7.0.
 - 1.6.0 Breaking: `POST /api/v1/admin/ledger/amend-rate-history` is served on every node and needs only a `full` admin grant, with no operator key or signature.
   1.5.5 had no such route, and its router answered the path `404 not_found`; a 1.6.0 node answers
   with the verb's own result, so a malformed correction is `400 invalid_request`. No admin verb
