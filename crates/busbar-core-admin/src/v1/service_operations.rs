@@ -1137,14 +1137,7 @@ impl AdminService {
         let dependencies = busbar_kernel::appbuild::bootstrap_dependency_names(&cfg, rows.as_ref());
         let selected_early_plugin = matches!(manifest.kind.as_str(), "transport" | "plane")
             && admission
-                .bootstrap_probe_selected(
-                    bytes,
-                    config_path,
-                    &cfg.providers
-                        .values()
-                        .map(|provider| provider.base_url.clone())
-                        .collect::<Vec<_>>(),
-                )
+                .bootstrap_probe_selected(bytes, config_path)
                 .map_err(refused)?;
         if dependencies.contains(&manifest.name)
             || dependencies.contains(&manifest.alias)
