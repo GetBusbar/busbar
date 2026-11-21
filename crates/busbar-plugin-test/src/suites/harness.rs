@@ -780,6 +780,15 @@ impl Harness {
         Self::start(move || Ok(vec![admitted]), needs)
     }
 
+    /// [`Harness::admit_admitted`] for several images the caller admitted itself, into one registry in order, as
+    /// [`Harness::admit_all`] does for compiled-in images: the first refusal comes back as it is.
+    pub fn admit_all_admitted(
+        admitted: Vec<Admitted>,
+        needs: FakeNeeds,
+    ) -> Result<Harness, Refusal> {
+        Self::start(move || Ok(admitted), needs)
+    }
+
     fn start(
         admit: impl FnOnce() -> Result<Vec<Admitted>, Refusal>,
         needs: FakeNeeds,
@@ -916,6 +925,7 @@ impl Harness {
             limits: InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
+            route_auth: None,
         }
     }
 

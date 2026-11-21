@@ -11,6 +11,10 @@ use crate::abi::host::service::ItemSpan;
 use crate::abi::mechanism::call::Outcome;
 use crate::kinds::codes::KindCode;
 
+/// A reading of the kernel's one clock: defined in [`crate::clock`], named here for the services
+/// that hand it out.
+pub use crate::clock::Reading;
+
 /// Opaque process-local incarnation. Cloning preserves identity; reopening never does.
 /// This value is never serialized as a persistence key.
 ///
@@ -103,15 +107,6 @@ impl Caller {
 /// The error text of a service this host does not serve.
 pub const UNSERVED: &str = "unimplemented";
 
-/// A reading of the kernel's one clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reading {
-    /// Nanoseconds since the Unix epoch.
-    pub wall_ns: u64,
-    /// Nanoseconds since the clock's fixed origin.
-    pub mono_ns: u64,
-}
-
 /// Where a pended service's result goes: called once, from any thread. The mechanism stores the
 pub type Later = Box<dyn FnOnce(Stored) + Send>;
 
@@ -165,20 +160,6 @@ impl std::fmt::Debug for OutboundAuthorization<'_> {
             .field("credential", &"[REDACTED]")
             .finish()
     }
-}
-
-/// A `hook.call` request, as the host copied it out of the caller's `in` (validated:
-/// `check_hook_call_in` and the prompt view's own rules).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookAsk {
-    /// `HOOK_GATE` | `HOOK_REWRITE`.
-    pub stage: u32,
-    /// Where a rewrite chain resumes; `0` for a gate.
-    pub from: u32,
-    /// The prompt's system text; `None` = none.
-    pub system: Option<String>,
-    /// The prompt's messages, `(role, text)`, in order.
-    pub messages: Vec<(String, String)>,
 }
 
 /// What `snapshot.read` answers, before the loader lays it out.

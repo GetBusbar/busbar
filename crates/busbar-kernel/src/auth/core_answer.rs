@@ -64,7 +64,7 @@ pub const fn word(refusal: Refusal) -> &'static str {
         Refusal::WrongMethod { .. } => "method_not_allowed",
         Refusal::BodyTooLarge => "request_too_large",
         Refusal::Trailers | Refusal::NotAnUpgrade | Refusal::Unpriced => "invalid_request",
-        Refusal::ScopeDenied => "permission_denied",
+        Refusal::ScopeDenied => "insufficient_scope",
         Refusal::GroupFrozen | Refusal::GroupUnknown => "policy",
         Refusal::InFlight | Refusal::Window { .. } => "rate_limited",
         Refusal::BudgetSpent { .. } => "budget_exhausted",
@@ -141,6 +141,13 @@ pub(crate) const fn rejected(refusal: Refusal) -> bool {
 /// refusal (`cold::auth::answer`).
 pub fn answer(refusal: Refusal, row: &Row, text: &str, challenge: Option<&str>) -> CoreAnswer {
     crate::cold::auth::answer::core_answer(refusal, row, text, challenge)
+}
+
+/// The `WWW-Authenticate` value core answers `refusal` with on a route whose declared challenge is
+/// `challenge`, whoever writes the body: `None` when its row sends none. A plane-rendered 403 for
+/// a key without the grant carries these bytes, the same as core's own answer.
+pub fn challenge_field(refusal: Refusal, challenge: Option<&str>) -> Option<Vec<u8>> {
+    crate::cold::auth::answer::challenge_field(refusal, &refusal.row(true), challenge)
 }
 
 /// The one answer to a caller that is not verified. `presented` changes what core records and,
