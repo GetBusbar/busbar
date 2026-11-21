@@ -149,9 +149,14 @@ pub struct ChildReply {
 /// A child's outcome: its answer, or the `need_status` its CHILD step answers.
 pub type ChildOutcome = Result<ChildReply, NeedErr>;
 
-/// A nested reply as a CHILD step answers it. An answer over the grant's `max_output_bytes` is
-/// LIMIT; a child nothing served is DENIED, unless the node held no room for it (UNAVAILABLE); a
-/// child that ran and whose reply could not be read is UNAVAILABLE.
+/// The reason of a host-bound child that ran and was cut at its grant's spend cap
+/// (`max_budget_micros`): it is billed what it used, and its CHILD step answers LIMIT.
+pub const CHILD_OVER_CAP: &str = "native child was cut at its grant's spend cap";
+
+/// A nested reply as a CHILD step answers it. An answer over the grant's `max_output_bytes`, or a
+/// child cut at its spend cap ([`CHILD_OVER_CAP`]), is LIMIT; a child nothing served is DENIED,
+/// unless the node held no room for it (UNAVAILABLE); a child that ran and whose reply could not
+/// be read is UNAVAILABLE.
 pub fn outcome(reply: NestReply, max_output_bytes: usize) -> ChildOutcome {
     match reply {
         NestReply::Answered { status, body, .. } => {
@@ -166,6 +171,7 @@ pub fn outcome(reply: NestReply, max_output_bytes: usize) -> ChildOutcome {
         }
         NestReply::Unserved(why) if why == NEST_FULL => Err(NeedErr::Unavailable),
         NestReply::Unserved(_) => Err(NeedErr::Denied),
+        NestReply::Failed(why) if why == CHILD_OVER_CAP => Err(NeedErr::Limit),
         NestReply::Failed(_) => Err(NeedErr::Unavailable),
     }
 }
