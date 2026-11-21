@@ -162,6 +162,10 @@ impl<M: Members + ?Sized> Members for Mapped<'_, M> {
     fn refusal(&self) -> Option<u32> {
         self.inner.refusal()
     }
+
+    fn connect_required(&self) -> Option<Box<str>> {
+        self.inner.connect_required()
+    }
 }
 
 /// What a plane instance's sessions need of the carrier: its channels, the configured upstreams, the signal registry

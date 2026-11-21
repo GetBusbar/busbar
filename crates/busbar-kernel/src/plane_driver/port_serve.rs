@@ -27,7 +27,6 @@ use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED};
 use busbar_plugin_abi::records::{Reply, Writer as _};
-use busbar_ports::codec::plane::encode_refusal;
 use busbar_ports::plane::PlaneIn;
 use busbar_ports::FactVal;
 use std::future::Future;
@@ -690,7 +689,7 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
 }
 
 /// What the walk states of its end once no member is left ([`Members::retry_after`], [`Members::unsent`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct WalkEnd {
     /// The Retry-After the exhausted answer carries.
     wait: Option<u32>,
@@ -698,6 +697,9 @@ struct WalkEnd {
     unsent: Option<u32>,
     /// The refusal the walk's own judgement gives the unit ([`Members::refusal`]).
     refusal: Option<u32>,
+    /// The `RF_CONNECT_URL` minted for the caller when the last member wanted the caller's own
+    /// connection ([`Members::connect_required`]; empty = none could be).
+    connect: Option<Box<str>>,
 }
 
 impl WalkEnd {
@@ -706,6 +708,7 @@ impl WalkEnd {
             wait: members.retry_after(),
             unsent: members.unsent(),
             refusal: members.refusal(),
+            connect: members.connect_required(),
         }
     }
 }
@@ -797,6 +800,13 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.effects.observed_usage(task.usage());
                     hand_out(drive.effects, &mut ran.client).await;
                     ran.member = Some(member);
+                    ran.attempts = attempts;
+                }
+                // Core failed the exchange connect-required and the plane answered the client with it.
+                Attempted::Refused { client, attempts } => {
+                    ran.client.extend(client);
+                    drive.effects.observed_usage(task.usage());
+                    hand_out(drive.effects, &mut ran.client).await;
                     ran.attempts = attempts;
                 }
                 Attempted::Exhausted {
@@ -959,6 +969,7 @@ async fn exhausted<K: Calls + ?Sized>(
         wait,
         unsent,
         refusal,
+        connect,
     } = end;
     let code = if local_quota {
         busbar_plugin_abi::fail::refused::R_RATE_LIMITED
@@ -968,8 +979,14 @@ async fn exhausted<K: Calls + ?Sized>(
     let refusal = drive.refusals.for_core(req.route, code);
     let before = ran.client.len();
     let mut arg = Reply::new();
-    let encoded = encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text)
-        .and_then(|()| unsent.map_or(Ok(()), |class| arg.put_fact(FACT_UNSENT, u64::from(class))));
+    // A walk that ended on a caller-mode member the caller holds no connection to carries the address
+    // core minted for that caller after its R_CONNECT_REQUIRED (`connections::connect_required`).
+    let encoded = crate::connections::connect_required(
+        &mut arg,
+        &refusal,
+        connect.as_deref().unwrap_or_default(),
+    )
+    .and_then(|()| unsent.map_or(Ok(()), |class| arg.put_fact(FACT_UNSENT, u64::from(class))));
     if encoded.is_err() {
         ran.client.extend(plain_refusal(&refusal));
         stamp_retry_after(&mut ran.client[before..], wait);
