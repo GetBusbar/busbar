@@ -153,6 +153,16 @@ Every list endpoint speaks one envelope: `{ "items": [...], "next_cursor": "..."
 
 ### Audit coverage and bounded range retrieval
 
+Every admin write an authorized caller sends writes exactly one audit row, whether
+its handler applies it (`outcome: "applied"`) or refuses it (`"rejected"`). The
+row's `action` is the one the operation states in the served document as
+`x-busbar-audit-action` (beside `x-busbar-verb`), and the row carries the request's
+`request_id` (its `X-Request-Id` answer header) and its `Idempotency-Key`. An
+operation with no `x-busbar-audit-action` (the stateless `POST /config/validate`
+dry run) writes no row. A request refused for its scope is not that operation's
+row: it records `admin.forbidden`, once per principal per rate window, so a client
+that keeps hammering a forbidden write cannot flood the log.
+
 `GET /audit` is the newest-first (or, with `order=asc`, oldest-first feed), filtered
 keyset list of the admin audit (`semantics: "keyset"`). Its `returned_from` and
 `returned_to` identify the actual page bounds; `retained_from`, `retained_to` and
