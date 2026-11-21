@@ -303,6 +303,9 @@ pub struct Deployment {
     /// Providers reached only by a non-llm plane (decisions): `error_map` is the llm plane's key,
     /// and no reached image owns it for these, so it is not written.
     non_llm: Vec<String>,
+    /// Keys written under a provider's `providers.<name>` entry in config.yaml beside its credential (the
+    /// operator's own keys, e.g. its `insecure_transport`), by name, as YAML lines indented under the entry.
+    provider_keys: Vec<(String, String)>,
     identities: String,
     sections: String,
     env: Vec<(String, String)>,
@@ -335,6 +338,7 @@ impl Deployment {
             providers: Vec::new(),
             keyless: Vec::new(),
             non_llm: Vec::new(),
+            provider_keys: Vec::new(),
             identities: String::new(),
             sections: String::new(),
             env: Vec::new(),
@@ -385,6 +389,13 @@ impl Deployment {
     pub fn keyless_provider(mut self, name: &str, protocol: &str, base_url: &str) -> Deployment {
         self.keyless.push(name.to_owned());
         self.provider(name, protocol, base_url)
+    }
+
+    /// One more key of provider `name`'s `providers.<name>` entry in config.yaml, as one flow-YAML line
+    /// (`insecure_transport: { accept: plaintext, reason: "..." }`): what the operator's document states for it.
+    pub fn provider_key(mut self, name: &str, line: &str) -> Deployment {
+        self.provider_keys.push((name.to_owned(), line.to_owned()));
+        self
     }
 
     /// One more `identity-providers` entry: its name and its definition as flow YAML.
@@ -504,6 +515,9 @@ impl Deployment {
                 keyed.push_str(&format!(
                     "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{auth}"
                 ));
+            }
+            for (_, line) in self.provider_keys.iter().filter(|(of, _)| of == name) {
+                keyed.push_str(&format!("    {line}\n"));
             }
         }
         if catalog.is_empty() {
@@ -759,8 +773,9 @@ pub fn llm_with(
     gate: Option<&Scripted>,
     block: &str,
 ) -> Deployment {
-    let deployment = Deployment::new(tag).provider("mock", "openai", &upstream.url(""));
-    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n";
+    let deployment = Deployment::new(tag).keyless_provider("mock", "openai", &upstream.url(""));
+    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+         insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
     match gate {
         None => deployment.section(&format!(
             "{models}  e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
@@ -1076,13 +1091,13 @@ fn amz_time(epoch: u64) -> (String, String) {
     (stamp, date)
 }
 
-/// Mint a key that also carries an AWS credential (`issue_aws_credential`): the key, then its
+/// Mint a key that also carries a SigV4 credential (`issue: ["sigv4"]`): the key, then its
 /// access key id and secret access key.
 pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String> {
     let reply = node.operator(
         "POST",
         "/api/v1/admin/keys",
-        Some(&json!({ "name": name, "issue_aws_credential": true })),
+        Some(&json!({ "name": name, "issue": ["sigv4"] })),
     );
     if reply.status >= 300 {
         return Err(format!("the operator mints an AWS key: {}", reply.status));
@@ -1095,12 +1110,23 @@ pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String
             .map(str::to_owned)
             .ok_or_else(|| format!("the mint states no `{name}`"))
     };
+    // The credential a mint naming `issue` answers: `issued: [{kind, public_id, secret}]`, once.
+    let issued = |name: &str| {
+        let entry = &minted["issued"][0];
+        if entry["kind"] != "sigv4" {
+            return Err(format!("the mint issues no sigv4 credential: {minted}"));
+        }
+        entry[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the issued credential states no `{name}`"))
+    };
     Ok((
         Key {
             id: field("id")?,
             token: field("token")?,
         },
-        field("aws_access_key_id")?,
-        field("aws_secret_access_key")?,
+        issued("public_id")?,
+        issued("secret")?,
     ))
 }

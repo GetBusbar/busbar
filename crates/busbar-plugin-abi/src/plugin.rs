@@ -274,6 +274,11 @@ impl Describe<'_> {
     pub fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(crate::plane::tag::D_CALLER_UPSTREAMS_PATH, pointer))
     }
+    /// 1.6 growth, plane only: the config position where core writes the auth facts its configuration binds
+    /// to this instance's routes (D_ROUTE_AUTH_PATH). D_SCHEMA states `{"type": "object"}` there.
+    pub fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self {
+        self.write(|w| w.put_text(crate::plane::tag::D_ROUTE_AUTH_PATH, pointer))
+    }
     /// A metric this plugin reports through METRIC records (D_METRIC, §12.17). kind = metric::MX_*.
     pub fn metric(
         &mut self,
@@ -528,7 +533,7 @@ where
 ///   slot are busbar-ffi's shims over `Shim<T>` (UNSAFE-MIN r3.1); there is no `migrate` slot (round 31), and
 ///   the `open` answer is INSTANCE then `Open::settled`.
 /// - **Linked plugins** (dist/default) register `&logic_crate::PLUGIN` with the loader (§11.2). There is no symbol.
-/// - **Stamp values:** kind and kind_abi from the kind module; mechanism = 2; layout = semantic = `<kind>::FP`;
+/// - **Stamp values:** kind and kind_abi from the kind module; mechanism = 3 (the core contract, `versions::CORE`); layout = semantic = `<kind>::FP`;
 ///   mechanism_layout = mechanism_semantic = CORE_FP; crypto = `"host"`, except with `out_of_process`, where it is
 ///   the build-time `env!("BUSBAR_PLUGIN_CRYPTO")`; name = the `name:` arm, else `BUSBAR_PLUGIN_NAME`, else the
 ///   logic crate's `CARGO_PKG_NAME`; version = its `CARGO_PKG_VERSION`; build id from `BUSBAR_BUILD_ID`. Every

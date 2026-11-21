@@ -128,6 +128,11 @@ impl StagedCatalog {
                 },
                 ride_anchors: Vec::new(),
                 spelled: Vec::new(),
+                accept: row
+                    .definition
+                    .insecure_transport
+                    .as_ref()
+                    .map(|own| own.accept),
             };
             // A WebSocket request to the model dials its provider's base URL in the WebSocket scheme
             // (docs/voice.md: realtime sessions dial the model's provider), on the need allocated for it.
@@ -298,6 +303,16 @@ pub(crate) fn prepare(
             )
         })?;
         definition.auth = upstream_auth;
+        // The provider entry's own acceptance (`providers.<p>.insecure_transport`, the operator's document only) is
+        // this connection's: it judges the dials to this provider and no other provider's.
+        definition.insecure_transport = config
+            .min3
+            .insecure_transport
+            .get(&(
+                Box::<str>::from(busbar_kernel::config::min3::PROVIDERS_SECTION),
+                Box::<str>::from(target.provider.as_str()),
+            ))
+            .cloned();
         let definition = Arc::new(definition);
         let member_target = MemberTarget {
             definition: Some(TargetDefinition::new(Arc::clone(&definition))),

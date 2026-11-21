@@ -101,6 +101,12 @@ pub struct DescribedPlane<'a> {
     /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
     /// belongs to, so the fallback plane.
     pub legacy: bool,
+    /// The top-level config sections it requires a document to carry (`D_REQUIRES_SECTION`), in
+    /// declared order: its row's `required_config_sections`.
+    pub required_sections: &'a [&'a str],
+    /// Its record attributes: each fact key it declared for core to fill (`D_FACT_KEY` with
+    /// `FK_CORE_SERVED` or `FK_CORE_NAMED`), by its declared name, in declared order.
+    pub record_attributes: &'a [(&'a str, busbar_contract::plane::AttributeSource)],
 }
 
 /// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
@@ -121,9 +127,8 @@ fn described_plane_decls() -> &'static [&'static PlaneDecl] {
 pub fn install_described_planes(decls: Vec<&'static PlaneDecl>) -> Result<(), String> {
     let mut fallbacks = decls.iter().filter(|d| d.fallback).map(|d| d.key);
     if let (Some(first), Some(second)) = (fallbacks.next(), fallbacks.next()) {
-        return Err(format!(
-            "CONFIG: two admitted planes declare the 1.5.5 count columns (`{first}` and \
-             `{second}`); the unqualified 1.5.5 lanes can belong to only one"
+        return Err(crate::cold::plane_driver::two_fallback_planes(
+            first, second,
         ));
     }
     if DESCRIBED.set(decls.leak()).is_err() {

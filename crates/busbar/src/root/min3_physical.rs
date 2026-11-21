@@ -478,6 +478,26 @@ pub(crate) fn assemble_slot(
     } else {
         prepared
     };
+    // CORE-SERVE-PRM: the protected-resource metadata of every seat bound to a resource under its
+    // public URL, as `min3_listener_plan::core_lines` declares it. Core's issuer is named for a
+    // resource one of whose credential routes is bound under a chain naming `keys`.
+    let issuer = super::resource_metadata_mount::issuer(app.public_url.as_deref());
+    let prepared = prepared.with_core_routes(|routes| {
+        super::resource_metadata_mount::mount_routes(
+            routes,
+            &dispatch.served.ports,
+            &|seat, route| {
+                chains
+                    .get(&(seat.instance.clone(), route))
+                    .is_some_and(|names| {
+                        names
+                            .iter()
+                            .any(|name| name == busbar_kernel::auth::native_chain::KEYS)
+                    })
+            },
+            issuer.as_deref(),
+        )
+    });
     let mut actual_core: Vec<_> = prepared
         .core_lines()
         .map(|(path, method, auth)| (path.to_owned(), method, auth))
@@ -538,7 +558,7 @@ pub(crate) fn assemble_slot(
                 RouteBinding::core(line.clone(), actual)
             }
             Claimant::Need(_, _) => {
-                return Err("native inbound Need route has no complete physical producer".into())
+                return Err("native inbound Need route has no complete physical producer".into());
             }
         }
         .map_err(|_| "native physical line does not match its actual route owner".to_string())?;
@@ -615,6 +635,35 @@ pub(crate) fn assemble_slot(
         let chain = owners
             .auth
             .data_chain(owners.epoch, target.auth_instances())?;
+        // A listing other planes declare too is sealed on this one line and lists, per declarer,
+        // the members of that declarer's walk kind: a key granted any declarer's kind passes the
+        // kind judgement here; a key granted none of them is refused 403. A declarer that cannot
+        // be found adds no kind (it can only refuse more, never admit more).
+        let listing_kinds: Arc<[Box<str>]> = dispatch
+            .listings
+            .sealed_on(&seat.instance, target.mounted().route)
+            .map(|shared| {
+                shared
+                    .declarers
+                    .iter()
+                    .skip(1)
+                    .filter_map(|(instance, route)| {
+                        seats
+                            .iter()
+                            .find(|other| &other.instance == instance)?
+                            .driver
+                            .routes()
+                            .data
+                            .iter()
+                            .find(|mounted| mounted.route == *route)?
+                            .record
+                            .scope
+                            .walk
+                            .clone()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let native = NativeDataRoute::bind(
             app,
             seat,
@@ -625,6 +674,7 @@ pub(crate) fn assemble_slot(
                 chain: Arc::new(chain),
                 keys: Arc::clone(&owners.keys),
                 routes: Arc::clone(&seat.request_routes),
+                listing_kinds,
             },
         )
         .map_err(|_| {
@@ -747,8 +797,14 @@ pub(crate) fn assemble_admin_slot(
     }
     let guests = GuestList::seal(lines)
         .map_err(|_| "actual operator routes cannot share one physical slot")?;
+    // A head no operator line matches is answered, never by closing the connection (the caller
+    // read `IncompleteMessage`, with nothing written): the operator slot has no data chain, so it is
+    // the one unverified answer, as on the data listener for a caller nobody verified. The admin
+    // chain is never run for it here: an admin credential is judged only at the admin door, under
+    // its failure budget, so no path off the operator table is an oracle for one.
     let plan = PhysicalPlan::new(slot.into(), transport, guests, bindings)
-        .map_err(|_| "operator physical plan does not cover its complete declaration table")?;
+        .map_err(|_| "operator physical plan does not cover its complete declaration table")?
+        .with_unrouted();
     let prepared = prepared
         .with_physical(plan)
         .map_err(|_| "operator physical plan was already attached")?;

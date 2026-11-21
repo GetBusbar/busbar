@@ -185,6 +185,7 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, upstream_port: u16
         dir.join("config.yaml"),
         format!(
             r#"listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{accept: [plaintext], reason: "loopback test listener"}}
 admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
 admin_require_mtls: false

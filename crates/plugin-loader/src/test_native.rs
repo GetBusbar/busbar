@@ -46,8 +46,12 @@ pub fn test_manifest(
     let kind = busbar_plugin_abi::types::KindCode::from_raw(stamp.kind)
         .map_or("", crate::admit::kind_word);
     let name = crate::scan::text(&stamp.name).to_string();
+    // A native manifest's former names hold its alias exactly once: the alias is the header's word.
+    let alias = former_names
+        .first()
+        .map_or_else(|| name.clone(), |word| (*word).to_string());
     let manifest = crate::sign::Manifest {
-        alias: name.clone(),
+        alias,
         name,
         kind: kind.to_string(),
         version: crate::scan::text(&stamp.version).to_string(),

@@ -517,6 +517,7 @@ struct Applied {
     limits: InstanceLimits,
     public_url: Option<String>,
     caller_upstreams: Vec<Box<str>>,
+    route_auth: Option<json::Value>,
     version: u64,
 }
 
@@ -578,12 +579,20 @@ pub struct InstanceSpec<'a> {
     /// §12.1), sorted; the same slice for every instance. Written only at a D_CALLER_UPSTREAMS_PATH a plane image
     /// declared; every other kind ignores it.
     pub caller_upstreams: &'a [Box<str>],
+    /// 1.6 growth: the auth facts core's configuration binds to this plane instance's routes
+    /// (`busbar_kernel::auth::route_auth_facts`). Written only at a D_ROUTE_AUTH_PATH a plane image declared;
+    /// None for every other kind and for an open that states none.
+    pub route_auth: Option<&'a json::Value>,
 }
 
 #[derive(Clone)]
 pub struct Ceilings {
     pub max_out: usize,
     pub max_out_store: usize,
+    /// A plane's output ceiling: core's inbound body cap (`limits.request_body_max_bytes`), so a plane can
+    /// answer with any body core accepted (v1.5.5). The registry takes the configured value
+    /// ([`Registry::with_plane_max_out`]).
+    pub max_out_plane: usize,
     pub sync_ceiling_us: u32,
     pub poll_ceiling_us: u32,
     pub cold_ceiling_us: u32,
@@ -591,11 +600,12 @@ pub struct Ceilings {
 }
 
 impl Ceilings {
-    /// The IF's defaults (§10.5, §10.6, §11.2): `max_out` 1 MiB (a store's 16 MiB), a sync method 50 ms, one poll
-    /// 2 s, the cold entries 5 s, 10,000 driver steps.
+    /// The IF's defaults (§10.5, §10.6, §11.2): `max_out` 1 MiB (a store's 16 MiB, a plane's the unconfigured
+    /// request body cap, 32 MiB), a sync method 50 ms, one poll 2 s, the cold entries 5 s, 10,000 driver steps.
     pub const DEFAULT: Ceilings = Ceilings {
         max_out: 1 << 20,
         max_out_store: 16 << 20,
+        max_out_plane: busbar_contract::transport::registry::DEFAULT_REQUEST_BODY_MAX_BYTES,
         sync_ceiling_us: 50_000,
         poll_ceiling_us: 2_000_000,
         cold_ceiling_us: 5_000_000,
@@ -623,6 +633,13 @@ impl Registry {
             settled: Mutex::new(HashMap::new()),
             legacy: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The configured `limits.request_body_max_bytes` as every plane's output ceiling (D_MAX_OUT is clamped at it).
+    #[must_use]
+    pub fn with_plane_max_out(mut self, bytes: usize) -> Self {
+        self.ceilings.max_out_plane = bytes;
+        self
     }
 
     /// Reserve before S7; dropping a failed candidate never returns its process ID.
@@ -1024,13 +1041,17 @@ impl Registry {
                         .ok()
                 })
                 .map_or(0, |p| p.mask);
+            let metrics = metric_sink(KindCode::Hook, spec.name, &opened.described.metrics)?;
             self.remember(&spec, KindCode::Hook, &needs, &refs, None);
-            let port: Arc<dyn HookPort> = Arc::new(crate::adapters::hook::HookAdapter::new(
-                proxy,
-                Arc::clone(&needs),
-                points,
-                opened.errors,
-            ));
+            let port: Arc<dyn HookPort> = Arc::new(
+                crate::adapters::hook::HookAdapter::new(
+                    proxy,
+                    Arc::clone(&needs),
+                    points,
+                    opened.errors,
+                )
+                .recording(metrics),
+            );
             Ok((port, limits))
         })
     }
@@ -1427,6 +1448,7 @@ impl Registry {
                 limits: stored.limits,
                 public_url: stored.public_url.as_deref(),
                 caller_upstreams: &stored.caller_upstreams,
+                route_auth: stored.route_auth.as_ref(),
             };
             self.check_endpoints_with_refs(&spec, &stored.refs).await?;
             let port =
@@ -1472,6 +1494,7 @@ impl Registry {
                 limits: stored.limits,
                 public_url: stored.public_url.as_deref(),
                 caller_upstreams: &stored.caller_upstreams,
+                route_auth: stored.route_auth.as_ref(),
             };
             crate::reopen::reopen(&stored.opener, self, OwnedSpec::new(&spec), kind).await
         })
@@ -1520,6 +1543,7 @@ impl Registry {
                 limits: s.limits,
                 public_url: s.public_url.map(str::to_owned),
                 caller_upstreams: s.caller_upstreams.to_vec(),
+                route_auth: s.route_auth.cloned(),
                 version,
             },
         );
@@ -1647,39 +1671,44 @@ impl Described {
     }
 
     /// Where this image's registration-walk members sit in its block: its D_UPSTREAM_PATH pointers,
-    /// unless it states dialects (D_DIALECT). A plane that states dialects walks provider-backed
-    /// members, and the members at its D_UPSTREAM_PATH are resolved by the provider catalog
-    /// ([`Self::member_paths`]), never split as registrations (ROOT-TERM-CUT G4).
+    /// unless they are provider-backed catalog members ([`Self::member_paths`]: a plane stating
+    /// dialects AND the provider schema the catalog judges them by, ROOT-TERM-CUT G4). A plane that
+    /// states dialects without a provider schema (the MCP and A2A planes) keeps its inline entries
+    /// as registrations, so core strips its own keys (url, tls, allow_private, auth) from each
+    /// before the plane reads it, as from an unnamed library entry (LINE-INLINE-CORE-KEYS).
     pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
-        let walks_registrations = self
-            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
-            .next()
-            .is_none();
+        let walks_registrations = !self.walks_provider_members();
         self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_registrations)
     }
 
-    /// Where a plane that states dialects keeps its provider-backed members (its D_UPSTREAM_PATH
-    /// pointers), for the provider catalog; none for any other image (ROOT-TERM-CUT G4).
+    /// Where a plane that states dialects and a provider schema keeps its provider-backed members
+    /// (its D_UPSTREAM_PATH pointers), for the provider catalog; none for any other image
+    /// (ROOT-TERM-CUT G4).
     pub fn member_paths(&self) -> impl Iterator<Item = &str> {
-        let walks_members = self
-            .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
-            .next()
-            .is_some();
+        let walks_members = self.walks_provider_members();
         self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_members)
     }
 
+    /// The catalog reads this plane's members: it states dialect words (D_DIALECT) and the provider
+    /// schema (D_PROVIDER_SCHEMA) the catalog judges a member's plane-owned keys by.
+    fn walks_provider_members(&self) -> bool {
+        use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA};
+        self.paths(D_DIALECT).next().is_some() && self.paths(D_PROVIDER_SCHEMA).next().is_some()
+    }
+
     /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
-    /// D_PUBLIC_URL_PATH and the caller-mode upstream names at each D_CALLER_UPSTREAMS_PATH the
-    /// image declared (only a plane declares them). The same writes for the open and for a
-    /// comparison against what the instance settled. A position the operator's config already
-    /// holds is accepted only when it holds the identical value.
+    /// D_PUBLIC_URL_PATH, the caller-mode upstream names at each D_CALLER_UPSTREAMS_PATH and (1.6 growth)
+    /// the route auth facts at the D_ROUTE_AUTH_PATH the image declared (only a plane declares them).
+    /// The same writes for the open and for a comparison against what the instance settled. A
+    /// position the operator's config already holds is accepted only when it holds the identical value.
     pub fn write_core_values(
         &self,
         v: &mut json::Value,
         public_url: Option<&str>,
         caller_upstreams: &[Box<str>],
+        route_auth: Option<&json::Value>,
         name: &str,
     ) -> Result<(), OpenError> {
         if self.kind == KindCode::Export {
@@ -1704,6 +1733,11 @@ impl Described {
                 .collect::<Vec<json::Value>>();
             chains::set_at(v, p, json::Value::from(names), name)?;
         }
+        if let Some(facts) = route_auth {
+            for p in self.paths(busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH) {
+                chains::set_at(v, p, facts.clone(), name)?;
+            }
+        }
         Ok(())
     }
 
@@ -1717,6 +1751,39 @@ impl Described {
         let frame = chains::frame(&self.items);
         crate::adapters::plane::decode_describe(Records::new(&frame), self.methods, self.facts).ok()
     }
+
+    /// An auth image's stated credential facts, decoded exactly as its adapter decodes them
+    /// (`AuthAdapter::new`), read before any instance opens. `None` for an image of another kind, or a
+    /// describe those decoders refuse.
+    pub fn auth_stated(&self) -> Option<AuthStated> {
+        if self.kind != KindCode::Auth {
+            return None;
+        }
+        let frame = chains::frame(&self.items);
+        let describe = Records::new(&frame);
+        let carriers = crate::adapters::auth::decode_carriers(describe).ok()?;
+        let challenge = crate::adapters::auth::decode_challenge(describe).ok()?;
+        let cred_headers = crate::adapters::auth::header_carriers(
+            crate::adapters::auth::decode_cred_headers(describe).ok()?,
+            &carriers,
+        );
+        Some(AuthStated {
+            cred_headers,
+            carriers,
+            challenge,
+        })
+    }
+}
+
+/// What an auth image states about the credentials it reads ([`Described::auth_stated`]).
+pub struct AuthStated {
+    /// The header fields it reads a credential from (`AuthPort::cred_headers`): its D_CRED_HEADER names, then
+    /// each header D_CARRIER field, once each.
+    pub cred_headers: Box<[Box<str>]>,
+    /// D_CARRIER*.
+    pub carriers: Box<[busbar_ports::auth::DeclaredCarrier]>,
+    /// D_CHALLENGE, as the image states it.
+    pub challenge: Option<Box<str>>,
 }
 
 /// The D_SCOPES_PATH value: `[{"scope": n, "path": "/.."}, ..]`, one per producer-declared pull scope.
@@ -1828,7 +1895,11 @@ impl ErrorBook {
             _ => {
                 if !latch.load(Ordering::Relaxed) {
                     latch.store(true, Ordering::Relaxed);
-                    tracing::warn!(number = n, "plugin error number not declared");
+                    busbar_contract::diag_warn!(
+                        busbar_contract::diagnostic::PLUGIN_ERROR_NUMBER_UNDECLARED,
+                        number = n,
+                        "plugin error number not declared"
+                    );
                 }
                 None
             }
@@ -2626,6 +2697,40 @@ fn not_this_kind() -> OpenError {
     ))
 }
 
+/// The sink an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
+/// process recorder core installed, asked with the instance's admitted D_METRIC declarations under its configured
+/// name. `None` when core installed no recorder or the image declared no metric, so such an instance pays nothing
+/// per call. A recorder that refuses declarations admission accepted fails the open.
+fn metric_sink(
+    kind: KindCode,
+    name: &str,
+    metrics: &[MetricInfo],
+) -> Result<Option<Arc<dyn busbar_ports::metric::MetricSink>>, OpenError> {
+    let Some(sinks) = busbar_ports::metric::sinks() else {
+        return Ok(None);
+    };
+    if metrics.is_empty() {
+        return Ok(None);
+    }
+    let keys: Vec<Vec<&str>> = metrics
+        .iter()
+        .map(|m| m.label_keys.iter().map(|k| &**k).collect())
+        .collect();
+    let decls: Vec<busbar_ports::metric::MetricDecl<'_>> = metrics
+        .iter()
+        .zip(&keys)
+        .map(|(m, keys)| busbar_ports::metric::MetricDecl {
+            id: m.id,
+            kind: m.kind,
+            name: &m.name,
+            label_keys: keys,
+        })
+        .collect();
+    sinks
+        .sink(kind, name, &decls)
+        .map_err(|refused| OpenError::Unknown(refused.0))
+}
+
 /// Every `{"$secret": n}` handle in a bound config.
 fn secret_handles(v: &json::Value, out: &mut Vec<u32>) {
     match v.get_type() {
@@ -2788,6 +2893,9 @@ mod signer_tests;
 
 #[cfg(test)]
 mod legacy_class_tests;
+
+#[cfg(test)]
+mod route_auth_tests;
 
 /// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
 /// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the
