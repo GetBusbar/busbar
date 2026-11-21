@@ -2234,6 +2234,11 @@ mod native_opens_no_money;
 #[path = "tests/native_full_journal.rs"]
 mod native_full_journal;
 
+/// A kept-alive connection's stalled request is ended at its own deadline, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_connection_clocks.rs"]
+mod native_connection_clocks;
+
 #[cfg(all(test, unix))]
 #[test]
 fn root_listeners_keep_the_connector_connection_bound() {
