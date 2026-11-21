@@ -424,7 +424,10 @@ fn actual_operator_requests_keep_credentials_out_of_core_logs() {
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
                 "identity-providers": {
-                    (operator): { "module": operator, "token": { "file": credential } }
+                    (operator): {
+                        "module": operator,
+                        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) }
+                    }
                 },
                 "auth": {
                     "chain": [], "admin_auth": [operator], "signing_key": { "file": signing },

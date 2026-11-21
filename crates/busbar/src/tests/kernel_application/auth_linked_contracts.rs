@@ -70,26 +70,28 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     )
     .unwrap();
     let settings = crate::root::test_plugins::application_store_settings(&directory);
-    let token_path = directory.join("admin-token");
     let signing_path = directory.join("signing-key");
-    std::fs::write(&token_path, "tok-v1").unwrap();
     std::fs::write(&signing_path, hex::encode([7u8; 32])).unwrap();
     let operator = crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "identity-providers": {(operator): {"module": operator, "token": {"file": token_path}}},
-            "auth": {"chain": [], "admin_auth": [operator], "signing_key": {"file": signing_path}},
-            "store": {"module": store, "settings": settings},
-            "advanced": {}
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
-    .unwrap();
+    let sha = |token: &str| crate::root::test_plugins::sha256(token.as_bytes());
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let build = async |prior: Option<&busbar_kernel::state::App>| {
+    let build = async |prior: Option<&busbar_kernel::state::App>, operator_sha: &str| {
+        let deploy = busbar_kernel::config::deploy_from_deserializer(
+            serde_json::json!({
+                "providers": {},
+                "identity-providers": {(operator): {
+                    "module": operator,
+                    "settings": {"sha256": operator_sha}
+                }},
+                "auth": {"chain": [], "admin_auth": [operator], "signing_key": {"file": signing_path}},
+                "store": {"module": store, "settings": settings},
+                "advanced": {}
+            }),
+            &crate::root::boot::axis_test_grammar(),
+        )
+        .map_err(|error| error.to_string())?;
         let config = busbar_kernel::config::resolve(&deploy, &Default::default())
             .map_err(|errors| errors.join("; "))?;
         let (anchor, rules) = if let Some(prior) = prior {
@@ -125,7 +127,9 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         )
         .await
     };
-    let (prior, rotate, limits) = build(None).await.expect("normal cold root builds");
+    let (prior, rotate, limits) = build(None, &sha("tok-v1"))
+        .await
+        .expect("normal cold root builds");
     limits.stage_boot();
     let _book = crate::root::boot::book(&prior, &store)
         .await
@@ -150,9 +154,8 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     assert!(gov
         .verify_token(old_token.expose(&busbar_kernel::seal::lend()), now, None)
         .is_some());
-    std::fs::write(&token_path, "tok-v2").unwrap();
     std::fs::write(&signing_path, hex::encode([9u8; 32])).unwrap();
-    let (next, rotate, limits) = build(Some(&prior))
+    let (next, rotate, limits) = build(Some(&prior), &sha("tok-v2"))
         .await
         .expect("actual reload resolves both files");
     assert!(
@@ -193,7 +196,7 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
         );
     }
     std::fs::remove_file(&signing_path).unwrap();
-    let refusal = match build(Some(&next)).await {
+    let refusal = match build(Some(&next), &sha("tok-v2")).await {
         Err(refusal) => refusal,
         Ok(_) => panic!("missing signing ref must refuse reload"),
     };
@@ -205,15 +208,11 @@ async fn actual_operator_and_signing_file_reload_preserves_governance_and_fails_
     );
     std::fs::write(&signing_path, hex::encode([9u8; 32])).unwrap();
     for blank in ["", "   ", "\n\t "] {
-        std::fs::write(&token_path, blank).unwrap();
-        let refusal = match build(None).await {
+        let refusal = match build(None, blank).await {
             Err(refusal) => refusal,
-            Ok(_) => panic!("blank operator token must refuse cold boot"),
+            Ok(_) => panic!("blank operator credential hash must refuse cold boot"),
         };
         assert!(refusal.contains(operator), "{refusal}");
-        if !blank.is_empty() {
-            assert!(refusal.contains("whitespace"), "{refusal}");
-        }
     }
     println!("{WITNESS}");
 }
