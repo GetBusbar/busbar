@@ -114,7 +114,7 @@ impl AdminService {
         if busbar_kernel::appbuild::booted_with_ignore_overlay() {
             warnings.push(InfoWarning {
                 code: "overlay_ignored",
-                message: "booted with --ignore-overlay: the persisted config overlay was not \
+                message: "booted with --config-only: the persisted config overlay was not \
                           merged; a later reload or apply re-merges it",
                 since_ms: started_at_ms.unwrap_or(0),
             });
