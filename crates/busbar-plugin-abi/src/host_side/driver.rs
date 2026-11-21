@@ -198,7 +198,9 @@ impl Instance {
             tether,
         } = parts;
         Arc::new(Instance {
-            live: Arc::new(live),
+            // Every session of this instance cancels, when its handle drops, under this slot's owner/watch scope
+            // and reports what its `cancel` answered (`session_cancel`), as a chain does (`ChainGuard::cancel`).
+            live: Arc::new(live.with_cancel_scope(slot, session_cancel)),
             image,
             cell,
             epoch,
@@ -604,20 +606,36 @@ impl<N: Needs, K: Kind> ChainGuard<'_, '_, N, K> {
             let _watched = Watched::enter(self.caller.slot, ENTRY_CANCEL);
             chain.cancel()
         };
-        match status {
-            Status::OK => {}
-            Status::FAULT => {
-                report_fault(self.caller.slot, self.image_owned, FaultReason::Panic);
-            }
-            Status(other) => {
-                report_fault(
-                    self.caller.slot,
-                    self.image_owned,
-                    FaultReason::BadStatus(other),
-                );
-            }
+        cancelled(self.caller.slot, self.image_owned, status);
+    }
+}
+
+/// What a `cancel` answered: OK is nothing; FAULT (a panicking `Drop` in the plugin) or any other status is the
+/// owner's fault, reported to the sink (an instance's: quarantine and audit; an image's `open` chain: audit).
+fn cancelled(slot: u32, image_owned: bool, status: Status) {
+    match status {
+        Status::OK => {}
+        Status::FAULT => {
+            report_fault(slot, image_owned, FaultReason::Panic);
+        }
+        Status(other) => {
+            report_fault(slot, image_owned, FaultReason::BadStatus(other));
         }
     }
+}
+
+/// busbar-ffi's `CancelScope` for every instance this crate builds (GetBusbar/busbar#271): a dropped session's
+/// `cancel` runs inline as the instance's slot, under the watchdog word `ENTRY_CANCEL` and with migration denied,
+/// exactly as `ChainGuard::cancel`, and its FAULT or bad status is the instance's fault (never image-owned: a
+/// session exists only on a live instance).
+fn session_cancel(slot: u32, cancel: &mut dyn FnMut() -> Status) {
+    let _migration = crate::host_side::entry::MigrationScope::deny();
+    let status = {
+        let _owner = crate::host_side::entry::Owning::set(slot);
+        let _watched = Watched::enter(slot, ENTRY_CANCEL);
+        cancel()
+    };
+    cancelled(slot, false, status);
 }
 
 impl<N: Needs, K: Kind> Drop for ChainGuard<'_, '_, N, K> {
