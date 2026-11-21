@@ -1,0 +1,19 @@
+# A 1.5.5 deployment that used the exporters 1.5.5 linked in. In 1.6.0 each is a separately
+# installed plugin, not linked into the default build: the upgrade carries every instance as
+# written, accepts it as `uninstalled` until its plugin is installed, and the deployment boots.
+listen: "127.0.0.1:0"
+store: { module: memory }
+providers:
+  mock:
+    api_key: { env: MOCK_KEY }
+models:
+  test-model:
+    provider: mock
+# A keyed deployment (an `auth:`-less 1.5.5 open relay is refused on its own, BUSBAR-8014).
+auth:
+  chain: [keys]
+export:
+  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }
+  traces: { module: otlp, settings: { url: "https://otel.example.com/v1/traces" } }
+  req-log: { module: request-log-webhook, settings: { url: "https://logs.example.com/ingest" } }
+  req-file: { module: request-log-file, settings: { path: "/var/log/busbar/requests.log" } }
