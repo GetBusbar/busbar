@@ -184,6 +184,8 @@ pub(crate) struct Kept {
     book: Option<crate::root::durability::NodeBook>,
     node: Arc<crate::root::plane_node::Node>,
     workers: Arc<crate::root::min3_candidate::Workers>,
+    /// The key replay cache the admin surface answers mints and rotations from.
+    replays: Arc<busbar_core_admin::keys::KeyReplayCache>,
     _owners: Vec<Box<dyn std::any::Any>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     shutdown: tokio::sync::broadcast::Sender<()>,
@@ -202,6 +204,11 @@ impl Kept {
     /// The published App handle (an admin apply publishes its next generation here).
     pub(crate) fn handle(&self) -> &Arc<busbar_kernel::state::AppHandle> {
         &self.app
+    }
+
+    /// The key replay cache the served admin surface answers mints and rotations from.
+    pub(crate) fn replays(&self) -> &Arc<busbar_core_admin::keys::KeyReplayCache> {
+        &self.replays
     }
 
     /// The App currently published.
@@ -807,6 +814,9 @@ impl Prepared {
         let workers = crate::root::min3_candidate::Workers::start(&handle.load(), workers)
             .expect("start the native generation's workers");
         workers.bind(&handle);
+        // The key replay cache the mounted surface answers mints and rotations from, kept with the
+        // deployment so a test meets the very cache the served surface reads.
+        let replays = Arc::new(busbar_core_admin::keys::KeyReplayCache::new());
         // The node routes mount over the money book, as at boot (none without one).
         let admin_router = match &book {
             Some(book) => crate::root::units_admin::mount_node(
@@ -818,6 +828,7 @@ impl Prepared {
                 None,
                 admin_trust_decide,
                 crate::root::adapters::BreakerPolicy::new(),
+                Arc::clone(&replays),
             )
             .expect("admit the admin node routes over the Store"),
             None => admin_router,
@@ -931,6 +942,7 @@ impl Prepared {
                 book,
                 node,
                 workers,
+                replays,
                 _owners: vec![
                     Box::new(exports),
                     Box::new(native),
