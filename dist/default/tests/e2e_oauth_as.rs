@@ -670,10 +670,15 @@ fn a_client_id_metadata_document_client_runs_the_pkce_code_flow_refreshes_and_re
         probe.status,
         302,
         "the metadata-document client is known once its document is fetched: {}; proxy CONNECTs \
-         {:?}; document host {:?}",
+         {:?}; document host {:?}; node log on the fetch:\n{}",
         probe.text(),
         proxy.connects(),
-        host.events()
+        host.events(),
+        node.log()
+            .lines()
+            .filter(|line| line.contains(CIMD_CLIENT_ID) || line.contains("fetch"))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 
     let code = approved_code(&node, &public_url, CIMD_CLIENT_ID);
