@@ -558,7 +558,7 @@ pub(crate) fn assemble_slot(
                 RouteBinding::core(line.clone(), actual)
             }
             Claimant::Need(_, _) => {
-                return Err("native inbound Need route has no complete physical producer".into())
+                return Err("native inbound Need route has no complete physical producer".into());
             }
         }
         .map_err(|_| "native physical line does not match its actual route owner".to_string())?;
@@ -767,8 +767,14 @@ pub(crate) fn assemble_admin_slot(
     }
     let guests = GuestList::seal(lines)
         .map_err(|_| "actual operator routes cannot share one physical slot")?;
+    // A head no operator line matches is answered, never by closing the connection (the caller
+    // read `IncompleteMessage`, with nothing written): the operator slot has no data chain, so it is
+    // the one unverified answer, as on the data listener for a caller nobody verified. The admin
+    // chain is never run for it here: an admin credential is judged only at the admin door, under
+    // its failure budget, so no path off the operator table is an oracle for one.
     let plan = PhysicalPlan::new(slot.into(), transport, guests, bindings)
-        .map_err(|_| "operator physical plan does not cover its complete declaration table")?;
+        .map_err(|_| "operator physical plan does not cover its complete declaration table")?
+        .with_unrouted();
     let prepared = prepared
         .with_physical(plan)
         .map_err(|_| "operator physical plan was already attached")?;

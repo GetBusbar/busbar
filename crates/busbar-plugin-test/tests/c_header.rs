@@ -31,7 +31,7 @@ fn the_static_asserts_compile_with_the_header() {
 /// The C fixture built from the header alone as a shared library for this host (its stamp's `target` is the
 /// host's `<arch>-<os>-<env>`), with the same compiler and flags as `cc`, plus `-shared -fPIC`.
 #[cfg(unix)]
-fn fixture_library() -> std::path::PathBuf {
+pub(crate) fn fixture_library() -> std::path::PathBuf {
     let abi =
         std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../busbar-plugin-abi"));
     let target = busbar_plugin_abi::stamp::target_now();
@@ -110,14 +110,272 @@ fn the_c_fixture_admits_and_runs_every_entry() {
     todo!("owner: W1-L2 (C-HEADER: the registry and driver drive the admitted fixture)")
 }
 
+/// The arena arm (§5, §7.8, §10.7; r4 H3), the sequence the C fixture runs inside its `resolve`, made here through
+/// the raw `HOST` table a plugin is handed, inside the real `entry::guard` (the C fixture's own run is the drive
+/// half's, above): two HMACs answer two ranges that do not overlap, the first equal to the RFC 4231 answer byte for
+/// byte after the second and the two different; a `random(64)` lands after both and changes neither; a nested
+/// entry (C-NESTED shape) makes its own output and its exit leaves the enclosing outputs intact, and the next
+/// output lands past the nested one (no reset at a nested exit); a call that would pass 1 MiB + 64 in the entry is
+/// LIMIT with `out` EMPTY and the earlier outputs intact. After the outermost exit every output reads zero, and the
+/// next entry's first output starts where the first one did (offset 0).
 #[test]
-#[ignore = "blocked: entry::guard absent, GetBusbar/busbar#272 (W1-H1)"]
 fn arena_outputs_never_overlap_and_are_zero_after_the_entry() {
-    todo!("owner: W1-H1 (C-HEADER)")
+    use crate::arena_rig::{self as rig, ARENA_CAP, JEFE_DATA, JEFE_KEY, RANDOM_MAX};
+    use busbar_plugin_abi::host::crypto_status as status;
+    use busbar_plugin_abi::host_side::host_vt::HOST;
+
+    rig::fresh(|| {
+        HOST.scoped(|ctx| {
+            let kat = rig::jefe_mac();
+            let (first, second, third, nested) = rig::guarded(7, 1, || {
+                let first = rig::hmac(ctx, JEFE_KEY, JEFE_DATA);
+                let second = rig::hmac(ctx, JEFE_KEY, b"provided");
+                assert_eq!((first.status, second.status), (status::OK, status::OK));
+                assert!(
+                    rig::end(first) <= rig::at(second),
+                    "the two outputs overlap"
+                );
+                assert_eq!(first.out.get(), kat.as_slice(), "the first HMAC");
+                assert_ne!(first.out.get(), second.out.get(), "memcmp != 0");
+                let provided = second.out.get().to_vec();
+                let third = rig::random(ctx, 64);
+                assert_eq!(third.status, status::OK);
+                assert!(
+                    rig::end(second) <= rig::at(third),
+                    "random lands after both"
+                );
+                assert_eq!(first.out.get(), kat.as_slice(), "the first, after random");
+                assert_eq!(
+                    second.out.get(),
+                    provided.as_slice(),
+                    "the second, after random"
+                );
+
+                let nested = rig::guarded(9, 2, || rig::random(ctx, 32)).expect("a nested entry");
+                assert_eq!(nested.status, status::OK);
+                assert!(
+                    rig::end(third) <= rig::at(nested),
+                    "the nested output is appended"
+                );
+                assert_eq!(
+                    first.out.get(),
+                    kat.as_slice(),
+                    "the first, after the nested exit"
+                );
+                assert_eq!(
+                    second.out.get(),
+                    provided.as_slice(),
+                    "the second, after the nested exit"
+                );
+                let after = rig::random(ctx, 16);
+                assert_eq!(after.status, status::OK);
+                assert!(
+                    rig::end(nested) <= rig::at(after),
+                    "no reset at a nested exit"
+                );
+
+                let mut used = 32 + 32 + 64 + 32 + 16;
+                while used + RANDOM_MAX <= ARENA_CAP {
+                    assert_eq!(rig::random(ctx, RANDOM_MAX).status, status::OK);
+                    used += RANDOM_MAX;
+                }
+                let room = ARENA_CAP - used;
+                for len in [RANDOM_MAX, room + 1] {
+                    let over = rig::random(ctx, len);
+                    assert_eq!(
+                        (over.status, over.out.is_empty()),
+                        (status::LIMIT, true),
+                        "{len}"
+                    );
+                }
+                if room > 0 {
+                    assert_eq!(rig::random(ctx, room).status, status::OK);
+                }
+                let full = rig::hmac(ctx, JEFE_KEY, JEFE_DATA);
+                assert_eq!((full.status, full.out.is_empty()), (status::LIMIT, true));
+                assert_eq!(first.out.get(), kat.as_slice(), "the first, after LIMIT");
+                assert_eq!(
+                    second.out.get(),
+                    provided.as_slice(),
+                    "the second, after LIMIT"
+                );
+                (first, second, third, nested)
+            })
+            .expect("the entry ran");
+            for (what, ret) in [
+                ("first", first),
+                ("second", second),
+                ("random", third),
+                ("nested", nested),
+            ] {
+                assert!(
+                    rig::zero(ret.out.get()),
+                    "the {what} output reads zero after the exit"
+                );
+            }
+            let next =
+                rig::guarded(7, 1, || rig::at(rig::random(ctx, 64))).expect("the next entry");
+            assert_eq!(
+                next,
+                rig::at(first),
+                "the next entry's first output starts at offset 0"
+            );
+        });
+    });
 }
 
+/// Round 22, the full-table nested arm (C-HEADER + C-NESTED; §10.6 "Full table", §10.7 `DEPTH`): every
+/// `WATCH_CAP` word is claimed first (parked holder threads), so the arm's thread runs unwatched and
+/// `plugin_watch_full_total` rises. The outer entry makes its two HMACs, a nested entry (the shape of custody
+/// resolving a secret inside the outer entry's resume) makes its own `crypto` call and returns, and the outer entry
+/// then checks both of its outputs byte for byte against the RFC 4231 answer and against each other, and its next
+/// `random` lands past the nested entry's output (no address reuse). The same arm again with one word freed just
+/// before the nested entry (the nested entry wins the claim on its retry): the same result. After each outer entry
+/// returns its outputs read zero and the next entry's first output starts at offset 0 (`DEPTH` is back at 0). The
+/// table and its counter are process-wide, so the arm runs in its own process.
 #[test]
-#[ignore = "blocked: entry::guard absent, GetBusbar/busbar#272 (W1-H1)"]
 fn the_full_table_nested_arm() {
-    todo!("owner: W1-H1 (C-HEADER)")
+    crate::arena_rig::own_process(
+        "BUSBAR_C_HEADER_OWN_PROCESS",
+        "c_header::the_full_table_nested_arm",
+        full_table_arm,
+    );
+}
+
+/// A parked thread that holds one watch word until it is released.
+struct Holder {
+    go: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Holder {
+    /// A thread that enters once (claiming a word, if one is free) and parks. Whether it claimed one.
+    fn spawn() -> (Holder, bool) {
+        use busbar_plugin_abi::host_side::watch;
+        let before = watch::live();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (entered, ready) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .stack_size(64 << 10)
+            .spawn(move || {
+                watch::enter(0x00FE_FE00, 1);
+                watch::leave();
+                entered.send(()).expect("entered");
+                let _ = wait.recv();
+            })
+            .expect("a holder thread");
+        ready.recv().expect("the holder entered");
+        (Holder { go, thread }, watch::live() > before)
+    }
+
+    /// Ends the thread and waits for it: its exit frees its word.
+    fn release(self) {
+        drop(self.go);
+        self.thread.join().expect("a holder thread");
+    }
+}
+
+fn full_table_arm() {
+    use busbar_plugin_abi::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME, WATCH_CAP};
+
+    watch::init();
+    let mut holders = Vec::new();
+    let mut idle = Vec::new();
+    while watch::live() < WATCH_CAP {
+        let (holder, claimed) = Holder::spawn();
+        if claimed {
+            holders.push(holder);
+        } else {
+            idle.push(holder);
+        }
+    }
+    assert_eq!(watch::live(), WATCH_CAP, "the table is full");
+
+    for free_one in [false, true] {
+        let freed = free_one.then(|| holders.pop().expect("a holder"));
+        let full_before = watch::full_total();
+        let claimed_by_nested = crate::arena_rig::fresh(move || {
+            nested_under_a_full_table(ENTRY_RESUME, ENTRY_CANCEL, freed)
+        });
+        assert!(
+            watch::full_total() > full_before,
+            "the unwatched entry is counted (plugin_watch_full_total)"
+        );
+        assert_eq!(
+            claimed_by_nested, free_one,
+            "the nested entry claims the freed word on its retry, and only then"
+        );
+    }
+    for holder in holders.into_iter().chain(idle) {
+        holder.release();
+    }
+}
+
+/// One run of the arm on this (fresh) thread; `free` is released just before the nested entry. Whether the
+/// nested entry claimed a word.
+fn nested_under_a_full_table(outer: u8, inner: u8, free: Option<Holder>) -> bool {
+    use crate::arena_rig::{self as rig, JEFE_DATA, JEFE_KEY};
+    use busbar_plugin_abi::host::crypto_status as status;
+    use busbar_plugin_abi::host_side::host_vt::HOST;
+    use busbar_plugin_abi::host_side::watch::{self, WATCH_CAP};
+
+    const OUTER: u32 = 0x00C1_0001;
+    const INNER: u32 = 0x00C1_0002;
+    let kat = rig::jefe_mac();
+    HOST.scoped(|ctx| {
+        let (first, second, claimed) = rig::guarded(OUTER, outer, || {
+            let first = rig::hmac(ctx, JEFE_KEY, JEFE_DATA);
+            let second = rig::hmac(ctx, JEFE_KEY, b"provided");
+            assert_eq!((first.status, second.status), (status::OK, status::OK));
+            let provided = second.out.get().to_vec();
+            if let Some(free) = free {
+                free.release();
+                assert_eq!(watch::live(), WATCH_CAP - 1, "one word free");
+            }
+            let live = watch::live();
+            let (nested, claimed) = rig::guarded(INNER, inner, || {
+                assert_eq!(watch::current_slot(), Some(INNER));
+                (
+                    rig::hmac(ctx, b"nested-key", b"nested"),
+                    watch::live() > live,
+                )
+            })
+            .expect("a nested entry");
+            assert_eq!(nested.status, status::OK);
+            assert_eq!(
+                watch::current_slot(),
+                Some(OUTER),
+                "the outer owner is back"
+            );
+            assert!(rig::end(second) <= rig::at(nested));
+            assert_eq!(
+                first.out.get(),
+                kat.as_slice(),
+                "the first, after the nested exit"
+            );
+            assert_eq!(
+                second.out.get(),
+                provided.as_slice(),
+                "the second, after the nested exit"
+            );
+            assert_ne!(first.out.get(), second.out.get(), "memcmp != 0");
+            let next = rig::random(ctx, 64);
+            assert_eq!(next.status, status::OK);
+            assert!(
+                rig::end(nested) <= rig::at(next),
+                "no address reuse after the nested exit"
+            );
+            (first, second, claimed)
+        })
+        .expect("the outer entry");
+        assert_eq!(watch::current_slot(), None);
+        assert!(rig::zero(first.out.get()) && rig::zero(second.out.get()));
+        let base = rig::guarded(OUTER, outer, || rig::at(rig::random(ctx, 64))).expect("an entry");
+        assert_eq!(
+            base,
+            rig::at(first),
+            "DEPTH is 0: the next entry starts at offset 0"
+        );
+        claimed
+    })
 }
