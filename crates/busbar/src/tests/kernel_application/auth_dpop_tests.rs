@@ -81,7 +81,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
             rules,
         },
         serving,
-    ) = crate::root::test_plugins::bootstrap_fresh_application_store_serving(
+    ) = crate::root::test_plugins::bootstrap_fresh_marked_serving(
         &config,
         &plugin_config,
         &directory,
