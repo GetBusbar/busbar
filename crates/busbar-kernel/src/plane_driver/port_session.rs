@@ -2004,10 +2004,14 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
-            // (`caller_scoped_write`): any other write is refused here, whatever the plane asked.
-            // A write is resolved only after the unit is admitted: the pending admission's screen
-            // holds it (`port_serve`), and the resolver scopes it to the DATA identity's subject,
-            // or the anonymous caller's handle (`port::serve_inner`'s principal).
+            // (`caller_scoped_write`), and the sighting of the destination a call verifies (SIGHT:
+            // the list the plane fetched from its own configured upstream before the TRUST read of
+            // the called item; it records what was seen in the plane's own trust book and can only
+            // hold or quarantine, never approve): any other write is refused here, whatever the
+            // plane asked. A write is resolved only after the unit is admitted: the pending
+            // admission's screen holds it (`port_serve`; a SIGHT is an opaque write, so a TRUST read
+            // beside it waits for it), and the resolver scopes a record write to the DATA
+            // identity's subject, or the anonymous caller's handle (`port::serve_inner`'s principal).
             } else if let Some(intent) = answer.intents.iter().find(|intent| {
                 !matches!(
                     intent,
@@ -2015,6 +2019,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Entitle { .. }
                         | Intent::Judge { .. }
                         | Intent::Handle { .. }
+                        | Intent::Sight { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
