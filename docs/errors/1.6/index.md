@@ -310,7 +310,7 @@ The thousands digit is the area.
 | [BUSBAR-8025](/docs/1.6/errors/BUSBAR-8025/) | A recoverable credential written before 1.6.0 is stored in the clear | 1.6.0 |
 | [BUSBAR-8026](/docs/1.6/errors/BUSBAR-8026/) | A plane member's upstream credential could not be refreshed | 1.6.0 |
 | [BUSBAR-8027](/docs/1.6/errors/BUSBAR-8027/) | A plane member's upstream credential lapsed or was revoked at its source | 1.6.0 |
-| [BUSBAR-8028](/docs/1.6/errors/BUSBAR-8028/) | A plugin's rotated credential could not be applied — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-8028](/docs/1.6/errors/BUSBAR-8028/) | A plugin's rotated credential could not be applied | 1.6.0 |
 | [BUSBAR-8029](/docs/1.6/errors/BUSBAR-8029/) | A plugin instance's scheduled tick failed — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8030](/docs/1.6/errors/BUSBAR-8030/) | Governed admission paused (draining, or finished requests await settlement) | 1.6.0 |
 | [BUSBAR-8031](/docs/1.6/errors/BUSBAR-8031/) | A unit checkpoint flush batch was refused whole; smaller batches were used | 1.6.0 |
