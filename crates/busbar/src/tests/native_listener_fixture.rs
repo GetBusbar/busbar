@@ -803,64 +803,48 @@ impl ScriptedUpstream {
 /// The plane deployment's one model, the only lane its card prices.
 pub(crate) const MODEL: &str = "fixture-model";
 /// The plane deployment's one pool, the anonymous caller's whole grant.
-const POOL: &str = "fixture";
+pub(crate) const POOL: &str = "fixture";
 /// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
 pub(crate) const SERVING_POOL: &str = "served";
 
-/// The card the plane deployment states: [`MODEL`] per token, every open class explicit 0, no
-/// flat fee.
+/// A test's card entry `units` (class -> rate) completed with every other open class the linked
+/// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
+/// class its plane declares or is refused at boot (fail closed, #42), so a test that bills only
+/// its own classes states the rest free through this call. The classes are read from the image,
+/// never listed here; a class the test priced keeps its rate.
+pub(crate) fn the_rest_free(
+    mut units: busbar_contract::json::Value,
+) -> busbar_contract::json::Value {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _};
+    let planes = root::migrate::declared_units(None)
+        .expect("the linked plane images describe the classes they bill");
+    let llm = planes
+        .iter()
+        .find(|plane| plane.instance == LLM_INSTANCE)
+        .expect("the llm plane image is linked");
+    let entry = units
+        .as_object_mut()
+        .expect("a card entry's units are a mapping");
+    for class in llm.open_classes() {
+        if !entry.contains_key(&class) {
+            entry.insert(&class, busbar_contract::json::json!(0));
+        }
+    }
+    units
+}
+
+/// The card the plane deployment states: [`MODEL`] per token, every other declared class
+/// explicitly free ([`the_rest_free`]), no flat fee.
 pub(crate) fn plane_card() -> RateCard {
     RateCard {
-        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
+        lanes: busbar_contract::json::json!({ MODEL: {
+            "units": the_rest_free(busbar_contract::json::json!({
+                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000
+            })),
+        } }),
         per_request_fee: 0,
     }
 }
-
-/// The billable classes the linked LLM plane image declares beyond the four token classes. A
-/// present card is the whole card (`config_validate::judge_declared_units`, installed by the
-/// fixture as `main.rs` installs it): a lane silent on any of them is refused at boot.
-const LLM_DECLARED_EXTRA_CLASSES: &[&str] = &[
-    "search_units",
-    "classifications",
-    "web_fetch_requests",
-    "unitemized_tokens",
-    "images",
-    "audio_ms",
-    "guardrail_automated_reasoning_policies",
-    "guardrail_automated_reasoning_policy_units",
-    "guardrail_content_policy_image_units",
-    "guardrail_content_policy_units",
-    "guardrail_contextual_grounding_policy_units",
-    "guardrail_sensitive_information_policy_free_units",
-    "guardrail_sensitive_information_policy_units",
-    "guardrail_topic_policy_units",
-    "guardrail_word_policy_units",
-    "cache_write_30m",
-    "cache_write_12h",
-    "code_execution_requests",
-    "image_tool_uncached_text_input_tokens",
-    "image_tool_cached_text_input_tokens",
-    "image_tool_text_input_cache_unknown_tokens",
-    "image_tool_uncached_image_input_tokens",
-    "image_tool_cached_image_input_tokens",
-    "image_tool_image_input_cache_unknown_tokens",
-    "image_tool_uncached_input_tokens",
-    "image_tool_cached_input_tokens",
-    "image_tool_input_cache_unknown_tokens",
-    "image_tool_text_output_tokens",
-    "image_tool_image_output_tokens",
-    "image_tool_output_tokens",
-    "image_generation_completed_calls",
-    "code_interpreter_completed_calls",
-    "hosted_shell_completed_calls",
-    "characters",
-    "interactions_flex_input_tokens",
-    "interactions_flex_output_tokens",
-    "interactions_flex_cache_read_tokens",
-    "interactions_priority_input_tokens",
-    "interactions_priority_output_tokens",
-    "interactions_priority_cache_read_tokens",
-];
 
 /// One whole `units:` entry of an llm lane, as production accepts it: the four token classes at
 /// the stated prices and every other class the plane declares stated explicitly free (0).
@@ -870,16 +854,9 @@ pub(crate) fn llm_lane_units(
     cache_read: i64,
     cache_write: i64,
 ) -> busbar_contract::json::Value {
-    use busbar_contract::json::Value;
-    let mut units = busbar_contract::json::Map::new();
-    units.insert("input", Value::from(input));
-    units.insert("output", Value::from(output));
-    units.insert("cache_read", Value::from(cache_read));
-    units.insert("cache_write", Value::from(cache_write));
-    for class in LLM_DECLARED_EXTRA_CLASSES {
-        units.insert(*class, Value::from(0_i64));
-    }
-    Value::from(units)
+    the_rest_free(busbar_contract::json::json!({
+        "input": input, "output": output, "cache_read": cache_read, "cache_write": cache_write
+    }))
 }
 
 /// One configured instance of the linked LLM plane (OpenAI dialect), its block under its root term
@@ -1166,7 +1143,7 @@ async fn native_listener_fixture_refuses_an_ungranted_pool_before_admission_and_
              allowed_pools: [{POOL}] }}\n"
         ),
         &format!(
-            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+            "  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
              {UNGRANTED_POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
         ),
     );

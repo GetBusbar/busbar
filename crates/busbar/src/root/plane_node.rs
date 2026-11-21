@@ -108,7 +108,7 @@ pub(crate) type CardSource =
     Arc<dyn Fn() -> Option<crate::root::kernel::PinnedHistory> + Send + Sync>;
 
 pub(crate) struct Node {
-    kernel: Arc<busbar_kernel::teller::Kernel>,
+    pub(in crate::root) kernel: Arc<busbar_kernel::teller::Kernel>,
     pub(in crate::root) inflight: busbar_kernel::inflight::InFlight,
     gauge: busbar_kernel::slice::ConcurrencyGauge,
     door: crate::root::kernel::AdmissionDoor,
@@ -125,7 +125,7 @@ pub(crate) struct Node {
     /// The money seams of the native serving generations, held weakly: what the exit walk reads
     /// for its open-units report (SHUTDOWN-HANG F4). A generation that a reload replaced stays
     /// listed while one of its units is still open and drops out when its seam is destroyed.
-    native_money: Mutex<Vec<std::sync::Weak<busbar_kernel::plane_driver::PlaneMoney>>>,
+    pub(crate) native_money: Mutex<Vec<std::sync::Weak<busbar_kernel::plane_driver::PlaneMoney>>>,
 
     /// The clock a unit's arrival is read from: once, at the door, and every window it is
     /// admitted and billed in is the one that reading names.
@@ -151,7 +151,8 @@ pub(crate) struct Node {
     /// The node the bound book seals as: the node half of every unit id this node stamps.
     sealing: std::sync::OnceLock<crate::root::durability::LineIdentity>,
 
-    durability_token: busbar_contract::caps::Grant<busbar_contract::caps::DurableWrite>,
+    pub(in crate::root) durability_token:
+        busbar_contract::caps::Grant<busbar_contract::caps::DurableWrite>,
 }
 
 impl std::fmt::Debug for Node {
@@ -522,18 +523,13 @@ impl Node {
                     pulled.kept.push(*back);
                 }
             }
-            for count in refusals {
-                let staged = !refused
-                    && self.checked_mono().is_ok_and(|mono| {
-                        let inputs = self.refusal_line(&count, from_ms, to_ms, mono);
-                        let pass = busbar_kernel::teller::verb_audit_pass(&self.kernel);
-                        held.stage_line(inputs, pass, &self.durability_token)
-                            .is_ok()
-                    });
-                if !staged {
-                    pulled.refusals.push(count);
-                }
-            }
+            self.stage_refusal_lines(
+                &mut held,
+                refusals,
+                refused,
+                (from_ms, to_ms),
+                &mut pulled.refusals,
+            );
         }
         let flushed = journal.flush().await;
         if refused || !pulled.refusals.is_empty() {
@@ -612,60 +608,6 @@ impl Node {
                 ..busbar_kernel_audit::UnitFacts::at(registered.ms())
             },
         })
-    }
-
-    /// The one aggregate line for `count` refusals of one (listener, reason) between `from_ms`
-    /// and `to_ms`: subject `Aggregate`, op class `refusals`, the listener in `destination`, the
-    /// count in `attempts_total`, the interval's start in `wall_ms` and its end in `wall`.
-    fn refusal_line(
-        &self,
-        count: &crate::root::durability::core_audit::RefusalCount,
-        from_ms: u64,
-        to_ms: u64,
-        mono: u64,
-    ) -> AuditInputs {
-        let card = crate::root::kernel::ROOT_CARD.pin();
-        AuditInputs {
-            subject: Subject::Aggregate,
-            what: What {
-                unit_key: self.mint(),
-                incarnation: 0,
-                op_class: RecordOpClass::new(REFUSALS_OP_CLASS),
-                destination: Some(count.listener.to_string()),
-                parent: None,
-                pre_hook_head: None,
-                post_hook_head: None,
-            },
-            wall: to_ms / 1_000,
-            mono,
-            origin: self.kernel.origin(OriginKind::Arrival),
-            outcome: OutcomeFacts {
-                unit_end: Outcome::Refused(count.step, count.reason),
-                step: Some(count.step),
-                finish: RecordFinish::Error,
-                hook_failed: false,
-                emission_delta: 0,
-                stale_policy: false,
-            },
-            usage: RecordUsage {
-                lines: Vec::new(),
-                tier_bp: 10_000,
-                fee_count: 0,
-                rate_card_version: card_in_force(card.as_ref(), to_ms),
-                bucket_chain_ref: String::new(),
-            },
-            controls: Controls {
-                policy_epoch: policy_in_force(card.as_ref(), to_ms),
-                ..Controls::default()
-            },
-            correlation_label: None,
-            unit: busbar_kernel_audit::UnitFacts {
-                status: count.status,
-                attempts_total: u32::try_from(count.count).unwrap_or(u32::MAX),
-                boot_nonce: busbar_kernel::snapshot::boot_nonce(),
-                ..busbar_kernel_audit::UnitFacts::at(from_ms)
-            },
-        }
     }
 
     /// THE FLUSHER (design 2, A3): pulls every core every `advanced.usage_flush_interval_ms`

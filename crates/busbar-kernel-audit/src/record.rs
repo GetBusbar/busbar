@@ -322,10 +322,10 @@ pub struct UnitFacts {
 }
 
 /// The delivery states a record frames, in tag order.
-pub const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];
+const DELIVERY_STATES: [&str; 3] = ["whole", "part", "none"];
 
 /// The reasons a delivery that is not `whole` frames, in tag order.
-pub const DELIVERY_REASONS: [&str; 6] = [
+const DELIVERY_REASONS: [&str; 6] = [
     "caller_gone",
     "deadline",
     "cancelled",

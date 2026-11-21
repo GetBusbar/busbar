@@ -159,7 +159,11 @@ crate::kind! {
         /// next entry of the host chain named by `key`; core assigns the sequence (1, 2, ...), frames it
         /// length-prefixed, links it into the chain's hash under the instance's namespace and scope, and
         /// seals it, exactly as kernel host_chains.rs does today; ttl_s must be 0 (else P_STORE_FAILED). Not
-        /// allowed inside COMMIT. A DELETE of a key drops its plain record and its chain.
+        /// allowed inside COMMIT. A DELETE of a key drops its plain record and its chain. 1.6 growth, LK_RETAIN
+        /// (never with LK_CHAIN): the record is one of the instance's retained records (a finished one); core
+        /// keeps at most the plane's D_RETAIN_MAX of them across every caller scope, and a retained STORE past
+        /// the bound deletes the oldest-written one's plain record in the same commit. A plane that states no
+        /// D_RETAIN_MAX gets P_STORE_FAILED for it.
         pub struct StoreRec {
             pub flags: u32,
             pub key_len: u32,
@@ -871,11 +875,16 @@ crate::kind! {
             LG_CLASS = 0x01AA;
             /// 1.6 growth (DESIGN-REFINE section 14), describe: RouteHeaderRec (route, 0) + TEXT name
             /// `[a-z][a-z0-9_]{0,31}`: the entry span core opens around an arrival on that route. Core builds
-            /// one callsite per stated name when it binds the routes, its fields the route pattern's own
-            /// placeholders; it reads no word of the name. At most one per route; the route must be a declared
+            /// one callsite per stated name when it binds the routes, with no field (the route pattern's
+            /// placeholders are not the span's); it reads no word of the name. At most one per route; the route must be a declared
             /// D_ROUTE; `forward` and `forward_once` are core's own spans and are DescribeInvalid. Absent: the
             /// route opens no entry span (core's `forward` alone). A describe written without it still loads.
             D_ROUTE_SPAN = 0x01AB;
+            /// 1.6 growth, describe: U64Rec, at most once, 1..=u64::MAX: how many records stored with LK_RETAIN
+            /// core keeps for one instance of this plane, across every caller scope, the oldest-written out
+            /// first (the number the plane's own documentation states). Absent: an LK_RETAIN STORE fails. A
+            /// describe written without it still loads.
+            D_RETAIN_MAX = 0x01AC;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1048,6 +1057,7 @@ crate::kind! {
             LK_PREFIX: u32 = 1;
             LK_CALLER: u32 = 2;
             LK_CHAIN: u32 = 4;
+            LK_RETAIN: u32 = 8;
             RENDER_REFUSAL: u32 = 1;
             RENDER_CATALOG: u32 = 2;
             RV_ACCEPT: u32 = 1;
@@ -1482,9 +1492,10 @@ crate::kind! {
             /// method takes `&mut self`, and its `Drop` is the only cancel (busbar-ffi's `Session`), so a cancel cannot
             /// race a method and two entries on one token need two `&mut` borrows, which the borrow checker refuses (I6).
             #[cfg(feature = "host")]
+            /// Field order is drop order: the session cancels while `inst` still holds its instance and slot.
             pub struct SessionHandle {
-                inst: std::sync::Arc<crate::host_side::driver::Instance>,
                 session: busbar_ffi::host::Session<Marker>,
+                inst: std::sync::Arc<crate::host_side::driver::Instance>,
             }
 
             #[cfg(feature = "host")]

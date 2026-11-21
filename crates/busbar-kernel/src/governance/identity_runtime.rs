@@ -16,7 +16,7 @@ pub enum IdentityClaimKey {
 pub type IdentityMutationGuard<'a> = claims::AsyncClaim<'a, IdentityClaimKey>;
 
 impl GovState {
-    pub(super) async fn identity_claim(&self, key: IdentityClaimKey) -> IdentityMutationGuard<'_> {
+    pub(crate) async fn identity_claim(&self, key: IdentityClaimKey) -> IdentityMutationGuard<'_> {
         if let Some(guard) = self.identity_claims.try_claim(key.clone()) {
             return guard;
         }
@@ -77,14 +77,15 @@ impl GovState {
         // cannot be kept fresh is not served: the build is refused, with the refresher's reason.
         crate::refresh::keep(
             Arc::downgrade(&denylist) as std::sync::Weak<dyn crate::refresh::Refreshable>,
-            std::time::Instant::now()
+            // The same build reading: its monotonic origin, as the refresher's Instant.
+            busbar_contract::mono_instant::instant_at(built.mono_ns)
                 + std::time::Duration::from_secs(crate::governance::REVOCATION_SYNC_TTL_SECS),
         )
         .map_err(|why| RecordStoreError(why.into()))?;
         Self::from_identity_cache(core, signer, caches, order, denylist)
     }
     pub async fn refresh_async(&self) -> RecordStoreResult<()> {
-        reload_native(
+        crate::off_path::governance::state::reload_native(
             self.core_store()?,
             &self.caches,
             &self.refresh_order,
@@ -109,62 +110,6 @@ impl GovState {
         });
     }
 
-    /// Apply only exact rows returned after a native Applied decision. Tombstone
-    /// revisions survive eviction, and older same-key deltas cannot resurrect it.
-    pub(crate) fn publish_identity(&self, commit: IdentityCommit) {
-        let now = crate::store::now();
-        self.refresh_order.patch(|| {
-            let mut cache = self.caches_write();
-            cache.revision = cache.revision.max(commit.revision);
-            for subject in commit.denied {
-                self.denylist.insert(&subject);
-            }
-            for key in commit.keys {
-                if admit_key_row(&mut cache, &key) {
-                    install_live_key(&mut cache, Arc::new(key));
-                }
-            }
-            for credential in commit.credentials {
-                if cache
-                    .credential_revisions
-                    .get(&credential.meta.id)
-                    .is_some_and(|rev| *rev > credential.meta.revision)
-                {
-                    continue;
-                }
-                cache
-                    .credential_revisions
-                    .insert(credential.meta.id.clone(), credential.meta.revision);
-                crate::off_path::governance::runtime::identity_runtime_retain_credentials(
-                    &mut cache.by_credential,
-                    |(_, old)| old.meta.id != credential.meta.id,
-                );
-                if credential.meta.is_live(now) {
-                    if let Some(owner) = cache.by_id.get(&credential.meta.key_id).cloned() {
-                        if cache
-                            .by_credential
-                            .get(&(
-                                credential.meta.kind.clone(),
-                                credential.meta.public_id.clone(),
-                            ))
-                            .is_some_and(|(_, current)| {
-                                current.meta.revision > credential.meta.revision
-                            })
-                        {
-                            continue;
-                        }
-                        cache.by_credential.insert(
-                            (
-                                credential.meta.kind.clone(),
-                                credential.meta.public_id.clone(),
-                            ),
-                            (owner, credential),
-                        );
-                    }
-                }
-            }
-        });
-    }
     pub async fn mint_signed_async(
         &self,
         spec: NewKeySpec,
@@ -224,7 +169,8 @@ impl GovState {
                 "signed-token minting is unavailable: no signing key is configured".into(),
             )
         })?;
-        let (binding, generation) = signed_binding(spec, now)?;
+        let (binding, generation) =
+            crate::off_path::governance::state::state_signed_binding(spec, now)?;
         let _key = self.identity_key_guard(&binding.id).await;
         let commit = self.core.identity().compare_key(None, &binding).await?;
         let binding = committed_key(&commit, &binding.id)?;
@@ -270,40 +216,23 @@ impl GovState {
         let keys = self
             .at_rest_keys()
             .ok_or_else(|| RecordStoreError(super::at_rest::NO_KEY_REFUSAL.into()))?;
-        let (binding, generation) = signed_binding(spec, now)?;
+        let (binding, generation) =
+            crate::off_path::governance::state::state_signed_binding(spec, now)?;
         let _key = self.identity_key_guard(&binding.id).await;
         let (public_id, plain) = super::issue_credential(shape).store()?;
         let plain = Secret::new(plain);
-        let mut random = [0u8; 16];
-        busbar_contract::crypto::fill(&mut random)
-            .map_err(|e| crate::cold::governance::runtime::identity_runtime_csprng_refusal(&e))?;
-        let meta = CredentialMeta {
-            id: crate::off_path::governance::runtime::identity_runtime_credential_id(&random),
-            key_id: binding.id.clone(),
-            kind: kind.into(),
-            slot: 0,
-            public_id: public_id.clone(),
-            secret_form: SecretForm::Recoverable,
-            created_at: now,
-            updated_at: now,
-            expires_at: None,
-            revoked_at: None,
-            revoke_reason: None,
-            revision: 0,
-        };
-        let secret = keys
-            .seal(&meta, plain.expose(&crate::seal::lend()).as_bytes())
-            .map_err(RecordStoreError::from)?;
+        let credential = crate::off_path::governance::runtime::identity_runtime_sealed_credential(
+            &keys,
+            &binding.id,
+            kind,
+            &public_id,
+            plain.expose(&crate::seal::lend()).as_bytes(),
+            now,
+        )?;
         let commit = self
             .core
             .identity()
-            .put_key_with_credential(
-                &binding,
-                &CredentialSecret {
-                    meta,
-                    secret: secret.into(),
-                },
-            )
+            .put_key_with_credential(&binding, &credential)
             .await?;
         let binding = committed_key(&commit, &binding.id)?;
         self.publish_identity(commit);
@@ -338,9 +267,10 @@ impl GovState {
                 "cannot rotate a signed-token key: no signing key is configured".into(),
             )
         })?;
-        let generation = generate_binding_generation().store()?;
+        let (generation, generation_hash) =
+            crate::off_path::governance::state::state_fresh_generation(id)?;
         let mut key = before.clone();
-        key.generation_hash = binding_marker(id, &generation);
+        key.generation_hash = generation_hash;
         key.rotated_at = Some(crate::store::now());
         key.rotation_count = key.rotation_count.saturating_add(1);
         let commit = self
@@ -439,6 +369,8 @@ impl GovState {
                 |(owner, _)| owner.id != id,
             );
         });
+        // The key is gone from the cache: a live connection admitted on it is cut.
+        self.denylist.cut_lapsed(id);
         // Pending money custody was settled before the confirmed tombstone.
         // Only the local memo/cell is retired; historical ledgers stay durable.
         let mut cells = self.budget.write(id);
@@ -476,7 +408,7 @@ impl GovState {
         {
             let mut key = before.clone();
             key.enabled = false;
-            key.generation_hash = binding_marker(id, &generate_binding_generation().store()?);
+            key.generation_hash = crate::off_path::governance::state::state_fresh_generation(id)?.1;
             let commit = identity.compare_key(Some(&before), &key).await?;
             self.publish_identity(commit);
         }
@@ -495,53 +427,12 @@ impl GovState {
         self.rewrap_rows_async(self.core.identity().list_credentials_since(0).await?, now)
             .await
     }
-    pub async fn rewrap_rows_async(
-        &self,
-        rows: Vec<CredentialSecret>,
-        _now: u64,
-    ) -> RecordStoreResult<super::at_rest::Rewrap> {
-        let Some(keys) = self.at_rest_keys() else {
-            return Ok(Default::default());
-        };
-        let mut pass = super::at_rest::Rewrap::default();
-        for row in rows {
-            if row.meta.revoked_at.is_some() {
-                continue;
-            }
-            let Some(plain) = super::at_rest::stale(&keys, &row.meta, &row.secret) else {
-                continue;
-            };
-            let _claim = self.identity_key_guard(&row.meta.key_id).await;
-            let sealed = keys
-                .seal(&row.meta, plain.as_bytes())
-                .map_err(RecordStoreError::from)?;
-            let commit = self.core.identity().rewrap_committed(&row, &sealed).await?;
-            if commit.changed {
-                pass.resealed += 1;
-                self.publish_identity(commit);
-            } else {
-                pass.pending += 1;
-            }
-        }
-        if pass.resealed > 0 {
-            crate::audit_ring::AUDIT.record_by(
-                "credential.at_rest.rewrap",
-                &crate::off_path::governance::runtime::identity_runtime_rewrap_resource(
-                    keys.kid(),
-                    pass.resealed,
-                ),
-                crate::audit_ring::OUTCOME_APPLIED,
-                "busbar",
-            );
-        }
-        Ok(pass)
-    }
 }
 
 /// One exact key row's revision and tombstone, applied to the cache. `true` when the row is live
 /// and not older than what the cache holds, so the caller installs it. A tombstone revision
 /// survives eviction, and an older same-key row cannot resurrect it.
-fn admit_key_row(cache: &mut GovCaches, key: &VirtualKey) -> bool {
+pub(crate) fn admit_key_row(cache: &mut GovCaches, key: &VirtualKey) -> bool {
     if cache
         .key_revisions
         .get(&key.id)
@@ -562,7 +453,7 @@ fn admit_key_row(cache: &mut GovCaches, key: &VirtualKey) -> bool {
 }
 
 /// Install a live key row: every credential it owns and the id index hold this one shared row.
-fn install_live_key(cache: &mut GovCaches, key: Arc<VirtualKey>) {
+pub(crate) fn install_live_key(cache: &mut GovCaches, key: Arc<VirtualKey>) {
     for (owner, _) in cache.by_credential.values_mut() {
         if owner.id == key.id {
             *owner = key.clone();
@@ -571,7 +462,7 @@ fn install_live_key(cache: &mut GovCaches, key: Arc<VirtualKey>) {
     cache.by_id.insert(key.id.clone(), key);
 }
 
-pub(super) fn committed_key(commit: &IdentityCommit, id: &str) -> RecordStoreResult<VirtualKey> {
+pub(crate) fn committed_key(commit: &IdentityCommit, id: &str) -> RecordStoreResult<VirtualKey> {
     commit
         .keys
         .iter()
@@ -582,7 +473,7 @@ pub(super) fn committed_key(commit: &IdentityCommit, id: &str) -> RecordStoreRes
 
 /// The caches of `snapshot` as they stand at `now`: the caller's reading, taken after it read the
 /// snapshot.
-fn cache_snapshot(snapshot: IdentitySnapshot, now: u64) -> GovCaches {
+pub(crate) fn cache_snapshot(snapshot: IdentitySnapshot, now: u64) -> GovCaches {
     let (key_revisions, credential_revisions, by_id, by_credential) =
         crate::off_path::governance::runtime::identity_runtime_cache_maps(
             snapshot.keys,
@@ -595,48 +486,5 @@ fn cache_snapshot(snapshot: IdentitySnapshot, now: u64) -> GovCaches {
         credential_revisions,
         by_id,
         by_credential,
-    }
-}
-pub(crate) async fn reload_native(
-    core: &CoreStore,
-    caches: &RwLock<GovCaches>,
-    order: &CacheOrder,
-    denylist: &revocation::RevocationSync,
-) -> RecordStoreResult<()> {
-    loop {
-        let ticket = order.ticket();
-        let mut snapshot = core.identity().snapshot_for_refresh().await?;
-        let denied = std::mem::take(&mut snapshot.denied);
-        // Each attempt reads after its own snapshot: a later attempt sees a later time.
-        let mut fresh = cache_snapshot(snapshot, crate::store::now());
-        match order.turn(ticket) {
-            CacheTurn::Swap(_turn) => {
-                let mut current = caches.write().unwrap_or_else(|p| p.into_inner());
-                if fresh.revision < current.revision {
-                    return Ok(());
-                }
-                for (id, revision) in &current.key_revisions {
-                    fresh
-                        .key_revisions
-                        .entry(id.clone())
-                        .and_modify(|held| *held = (*held).max(*revision))
-                        .or_insert(*revision);
-                }
-                for (id, revision) in &current.credential_revisions {
-                    fresh
-                        .credential_revisions
-                        .entry(id.clone())
-                        .and_modify(|held| *held = (*held).max(*revision))
-                        .or_insert(*revision);
-                }
-                for subject in denied {
-                    denylist.insert(&subject);
-                }
-                *current = fresh;
-                return Ok(());
-            }
-            CacheTurn::Stale => return Ok(()),
-            CacheTurn::Reload => continue,
-        }
     }
 }

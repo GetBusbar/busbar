@@ -180,7 +180,7 @@ pub(super) fn schema_document() -> Value {
     ]);
     definitions.insert("Auth".into(), auth);
     definitions.insert("Export".into(), export_schema());
-    let mut document = json!({
+    let document = json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "x-busbar-settings-profile":"integer-token-v1",
         "$defs":definitions,
@@ -201,7 +201,6 @@ pub(super) fn schema_document() -> Value {
         "x-busbar-partial":true,
         "description":"User-input forms for host-owned fields and installed planes that explicitly declare raw user-configuration schemas. Not a complete boot schema: undeclared top-level blocks remain with their owning parser. The provider catalog is a separate document using ProviderCatalogEntry."
     });
-    super::plane_input_schemas::extend(&mut document);
     document
 }
 

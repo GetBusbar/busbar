@@ -156,13 +156,18 @@ fn a_1_5_5_fee_boots_migrated_and_one_request_is_charged_its_tokens_plus_the_fee
     let deadline = Instant::now() + Duration::from_secs(20);
     let spent = loop {
         let total = usage_total(&gateway);
-        if total["requests"].as_u64() >= Some(requests) {
-            break total["spend_micros"].as_i64().expect("spend_micros")
-                - before["spend_micros"].as_i64().unwrap_or(0);
+        // The view counts the request before it prices it: wait for the priced figure too.
+        let priced = total["spend_micros"].as_i64().unwrap_or(0)
+            - before["spend_micros"].as_i64().unwrap_or(0);
+        if total["requests"].as_u64() >= Some(requests) && priced != 0 {
+            break priced;
         }
         assert!(
             Instant::now() < deadline,
-            "the request was never counted: {total}\nlog:\n{}",
+            "the request was never priced: total {total}\nfull usage view: {}\nrate history: {}\nstamped document:\n{}\nlog:\n{}",
+            gateway.admin("GET", "/api/v1/admin/usage", None).1,
+            gateway.admin("GET", "/api/v1/admin/ledger/rate-history", None).1,
+            std::fs::read_to_string(&config).unwrap_or_default(),
             gateway.log()
         );
         std::thread::sleep(Duration::from_millis(100));

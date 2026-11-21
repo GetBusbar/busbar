@@ -4,14 +4,16 @@
 //! [`StoreRecords`]: the plugin-records namespace over the configured store, through CoreStore (IF §12.5).
 //!
 //! Layout. One host-private scope per (stamp name, configured instance name), framed so no two pairs share it;
-//! under it, two schemas: [`RECORDS`] (plain records) and [`CHAINS`] (host chains, chain.rs). Every key starts
-//! with its [`Scope`]: `0` for the instance's own records, `1 ‖ subject` for one caller's, so a caller-bound
-//! record is never reachable from another subject or from the unscoped namespace. A record's stored value is
-//! `1 ‖ expires_at (u64 BE, UNIX seconds, 0 = never) ‖ value`.
+//! under it, three schemas: [`RECORDS`] (plain records), [`CHAINS`] (host chains, chain.rs) and the retention
+//! order of LK_RETAIN records (retain.rs). Every key starts with its [`Scope`]: `0` for the instance's own
+//! records, `1 ‖ subject` for one caller's, so a caller-bound record is never reachable from another subject
+//! or from the unscoped namespace. A record's stored value is `1 ‖ expires_at (u64 BE, UNIX seconds, 0 =
+//! never) ‖ value`.
 //!
 //! Time. `ttl_s` 0 = no expiry; a non-zero TTL is clamped to `1..=MAX_TTL_S` (round 12). A record is live
-//! while `expires_at == 0 || now < expires_at`; an expired record reads as absent everywhere (GET, LIST, the
-//! commit predicates, `claim`) and [`StoreRecords::sweep_expired`] deletes it under an exact predicate.
+//! while `expires_at == 0 || now < expires_at`, `now` and every stamp read from the store's clock, the
+//! one every node shares (DES-345 §1), never a node's wall clock; an expired record reads as absent
+//! everywhere (GET, LIST, the commit predicates, `claim`) and [`StoreRecords::sweep_expired`] deletes it under an exact predicate.
 //!
 //! Atomicity. A commit reads its predicates' keys in one coherent read, judges them against the live values,
 //! then submits ONE CoreStore commit whose native predicates pin exactly the bytes it judged (absent or exact)
@@ -51,24 +53,32 @@ const ENVELOPE: u8 = 1;
 /// The plugin-records namespace over CoreStore. One per process, shared (`Arc`) by every consumer.
 pub struct StoreRecords {
     store: Arc<CoreStore>,
-    clock: fn() -> u64,
+    /// `None`: the store's own clock (production). `Some`: a stated clock, for a single-clock rig.
+    clock: Option<fn() -> u64>,
     in_doubt: InDoubt,
 }
 
 impl StoreRecords {
-    /// Records over `store`, timed by the wall clock.
+    /// Records over `store`, timed by the store's clock: a record is shared by every node of the
+    /// cluster, so its TTL is stamped and judged on the one clock they share, never a node's wall
+    /// clock (DES-345 §1). A node running fast neither takes a peer's live claim nor sweeps it.
     #[must_use]
     pub fn new(store: Arc<CoreStore>) -> Self {
-        Self::with_clock(store, crate::store::now)
+        Self {
+            in_doubt: InDoubt::new(Arc::clone(&store)),
+            store,
+            clock: None,
+        }
     }
 
-    /// Records over `store`; `clock` answers UNIX seconds (TTLs are judged against it).
+    /// Records over `store`; `clock` answers UNIX seconds (TTLs are judged against it). For a rig
+    /// whose every node shares `clock`; production uses [`Self::new`].
     #[must_use]
     pub fn with_clock(store: Arc<CoreStore>, clock: fn() -> u64) -> Self {
         Self {
             in_doubt: InDoubt::new(Arc::clone(&store)),
             store,
-            clock,
+            clock: Some(clock),
         }
     }
 
@@ -88,7 +98,7 @@ impl StoreRecords {
             &self.in_doubt,
             &records,
             RECORDS,
-            (self.clock)(),
+            self.now().await?,
         )
         .await
     }
@@ -104,15 +114,23 @@ impl StoreRecords {
         self.store.limits().conflict_retries
     }
 
-    pub(super) fn now(&self) -> u64 {
-        (self.clock)()
+    /// UNIX seconds on the clock every TTL of this namespace is stamped and judged with.
+    pub(super) async fn now(&self) -> Result<u64, RecordsDenied> {
+        match self.clock {
+            Some(clock) => Ok(clock()),
+            None => scoped::store_now(&self.store).await.map_err(denied),
+        }
     }
 
     pub(super) fn scoped(&self, who: &Caller<'_>) -> Result<ScopedStore, RecordsDenied> {
         ScopedStore::host_private(
             Arc::clone(&self.store),
             &label(who),
-            [RECORDS.to_string(), CHAINS.to_string()],
+            [
+                RECORDS.to_string(),
+                CHAINS.to_string(),
+                super::retain::RETAINED.to_string(),
+            ],
         )
         .and_then(|records| self.in_doubt.bind(records))
         .map_err(denied)
@@ -176,7 +194,7 @@ impl StoreRecords {
             if observed.len() != seen.len() {
                 return Err(RecordsDenied::Unavailable);
             }
-            let now = self.now();
+            let now = self.now().await?;
             if let Some(failed) = ops
                 .iter()
                 .position(|op| matches!(op.kind, Kind::PutUntil(_, until) if now >= until))
@@ -242,11 +260,14 @@ impl StoreRecords {
                 }
             };
             // Preparing the immutable conditional request must not renew a deferred window.
-            if ops
-                .iter()
-                .any(|op| matches!(op.kind, Kind::PutUntil(_, until) if self.now() >= until))
-            {
-                return Ok(CommitOutcome::Conflict { failed: 0 });
+            if ops.iter().any(|op| matches!(op.kind, Kind::PutUntil(..))) {
+                let late = self.now().await?;
+                if ops
+                    .iter()
+                    .any(|op| matches!(op.kind, Kind::PutUntil(_, until) if late >= until))
+                {
+                    return Ok(CommitOutcome::Conflict { failed: 0 });
+                }
             }
             if self
                 .decided(&records, records.conditional_native(&request).await)
@@ -274,7 +295,7 @@ impl StoreRecords {
             .get(RECORDS, &scoped_key(scope, key))
             .await
             .map_err(denied)?;
-        let now = self.now();
+        let now = self.now().await?;
         let seal = crate::seal::lend();
         match live_value(found.as_ref().map(|raw| raw.expose(&seal).as_slice()), now)? {
             Some(value) => {
@@ -296,7 +317,7 @@ impl StoreRecords {
         sized(key, value)?;
         let records = self.scoped(who)?;
         self.collect_one().await;
-        let stored = envelope(expiry(self.now(), ttl_s), value);
+        let stored = envelope(expiry(self.now().await?, ttl_s), value);
         let first = records.put(RECORDS, &scoped_key(scope, key), stored).await;
         if self.decided(&records, first).await? {
             Ok(())
@@ -339,7 +360,7 @@ impl StoreRecords {
         expires_at_s: u64,
     ) -> Result<bool, RecordsDenied> {
         sized(key, value)?;
-        if expires_at_s.saturating_sub(self.now()) > MAX_TTL_S {
+        if expires_at_s.saturating_sub(self.now().await?) > MAX_TTL_S {
             return Err(RecordsDenied::Invalid);
         }
         self.collect_one().await;
@@ -430,7 +451,7 @@ impl StoreRecords {
                 .page(RECORDS, &at, cursor.as_ref())
                 .await
                 .map_err(denied)?;
-            let now = self.now();
+            let now = self.now().await?;
             {
                 let seal = crate::seal::lend();
                 for (key, raw) in &page.rows {
@@ -494,6 +515,18 @@ impl PluginRecords for StoreRecords {
         ttl_s: u64,
     ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
         self.put_one(who, scope, key, value, ttl_s)
+    }
+
+    fn put_retained(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+        max: u64,
+    ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
+        self.put_retained_one(who, scope, key, value, ttl_s, max)
     }
 
     fn claim(
@@ -642,7 +675,7 @@ pub(super) fn scoped_key(scope: Scope, key: &[u8]) -> Vec<u8> {
     out
 }
 
-fn sized(key: &[u8], value: &[u8]) -> Result<(), RecordsDenied> {
+pub(super) fn sized(key: &[u8], value: &[u8]) -> Result<(), RecordsDenied> {
     if key.len() > MAX_KEY || value.len() > MAX_VALUE {
         Err(RecordsDenied::TooLarge)
     } else {
