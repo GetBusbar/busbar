@@ -687,11 +687,12 @@ of *slowly*, plus the signal.
 **What a caller sees when a target is Open:**
 
 - **MCP**: `503` with `Retry-After` set from the breaker's cooldown expiry, and a
-  JSON-RPC error carrying `reason`, `server` and `retry_after_ms`. It is an error,
+  JSON-RPC error with code `-32000` and core's message, with no `data` member (the wait is in `Retry-After`). It is an error,
   **not** a tool result with `isError: true`: the call never happened, and telling a
   model otherwise makes it reason from a false premise.
-- **A2A**: the task is **`rejected`** (not `failed`) and comes back with a task id,
-  so the calling agent, not Busbar, decides whether to retry.
+- **A2A**: `503` with `Retry-After`; a fresh submission ends the task **`rejected`** (not `failed`) and the
+  error names its task id (a `google.rpc.ResourceInfo` in `error.data` on JSON-RPC, `error.details` on REST;
+  JSON-RPC code `-32000`), so the calling agent, not Busbar, decides whether to retry.
 
 ## Active health probing
 
