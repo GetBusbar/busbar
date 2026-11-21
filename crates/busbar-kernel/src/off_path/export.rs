@@ -259,7 +259,14 @@ pub(crate) fn resolve_projection(
     if errors.len() != before {
         return Projection::default();
     }
-    Projection::from_parts(&subscribed, &granted)
+    let projection = Projection::from_parts(&subscribed, &granted);
+    // A sink that names no `fields:` takes the produced defaults, the unit's label facts among
+    // them; an explicit `fields:` is exhaustive, so it never takes a member it did not name.
+    if fields.is_none() {
+        projection.with_attrs()
+    } else {
+        projection
+    }
 }
 
 fn resolve_fields_override(

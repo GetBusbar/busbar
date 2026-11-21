@@ -307,7 +307,7 @@ fn judge_with_plugins(
 
     for (hook_name, hook) in &cfg.hooks {
         let mut visited: Vec<&str> = vec![hook_name.as_str()];
-        let mut current: &str = hook.on_error.as_str();
+        let mut current: &str = hook.on_error();
         loop {
             if crate::config::on_error_terminal(current).is_some() {
                 break;
@@ -353,7 +353,7 @@ fn judge_with_plugins(
                 break;
             }
             visited.push(current);
-            current = next.on_error.as_str();
+            current = next.on_error();
         }
     }
 
@@ -468,8 +468,40 @@ fn judge_with_plugins(
                 }
             }
         }
+        let issued = crate::auth::native_chain::ISSUED;
         for (module, roles) in &auth.role_bindings {
-            if !chain_modules.contains(module.as_str()) {
+            // The scopes of a credential core's issuer issued, bound under its reserved name. Only
+            // the data chain's built-in member `keys` admits such a credential, and never on the
+            // admin API.
+            if module == issued {
+                if !auth
+                    .chain
+                    .iter()
+                    .any(|e| e.module == crate::config::KEYS_MODULE)
+                {
+                    errors.push(
+                        coded::config_role_binding_invalid(format!(
+                            "role_bindings.{issued} binds the scopes of credentials core's issuer \
+                             issues, which only the built-in member `keys` admits, and auth.chain \
+                             does not name `keys`: the binding would grant nothing. Add `keys` \
+                             to auth.chain, or remove role_bindings.{issued}"
+                        ))
+                        .into(),
+                    );
+                }
+                for (role, binding) in roles {
+                    if binding.admin_scope.is_some() || binding.verbs.is_some() {
+                        errors.push(
+                            coded::config_role_binding_invalid(format!(
+                                "role_bindings.{issued}.{role} grants admin access; a credential \
+                                 core's issuer issues never reaches the admin API: remove \
+                                 `admin_scope` and `verbs`"
+                            ))
+                            .into(),
+                        );
+                    }
+                }
+            } else if !chain_modules.contains(module.as_str()) {
                 errors.push(
                     coded::config_role_binding_invalid(format!(
                     "role_bindings names module '{module}', which appears in neither auth.chain \

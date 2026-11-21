@@ -80,6 +80,14 @@ pub(super) fn answer(
             vec!["export".to_owned(), instance.name.clone()],
             busbar_migrate::BagPlacement::Settings,
         ),
+        // A hook is `hooks.<name>: {module, kind, settings, ..}` in 1.5.5 and 1.6 alike (the
+        // instance is named by its key, `min3_hooks::configured`): its settled bag replaces
+        // `settings` and leaves the definition's core keys (`kind`, `on_error`, `prompt`, ..) as
+        // written, under the same guards as an export sink's.
+        KindCode::Hook => (
+            vec!["hooks".to_owned(), instance.name.clone()],
+            busbar_migrate::BagPlacement::Settings,
+        ),
         _ => {
             return Err(format!(
                 "CONFIG: instance {index} has no authored settlement path"
