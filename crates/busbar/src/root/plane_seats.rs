@@ -1699,6 +1699,18 @@ pub(crate) fn compose(
         .iter()
         .map(|member| (member.upstream.clone(), member.need))
         .collect();
+    // PV-2: each registration stating its own acceptance is that connection's, audited beside the seat's.
+    for member in &pool.members {
+        if let Some(own) = upstreams
+            .get(&member.upstream)
+            .and_then(|def| def.insecure_transport.clone())
+        {
+            busbar_kernel::upstreams::audit_connection_acceptance(
+                &format!("{instance}:{}", member.upstream),
+                &own,
+            );
+        }
+    }
     if let Some(catalog) = catalog {
         extend_catalog(instance, &mut pool, catalog)?;
     }

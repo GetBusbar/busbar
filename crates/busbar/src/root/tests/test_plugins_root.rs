@@ -293,6 +293,48 @@ pub fn bind_operator() -> &'static str {
     busbar_kernel::config::operator_provider()
 }
 
+/// THE FIXTURE OPERATOR CREDENTIAL. 1.6.0 has no open admin posture (ADMIN-API-1.6-ONE-MODEL
+/// §8.1.1): a configuration with no admin credential is refused ("auth.admin_auth is not set and no
+/// admitted first-party auth plugin states the operator credential"), and a `keys` chain needs an
+/// operator with `settings` to mint ("no admin credential can mint a key"). A fixture that boots the
+/// linked product states the credential as an operator writes config.yaml (docs/configuration.md,
+/// docs/migration-1.6.md#operator-credential): the linked first-party operator is bound at process
+/// start ([`bind_operator`], as `main` binds it before any read), and `document` gets its
+/// `identity-providers.<operator>` entry with `settings: {sha256: ..}`, the digest of the fixture
+/// operator token ([`operator_sha256`]), which [`operator_client`] presents as
+/// `Authorization: Bearer`. An entry the document already states is kept. With no `auth.admin_auth`
+/// the document takes the closed default chain `[<operator>, keys]`. Nothing is relaxed.
+pub fn with_operator(document: serde_json::Value) -> serde_json::Value {
+    state_operator(document, bind_operator())
+}
+
+/// [`with_operator`] for a fixture that stages dropped-in images: the start stage runs over its
+/// `plugins:` block ([`bind_operator_with_plugins`]), as `main` runs it before any read, so a
+/// dropped-in auth image answers its module word in `auth.chain` and `identity-providers`. Once per
+/// process, as at boot: a later call (the same images, a rebuild) returns the bound operator.
+pub fn with_operator_of(
+    document: serde_json::Value,
+    plugins: &busbar_kernel::config::PluginsCfg,
+) -> serde_json::Value {
+    static BOUND: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    let operator = *BOUND.get_or_init(|| bind_operator_with_plugins(plugins));
+    state_operator(document, operator)
+}
+
+fn state_operator(mut document: serde_json::Value, operator: &'static str) -> serde_json::Value {
+    assert!(
+        !operator.is_empty(),
+        "the linked first-party operator credential binds in the test process"
+    );
+    if document["identity-providers"][operator].is_null() {
+        document["identity-providers"][operator] = serde_json::json!({
+            "module": operator,
+            "settings": { "sha256": operator_sha256() },
+        });
+    }
+    document
+}
+
 /// The `auth` block of a deployment that serves no data chain but has the admin credential 1.6
 /// requires (BUSBAR-3115): `admin_auth` names the bound first-party operator credential. Pair it
 /// with [`operator_identity_providers`].
