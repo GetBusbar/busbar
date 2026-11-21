@@ -31,7 +31,7 @@ async fn a_rebuild_carries_the_session_store_and_defaults_scan_off() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
@@ -116,7 +116,7 @@ async fn an_apply_carries_the_node_amendment_journal_its_governance_owns() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
@@ -210,7 +210,7 @@ async fn a_rejected_config_leaves_no_limits_behind() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
