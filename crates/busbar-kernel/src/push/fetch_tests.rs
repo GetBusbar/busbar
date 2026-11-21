@@ -21,7 +21,15 @@ struct Fetch {
     status: u16,
     calls: Mutex<Vec<FetchCall>>,
 }
-impl PlaneFetch for Fetch {
+impl Fetch {
+    /// This double as the [`PlaneFetch`] the sink rides.
+    fn plane_fetch(self: Arc<Self>) -> PlaneFetch {
+        PlaneFetch::new(move |who, request| {
+            let me = Arc::clone(&self);
+            Box::pin(async move { me.fetch(who, request).await })
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         who: &'a Caller<'_>,
@@ -61,7 +69,7 @@ async fn delivery_fetch_uses_live_caller_and_open_web() {
         status: 204,
         calls: Mutex::default(),
     });
-    let sink = ConnectorPushSink::new(fetch.clone());
+    let sink = ConnectorPushSink::new(Arc::new(fetch.clone().plane_fetch()));
     let who = super::tests::caller("p", "configured", 77);
     sink.deliver(&who, request().as_bytes()).await.unwrap();
     assert_eq!(
@@ -82,7 +90,7 @@ async fn redirect_is_a_failed_delivery_and_is_not_followed() {
         status: 302,
         calls: Mutex::default(),
     });
-    let sink = ConnectorPushSink::new(fetch.clone());
+    let sink = ConnectorPushSink::new(Arc::new(fetch.clone().plane_fetch()));
     let who = super::tests::caller("p", "configured", 77);
     assert!(sink.deliver(&who, request().as_bytes()).await.is_err());
     assert_eq!(fetch.calls.lock().unwrap().len(), 1);
@@ -106,7 +114,7 @@ async fn only_a_5xx_or_a_429_is_a_retryable_failure() {
             status,
             calls: Mutex::default(),
         });
-        let sink = ConnectorPushSink::new(fetch.clone());
+        let sink = ConnectorPushSink::new(Arc::new(fetch.clone().plane_fetch()));
         let err = sink
             .deliver(&who, request().as_bytes())
             .await
@@ -130,7 +138,7 @@ async fn malformed_queue_records_never_reach_the_connector() {
         status: 204,
         calls: Mutex::default(),
     });
-    let sink = ConnectorPushSink::new(fetch.clone());
+    let sink = ConnectorPushSink::new(Arc::new(fetch.clone().plane_fetch()));
     let who = super::tests::caller("p", "configured", 77);
     for bytes in [Vec::new(), b"broken".to_vec()] {
         assert!(sink.deliver(&who, &bytes).await.is_err());
