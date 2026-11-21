@@ -20,6 +20,17 @@ pub(crate) fn refusal_door(
     ))
 }
 
+/// The admin 403 of a request whose scope does not reach `needed`, naming the verb it needed
+/// when its path has one. Spelled only on that refusal.
+#[cold]
+#[inline(never)]
+pub(crate) fn admin_forbidden(
+    needed: busbar_contract::authz::Scope,
+    verb: Option<&str>,
+) -> axum::response::Response {
+    crate::admin::gate::scope_insufficient_for(needed.as_str(), verb)
+}
+
 /// The audit line of the first rate-limited admin mutation in a window: its class and path.
 #[cold]
 #[inline(never)]

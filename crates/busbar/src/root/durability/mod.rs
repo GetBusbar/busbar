@@ -70,7 +70,7 @@ mod ring;
 pub(crate) use ring::AuditRing;
 
 mod recovery;
-pub(crate) use recovery::{node_verb_store, report_operator_breaks};
+pub(crate) use recovery::{node_verb_store, record_store_restore, report_operator_breaks};
 
 mod plugin_floor;
 pub(crate) use plugin_floor::{

@@ -1,0 +1,6 @@
+vk_all	pool:*	pool:*	-
+vk_bob	pool:*	pool:*	-
+vk_gone	pool:*	pool:*	-
+vk_none	nothing	nothing	-
+vk_alice	pool:fast	pool:fast	alice
+vk_scoped	pool:batch,pool:fast	pool:batch,pool:fast	-
