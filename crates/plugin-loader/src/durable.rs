@@ -108,19 +108,39 @@ pub fn remove(path: &Path) -> io::Result<()> {
 }
 
 /// Create `path` and each missing ancestor, outermost first, syncing each new directory's holder.
+/// A path that already exists as anything other than a directory is refused (`AlreadyExists`, as
+/// `std::fs::create_dir_all` answers), never reported as the directory the caller asked for.
 pub fn create_dir_all(path: &Path) -> io::Result<()> {
-    if path.as_os_str().is_empty() || path.exists() {
+    if path.as_os_str().is_empty() || path.is_dir() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
+    if path.exists() {
+        return Err(not_a_directory(path));
+    }
+    // Only a missing ancestor is created; an existing one that is not a directory is left to
+    // `create_dir`, whose own error (`NotADirectory`) names the real failure.
+    if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
         create_dir_all(parent)?;
     }
     match std::fs::create_dir(path) {
         Ok(()) => sync_holding_dir(path),
-
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        // A racing creator made it first; only its directory counts as created.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if path.is_dir() {
+                Ok(())
+            } else {
+                Err(not_a_directory(path))
+            }
+        }
         Err(e) => Err(e),
     }
+}
+
+fn not_a_directory(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("{} exists and is not a directory", path.display()),
+    )
 }
 
 pub fn write_with(path: &Path, bytes: &[u8], opts: DurableOpts) -> io::Result<()> {
