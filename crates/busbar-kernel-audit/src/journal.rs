@@ -202,9 +202,9 @@ fn write_unit_facts(w: &mut Writer, unit: &crate::record::UnitFacts, billing: bo
     // The records tail (§3.5), in the recipe's order and only when the record keeps one: a body
     // without it ends here, as every `v7` body written before the tail existed does. A body that
     // goes on to a delivery tail frames the records tail first, empty or not, so the delivery
-    // tail always stands at one place.
+    // tail (and the minted-via tail) always stands at one place.
     let records = &unit.records;
-    if billing || !records.is_empty() || unit.delivery.is_some() {
+    if billing || !records.is_empty() || unit.delivery.is_some() || unit.minted_via.is_some() {
         if billing {
             w.num(u64::from(records.user.is_some()));
             w.text(records.user.as_deref().unwrap_or(""));
@@ -227,6 +227,13 @@ fn write_unit_facts(w: &mut Writer, unit: &crate::record::UnitFacts, billing: bo
         w.text(delivery.state());
         w.text(delivery.reason().unwrap_or(""));
         w.num(delivery.body_bytes());
+    }
+    // The minted-via tail, last of all: its mark (which no delivery state is), the issuing
+    // provider and the client.
+    if let Some(minted) = &unit.minted_via {
+        w.text(crate::record::MINTED_VIA_MARK);
+        w.text(&minted.issuer);
+        w.text(&minted.client);
     }
 }
 
