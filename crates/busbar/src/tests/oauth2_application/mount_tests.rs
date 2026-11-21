@@ -102,9 +102,12 @@ fn inventory(id: &AsIdentity) -> Vec<String> {
 }
 
 fn served_paths(app: &busbar_kernel::state::App) -> std::collections::BTreeSet<String> {
+    // The issuer's routes are mounted on every boot; a dormant or FAPI-off one is bound as no
+    // route, so a path is SERVED only when it is mounted and the owner does not call it no route.
     busbar_kernel::base_data_core_lines(app)
         .into_iter()
         .map(|(path, _method, _auth)| path)
+        .filter(|path| !busbar_kernel::issuer::seam::no_route(app.issuer(), path))
         .collect()
 }
 
