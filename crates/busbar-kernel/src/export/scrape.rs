@@ -136,13 +136,42 @@ pub async fn app_families_budgeted(
 }
 
 pub fn hook_families_budgeted(
-    _app: &App,
+    app: &App,
     request: &crate::limits::process_admission::RequestLease,
 ) -> Result<
     crate::limits::output::Captured<Vec<busbar_contract::export_calls::Family>>,
     crate::limits::output::OutputError,
 > {
-    Ok(crate::limits::output::CaptureScope::new(request)?.finish(Vec::new()))
+    let mut scope = crate::limits::output::CaptureScope::new(request)?;
+    let families = hook_families(app);
+    scope.reserve_requested(families_bytes(&families))?;
+    Ok(scope.finish(families))
+}
+
+/// What a family list holds, as the output account charges it: every name, label and value byte plus each
+/// family and sample record.
+fn families_bytes(families: &[busbar_contract::export_calls::Family]) -> usize {
+    families.iter().fold(0usize, |bytes, family| {
+        family.samples.iter().fold(
+            bytes
+                .saturating_add(std::mem::size_of::<busbar_contract::export_calls::Family>())
+                .saturating_add(family.name.len()),
+            |bytes, sample| {
+                sample.labels.iter().fold(
+                    bytes
+                        .saturating_add(std::mem::size_of::<busbar_contract::export_calls::Sample>())
+                        .saturating_add(sample.name.len())
+                        .saturating_add(sample.value.len()),
+                    |bytes, (key, value)| {
+                        bytes
+                            .saturating_add(std::mem::size_of::<(String, String)>())
+                            .saturating_add(key.len())
+                            .saturating_add(value.len())
+                    },
+                )
+            },
+        )
+    })
 }
 
 /// The whole-registry families for the admin `/metrics` (the same read the snapshot service gives
@@ -153,12 +182,17 @@ pub async fn app_families(
     collect(Some(app)).await
 }
 
-/// The hook-reported families for the admin `/metrics/hooks`. The kernel opens no hook (the native
-/// bindings are the only hook path) and no native hook reports status families, so a generation
-/// holds none.
+/// The hook-reported families for the admin `/metrics/hooks` and an exporter's hooks scope: what the
+/// generation's native hooks reported through their declared METRIC records (D_METRIC), from the
+/// process recorder's hooks scope. Only the hooks this generation configures are served, so a hook a
+/// reload removed is gone from the next read.
 #[must_use]
-pub fn hook_families(_app: &App) -> Vec<busbar_contract::export_calls::Family> {
-    Vec::new()
+pub fn hook_families(app: &App) -> Vec<busbar_contract::export_calls::Family> {
+    crate::recorder::export_families(
+        crate::recorder::process(),
+        crate::recorder::Scope::Hooks,
+        |instance| app.hook_registry.contains_key(instance),
+    )
 }
 
 async fn whole(app: Option<&App>) -> Snapshot {
