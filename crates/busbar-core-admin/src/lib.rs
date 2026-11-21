@@ -57,8 +57,6 @@ pub fn install() {
         },
     );
 
-    busbar_kernel::admin::seam::install_group_generation(seam_group_generation);
-
     busbar_kernel::admin::seam::install_admin_verb_table(
         busbar_kernel::admin::seam::AdminVerbTable {
             rung_of: admin_codec::verbs::named_rung,
@@ -66,25 +64,6 @@ pub fn install() {
             class_of: admin_codec::verbs::named_class,
         },
     );
-}
-
-/// A self-serve group provision's fresh generation: the same build the admin mint's provision
-/// publishes ([`v1::service::build_with_groups`]).
-fn seam_group_generation(
-    current: std::sync::Arc<busbar_kernel::state::App>,
-    groups: std::collections::BTreeMap<String, busbar_kernel::config::GroupCfg>,
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = busbar_kernel::admin::seam::GroupGeneration> + Send>,
-> {
-    Box::pin(async move {
-        Box::pin(v1::service::build_with_groups(
-            &current,
-            groups,
-            "group.provision",
-        ))
-        .await
-        .map_err(|e| e.message())
-    })
 }
 
 fn seam_record_boot(app: &busbar_kernel::state::App) {
