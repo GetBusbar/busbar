@@ -8,7 +8,7 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 #[test]
-#[ignore = "re-checked 2026-11-16: needs two gateway processes over one shared store with the plane-mcp image and a tool member (plugin repo; no such two-process harness exists in this tree, GetBusbar/busbar#217 moved the assembled-product cases out of plugin repos) plus the booted plane serving (no booted plane seat is reachable from busbar-plugin-test: PortSeat, plane_seats and min3_boot live in the busbar root crate (crates/busbar/src/root/min3_boot.rs, plane_seats.rs) and boot wiring through the MIN-3 Registry is HOST-LAYERING); lands with W2-SW-PLANE (!2480)"]
+#[ignore = "re-checked 2026-11-20: two gateway processes need one cluster-shared store. The linked store is memory (per process); dist/default dev-dependencies carry store-sqlite and store-postgres (dist/default/Cargo.toml:427-428) but the only shared one, store-postgres, needs a server (dist/default/tests/store_boots_through_min3.rs:265 is ignored for BUSBAR_TEST_POSTGRES_URL; CI provides none), and sharing one store-sqlite file between two processes is no documented mode of that plugin. Unblocks with a PostgreSQL service in the engine CI test job (owner: CI); then the arm boots two nodes over it with plane-mcp and a tool member"]
 fn two_gateways_over_one_store_harness() {
     todo!("owner: W1-K8A (C-MCP-TASKS)")
 }
