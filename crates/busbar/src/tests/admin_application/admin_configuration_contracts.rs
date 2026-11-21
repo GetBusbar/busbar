@@ -226,7 +226,7 @@ async fn test_admin_v1_config_validate_dry_run() {
 
     let proposed = json::json!({
         "config": {
-            "secrets": { "acme-vault": { "settings": {} } },
+            "secrets": { "acme-vault": { "module": "acme-vault", "settings": {} } },
             "providers": {},
             "store": {"module": module, "settings": settings},
             "plugins": plugin_document
