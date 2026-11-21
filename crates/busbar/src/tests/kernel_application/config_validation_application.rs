@@ -278,14 +278,23 @@ pub(crate) fn linked_provider_planes(
 /// grammar and their provider planes), so a configuration resolved from it carries the provider
 /// catalogs its plane blocks resolve to (the llm plane's models and pools are served from them).
 pub(crate) fn boot_read(document: serde_json::Value) -> Result<config::DeployCfg, Vec<String>> {
-    crate::dist_root_install::install();
-    crate::root::test_plugins::bind_operator();
-    let process = crate::root::boot::images::process().expect("the process plugin resources");
     let plugins = config::PluginsCfg {
         enabled: false,
         ..Default::default()
     };
-    let input = config::grammar::PhaseOneIn::of(&plugins);
+    boot_read_under(&plugins, document)
+}
+
+/// [`boot_read`] admitted under `plugins`: a deployment later built under the same plugins
+/// configuration (the build refuses one that changed after admission) is read under it.
+pub(crate) fn boot_read_under(
+    plugins: &config::PluginsCfg,
+    document: serde_json::Value,
+) -> Result<config::DeployCfg, Vec<String>> {
+    crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let input = config::grammar::PhaseOneIn::of(plugins);
     let read = crate::root::boot::images::prepare(&process, &input)
         .and_then(|images| images.prepared_read(&input))
         .map(std::sync::Arc::new)
