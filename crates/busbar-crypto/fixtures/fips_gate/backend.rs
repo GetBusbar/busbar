@@ -40,6 +40,14 @@ pub const EXTERNAL_PLUGINS: bool = false;
 #[cfg(not(feature = "missing"))]
 pub const VALIDATION: Option<&'static str> = None;
 
+/// The stub owns no root config section.
+pub const CONFIG_SECTION: Option<&'static str> = None;
+
+/// It is only ever handed `None`, and refuses like everything else.
+pub fn accept_section(_block: Option<&str>) -> R<()> {
+    Err(REFUSED)
+}
+
 /// A backend failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
