@@ -242,6 +242,7 @@ pub(super) async fn with_native_data(
         .auth(cfg, &app)
         .await
         .expect("every configured identity provider opens as serving opens it");
+    auth.warm(names).await;
     let mut app = app;
     let epoch = app
         .config_generation

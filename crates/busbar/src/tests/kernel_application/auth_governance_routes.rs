@@ -529,6 +529,7 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         .auth(&auth_cfg, &app)
         .await
         .expect("the configured OIDC provider opens as serving opens it");
+    auth.warm(&["ordinary-oidc"]).await;
     let epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);
@@ -663,6 +664,7 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
         .auth(&auth_cfg, &app)
         .await
         .expect("the configured OIDC provider opens as serving opens it");
+    auth.warm(&["ordinary-oidc"]).await;
     let epoch = app
         .config_generation
         .load(std::sync::atomic::Ordering::Acquire);

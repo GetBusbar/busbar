@@ -121,6 +121,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         .auth(&auth_cfg, &app)
         .await
         .expect("the configured OIDC provider opens as serving opens it");
+    auth.warm(&["corp"]).await;
     let mut app = app;
     let epoch = app
         .config_generation

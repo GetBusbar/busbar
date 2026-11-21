@@ -15,6 +15,39 @@ pub(crate) struct AuthFixture {
     _needs: Arc<Needs>,
 }
 
+impl AuthFixture {
+    /// Precondition for a fixture whose chain verifies a signed credential: each named instance
+    /// holds its issuer's key set, refreshed as core's scheduled refresh refreshes it (an
+    /// instance's own open fetches it only best-effort, and a failure there is only logged). A
+    /// refresh that fails names the instance and the port's error, rather than leaving every
+    /// genuine credential to be refused as unverifiable.
+    pub(crate) async fn warm(&self, names: &[&str]) {
+        let opened = names
+            .iter()
+            .filter(|name| !busbar_kernel::auth::native_chain::BuiltIn::is(name));
+        for name in opened {
+            let instance = self
+                .set
+                .get(name)
+                .unwrap_or_else(|| panic!("identity-providers.{name} is an opened instance"));
+            let cx = busbar_ports::CallCx {
+                deadline: std::time::Instant::now() + Duration::from_secs(30),
+                request_id: 1,
+                stack: Default::default(),
+                mono_ns: 0,
+            };
+            instance
+                .opened
+                .port
+                .refresh(cx)
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("identity-providers.{name} fetches its key set: {error:?}")
+                });
+        }
+    }
+}
+
 impl ServingFixture {
     /// Open every auth instance `cfg` configures, through the images this fixture's bootstrap
     /// admitted, under the serving Needs over the same native CoreStore and secret prefix, and
