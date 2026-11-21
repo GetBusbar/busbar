@@ -2131,29 +2131,19 @@ pub(crate) async fn put_auth(
         }
 
         // A fresh configuration generation, never a clone of the serving App (its native admin
-        // chains are the serving generation's). The chain is stored in the overlay's root section
-        // before it is published: every later read of the configuration (a group write, a mint
-        // that provisions its group, a reload, a restart) builds this chain, never the file's
-        // (audit P2-C4: a live-only chain was silently restored by the next rebuild).
+        // chains are the serving generation's). Live only: nothing is persisted, so the next
+        // reload or restart returns to disk truth.
         let snapshot = current.clone();
         let admin_auth = req.admin_auth;
         Ok(Outcome::asynchronous(async move {
-            let stored = admin_auth.clone();
             let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_admin_auth(
                 &snapshot, admin_auth,
             ))
             .await?;
             let installed = Arc::new(next);
-            let store = installed.clone();
             Ok(Outcome::commit_rates_async_then(
                 installed.clone(),
-                async move {
-                    busbar_kernel::config::overlay::persist_admin_auth_async(
-                        store.overlay_path.as_deref(),
-                        &stored,
-                    )
-                    .await
-                },
+                std::future::ready(Ok(())),
                 limits,
                 origin,
                 async move {
@@ -2194,7 +2184,7 @@ pub(crate) async fn put_auth(
                 "modules": chain,
                 "applied": true,
                 "config_version": installed.config_version,
-                "note": "stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"
+                "note": "live until the next config reload/restart returns to disk truth; persist by updating config.yaml"
             }),
         ),
         installed.config_version,
@@ -2731,9 +2721,6 @@ fn merge_root_settings(
         // parsed (`put_config_settings`), so a request never carries one to merge.
         rate_card: _,
         per_request_fee: _,
-        // Written only by `PUT /admin-auth`; a settings request naming it is refused before it is
-        // parsed, so the stored chain in `base` is kept.
-        admin_auth: _,
     } = req;
 
     if listen.is_some() {
@@ -2782,7 +2769,6 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
         routing: _,
         rate_card: _,
         per_request_fee: _,
-        admin_auth: _,
 
         limits,
         advanced,
@@ -2984,15 +2970,6 @@ pub(crate) async fn put_config_settings(
              own (`pools.rate_card`, `pools.fees.per_request`); edit them through the \
              configuration document (`document_patch` on `/pools/rate_card` or `/pools/fees`)"
         )));
-    }
-    // The admin chain has one writer, `PUT /admin-auth`: its module check and its lock-out guard
-    // judge every chain the overlay stores.
-    if raw.get("admin_auth").is_some() {
-        return err_json(&AdminError::Validation(
-            "`admin_auth` is set through PUT /api/v1/admin/admin-auth (its lock-out guard judges \
-             the new chain), not through /config/settings"
-                .into(),
-        ));
     }
     let req: busbar_kernel::config::overlay::RootSettings = match serde_json::from_value(raw) {
         Ok(r) => r,
@@ -4019,7 +3996,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
     );
     if let Some(auth_path) = paths.get_mut(&ap(PATH_ADMIN_AUTH)) {
         auth_path["put"] = json!({
-            "summary": "Replace the admin_auth chain at runtime, dry-run guarded (the calling credentials must still pass under the NEW chain, else 409). Stored in the config overlay: kept across every later config change, reload and restart",
+            "summary": "Replace the admin_auth chain at runtime, dry-run guarded (the calling credentials must still pass under the NEW chain, else 409). Live until the next reload/restart",
             "security": [{"bearerAuth": []}],
             RESPONSES_KEY: {
                 "200": {"description": "The resource + apply metadata: `{configured, modules, applied, config_version, note}`"},
