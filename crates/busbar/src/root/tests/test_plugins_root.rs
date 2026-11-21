@@ -16,6 +16,8 @@ use std::path::Path;
 pub(crate) struct FreshApplicationStore {
     opened: std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>,
     rules: std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>,
+    /// The image and secret owners of the one `fixture::open` this Store came from.
+    owners: std::sync::Arc<crate::root::min3_boot::fixture::Owners>,
     evidence_sha256: String,
     store_sha256: String,
 }
@@ -27,6 +29,16 @@ impl FreshApplicationStore {
 
     pub fn opened(&self) -> std::sync::Arc<busbar_kernel::persistence::facade::CoreStore> {
         self.opened.clone()
+    }
+
+    /// Serving over this same admitted Store and the owners of its one open: a fixture that
+    /// opens the configured auth instances as serving opens them uses this, never a second open
+    /// of the Store its app holds (that startup never admits while this writer is live).
+    pub(crate) fn serving(&self) -> crate::root::min3_boot::fixture::ServingFixture {
+        crate::root::min3_boot::fixture::ServingFixture::over(
+            self.owners.clone(),
+            self.opened.clone(),
+        )
     }
 
     /// Commit only the public witness of this provisioner's genuine exclusive Store creation.
@@ -172,13 +184,16 @@ pub(crate) async fn provision_fresh_application_store_with_backend(
     )
     .expect("retain the actual fixture creation evidence");
     let evidence_sha256 = sha256_hex(&evidence);
-    let crate::root::min3_boot::fixture::Fixture { backend, rules, .. } =
-        crate::root::min3_boot::fixture::open(
-            cfg,
-            plugins,
-            std::sync::Arc::new(crate::root::door_steps::Rules::default()),
-        )
-        .await?;
+    let crate::root::min3_boot::fixture::Fixture {
+        backend,
+        rules,
+        owners,
+    } = crate::root::min3_boot::fixture::open(
+        cfg,
+        plugins,
+        std::sync::Arc::new(crate::root::door_steps::Rules::default()),
+    )
+    .await?;
     let opened = core_over(decorate(backend)).await;
     let seal = busbar_kernel::seal::acquire();
     let store_sha256 = busbar_kernel::governance::principal_transition::store_fingerprint(
@@ -187,6 +202,7 @@ pub(crate) async fn provision_fresh_application_store_with_backend(
     Ok(FreshApplicationStore {
         opened,
         rules,
+        owners,
         evidence_sha256,
         store_sha256,
     })
@@ -202,6 +218,24 @@ pub(crate) async fn bootstrap_fresh_application_store(
     directory: &Path,
 ) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
     bootstrap_fresh_unmarked(cfg, plugins, directory).await
+}
+
+/// `bootstrap_fresh_application_store`, also returning serving over the same admitted Store and
+/// open owners, for a fixture that opens its configured auth instances as serving opens them.
+pub(crate) async fn bootstrap_fresh_application_store_serving(
+    cfg: &busbar_kernel::config::RootCfg,
+    plugins: &busbar_kernel::config::PluginsCfg,
+    directory: &Path,
+) -> Result<
+    (
+        crate::root::min3_boot::fixture::Admitted,
+        crate::root::min3_boot::fixture::ServingFixture,
+    ),
+    String,
+> {
+    let fresh = provision_fresh_application_store(cfg, plugins, directory).await?;
+    let serving = fresh.serving();
+    Ok((fresh.initialize_unmarked(cfg, plugins).await?, serving))
 }
 
 /// DESIGN-REFINE R17 (option b): the new namespace of a deployment whose admitted auth images
