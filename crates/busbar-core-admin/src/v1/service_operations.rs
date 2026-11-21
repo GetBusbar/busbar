@@ -172,6 +172,7 @@ impl AdminService {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
                 validation: busbar_contract::crypto::VALIDATION,
             },
+            engine_identity,
         })
     }
 
