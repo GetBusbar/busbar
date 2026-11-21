@@ -104,12 +104,7 @@ async fn session(
         super::principal_from_vkey(&key)
     } else {
         let identity = prepared.identity();
-        super::Principal {
-            id: identity.subject().to_owned(),
-            name: None,
-            roles: identity.groups().map(str::to_owned).collect(),
-            ttl_secs: identity.cache_s().map(u64::from),
-        }
+        super::principal_of_identity(identity)
     };
     Ok((
         super::AuthPrincipal(Some(principal)),
