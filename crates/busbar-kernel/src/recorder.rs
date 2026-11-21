@@ -201,7 +201,7 @@ impl InstanceMetrics {
     /// Records one METRIC observation: `MetricObs { id, op, value }` and the label values, in declared key order.
     pub fn observe(&self, id: u32, op: u32, value: f64, labels: &[&str]) -> Observed {
         let mut book = self.lock();
-        let Book { ids, series } = &mut *book;
+        let Book { ids, series, .. } = &mut *book;
         let Some(series) = ids.get(&id).and_then(|name| series.get_mut(name)) else {
             return Observed::Undeclared;
         };
@@ -509,12 +509,12 @@ pub fn export_families(
 ) -> Vec<busbar_contract::export_calls::Family> {
     use busbar_contract::export_calls::codes::{SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE};
     use busbar_contract::export_calls::{Family as Out, Sample as OutSample};
-    let instance_of = |s: &Sample| {
+    fn instance_of(s: &Sample) -> Option<&str> {
         s.labels
             .iter()
             .find(|(k, _)| k == INSTANCE_LABEL)
             .map(|(_, v)| v.as_str())
-    };
+    }
     let mut out: BTreeMap<String, Out> = BTreeMap::new();
     let mut push = |name: String, kind: u8, labels: &[(String, String)], value: f64| {
         let family = out.entry(name.clone()).or_insert_with(|| Out {

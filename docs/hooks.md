@@ -388,34 +388,48 @@ hook's decision logic is the same on either path.
   persisted). A refusal or timeout commits nothing and the operator gets a `400`. A
   forwarder validates its own settings (a refused value refuses the whole push) and applies an
   acknowledged change to the next call.
-- **Schema (`D_SCHEMA`)**: a hook image states its settings JSON Schema in its describe (`D_SCHEMA`),
-  which admission holds to the authoritative-schema rules. Busbar serves that admitted schema at
-  `GET /api/v1/admin/hooks/{name}/schema`; the schema a package's Statement carries is served only
-  for a package no admission described. No `D_SCHEMA` and the API reports `schema: null`.
-- **Metrics (`D_METRIC` / `METRIC`)**: a hook image declares its metrics in its describe, one
-  `D_METRIC` each (an id, `counter`, `gauge` or `summary`, a name matching `[a-z_][a-z0-9_]{0,63}`
-  and at most 8 label keys; `kind` and `instance` are core's). Any OK answer may then carry `METRIC`
-  records (`id`, `add` for a counter, `set` for a gauge, `observe` for a summary, a finite value and
-  the label values in declared order). Busbar records them under the hook's configured name, labelled
-  `kind="hook"` and `instance="<name>"`, at most 256 label sets per metric per instance (the excess is
-  dropped and audited `plugin_metric_cardinality` once). An observation of an undeclared id is
-  dropped and audited `plugin_metric_undeclared` once per instance and id; a malformed `METRIC`
-  record is a fault of that call. A series survives a reload that keeps the hook's name and its
-  declaration. The admin `GET /metrics/hooks` and an exporter's hooks scope serve them for every
-  hook the running configuration defines; a summary is served as `<name>_sum` and `<name>_count`
-  counters and `<name>_min` and `<name>_max` gauges. A hook that declares no metric costs nothing
-  per call.
-- **Status**: `GET /api/v1/admin/hooks/{name}/status` serves the desired settings **key names**
-  (`settings_keys`, never the values) and the configuration version, and `metrics`: that hook's own
-  samples from the hooks scope as `{name, type, value, labels}` (labels without `kind` and
-  `instance`). A native hook echoes no running settings, so `reported` and `drift` are `null` and
-  `drift_keys` is empty.
+- **`describe`**: reply with your self-description ENVELOPE, `{"schema": <settings JSON Schema>}`.
+  Busbar serves `schema` at `GET /api/v1/admin/hooks/{name}/schema`. Optional: no answer (or `{}`)
+  and the API reports `schema: null`.
+- **`status`**: the control-plane read: reply your **observed** state,
+  `{"status": {"settings_version": N, "settings": {...}, "metrics": [ ... ]}}`, and Busbar surfaces
+  it at `GET /api/v1/admin/hooks/{name}/status` with a desired-vs-reported **drift** verdict. Busbar
+  serves only the settings **key names** there (`settings_keys`), never the values, on either side:
+  the bag you echo is the SECRET-RESOLVED one Busbar pushed you, and that read is reachable at
+  read-only admin scope. The drifting key names are reported in `drift_keys`. The
+  `metrics` ARRAY is how your hook feeds its own operational data to the control plane (a prompt
+  compressor reports `chars_saved_total`; a dashboard built on Busbar sees what each plug is doing)
+  instead of running its own dashboard. Each entry is Prometheus/OpenMetrics-shaped:
+  ```jsonc
+  {"name": "chars_saved_total",       // ^[a-z][a-z0-9_]{0,63}$ ; counters SHOULD end _total
+   "type": "counter"|"gauge"|"histogram",
+   "value": 812000,                   // counter/gauge scalar; a histogram's is its sample count
+   "labels":    {"pool": "chat"},     // Prometheus DIMENSIONS: several entries may share a name
+   "quantiles": {"0.5": 12, "0.95": 34, "0.99": 51},   // a histogram's distribution (p50/p95/p99)
+   "estimated": true, "ci_low": 27.7, "ci_high": 35.7, // mark + bound an ESTIMATE vs a measured fact
+   "label": "Characters saved", "unit": "%", "viz": "counter"|"gauge"|"sparkline"|"histogram",
+   "max": 100, "help": "..."}
+  ```
+  Beyond `name`+`type` everything is optional; the simplest hook sends `{name, type, value}`.
+  **`labels` is how you break a metric down by dimension** (per-pool, per-model, per-strategy): a
+  hook that runs on several pools reports one entry per pool (it receives `request.pool` on every
+  call), so `GET /hooks/{name}/status` returns the whole picture and a dashboard drills down by
+  label. A hook is ONE instance no matter how many pools reference it, so this labeled self-report,
+  not a per-pool endpoint, is how per-pool numbers surface. `histogram`+`quantiles` carries a
+  latency distribution a mean would hide; `estimated`/`ci_*` marks a value your hook derived from a
+  control group. Names/label keys are charset-enforced, every string sanitized + length-bounded,
+  every number finite (a `prompt: ro` hook cannot smuggle content into a scrape). Busbar BOUNDS
+  everything (64 entries/reply, 8 labels/entry); a malformed entry is dropped whole, a malformed
+  optional member individually, never the reply. Time series are the CONSUMER's job (a
+  dashboard samples `status` and accumulates); an engine-retained `series` member is the reserved
+  additive path. Optional: reply `{}` and Busbar treats status as unsupported.
 - **Reserved:** the reply field name **`report`** is reserved on per-request replies for per-request
   hook data (attached to the completion-stage tap payload in a future release); do not use it for
   anything else.
 
-`D_SCHEMA` and `D_METRIC` are optional: a hook that declares neither keeps working. Reading a
-hook's schema, status or metrics never calls the hook, so it cannot delay or fail request traffic.
+`describe` and `status` are fully optional: a hook that ignores them keeps working. None of the
+management calls can delay or fail request traffic: they run on a fresh management instance, never
+on a request's call.
 
 ## Shipped hook plugins
 
