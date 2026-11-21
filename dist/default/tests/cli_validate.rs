@@ -464,6 +464,56 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The real image `variable` names (an admissible MIN-3 cdylib built by CI; unset fails, never skips).
+#[cfg(linked_section_pools)]
+fn real_image(variable: &str) -> PathBuf {
+    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+        panic!("{variable} is unset: it names the image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{variable} names an existing absolute image: {}",
+        path.display()
+    );
+    path
+}
+
+/// Drop the real image `variable` names into `dir/plugins` as an unsigned `kind` tarball, its manifest completed
+/// from the image's stamp as `busbar pack` completes it. `statement_abi`: the manifest also carries a store door
+/// statement of that name and version with that `kind_abi`. Answers the manifest's alias (the module word a
+/// config names).
+#[cfg(linked_section_pools)]
+fn write_real_image(dir: &Path, kind: &str, variable: &str, statement_abi: Option<u32>) -> String {
+    let library = real_image(variable);
+    let bytes = std::fs::read(&library).expect("the image reads");
+    let mut m = plugins::native_manifest(kind, &library, "acme");
+    if let Some(kind_abi) = statement_abi {
+        use busbar_contract::abi::mechanism::door::Statement;
+        use busbar_contract::abi::mechanism::rendering::render;
+        use busbar_contract::kinds::codes::KindCode;
+        let st = Statement {
+            size: std::mem::size_of::<Statement>() as u32,
+            kind: KindCode::Store as u32,
+            kind_abi,
+            ..busbar_contract::abi::sdk::door::statement(
+                Box::leak(m.name.clone().into_boxed_str()),
+                Box::leak(m.version.clone().into_boxed_str()),
+                4,
+            )
+        };
+        // SAFETY: the Statement names only strings leaked for the process (a test) and no list.
+        let rendering = unsafe { render(&st) }.unwrap();
+        m.statement = Some(hex::encode(&rendering));
+    }
+    let alias = m.alias.clone();
+    std::fs::write(
+        dir.join("plugins").join(format!("{}.tar.gz", m.name)),
+        plugins::seal(m, &bytes),
+    )
+    .unwrap();
+    alias
+}
+
 fn write_tarball(dir: &Path, file: &str, name: &str, alias: &str, lib: &[u8]) {
     let mut m = plugins::manifest("store", name, "acme");
     m.alias = alias.into();
@@ -734,17 +784,11 @@ fn validate_fails_on_sha_mismatch() {
 #[test]
 fn validate_trust_gate_matches_boot() {
     let dir = fixture_dir("trust");
-    write_tarball(
-        &dir,
-        "docstore.tar.gz",
-        "busbar-store-docstore",
-        "docstore",
-        b"lib",
-    );
+    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", None);
     write_configs(
         &dir,
         &format!(
-            "{}store:\n  module: docstore\n",
+            "{}store:\n  module: {alias}\n",
             plugins_block(&dir, true, false)
         ),
     );
@@ -758,7 +802,7 @@ fn validate_trust_gate_matches_boot() {
     write_configs(
         &dir,
         &format!(
-            "{}store:\n  module: docstore\n",
+            "{}store:\n  module: {alias}\n",
             plugins_block(&dir, true, true)
         ),
     );
@@ -1088,14 +1132,13 @@ fn validate_fails_when_a_plugin_is_referenced_but_plugins_are_disabled() {
 #[test]
 fn validate_fails_when_store_module_resolves_to_a_non_store_plugin_kind() {
     let dir = fixture_dir("wrongkind");
-    let mut m = plugins::manifest("hook", "acme-hook-x", "acme");
-    m.alias = "x".into();
-    let bytes = plugins::seal(m, b"real bytes");
-    std::fs::write(dir.join("plugins/x.tar.gz"), bytes).unwrap();
-
+    let alias = write_real_image(&dir, "hook", "BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB", None);
     write_configs(
         &dir,
-        &format!("{}store:\n  module: x\n", plugins_block(&dir, true, true)),
+        &format!(
+            "{}store:\n  module: {alias}\n",
+            plugins_block(&dir, true, true)
+        ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1, "a kind mismatch must fail --validate: {stderr}");
@@ -2248,38 +2291,16 @@ fn validate_accepts_an_unreached_entry_in_a_loaded_planes_word() {
 }
 
 #[cfg(linked_section_pools)]
-fn write_stated_store(dir: &Path, name: &str, alias: &str, kind_abi: u32, lib: &[u8]) {
-    use busbar_contract::abi::mechanism::door::Statement;
-    use busbar_contract::abi::mechanism::rendering::render;
-    use busbar_contract::kinds::codes::KindCode;
-    let st = Statement {
-        size: std::mem::size_of::<Statement>() as u32,
-        kind: KindCode::Store as u32,
-        kind_abi,
-        ..busbar_contract::abi::sdk::door::statement("busbar-store-stated", "1.6.0", 4)
-    };
-    // SAFETY: the SDK Statement names only `'static` strings and no list.
-    let rendering = unsafe { render(&st) }.unwrap();
-    let mut m = plugins::manifest("store", name, "acme");
-    m.alias = alias.into();
-    m.statement = Some(hex::encode(&rendering));
-    std::fs::write(
-        dir.join("plugins").join(format!("{name}.tar.gz")),
-        plugins::seal(m, lib),
-    )
-    .unwrap();
-}
-
-#[cfg(linked_section_pools)]
 #[test]
-fn validate_selects_a_dropped_plugin_without_opening_it_and_reports_in_1_5_5s_words() {
+fn validate_selects_a_dropped_plugin_and_reports_in_1_5_5s_words() {
     use busbar_contract::kinds::codes::KindCode;
     let dir = fixture_dir("stated");
     let abi = KindCode::Store.abi_version();
-    write_stated_store(&dir, "busbar-store-stated", "stated", abi, b"not a library");
+    let name = plugins::native_image(&real_image("BUSBAR_TEST_SQLITE_CDYLIB")).name;
+    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", Some(abi));
     for config in [
         format!(
-            "{}store:\n  module: stated\n",
+            "{}store:\n  module: {alias}\n",
             plugins_block(&dir, true, true)
         ),
         plugins_block(&dir, true, true),
@@ -2293,7 +2314,7 @@ fn validate_selects_a_dropped_plugin_without_opening_it_and_reports_in_1_5_5s_wo
         );
         for out in [&stdout, &stderr] {
             assert!(
-                !out.contains("plugin: busbar-store-stated")
+                !out.contains(&format!("plugin: {name}"))
                     && !out.contains("selected as")
                     && !out.contains("not used by this config"),
                 "--validate printed a line 1.5.5 never printed: {out}"
@@ -2309,20 +2330,50 @@ fn validate_refuses_a_selected_plugin_built_for_another_host() {
     use busbar_contract::kinds::codes::KindCode;
     let dir = fixture_dir("stated-abi");
     let abi = KindCode::Store.abi_version() + 1;
-    write_stated_store(&dir, "busbar-store-stated", "stated", abi, b"not a library");
+    let name = plugins::native_image(&real_image("BUSBAR_TEST_SQLITE_CDYLIB")).name;
+    let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", Some(abi));
     write_configs(
         &dir,
         &format!(
-            "{}store:\n  module: stated\n",
+            "{}store:\n  module: {alias}\n",
             plugins_block(&dir, true, true)
         ),
     );
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1);
     assert!(
-        stderr.contains("busbar-store-stated")
+        stderr.contains(&name)
             && stderr.contains("rebuild the plugin against the 1.6.0 SDK"),
         "got {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A dropped image that is not a library does not admit, so boot refuses it and `--validate` reports the same
+/// refusal, naming the plugin: validate matches boot (owner decision D27).
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_a_dropped_image_that_is_not_a_library_naming_the_plugin() {
+    let dir = fixture_dir("not-a-library");
+    write_tarball(
+        &dir,
+        "docstore.tar.gz",
+        "busbar-store-docstore",
+        "docstore",
+        b"not a library",
+    );
+    write_configs(
+        &dir,
+        &format!(
+            "{}store:\n  module: docstore\n",
+            plugins_block(&dir, true, true)
+        ),
+    );
+    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(code, 1, "a non-admitting image refuses: {stderr}");
+    assert!(
+        stderr.contains("busbar-store-docstore"),
+        "names the plugin: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
