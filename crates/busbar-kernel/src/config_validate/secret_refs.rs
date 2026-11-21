@@ -130,6 +130,38 @@ pub(crate) fn registry_refusal_with(
     Ok(())
 }
 
+/// Every reference in `refs` that boot would fail to resolve, one line each by config position: the admitted
+/// source axis checks the reference (an undeclared secret instance, a malformed source), and a reference a
+/// linked secret image serves (`env`, `file`) is resolved offline as boot's step 2a does. Used for the
+/// references a plane's registrations state (`upstreams::Declared::secret_refs`), which the root walk never sees.
+pub fn unresolved_refs<'a>(
+    refs: impl IntoIterator<Item = (String, &'a crate::config::SecretRef)>,
+    axis: &dyn busbar_contract::secret::SecretAxis,
+) -> Vec<String> {
+    let builtins = crate::config::secret::SecretResolver::builtins_only();
+    let mut out = Vec::new();
+    for (what, r) in refs {
+        let Some(module) = r.source_module() else {
+            continue;
+        };
+        if axis.answers(module) {
+            if let Err(reasons) = r.check_sources(axis) {
+                out.extend(reasons.iter().map(|line| format!("{what}: {line}")));
+                continue;
+            }
+        }
+        if !crate::config::secret::is_linked_secret(module) {
+            continue;
+        }
+        if let Err(e) =
+            builtins.resolve_at_config(r, &busbar_contract::config_time::ConfigScope::config_time())
+        {
+            out.push(format!("{what}: {e}"));
+        }
+    }
+    out
+}
+
 /// `--validate`'s last step: every reference boot resolves whose module is a LINKED secret image
 /// resolves through the native secret axis (the instances the caller opened for it), naming the
 /// first that does not. A reference served by a dropped-in secret plugin is not resolved here.

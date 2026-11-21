@@ -39,7 +39,7 @@ fn secrets_block_rejects_builtin_resolver_names() {
         .expect("the actual provider catalog entry parses");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -124,7 +124,7 @@ fn one_validator_refuses_in_one_order() {
     .expect("the actual provider catalog entry parses");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {"acme": {"protocol": dialect, "base_url": "https://api.example.com", "api_key": "none"}},
-        "auth": { "chain": [] },
+        "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
