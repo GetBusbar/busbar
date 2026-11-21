@@ -65,20 +65,18 @@ Per-lane fields:
 
 ```
 GET /metrics
-Authorization: Bearer <client-token-or-virtual-key>
+Authorization: Bearer <admin-credential>
 ```
 
-This section covers the **data-listener** `/metrics`, served by a `kind: export` module that serves Prometheus exposition (the admin-listener route is described next). Prometheus text exposition (`text/plain; version=0.0.4`). It goes through the same auth chain as other data routes, because it is an information-disclosure surface (it reveals pool structure, lane names, and failure rates). An empty `auth.chain: []` is refused at boot; under the explicit open posture (`auth: { chain: [anonymous] }`) a caller with no credential reaches `/metrics`, so restrict it at the network layer if that matters for your threat model.
+`/metrics` and `/metrics/hooks` take **admin** auth, as in 1.5.5: only the admin listener serves them. They are an information-disclosure surface (they reveal pool structure, lane names, and failure rates), so they authenticate with the admin credential (the `admin_auth:` chain; read-only scope is enough), never a client token or virtual key. The data listener does not mount either path: a scrape there gets the same 404 as any other unknown path, whatever `export:` names.
 
-### The admin-listener `/metrics`
+`/metrics/hooks` carries the hook-reported families. Core encodes both, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. The representation follows `Accept`: Prometheus text exposition by default (also `text/plain`; `text/plain; version=0.0.4`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
 
-The admin listener serves its own `GET /metrics` and `GET /metrics/hooks` (`/metrics/hooks` carries the hook-reported families). Core encodes them, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. They authenticate with the **admin** credential (the `admin_auth:` chain; read-only scope is enough), not a client token or virtual key. The representation follows `Accept`: Prometheus text by default (also `text/plain`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
+These routes are governed by the in-process registry, `telemetry.enabled` (default `true`, independent of any `export:` instance), not by an export instance: removing the export instance on a reload leaves core answering them. With `telemetry.enabled: false` they answer `503 unavailable` with reason `telemetry_disabled`; before the recorder is installed they answer `503 unavailable`.
 
-This route is governed by the in-process registry, `telemetry.enabled` (default `true`, independent of any `export:` instance), not by an export instance. With `telemetry.enabled: false` it answers `503 unavailable` with reason `telemetry_disabled`; before the recorder is installed it answers `503 unavailable`.
+### A Prometheus export instance
 
-### Metrics are opt-in
-
-The data-listener scrape endpoint is **off unless you ask for it.** With no such export instance under `export:`, busbar does not mount `/metrics` or `/metrics/hooks` on the data listener at all, and a scrape of either there gets the same 404 as any other unknown path. (The in-process registry itself is governed by `telemetry.enabled`, and the admin listener serves its own `/metrics`; see above.) Opting in is one `export:` instance of a `kind: export` module that serves Prometheus exposition:
+An export instance of a `kind: export` module that serves Prometheus exposition takes over the admin-listener text forms of `/metrics` and `/metrics/hooks` (the admin chain still authenticates first):
 
 ```yaml
 export:
