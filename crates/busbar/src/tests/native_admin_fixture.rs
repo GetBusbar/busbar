@@ -698,7 +698,9 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     ));
     // Boot is a disk read: the built App holds the document's operator definitions as the operator
     // file-policy reference, as `main` sets it (OPERATOR-FROM-ADMITTED-AUTH §000.1).
-    let mut boot_cfg = resolution.resolve().0;
+    // Read under the admitted grammar, as boot reads it: that read retains the provider catalogs
+    // the App's lane tables are built from (a merely bound grammar retains none: no lanes).
+    let mut boot_cfg = resolution.resolve_admitted(&plugins, &*rules);
     boot_cfg.operator_file_defs = Some(Arc::new(busbar_kernel::config::OperatorFileDefs::of(
         &resolution.deploy.identity_providers,
     )));
