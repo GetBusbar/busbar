@@ -108,6 +108,7 @@ fn configure_every_plane(app: &mut busbar_kernel::state::App) {
         kinds: &[PROBE_KIND],
         classes: &[],
         legacy: false,
+        required_sections: &[],
         record_attributes: &[],
     });
     registry::install_described_planes(vec![probe]).expect("the probe plane is no fallback");
