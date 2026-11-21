@@ -1366,7 +1366,7 @@ pub struct PluginsCfg {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum PluginFetch {
-    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }`
+    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)
     Github(GithubFetch),
     /// `- { url: "https://host/plugin.tar.gz", sha256?: "…" }`
     Url(UrlFetch),
@@ -1444,6 +1444,14 @@ pub struct FetchTarget {
     pub filename: String,
 }
 
+/// Where GetBusbar serves a plugin pack: `https://getbusbar.com/download/<project>/<tag>/<file>`.
+/// The project is the repo name of a `github: "org/repo@tag"` pin. `org` stays in the shorthand so
+/// 1.5.5 configs keep parsing; it is not part of the URL (signature verification is the trust gate).
+#[must_use]
+pub fn plugin_pack_url(project: &str, tag: &str, filename: &str) -> String {
+    format!("https://getbusbar.com/download/{project}/{tag}/{filename}")
+}
+
 fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
     match f {
         PluginFetch::Github(g) => {
@@ -1466,7 +1474,7 @@ fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
                 ));
             }
             let filename = format!("{repo}.tar.gz");
-            let url = format!("https://github.com/{org}/{repo}/releases/download/{tag}/{filename}");
+            let url = plugin_pack_url(repo, tag, &filename);
             Ok(FetchTarget {
                 url,
                 sha256: g.sha256.clone(),
