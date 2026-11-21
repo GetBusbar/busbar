@@ -295,7 +295,11 @@ impl<'a> StoreJournal<'a> {
         }
         let base_tail = base.as_ref().map(Base::tail);
         let (observed, records_seal, kept) = match base {
-            Some(base) => (base.head, base.records_seal, base.keep),
+            Some(base) => (
+                base.head,
+                base.records_seal,
+                base.into_kept_records(self.node),
+            ),
             None => (Head::default(), [0; 32], Vec::new()),
         };
         Ok(Replay {

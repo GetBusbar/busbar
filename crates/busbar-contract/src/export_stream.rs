@@ -173,6 +173,7 @@ impl ExportStream {
                 F::Actor,
                 F::Resource,
                 F::Outcome,
+                F::NodeId,
             ],
             ExportStream::Identity => &[
                 F::CorrelationId,
@@ -215,7 +216,7 @@ impl ExportStream {
 
             ExportStream::Traces => &[F::TraceId, F::SpanId],
 
-            ExportStream::Events => &[F::Seq, F::Ts, F::PrevHash],
+            ExportStream::Events => &[F::Seq, F::Ts, F::PrevHash, F::NodeId],
 
             ExportStream::Content => &[F::CorrelationId, F::DeploymentId, F::NodeId],
         }
