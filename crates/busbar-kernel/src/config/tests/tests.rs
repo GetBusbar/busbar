@@ -2517,7 +2517,7 @@ fetch:
     assert_eq!(specs[0].filename, "widget.tar.gz");
     assert_eq!(
         specs[0].url,
-        "https://github.com/acme/widget/releases/download/v2.0.1/widget.tar.gz"
+        "https://getbusbar.com/download/widget/v2.0.1/widget.tar.gz"
     );
     assert_eq!(specs[0].sha256.as_deref(), Some("deadbeef"));
 
