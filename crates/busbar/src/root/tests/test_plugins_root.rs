@@ -213,43 +213,27 @@ pub(crate) async fn bootstrap_fresh_unmarked(
     plugins: &busbar_kernel::config::PluginsCfg,
     directory: &Path,
 ) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
-    provision_fresh_application_store(cfg, plugins, directory)
-        .await?
-        .initialize_unmarked(cfg, plugins)
-        .await
-}
-
-impl FreshApplicationStore {
-    /// The unmarked twin of `initialize_principal_format`, for a fixture that provisions its Store
-    /// itself (`provision_fresh_application_store_with_backend`, e.g. to observe the backend) over a
-    /// deployment whose admitted auth images declare no principal format: the creation witness
-    /// only. A marked image here is refused, as `bootstrap_fresh_unmarked` refuses it.
-    pub(crate) async fn initialize_unmarked(
-        self,
-        cfg: &busbar_kernel::config::RootCfg,
-        plugins: &busbar_kernel::config::PluginsCfg,
-    ) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
-        use busbar_kernel::governance::principal_transition as transition;
-        let registry = busbar_kernel::plugins_preflight(
-            cfg.store.as_ref(),
-            cfg.auth.as_ref(),
-            &cfg.identity_providers,
-            &cfg.hooks,
-            plugins,
-            &cfg.export,
-        )?;
-        let requirements = transition::requirements(cfg, registry.as_ref())?;
-        assert!(
-            requirements.iter().all(|r| r.format.is_empty()),
-            "this deployment admits a marked auth image: initialize it with its continuity receipt \
-             (`initialize_principal_format`)"
-        );
-        self.commit_creation_witness().await?;
-        Ok(crate::root::min3_boot::fixture::Admitted {
-            core: self.opened,
-            rules: self.rules,
-        })
-    }
+    use busbar_kernel::governance::principal_transition as transition;
+    let fresh = provision_fresh_application_store(cfg, plugins, directory).await?;
+    let registry = busbar_kernel::plugins_preflight(
+        cfg.store.as_ref(),
+        cfg.auth.as_ref(),
+        &cfg.identity_providers,
+        &cfg.hooks,
+        plugins,
+        &cfg.export,
+    )?;
+    let requirements = transition::requirements(cfg, registry.as_ref())?;
+    assert!(
+        requirements.iter().all(|r| r.format.is_empty()),
+        "this deployment admits a marked auth image: initialize it with its continuity receipt \
+         (`initialize_principal_format`)"
+    );
+    fresh.commit_creation_witness().await?;
+    Ok(crate::root::min3_boot::fixture::Admitted {
+        core: fresh.opened,
+        rules: fresh.rules,
+    })
 }
 
 /// The identity of the store this build links: a MIN-3 image on `LINKED.images` (WP3: the door `stores` axis is
@@ -307,6 +291,25 @@ pub fn bind_operator() -> &'static str {
     publish_linked_start();
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
     busbar_kernel::config::operator_provider()
+}
+
+/// The `auth` block of a deployment that serves no data chain but has the admin credential 1.6
+/// requires (BUSBAR-3115): `admin_auth` names the bound first-party operator credential. Pair it
+/// with [`operator_identity_providers`].
+pub fn operator_auth() -> serde_json::Value {
+    serde_json::json!({ "chain": [], "admin_auth": [bind_operator()] })
+}
+
+/// The `identity-providers` block that gives the bound operator credential its 1.6 settings, the
+/// SHA-256 of the test operator token.
+pub fn operator_identity_providers() -> serde_json::Value {
+    let operator = bind_operator();
+    serde_json::json!({
+        operator: {
+            "module": operator,
+            "settings": { "sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256 },
+        },
+    })
 }
 
 /// The start stage over this process's `plugins:` block, as `boot::images::publish_start` runs it

@@ -88,6 +88,8 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
         (1, 65_536, 0x400_0000)
     );
     assert_eq!((plane::FK_TEXT, plane::FK_LABEL), (1, 2));
+    // The record-attribute bits are new KeyDeclRec flags: they share none with the bits before.
+    assert_eq!((plane::FK_CORE_SERVED, plane::FK_CORE_NAMED), (4, 8));
     assert_eq!(
         (plane::FACT_KEY_FIRST, plane::FACT_KEY_LAST),
         (0x300, 0x3FF)
