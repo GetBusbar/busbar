@@ -469,6 +469,21 @@ pub(crate) struct OperationView {
     audit_seq: Option<u64>,
     /// The stored response body; `null` while in flight.
     response: Value,
+    /// What serves once an applied operation has completed, worked out when read; `null` while
+    /// in flight, when rejected, and while an accepted restart is still draining.
+    result: Option<OperationResult>,
+}
+
+/// A completed operation's outcome, so a client never re-reads `GET /info` to learn completion.
+#[cfg(feature = "openapi-schema")]
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct OperationResult {
+    /// The incarnation a restart's new process serves as (the reply's `incarnation_before` is
+    /// the one that drained); `null` for an operation that did not change process.
+    incarnation: Option<String>,
+    /// For a restart, the new process's configuration generation; for any other operation, the
+    /// generation it left.
+    config_generation: u64,
 }
 
 /// Where an idempotent operation stands.
