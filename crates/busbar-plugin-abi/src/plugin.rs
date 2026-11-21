@@ -20,7 +20,8 @@ use crate::need::Destination;
 use crate::need::{ChainBytes, need_flag, op};
 use crate::records::put_parts_iter;
 use crate::records::{
-    EndpointRec, Full, InstanceRec, MaskRec, MetricDecl, Nested, Out, Reply, U64Rec, Writer, tag,
+    EndpointRec, FormatsRec, Full, InstanceRec, MaskRec, MetricDecl, Nested, Out, Reply, U64Rec,
+    Writer, tag,
 };
 use crate::slots::{ChainBox, Slots};
 use crate::types::{Bytes, Status};
@@ -94,6 +95,14 @@ pub trait Open: Sized + Send + Sync + 'static {
     /// (CustodyRec{level, 0}): its custody ceiling (§8.5). No other kind record is admitted after INSTANCE.
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
         let _ = w;
+        Ok(())
+    }
+    /// MIGRATE-INTERFACE M3, provided: the CONFIG and CORE_CFG records `open` would settle for this same bag,
+    /// written by `check` (no I/O) after its ENDPOINT records, through the same `abi::settled` writers. The
+    /// default writes nothing. A plugin that overrides it states `FMT_CHECK_SETTLES` in its D_FORMATS; the
+    /// loader refuses those records in a check answer from an image that does not.
+    fn check_settled(h: &Host, config: &[u8], w: &mut Out<'_>) -> Result<(), Full> {
+        let _ = (h, config, w);
         Ok(())
     }
     /// DRY_RUN: parse and validate config only. No I/O. Refuse with R_CONFIG and a text naming the field.
@@ -310,6 +319,13 @@ impl Describe<'_> {
         let body: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
         self.write(|w| w.put(tag::D_ERRORS, &body))
     }
+    /// MIGRATE-INTERFACE M3 (D_FORMATS): the format this image writes and the oldest it converts from, for its
+    /// settings bag and for its own data (0 = the 1.5.x shape). At most one call. A current below its oldest, an
+    /// unknown `flags` bit or a nonzero `_r` makes the describe DescribeInvalid. A plugin whose
+    /// [`Open::check_settled`] writes records sets `FMT_CHECK_SETTLES` here, or the loader refuses them.
+    pub fn formats(&mut self, formats: FormatsRec) -> &mut Self {
+        self.write(|w| w.put_pod(tag::D_FORMATS, &formats))
+    }
     /// A kind describe item (tag 0x0180..=0x01FF or 0x4000..=0x4FFF, declared in that kind's `tags {}`).
     pub fn item(&mut self, tag: u16, body: &[u8]) -> &mut Self {
         self.write(|w| w.put(tag, body))
@@ -472,6 +488,13 @@ fn check<T: Open>(h: &Host, config: &[u8], out: &mut busbar_ffi::Out<'_>) -> Sta
             bad: None,
         };
         let checked = crate::fail::in_check(|| T::check(h, config, &mut ends));
+        // M3: a check that passed also states what `open` would settle, after the ENDPOINT records.
+        if checked.is_ok()
+            && ends.bad.is_none()
+            && T::check_settled(h, config, &mut ends.out).is_err()
+        {
+            ends.bad = Some("check's settled records do not fit the answer");
+        }
         (checked, ends.bad)
     };
     let answer = match (checked, bad) {
