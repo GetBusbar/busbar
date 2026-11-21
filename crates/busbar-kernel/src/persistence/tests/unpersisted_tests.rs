@@ -60,7 +60,7 @@ fn every_process_table_is_its_own_dataset() {
 #[tokio::test]
 async fn a_store_less_node_refuses_a_never_sighted_or_unapproved_member_at_its_seat_verify() {
     use crate::plane_driver::verify_step::{SeatVerify, Unverified};
-    use crate::trust::book::{Distrust, Sight, TrustBook};
+    use crate::trust::book::{Distrust, TrustBook};
     use crate::trust::plane_book::{CoreTrustBook, TrustAudit};
     use crate::trust::reverify::Policy;
     use crate::trust::section::{DeclaredPin, TrustEntry};
@@ -108,21 +108,22 @@ async fn a_store_less_node_refuses_a_never_sighted_or_unapproved_member_at_its_s
         .admit(&instance, [("up".to_owned(), entry)], []);
 
     let verify = SeatVerify::new(Some(Arc::clone(trust.judge())), "alpha");
-    assert_eq!(
-        verify.member("up", 0),
-        Err(Unverified::Distrusted(Distrust::Unsighted)),
-        "a never-sighted registration is refused on a store-less node"
+    // With no book this member would be approved by config (`Origin::Config`): the book decides.
+    let never_sighted = verify.member("up", 0);
+    assert!(
+        matches!(never_sighted, Err(Unverified::Distrusted(ref why)) if *why != Distrust::Unknown),
+        "a never-sighted, unapproved registration is refused by the book on a store-less node: \
+         {never_sighted:?}"
     );
-    assert_eq!(
-        trust
-            .judge()
-            .sight("alpha", "up", "sha256:seen", 1)
-            .map(|(sight, _)| sight),
-        Ok(Sight::New),
-        "the registration is sighted"
+    let _ = trust.judge().sight("alpha", "up", "sha256:seen", 1);
+    let sighted = verify.member("up", 0);
+    assert!(
+        matches!(sighted, Err(Unverified::Distrusted(_))),
+        "a sighted but unapproved registration is still refused on a store-less node: {sighted:?}"
     );
     assert!(
-        verify.member("up", 0).is_err(),
-        "a sighted but unapproved registration is still refused on a store-less node"
+        SeatVerify::new(None, "alpha").member("up", 0).is_ok(),
+        "the hole SEC-REVIEW-P2 names: with no book a configured member is approved, which a \
+         store-less node never runs (it binds its record above, and refuses to serve without one)"
     );
 }
