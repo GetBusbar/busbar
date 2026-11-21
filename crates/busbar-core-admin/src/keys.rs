@@ -701,10 +701,10 @@ impl KeyFilter {
             && self
                 .expires_before
                 .is_none_or(|before| k.expires_at.is_some_and(|at| at < before))
-            && self
-                .grant
-                .as_ref()
-                .is_none_or(|(kind, value)| k.scope_allowed(kind, value))
+            && self.grant.as_ref().is_none_or(|(kind, value)| {
+                // Listed exactly when the one Approve judgement says the key reaches it.
+                busbar_kernel::plane_grants::grant::Grants::of(k).permits(kind, value)
+            })
             && self.admin.is_none_or(|want| k.admin.is_some() == want)
             && self
                 .minted_via
