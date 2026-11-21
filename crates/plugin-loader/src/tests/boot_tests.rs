@@ -840,7 +840,7 @@ fn stamped_store(name: &str, version: &str) -> Vec<u8> {
         kind: busbar_plugin_abi::types::KindCode::Store,
         kind_abi: busbar_plugin_abi::versions::STORE,
         kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
-        layout: busbar_plugin_abi::store::FP,
+        layout: busbar_plugin_abi::kinds::store::FP,
         out_of_process: false,
         engine_min: None,
         engine_max: None,
