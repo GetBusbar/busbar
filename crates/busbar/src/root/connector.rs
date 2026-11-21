@@ -170,7 +170,7 @@ pub(crate) fn install_io_reactor() {
 }
 
 #[cfg(test)]
-fn io_reactor() -> tokio::runtime::Handle {
+pub(crate) fn io_reactor() -> tokio::runtime::Handle {
     static IO: OnceLock<tokio::runtime::Handle> = OnceLock::new();
     IO.get_or_init(|| {
         let owner = crate::root::boot::process::ProcessIo::new().expect("test I/O executor");

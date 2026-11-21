@@ -22,7 +22,7 @@ use busbar_contract::services::{Caller, Incarnation, OutboundAuthorization};
 use busbar_contract::Secret;
 
 pub const REFUSED: &str = "outbound authorization is unavailable for this request";
-const MAX_CONNECTIONS: usize = 4096;
+pub(crate) const MAX_CONNECTIONS: usize = 4096;
 
 /// One protected request body handed to the host exactly once, for a governed exchange.
 /// It is consumed even if its destination check fails, and never enters an ordinary plane record.
@@ -188,9 +188,12 @@ impl Bound {
     }
 }
 
+/// Every connection's row, by its owner's key.
+pub(crate) type Entries = IndexMap<Key, Arc<Mutex<Entry>>, foldhash::fast::RandomState>;
+
 #[derive(Default)]
 pub struct Custody {
-    entries: Mutex<IndexMap<Key, Arc<Mutex<Entry>>, foldhash::fast::RandomState>>,
+    entries: Mutex<Entries>,
 }
 
 impl Custody {
@@ -224,43 +227,8 @@ impl Custody {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(ask.action, OUTBOUND_PUBLISH | OUTBOUND_PUBLISH_BODY) {
-            let body = ask.action == OUTBOUND_PUBLISH_BODY;
-            let valid = if body {
-                ask.field_name.is_empty()
-                    && !ask.credential.is_empty()
-                    && ask.credential.len() <= 16_384
-            } else {
-                valid_field(ask.field_name, ask.credential)
-            };
-            if ask.expires_at_unix <= now || !valid {
-                return Err(REFUSED);
-            }
-            if let Some(cell) = entries.get(&key) {
-                let mut row = cell
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if row.revision != ask.expected_revision
-                    || row.credential.is_none()
-                    || row.body != body
-                    || row.need != ask.need
-                    || row.member != ask.member
-                    || row.resource != ask.resource
-                {
-                    return Err(REFUSED);
-                }
-                let next = row.revision.checked_add(1).ok_or(REFUSED)?;
-                row.revision = next;
-                row.expires = ask.expires_at_unix;
-                ask.field_name.clone_into(&mut row.field_name);
-                row.credential = Some(crate::off_path::host_outbound::credential(ask.credential));
-                return Ok((next, None));
-            }
-            if ask.expected_revision != 0 || entries.len() >= MAX_CONNECTIONS {
-                return Err(REFUSED);
-            }
-            let (owned, entry) = crate::off_path::host_outbound::enrolled(&key, ask, body);
-            entries.insert(owned, entry);
-            return Ok((1, None));
+            // A consent (publication or re-publication): once per consent, never per request.
+            return crate::off_path::host_outbound::publish(&mut entries, &key, ask, now);
         }
         if !ask.credential.is_empty() || !ask.field_name.is_empty() || ask.expires_at_unix != 0 {
             return Err(REFUSED);
@@ -269,12 +237,8 @@ impl Custody {
             && ask.expected_revision == 0
             && !entries.contains_key(&key)
         {
-            if entries.len() >= MAX_CONNECTIONS {
-                return Err(REFUSED);
-            }
-            let (owned, entry) = crate::off_path::host_outbound::tombstone(&key, ask);
-            entries.insert(owned, entry);
-            return Ok((1, None));
+            // A revocation of a connection never enrolled here: once per revocation.
+            return crate::off_path::host_outbound::revoke_unenrolled(&mut entries, &key, ask);
         }
         let cell = entries.get(&key).ok_or(REFUSED)?;
         let mut row = cell
@@ -307,7 +271,7 @@ impl Custody {
     }
 }
 
-fn valid_field(name: &str, value: &[u8]) -> bool {
+pub(crate) fn valid_field(name: &str, value: &[u8]) -> bool {
     !name.is_empty()
         && name.len() <= 256
         && busbar_contract::header::is_header_name_token(name.as_bytes())

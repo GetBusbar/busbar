@@ -107,6 +107,11 @@ impl AuthSet {
         self
     }
 
+    /// The request fields the data chains' built-in member `keys` reads a core-issued key from.
+    pub(crate) fn key_carriers(&self) -> &busbar_kernel::issued::KeyCarriers {
+        &self.key_carriers
+    }
+
     pub(crate) fn get(&self, name: &str) -> Option<&Arc<AuthInstance>> {
         self.instances.get(name)
     }

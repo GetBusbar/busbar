@@ -479,6 +479,18 @@ mod e2e_mcp_audience {
     #[test]
     fn a_key_minted_for_the_mcp_audience_is_admitted_at_mcp_and_served_a_tool_call() {
         let node = boot("mcp-right");
+        let doc: Yaml = busbar_contract::yaml::from_str(&node.migrated).expect("the migrated YAML");
+        assert_eq!(
+            doc.get("trust")
+                .and_then(|trust| trust.get("tools"))
+                .and_then(|tools| tools.get(SERVER))
+                .and_then(|server| server.get("items"))
+                .and_then(|items| items.get(TOOL))
+                .and_then(Yaml::as_str),
+            Some(ping_digest().as_str()),
+            "the 1.5.5 approval is filed in core's trust:\n{}",
+            node.migrated
+        );
         let token = node.mint(&spec("e2e-mcp", Some(node.audience())));
 
         let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
