@@ -14,8 +14,9 @@
 //! place of config.yaml ([`held`], through the composition root's `RootRules::held_document`), so
 //! every instance opens on exactly what step 5 writes, never on the 1.5.5 bytes still on disk.
 //!
-//! [`finish`] is step 5: once every instance has opened, before anything serves, the plan is
-//! written in place; then the seam hands an armed first start over (its store still open), closes
+//! [`convert_and_finish_checked`] is step 5 (called by the converting MIN-3 boot): once every
+//! instance has opened and settled, before anything serves, the plan is written in place with
+//! what they settled; then the seam hands an armed first start over (its store still open), closes
 //! every instance the boot opened (an instance's descriptors, a plugin's included, must not reach
 //! the new image), marks every descriptor >= 3 close-on-exec behind that (a plugin may have left
 //! one inheritable), and re-executes itself with the same argv and `BUSBAR_MIGRATED=1` onto the
@@ -30,7 +31,8 @@ use busbar_contract::secure::SecureString;
 use busbar_contract::upgrade::{config_version, CONFIG_FORMAT, MIGRATED_ENV};
 use busbar_migrate::{Inputs, Plan, Refusal, Written};
 
-/// The plan step 1 made for an unstamped config: held for the boot's reads, written by [`finish`].
+/// The plan step 1 made for an unstamped config: held for the boot's reads, written by
+/// [`convert_and_finish_checked`].
 static PENDING: OnceLock<Plan> = OnceLock::new();
 
 /// The absolute directory of config.yaml, which TEXT_ADD_KEY names. Set by [`run`].
@@ -55,8 +57,8 @@ pub(crate) type Parse<'a> = &'a dyn Fn(&str) -> Result<Vec<String>, String>;
 type CandidateCheck = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
 /// Step 1. `Ok` when the boot may go on: stamped, absent (the config reader reports that in its own
-/// words), or planned and held for the boot's reads and [`finish`]. It first records the config's
-/// directory, which the recoverable gate ([`admit_for_host`]) answers from: a stamped config can
+/// words), or planned and held for the boot's reads and [`convert_and_finish_checked`]. It first
+/// records the config's directory, which the recoverable gate ([`admit_for_host`]) answers from: a stamped config can
 /// still meet a 1.5.5 store restored beside it.
 ///
 /// # Errors
@@ -305,20 +307,6 @@ pub(crate) fn held_in(plan: Option<&Plan>, path: &Path) -> Option<SecureString> 
         .map(SecureString::from)
 }
 
-/// Step 5's write. `None` with no pending plan (a stamped boot: nothing is entered). Otherwise the
-/// plan is written in place, off the boot's runtime thread (the directory lock may wait), and the
-/// boot then calls [`restart`].
-///
-/// # Errors
-/// The write's refusal (LIVE_WRITER, CONFIG); config.yaml is then unchanged, never half written.
-#[cold]
-#[inline(never)]
-pub(crate) async fn finish(
-    core: Option<std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>>,
-) -> Result<Option<Written>, String> {
-    finish_settled(Vec::new(), core).await
-}
-
 /// LEGACY-KEYFILE-MARKER r2 §3: the held plan's side-table marks, by auth instance name: the pointers
 /// whose slot carries its 1.5.5 value on this one converting open. Never a value. A stamped boot has none.
 ///
@@ -362,55 +350,6 @@ pub(crate) async fn records_with_keys(
         .cloned()
         .unwrap_or_else(|| PathBuf::from(crate::root::cli::resolve_config_path(None)));
     crate::root::migrate_records::step4_with_keys(core, keys, config, stamped()).await
-}
-
-/// Step 5 with what every instance's `open` settled (MIGRATE-ON-BOOT r42 §4, `Registry::take_settled`): the
-/// bags and CORE_CFG are filed into the re-run document, the lifted secret files written, then the stamp.
-/// A refusal of a settled answer writes nothing.
-///
-/// # Errors
-/// As [`finish`], and CONFIG naming the instance index for an answer core cannot file.
-#[cold]
-#[inline(never)]
-pub(crate) async fn finish_settled(
-    settled: Vec<busbar_migrate::Settled>,
-    core: Option<std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>>,
-) -> Result<Option<Written>, String> {
-    finish_settled_checked(settled, core, std::sync::Arc::new(|_| Ok(()))).await
-}
-
-/// The admitted images' pure candidate check runs again inside the guarded writer after LIFT.
-pub(crate) async fn finish_settled_checked(
-    settled: Vec<busbar_migrate::Settled>,
-    core: Option<std::sync::Arc<busbar_kernel::persistence::facade::CoreStore>>,
-    candidate: CandidateCheck,
-) -> Result<Option<Written>, String> {
-    let Some(plan) = PENDING.get() else {
-        return Ok(None);
-    };
-    let runtime = tokio::runtime::Handle::current();
-    let config = CONFIG_PATH.get().cloned().unwrap_or_default();
-    tokio::task::spawn_blocking(move || {
-        let check = |text: &str, catalog: Option<&str>| {
-            strict_parse(text, catalog)?;
-            candidate(text)
-        };
-        match core {
-            // 5S, 5d and 5C over the opened store (§A6 "Attempts").
-            Some(core) => busbar_migrate::write_with_attempt(
-                &crate::root::migrate_records::Store::new(core, runtime),
-                plan,
-                &settled,
-                &check,
-                &config,
-            ),
-            None => busbar_migrate::write_settled(plan, &settled, &check),
-        }
-    })
-    .await
-    .map_err(|error| format!("the config.yaml upgrade did not finish its write: {error}"))?
-    .map(Some)
-    .map_err(text_of)
 }
 
 /// Steps 4 and 5 together for a converting boot: step 5's refusals are judged before the store is
@@ -583,7 +522,30 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
     }
     let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys);
     facts.moves = moves_of(&files)?;
+    facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
     Ok(facts)
+}
+
+/// One row of the distribution's installed exporter table (`[package.metadata.busbar.installed-exporters]`,
+/// generated into `INSTALLED_EXPORTERS` by `src/linked_gen.rs`): an exporter 1.5.5 linked in that this
+/// distribution ships as a separately installed plugin. The root names no plugin: packaging states it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct InstalledExporter {
+    /// The plugin's identity (its manifest name), the one to install.
+    pub(crate) identity: &'static str,
+    /// The `module:` words a 1.5.5 config named it by.
+    pub(crate) words: &'static [&'static str],
+}
+
+/// `table` as the upgrade reads it ([`busbar_migrate::Moves::installed_exporters`]).
+fn installed_exporters(table: &[InstalledExporter]) -> Vec<busbar_migrate::InstalledExporter> {
+    table
+        .iter()
+        .map(|row| busbar_migrate::InstalledExporter {
+            identity: row.identity.to_owned(),
+            words: row.words.iter().map(|word| (*word).to_owned()).collect(),
+        })
+        .collect()
 }
 
 /// The boundary moves the plane images of `files` declare (ARCH-PLAN E16, ROOT-TERM-CUT G3), read
@@ -809,8 +771,11 @@ fn parse_planned(text: &str) -> Result<Vec<String>, String> {
         Some(grammar) => grammar,
         None => crate::root::boot::start_grammar()?,
     };
+    // A refused section or word names the start scan's skipped secret, plane and auth files, as the
+    // stamped read's refusal does (`appbuild`'s `typed`): a skipped plane's section is otherwise
+    // only an unknown field.
     let deploy = busbar_kernel::config::deploy_from_yaml_str(text, grammar)
-        .map_err(|error| format!("config.yaml: {error}"))?;
+        .map_err(|error| grammar.with_report(format!("config.yaml: {error}")))?;
     Ok(vec![deploy.listen, deploy.admin_listen])
 }
 
@@ -997,6 +962,13 @@ mod tests;
 #[path = "tests/migrate_moves.rs"]
 mod migrate_moves;
 
+/// The config file as it stands on disk now, for a refusal that reports a position in it (G:18); `None` when the
+/// start recorded no config path or the file cannot be read.
+pub(crate) fn config_text() -> Option<String> {
+    CONFIG_PATH
+        .get()
+        .and_then(|path| busbar_migrate::read_config(path).ok())
+}
 #[cfg(test)]
 #[path = "tests/migrate_plane_carry.rs"]
 mod migrate_plane_carry;
