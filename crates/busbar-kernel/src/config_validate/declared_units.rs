@@ -21,6 +21,9 @@ use crate::diagnostics::coded;
 pub struct PlaneUnits {
     /// The instance's name: the `<plane>` of a plane-qualified card key.
     pub instance: String,
+    /// The top-level section its block (and so its own `rate_card:`) is written under: its root
+    /// term, else its instance name.
+    pub section: String,
     /// Every billable class its image declared at describe, in declared order.
     pub classes: Vec<String>,
     /// Whether its image declared legacy names (`D_LEGACY_CLASS`): an unqualified card lane (a
@@ -86,58 +89,70 @@ pub(super) fn judge_declared_units(
         }
     };
     for plane in &planes {
-        let own = if plane.legacy {
-            ""
-        } else {
-            plane.instance.as_str()
-        };
-        let present = if plane.legacy {
-            flat_card_present(card.keys().map(|key| split_plane_lane(key).0))
-        } else {
-            card.keys().any(|key| split_plane_lane(key).0 == own)
-        };
-        if !present {
+        // A plane's own card is keyed by its instance (`<instance><SEP><lane>`, written under its
+        // section); the legacy plane also owns the unqualified lanes of a root (1.5.5) card.
+        let owners = std::iter::once(plane.instance.as_str()).chain(plane.legacy.then_some(""));
+        for own in owners {
+            judge_owner(plane, own, card, lanes, errors);
+        }
+    }
+}
+
+/// [`judge_declared_units`] for the lanes `plane` owns under the card key `own` (its instance, or
+/// `""` for the unqualified lanes of the legacy plane).
+fn judge_owner(
+    plane: &PlaneUnits,
+    own: &str,
+    card: &BTreeMap<String, RateEntryCfg>,
+    lanes: &[String],
+    errors: &mut Vec<String>,
+) {
+    let present = if own.is_empty() {
+        flat_card_present(card.keys().map(|key| split_plane_lane(key).0))
+    } else {
+        card.keys().any(|key| split_plane_lane(key).0 == own)
+    };
+    if !present {
+        return;
+    }
+    let keys: BTreeSet<&str> = lanes
+        .iter()
+        .chain(card.keys())
+        .map(String::as_str)
+        .filter(|key| {
+            let (plane, lane) = split_plane_lane(key);
+            plane == own && !lane.is_empty()
+        })
+        .collect();
+    for key in keys {
+        let lane = split_plane_lane(key).1;
+        let entry = card.get(key);
+        let missing: Vec<&str> = plane
+            .open_classes()
+            .filter(|class| !entry.is_some_and(|entry| entry.units.contains_key(*class)))
+            .collect();
+        if missing.is_empty() {
             continue;
         }
-        let keys: BTreeSet<&str> = lanes
-            .iter()
-            .chain(card.keys())
-            .map(String::as_str)
-            .filter(|key| {
-                let (plane, lane) = split_plane_lane(key);
-                plane == own && !lane.is_empty()
-            })
-            .collect();
-        for key in keys {
-            let lane = split_plane_lane(key).1;
-            let entry = card.get(key);
-            let missing: Vec<&str> = plane
-                .open_classes()
-                .filter(|class| !entry.is_some_and(|entry| entry.units.contains_key(*class)))
-                .collect();
-            if missing.is_empty() {
-                continue;
-            }
-            let path = if own.is_empty() {
-                format!("rate_card['{lane}']")
-            } else {
-                format!("{own}.rate_card['{lane}']")
-            };
-            let classes = missing.join(", ");
-            let said = match entry {
-                Some(_) => format!("{path} prices none of class(es) {classes}"),
-                None => format!("{path} is missing, so it prices none of class(es) {classes}"),
-            };
-            errors.push(
-                coded::config_rate_card_invalid(format!(
-                    "{said}, which plane `{instance}` declares for this lane: a present rate card \
-                     is AUTHORITATIVE and COMPLETE, and usage it cannot price is never served. \
-                     Price each under {path}.units (0 explicitly makes a class free), or remove \
-                     the card to turn usage pricing off",
-                    instance = plane.instance
-                ))
-                .into(),
-            );
-        }
+        let path = if own.is_empty() {
+            format!("rate_card['{lane}']")
+        } else {
+            format!("{}.rate_card['{lane}']", plane.section)
+        };
+        let classes = missing.join(", ");
+        let said = match entry {
+            Some(_) => format!("{path} prices none of class(es) {classes}"),
+            None => format!("{path} is missing, so it prices none of class(es) {classes}"),
+        };
+        errors.push(
+            coded::config_rate_card_invalid(format!(
+                "{said}, which plane `{instance}` declares for this lane: a present rate card \
+                 is AUTHORITATIVE and COMPLETE, and usage it cannot price is never served. \
+                 Price each under {path}.units (0 explicitly makes a class free), or remove \
+                 the card to turn usage pricing off",
+                instance = plane.instance
+            ))
+            .into(),
+        );
     }
 }

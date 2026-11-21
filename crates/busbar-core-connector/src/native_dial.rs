@@ -76,7 +76,7 @@ use crate::outbound::tunnel::{Dialling, Step};
 use crate::outbound::wire::Wire;
 
 /// One socket read. A stack buffer, wiped after each read: it never outlives the call.
-const READ_CHUNK: usize = 16 * 1024;
+pub(crate) const READ_CHUNK: usize = 16 * 1024;
 
 /// The status numbering a native HTTP head is stated in (the far end's `WireStatus` namespace, as the HTTP
 /// transport stated it on the old path, so the breaker's records keep their keys across the switch).
@@ -156,29 +156,52 @@ pub struct Located {
     pub scheme: DialScheme,
 }
 
+/// Why [`locate`] refused a destination: its words are written only when it is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocateRefused {
+    /// Core's scheme table refused the scheme or its carrier.
+    Scheme(busbar_kernel::config_validate::schemes::SchemeRefused),
+    /// The target names no host, carries userinfo, or its host or port is malformed: the words
+    /// naming the part that is wrong.
+    Target(&'static str),
+}
+
+impl std::fmt::Display for LocateRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Scheme(refused) => std::fmt::Display::fmt(refused, f),
+            Self::Target(words) => f.write_str(words),
+        }
+    }
+}
+
+impl std::error::Error for LocateRefused {}
+
 /// Read `target` by core's one scheme table (`busbar_kernel::config_validate::schemes`, dial decision v2 section
 /// 3.2), which configuration validation reads too. Userinfo is refused (it is never a destination's, and
 /// configuration validation refuses it first).
 ///
 /// # Errors
-/// The refusal, in words naming the scheme or the part that is wrong.
-pub fn locate(target: &str) -> Result<Located, String> {
-    let row = dial_scheme_of_url(target).map_err(|refused| refused.to_string())?;
+/// The refusal, its words naming the scheme or the part that is wrong.
+pub fn locate(target: &str) -> Result<Located, LocateRefused> {
+    let row = dial_scheme_of_url(target).map_err(LocateRefused::Scheme)?;
     let (secure, port) = (row.secured, row.default_port);
     let carrier = row
         .carrier(CARRIER_DEFAULT)
-        .map_err(|refused| refused.to_string())?;
+        .map_err(LocateRefused::Scheme)?;
     let rest = target.split_once("://").map_or("", |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() {
-        return Err("the destination names no host".to_owned());
+        return Err(LocateRefused::Target("the destination names no host"));
     }
     if authority.contains('@') {
-        return Err("the destination carries userinfo, which is never dialled".to_owned());
+        return Err(LocateRefused::Target(
+            "the destination carries userinfo, which is never dialled",
+        ));
     }
-    let (host, explicit) = split_port(authority)?;
+    let (host, explicit) = split_port(authority).map_err(LocateRefused::Target)?;
     if host.is_empty() {
-        return Err("the destination names no host".to_owned());
+        return Err(LocateRefused::Target("the destination names no host"));
     }
     let port = explicit.unwrap_or(port);
     let bare = host.trim_start_matches('[').trim_end_matches(']');
@@ -192,15 +215,15 @@ pub fn locate(target: &str) -> Result<Located, String> {
 }
 
 /// `host` and its explicit port, if any. An IPv6 literal is bracketed; a port is 1..=65535.
-fn split_port(authority: &str) -> Result<(&str, Option<u16>), String> {
+fn split_port(authority: &str) -> Result<(&str, Option<u16>), &'static str> {
     let at = if authority.starts_with('[') {
         let close = authority
             .find(']')
-            .ok_or_else(|| "the destination's IPv6 literal is not closed".to_owned())?;
+            .ok_or("the destination's IPv6 literal is not closed")?;
         match &authority[close + 1..] {
             "" => return Ok((authority, None)),
             rest if rest.starts_with(':') => close + 1,
-            _ => return Err("the destination's host is not followed by a port".to_owned()),
+            _ => return Err("the destination's host is not followed by a port"),
         }
     } else {
         match authority.rfind(':') {
@@ -212,7 +235,7 @@ fn split_port(authority: &str) -> Result<(&str, Option<u16>), String> {
         .parse::<u16>()
         .ok()
         .filter(|port| *port != 0)
-        .ok_or_else(|| "the destination's port is not 1..=65535".to_owned())?;
+        .ok_or("the destination's port is not 1..=65535")?;
     Ok((&authority[..at], Some(port)))
 }
 
@@ -282,7 +305,8 @@ pub struct NativeFailure {
 }
 
 impl NativeFailure {
-    fn at(stage: u64, text: impl Into<String>) -> Self {
+    /// A failure at `stage`, in `text`.
+    pub(crate) fn at(stage: u64, text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         Self {
             cause: ConnCause {
                 stage,
@@ -304,7 +328,7 @@ impl NativeFailure {
         self.cause.stage == stage::FRAMER && self.cause.text == BUSY
     }
 
-    fn outbound(text: impl Into<String>) -> Self {
+    fn outbound(text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         Self {
             cause: ConnCause {
                 stage: stage::FRAMER,
@@ -434,7 +458,7 @@ fn take_from(one: &mut Stream, buf: &mut [u8]) -> Option<Result<Piece, NativeFai
                 end: true,
                 status: code.map(class_of),
                 status_code: code,
-                status_namespace: code.map(|_| HTTP_NAMESPACE.to_owned()),
+                status_namespace: code.map(|_| std::borrow::Cow::Borrowed(HTTP_NAMESPACE)),
                 retry_after_secs: retry_after(block.as_slice()),
                 fault: code.and_then(fault_of),
                 reason: None,
@@ -531,8 +555,9 @@ pub struct NativeConnection {
     peer: SocketAddr,
     phase: Phase,
     tls: Option<rustls::ClientConnection>,
-    /// The key the far end is held to, where the destination's anchors pin one.
-    pin: Option<String>,
+    /// The destination's sealed anchors where they pin the key the far end is held to (shared, not
+    /// copied).
+    pin: Option<Arc<crate::tls::client::Sealed>>,
     presented: Arc<AtomicBool>,
     peer_key_pin: Option<String>,
     agreed: Option<Vec<u8>>,
@@ -585,7 +610,7 @@ fn read_clock() -> (Instant, u64) {
 }
 
 fn io_failure(stage: u64) -> impl Fn(io::Error) -> NativeFailure {
-    move |error| NativeFailure::at(stage, error.to_string())
+    move |error| crate::cold::conns::native_failed(stage, &error)
 }
 
 fn session_failure(ended: &Ended) -> NativeFailure {
@@ -668,7 +693,7 @@ impl NativeConnection {
                 })?;
             Some(
                 rustls::ClientConnection::new(Arc::new(config), name)
-                    .map_err(|error| NativeFailure::at(stage::SECURITY, error.to_string()))?,
+                    .map_err(|error| crate::cold::conns::native_failed(stage::SECURITY, &error))?,
             )
         } else {
             None
@@ -702,7 +727,7 @@ impl NativeConnection {
                     } else {
                         stage::CONNECT
                     };
-                    return Err(NativeFailure::at(stage, error.to_string()));
+                    return Err(crate::cold::conns::native_failed(stage, &error));
                 }
             }
         };
@@ -724,7 +749,7 @@ impl NativeConnection {
             peer,
             phase: Phase::Connecting,
             tls,
-            pin: anchors.as_ref().and_then(|sealed| sealed.key_pin.clone()),
+            pin: anchors.filter(|sealed| sealed.key_pin.is_some()),
             presented,
             peer_key_pin: None,
             agreed: None,
@@ -1134,7 +1159,11 @@ impl NativeConnection {
             .peer_certificates()
             .and_then(|chain| chain.first())
             .and_then(|leaf| crate::tls::client::peer_key_pin(leaf.as_ref()));
-        if let Some(pin) = self.pin.as_deref() {
+        if let Some(pin) = self
+            .pin
+            .as_ref()
+            .and_then(|sealed| sealed.key_pin.as_deref())
+        {
             if self.peer_key_pin.as_deref() != Some(pin) {
                 return Err(NativeFailure::at(
                     stage::SECURITY,
@@ -1171,7 +1200,7 @@ impl NativeConnection {
             .as_ref()
             .and_then(|tls| tls.peer_certificates())
             .and_then(|chain| chain.first())
-            .map(|leaf| leaf.as_ref().to_vec());
+            .map(|leaf| -> &[u8] { leaf.as_ref() });
         let conn = ConnIn {
             role: wire::ROLE_CLIENT,
             flags: 0,
@@ -1179,7 +1208,7 @@ impl NativeConnection {
             sni: self.located.name.as_deref().unwrap_or_default(),
             peer: peer.as_ref().map_or("", |text| text.as_str()),
             local: "",
-            tls_peer_cert: leaf.as_deref().unwrap_or_default(),
+            tls_peer_cert: leaf.unwrap_or_default(),
             leftover: &[],
             head: &[],
             local_fingerprint: "",
@@ -1272,7 +1301,9 @@ impl NativeConnection {
         ) {
             if end {
                 return Err(drive::proxy_failure(crate::outbound::tunnel::ProxyFailure(
-                    "the proxy closed the connection before the tunnel was open".to_owned(),
+                    std::borrow::Cow::Borrowed(
+                        "the proxy closed the connection before the tunnel was open",
+                    ),
                 )));
             }
             return Ok(false);
@@ -1303,12 +1334,12 @@ impl NativeConnection {
                 })?;
                 let ready = state.plaintext_bytes_to_read();
                 if ready > 0 {
-                    let at = plain.len();
+                    // Read straight into the zeroed room the buffer lends: no scratch zeroes per read.
                     plain
-                        .extend(&vec![0; ready])
-                        .map_err(|_| NativeFailure::at(stage::FRAMER, "tls read buffer"))?;
-                    tls.reader()
-                        .read_exact(&mut plain[at..])
+                        .read_into(ready, busbar_contract::secure::Tail::Wipe, |room| {
+                            tls.reader().read_exact(room).map(|()| room.len())
+                        })
+                        .map_err(|_| NativeFailure::at(stage::FRAMER, "tls read buffer"))?
                         .map_err(io_failure(stage::SECURITY))?;
                 }
                 authenticated_end = state.peer_has_closed();
@@ -1318,7 +1349,7 @@ impl NativeConnection {
                     .map_err(io_failure(stage::SECURITY))?;
                 authenticated_end = tls
                     .process_new_packets()
-                    .map_err(|error| NativeFailure::at(stage::SECURITY, error.to_string()))?
+                    .map_err(|error| crate::cold::conns::native_failed(stage::SECURITY, &error))?
                     .peer_has_closed();
             }
             cut = end && !authenticated_end;
@@ -1348,7 +1379,7 @@ impl NativeConnection {
             // with this cause, and the connection is never kept.
             self.cause = Some(ConnCause {
                 stage: stage::SECURITY,
-                text: CUT.to_owned(),
+                text: std::borrow::Cow::Borrowed(CUT),
                 outbound: false,
             });
         }
@@ -1534,6 +1565,30 @@ impl NativeConnection {
     fn take_piece(&mut self, stream: u64, buf: &mut [u8]) -> Option<Result<Piece, NativeFailure>> {
         let one = self.streams.iter_mut().find(|one| one.id == stream)?;
         take_from(one, buf)
+    }
+
+    /// The length of the field block of `stream`'s head, when the head is its next waiting piece: what a reader
+    /// that takes the head whole sizes its buffer by (a FETCH, which holds the head to its own cap).
+    pub(crate) fn waiting_head_len(&self, stream: u64) -> Option<usize> {
+        let one = self.streams.iter().find(|one| one.id == stream)?;
+        match one.inbox.front()? {
+            Inbound::Head { block, .. } => Some(block.len()),
+            _ => None,
+        }
+    }
+
+    /// The test's framer in place of the session `begin` makes, its statement acted on as `begin_session`
+    /// acts on `begin`'s (a FETCH carried by a test-double transport).
+    #[cfg(test)]
+    pub(crate) fn framed_by(
+        &mut self,
+        answer: fn(
+            crate::framed_stream::session::Call<'_>,
+            &mut dyn FnMut(busbar_ports::transport::TransportOut<'_>),
+        ),
+    ) -> Result<(), NativeFailure> {
+        self.session = Some(TransportConn::lean(answer, false, Instant::now()));
+        self.apply_last().map(|_| ())
     }
 
     /// `stream`'s [`Stream::last_text`]: the kind of the message its body piece last handed up belongs to.

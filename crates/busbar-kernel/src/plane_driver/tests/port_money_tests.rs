@@ -39,7 +39,10 @@ fn classes() -> Arc<[String]> {
 }
 
 fn usage(rows: &[(&str, u64, u32, u32)]) -> SessionUsage {
-    let mut u = SessionUsage::new();
+    // The plane described every class these rows name (NEEDS 142); the unit's class list is the
+    // money's own second check.
+    let described: Vec<&str> = rows.iter().map(|row| row.0).collect();
+    let mut u = SessionUsage::declaring(&described);
     for &(class, amount, scale, source) in rows {
         u.answer(
             class,
@@ -194,7 +197,7 @@ fn an_end_posts_the_final_counts_then_finishes_and_an_end_with_no_usage_only_fin
     assert_eq!(*seam.log.lock().unwrap(), vec!["checkpoint", "finished"]);
     let seam = Arc::new(Seam::default());
     let m = money(Arc::clone(&seam), Arc::default());
-    m.ended(&ctx(), Ending::End, &SessionUsage::new(), None);
+    m.ended(&ctx(), Ending::End, &SessionUsage::default(), None);
     assert_eq!(*seam.log.lock().unwrap(), vec!["finished"]);
 }
 
@@ -259,7 +262,7 @@ fn a_failed_session_bills_its_accepted_usage_once_and_no_cancel() {
     money(Arc::clone(&seam), Arc::default()).ended(
         &ctx(),
         Ending::Failed,
-        &SessionUsage::new(),
+        &SessionUsage::default(),
         None,
     );
     assert_eq!(

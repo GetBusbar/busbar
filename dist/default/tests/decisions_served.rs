@@ -59,7 +59,7 @@ fn fixture_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn write_configs(dir: &Path, upstream: u16, data: u16, admin: u16, decisions: u16) {
+fn write_configs(dir: &Path, upstream: u16, data: u16, admin: u16) {
     std::fs::write(
         dir.join("providers.yaml"),
         format!("typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:{upstream}\"\n"),
@@ -94,7 +94,6 @@ providers:
     auth: bearer
 models: {{}}
 decisions:
-  ingress: {{ listen: "127.0.0.1:{decisions}" }}
   # #297: the relay's upstream is plaintext loopback; only this plane's own acceptance admits it.
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
   # This date is the release of this synthetic relay fixture, not a provider model.
@@ -161,8 +160,7 @@ fn a_booted_busbar_serves_post_v1_systemone() {
     let (far, seen) = far_end();
     let dir = fixture_dir("one-model");
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    let decisions = common::boot::free_port();
-    write_configs(&dir, far, data, admin, decisions);
+    write_configs(&dir, far, data, admin);
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
     let log_err = log.try_clone().unwrap();
@@ -204,7 +202,7 @@ fn a_booted_busbar_serves_post_v1_systemone() {
         .and_then(|rest| rest.split('"').next())
         .unwrap_or_else(|| panic!("the admin API must mint a key: {minted}"))
         .to_string();
-    let data_addr = format!("127.0.0.1:{decisions}");
+    let data_addr = format!("127.0.0.1:{data}");
     let absent = http_request(
         &data_addr,
         "POST",

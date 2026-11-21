@@ -7,7 +7,7 @@ use busbar_contract::records::OpId;
 
 /// One raw count operation. Its identity and body remain together until acknowledgement.
 #[derive(Clone)]
-pub(super) struct MeteringWrite {
+pub(crate) struct MeteringWrite {
     /// Minted at the first attempt and kept by every retry, so a resend replays at the store.
     op: Option<MeteringAttempt>,
     delta: MeteringDelta,
@@ -157,18 +157,11 @@ impl GovState {
             }
         };
         owner.scope(async {
-        let mut captured = false;
-        let retained_keys = {
-            let mut flight = pending.flight.lock().unwrap_or_else(|p| p.into_inner());
-            let retained_keys = crate::off_path::governance::state::metering_flush_key_set(
-                flight.iter().map(|write| &write.key),
-            );
-            if flight.is_empty() {
-                flight.extend(pending.drain().filter_map(MeteringWrite::new));
-                captured = true;
-            }
-            retained_keys
-        };
+        let (retained_keys, mut captured) = crate::off_path::governance::state::metering_flush_open(
+            &pending.flight,
+            |write| &write.key,
+            |flight| flight.extend(pending.drain().filter_map(MeteringWrite::new)),
+        );
         let mut flushed = 0;
         loop {
             let write = {
