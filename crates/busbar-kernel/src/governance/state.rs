@@ -39,6 +39,18 @@ pub(crate) const REVOCATION_DURABLE_MARKER: &str = "REVOCATION APPLIED (cache re
 
 pub(crate) const ROTATION_DURABLE_MARKER: &str = "ROTATION APPLIED (new secret not returned)";
 
+/// One `PATCH /keys/{id}`: each field `None` leaves the stored value, `Some` replaces it. `allowed_scopes`
+/// is the key's whole grant after the patch (`Some(None)` is never produced by the admin door: a
+/// patch states grants, it never widens a key to every scope).
+#[derive(Default)]
+pub struct KeyEdit {
+    pub enabled: Option<bool>,
+    pub group: Option<Option<String>>,
+    pub allowed_scopes: Option<Option<Vec<busbar_contract::records::ScopeRef>>>,
+    pub labels: Option<std::collections::BTreeMap<String, String>>,
+    pub expires_at: Option<Option<u64>>,
+}
+
 /// Typed commit boundary for credential mutations. Store failures carry no claim of rejection;
 /// Applied identifies a completed durable write whose cache reconciliation failed.
 #[derive(Debug)]
@@ -196,6 +208,7 @@ impl GovState {
             caches,
             concurrent: RwLock::default(),
             budget: Sharded::new(),
+            fleet: Default::default(),
             selected_rates: Arc::new(super::selected_resource::SelectedRates::new()),
             recovery_book: recovery::RecoveryBook::default(),
             correction_claims: claims::AsyncClaimSet::new(),
@@ -204,6 +217,7 @@ impl GovState {
             budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             budget_flush_runner: BudgetFlushRunner::default(),
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
+            storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
             unit_checkpoints,
@@ -415,6 +429,15 @@ impl GovState {
         out.extend_from_slice(&signature);
         out.extend_from_slice(m.signer.kid().as_bytes());
         Some(signature.len())
+    }
+
+    /// Signs `statement` with the engine identity key derived from the configured signing key
+    /// (ENGINE-IDENTITY-PROOF): the key's raw public half and the signature, from one read of the
+    /// signing material, so a concurrent rotation never pairs one key with another's signature.
+    /// `None` = no `auth.signing_key`, and the engine states no identity it can prove.
+    pub fn sign_engine_identity(&self, statement: &[u8]) -> Option<([u8; 32], [u8; 64])> {
+        let m = self.signing_material()?;
+        Some(m.signer.sign_engine_identity(statement))
     }
 
     pub fn record_counts_served_in_era(
@@ -1435,6 +1458,31 @@ impl GovState {
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
             }
+            // FLEET-EXACT (BUDGET-FLEET-CAP): on a shared store this node also spends only the
+            // credit the fleet granted it. A lease short of fleet credit waits out the window; a
+            // lease this node could not top up (the store failed) carries no retry time.
+            if let Err(short) =
+                self.fleet
+                    .check(bucket, map.get(bucket.bucket_id), window, cost, fee)
+            {
+                drop(guards);
+                drop(grant);
+                return Err(crate::cold::governance::state::state_limit_blocked(
+                    bucket.group_name.expect("only group buckets carry caps"),
+                    short.metric,
+                    Some(bucket.window),
+                    bucket.scope,
+                    bucket
+                        .downgrade_to
+                        .filter(|_| short.metric == "budget" && short.exhausted),
+                    if short.exhausted {
+                        super::window_end(bucket.window, now)
+                            .map(|end| end.saturating_sub(now).max(1))
+                    } else {
+                        None
+                    },
+                ));
+            }
         }
 
         let era = crate::rate_apply::era_at(wall_ms());
@@ -1568,6 +1616,21 @@ impl GovState {
             };
             let window = budget_window(bucket.window, now);
             let cells = self.budget.read(bucket.bucket_id);
+            // FLEET-EXACT (BUDGET-FLEET-CAP): a child is refused once this node's fleet credit
+            // on the budget is spent, as one node refuses it once its own spend reaches the cap.
+            if self
+                .fleet
+                .budget_spent(bucket, cells.get(bucket.bucket_id), window, cost)
+            {
+                return Some(crate::cold::governance::state::state_limit_blocked(
+                    bucket.group_name.expect("only group buckets carry caps"),
+                    "budget",
+                    Some(bucket.window),
+                    bucket.scope,
+                    None,
+                    super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
+                ));
+            }
             let Some(cell) = cells
                 .get(bucket.bucket_id)
                 .filter(|cell| cell.window_start >= window)
@@ -1752,6 +1815,17 @@ impl GovState {
     /// weakly. Given by value while the state is built, before it is shared, so every capture
     /// it ever offers has the owner; there is no later bind.
     #[must_use]
+    /// Marks this state as running on the process table of a config that names no `store:` (UD-09).
+    pub fn names_no_store(mut self) -> Self {
+        self.storeless = true;
+        self
+    }
+
+    /// Whether the config names no `store:`, so nothing kept here outlives this process (UD-09).
+    pub fn is_storeless(&self) -> bool {
+        self.storeless
+    }
+
     pub fn with_fee_debt_owner(
         mut self,
         owner: std::sync::Weak<dyn super::fee_debt::FeeDebtAssociate>,

@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
+use crate::io_compat::IoCompat;
 use busbar_contract::crypto::tls as crypto_tls;
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_contract::transport::wire::{ConnectionSecurity, RawIo, SecuredIo, SecuredIoFut};
-use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// A client identity (the key and chain a mutual handshake presents) the TLS stack cannot use.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,10 +83,12 @@ impl rustls::client::danger::ServerCertVerifier for AcceptsAnyCertificate {
     }
 }
 
-/// A server-certificate verifier that runs the ordinary chain-and-name check AND then requires the
-/// peer's SubjectPublicKeyInfo to hash (SHA-256) to one of the pinned values. The pin is layered
-/// OVER the standard verification, never in place of it: a pinned key on an otherwise-invalid chain
-/// is still a refusal.
+/// A server-certificate verifier that runs `inner` AND then requires the peer's
+/// SubjectPublicKeyInfo to hash (SHA-256) to one of the pinned values. Over the ordinary
+/// chain-and-name verifier the pin is layered on top: a pinned key on an otherwise-invalid chain is
+/// still a refusal. Over the unverified verifier it is the pin-only verifier of a `verify: pin`
+/// destination (or holds an operator pin under an explicit `unverified_tls` waiver): the peer is
+/// trusted by its pinned key alone, and the handshake signature still proves it holds that key.
 #[derive(Debug)]
 pub(crate) struct PinnedKeyVerifier {
     pub(crate) inner: Arc<dyn rustls::client::danger::ServerCertVerifier>,
@@ -453,7 +455,7 @@ impl ConnectionSecurity for TlsDial {
                 .try_reserve(plan.requested_bytes())
                 .map_err(std::io::Error::other)?;
             let storage = io.storage;
-            let tokio_io = FuturesAsyncReadCompatExt::compat(io.io);
+            let tokio_io = IoCompat::new(io.io);
             let connector = tokio_rustls::TlsConnector::from(self.config.clone());
             let funded = super::write_progress::handshake(credit, || {
                 connector.connect(self.server_name.clone(), tokio_io)
@@ -473,7 +475,7 @@ impl ConnectionSecurity for TlsDial {
                 .map_err(std::io::Error::other)?,
             );
             let (tls_stream, progress) = super::write_progress::TrackedTls::new(funded, plan)?;
-            let raw: Box<dyn RawIo> = Box::new(TokioAsyncReadCompatExt::compat(tls_stream));
+            let raw: Box<dyn RawIo> = Box::new(IoCompat::new(tls_stream));
             let mut secured = SecuredIo::anonymous(busbar_contract::transport::ConnectionIo {
                 io: raw,
                 progress,

@@ -93,18 +93,23 @@ mod e2e_provider_plaintext_loopback {
             .filter(|row| {
                 row["resource"]
                     .as_str()
-                    .is_some_and(|r| r.contains("providers.open"))
+                    .is_some_and(|r| r.starts_with("provider:open:"))
             })
             .collect();
         assert_eq!(
             connection.len(),
             1,
-            "one row for providers.open: {accepted:?}"
+            "one row for providers.open (provider:open:accept=plaintext): {accepted:?}"
+        );
+        assert_eq!(
+            connection[0]["resource"].as_str(),
+            Some("provider:open:accept=plaintext"),
+            "the row names the provider and the words it accepts"
         );
         assert!(
             !accepted.iter().any(|row| row["resource"]
                 .as_str()
-                .is_some_and(|r| r.contains("providers.shut"))),
+                .is_some_and(|r| r.starts_with("provider:shut:"))),
             "the entry stating no acceptance has no row: {accepted:?}"
         );
         let key = node.mint(&json!({ "name": "pv2-served", "allowed_pools": ["via-open"] }));
@@ -164,7 +169,7 @@ mod e2e_provider_plaintext_loopback {
                 .iter()
                 .any(|row| row["resource"]
                     .as_str()
-                    .is_some_and(|r| r.contains("providers."))),
+                    .is_some_and(|r| r.starts_with("provider:"))),
             "no connection accepts anything"
         );
         let key =

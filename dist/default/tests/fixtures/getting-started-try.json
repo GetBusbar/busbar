@@ -1,0 +1,85 @@
+{
+  "install": "curl -fsSL https://getbusbar.com/install.sh | sh",
+  "part1": {
+    "config": "# config.yaml (dev/minimal, open data plane, local trial only)\nconfig_version: 1                    # the 1.6.0 config stamp: an unstamped file is upgraded as a 1.5.5 config\nstore: { module: memory }\nlisten: \"127.0.0.1:8080\"             # loopback: plaintext is allowed for a local trial (one startup warning)\nauth:\n  chain: [anonymous]                 # open: callers present no credential (a missing chain is refused)\n  role_bindings:\n    anonymous:\n      \"*\": { allowed_pools: [\"*\"] }  # deny by default: even the open caller reaches only what is granted\nproviders:\n  anthropic:\n    api_key: { env: ANTHROPIC_KEY }   # the NAME of the env var to read the key from, NOT the key itself\n\npools:                                # the LLM plane's section; its models live inside it\n  models:\n    claude-sonnet-4-5:\n      provider: anthropic",
+    "steps": [
+      {
+        "name": "run",
+        "cmd": "export ANTHROPIC_KEY=sk-ant-...\n\nBUSBAR_CONFIG=./config.yaml ./busbar",
+        "serve": true
+      },
+      {
+        "name": "health",
+        "cmd": "curl -s http://localhost:8080/healthz",
+        "out": "ok"
+      },
+      {
+        "name": "request",
+        "cmd": "curl -s http://localhost:8080/v1/chat/completions \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\n    \"model\": \"claude-sonnet-4-5\",\n    \"messages\": [{\"role\": \"user\", \"content\": \"What is a busbar?\"}]\n  }' | jq .",
+        "out": "{\n  \"id\": \"chatcmpl-K8xi32Wxb5SyeCwSuDiNd88Q\",\n  \"object\": \"chat.completion\",\n  \"model\": \"claude-sonnet-4-5-20250929\",\n  \"choices\": [\n    { \"index\": 0, \"finish_reason\": \"stop\",\n      \"message\": { \"role\": \"assistant\",\n        \"content\": \"A busbar is a metallic strip or bar that conducts and distributes electric power...\" } }\n  ],\n  \"usage\": { \"prompt_tokens\": 13, \"completion_tokens\": 228, \"total_tokens\": 241 }\n}"
+      },
+      {
+        "name": "stats",
+        "cmd": "curl -s http://localhost:8080/stats | jq .",
+        "out": "{\n  \"lanes\": [\n    {\n      \"model\": \"claude-sonnet-4-5\",\n      \"provider\": \"anthropic\",\n      \"availability\": \"available\",\n      \"breaker_state\": \"closed\",\n      \"ok\": 1,\n      \"err\": 0,\n      \"inflight\": 0,\n      \"usable\": true\n    }\n  ],\n  \"pools\": {}\n}"
+      }
+    ]
+  },
+  "part2": {
+    "config": "# config.yaml, same provider and model, now with client auth and one limit\nconfig_version: 1\nstore: { module: memory }\nlisten: \"127.0.0.1:8080\"                   # loopback: plaintext is allowed for a local trial (one startup warning)\nidentity-providers:\n  admin-tokens: { module: admin-tokens, settings: { sha256: \"${BUSBAR_ADMIN_TOKEN_SHA256}\" } }   # only the digest, never the token\n\nauth:\n  chain:\n    - keys                                    # callers present minted signed keys\n  signing_key: { env: BUSBAR_SIGNING_KEY }    # required with `keys`; `busbar --generate-signing-key`\n  admin_auth: [admin-tokens]                  # a bare identity-provider name (an auth module above)\n\nproviders:\n  anthropic:\n    api_key: { env: ANTHROPIC_KEY }\n\npools:\n  models:                                     # the LLM plane's root; models live inside it\n    claude-sonnet-4-5:\n      provider: anthropic\n\ngroups:\n  demo:\n    limits:\n      - { requests: 2, per: minute }          # the control: two requests a minute, then denial",
+    "steps": [
+      {
+        "name": "run",
+        "cmd": "export BUSBAR_SIGNING_KEY=$(./busbar --generate-signing-key)\nexport BUSBAR_ADMIN_TOKEN='dev-admin-token'\nexport BUSBAR_ADMIN_TOKEN_SHA256=$(printf %s \"$BUSBAR_ADMIN_TOKEN\" | openssl dgst -sha256 -r | cut -d' ' -f1)\n\nBUSBAR_CONFIG=./config.yaml ./busbar",
+        "serve": true
+      },
+      {
+        "name": "mint",
+        "cmd": "# In this second terminal, use the same admin credential set in step 6.\nexport BUSBAR_ADMIN_TOKEN='dev-admin-token'\n\nBUSBAR_CLIENT_TOKEN=$(curl -s -X POST http://127.0.0.1:8081/api/v1/admin/keys \\\n  -H \"Authorization: Bearer $BUSBAR_ADMIN_TOKEN\" -H \"Content-Type: application/json\" \\\n  -d '{\"name\":\"quickstart\",\"group\":\"demo\",\"allowed_pools\":[\"*\"]}' | jq -r .token)"
+      },
+      {
+        "name": "request",
+        "cmd": "curl -s http://localhost:8080/v1/chat/completions \\\n  -H \"Authorization: Bearer $BUSBAR_CLIENT_TOKEN\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\n    \"model\": \"claude-sonnet-4-5\",\n    \"messages\": [{\"role\": \"user\", \"content\": \"Still me?\"}]\n  }' | jq -r '.choices[0].message.content'",
+        "out": "Yes, still you: same key, same group, checked before dispatch."
+      },
+      {
+        "name": "usage",
+        "cmd": "curl -s -H \"Authorization: Bearer $BUSBAR_ADMIN_TOKEN\" \\\n  http://127.0.0.1:8081/api/v1/admin/groups/demo/usage | jq .",
+        "out": "{\n  \"group\": \"demo\",\n  \"enabled\": true,\n  \"buckets\": [\n    { \"window\": \"minute\", \"requests\": 1, \"tokens\": 34, \"spend_cents\": 0, \"requests_cap\": 2 }\n  ],\n  \"as_of\": 1787255822\n}"
+      },
+      {
+        "name": "deny-loop",
+        "cmd": "for i in 1 2 3; do\n  curl -s -o /dev/null -w \"request $i -> HTTP %{http_code}\\n\" \\\n    http://localhost:8080/v1/chat/completions \\\n    -H \"Authorization: Bearer $BUSBAR_CLIENT_TOKEN\" \\\n    -H \"Content-Type: application/json\" \\\n    -d '{\"model\": \"claude-sonnet-4-5\", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}'\ndone",
+        "out": "request 1 -> HTTP 200\nrequest 2 -> HTTP 200\nrequest 3 -> HTTP 429",
+        "also": [
+          "request 1 -> HTTP 200\nrequest 2 -> HTTP 429\nrequest 3 -> HTTP 429"
+        ]
+      },
+      {
+        "name": "deny-body",
+        "cmd": "curl -s http://localhost:8080/v1/chat/completions \\\n  -H \"Authorization: Bearer $BUSBAR_CLIENT_TOKEN\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\": \"claude-sonnet-4-5\", \"messages\": [{\"role\": \"user\", \"content\": \"One more\"}]}' | jq .error",
+        "out": "{\n  \"message\": \"Rate limit exceeded (group 'demo': requests per minute). Please retry after the indicated time.\",\n  \"type\": \"rate_limit_error\",\n  \"param\": null,\n  \"code\": null\n}"
+      }
+    ]
+  },
+  "check": {
+    "upstream": {
+      "part1": {
+        "model": "claude-sonnet-4-5-20250929",
+        "text": "A busbar is a metallic strip or bar that conducts and distributes electric power...",
+        "input_tokens": 13,
+        "output_tokens": 228
+      },
+      "part2": {
+        "model": "claude-sonnet-4-5-20250929",
+        "text": "Yes, still you: same key, same group, checked before dispatch.",
+        "input_tokens": 20,
+        "output_tokens": 14
+      }
+    },
+    "varies": [
+      "id",
+      "as_of"
+    ]
+  }
+}

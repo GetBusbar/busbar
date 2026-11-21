@@ -285,6 +285,10 @@ fn a_refusal_with_out_writes_a_fail_verdict() {
     use busbar_contract::json::JsonValueTrait;
     assert_eq!(verdict.get("status").and_then(|v| v.as_str()), Some("fail"));
     assert_eq!(verdict.get("armed").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        verdict.get("total").and_then(|v| v.as_u64()),
+        Some(busbar_kernel::persistence::store_kit::CASES.len() as u64)
+    );
     assert!(verdict
         .get("reason")
         .and_then(|v| v.as_str())
@@ -300,6 +304,7 @@ fn a_passing_run_is_a_pass_verdict_with_no_reason() {
             suite: "store-kit".into(),
             status: "pass",
             armed: true,
+            total: busbar_kernel::persistence::store_kit::CASES.len(),
             reason: None,
         }
     );

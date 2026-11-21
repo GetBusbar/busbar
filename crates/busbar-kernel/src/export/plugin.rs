@@ -30,7 +30,9 @@ pub use crate::off_path::export::{open_prepared, requires_restart, start};
 #[cfg(test)]
 use busbar_contract::route::Route;
 
-pub(crate) const MAX_INFLIGHT_PLUGIN_DELIVERIES: usize = 64;
+/// Default per-instance admission: the pump's own queue bound, so a healthy instance is never shed below it.
+pub(crate) const MAX_INFLIGHT_PLUGIN_DELIVERIES: usize =
+    busbar_contract::export_calls::MAX_QUEUED_LINES;
 
 pub(crate) fn axis() -> Option<&'static dyn ExportAxis> {
     crate::preflight::root_rows().export_axis

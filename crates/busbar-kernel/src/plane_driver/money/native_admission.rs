@@ -4,7 +4,7 @@
 //! Checked installation of the one native request admission into its existing allocation.
 
 use super::*;
-use crate::governance::{LimitBlocked, PLANE_LANE_SEP};
+use crate::governance::LimitBlocked;
 use crate::plane_driver::request_admission::{AdmissionError, AdmittedRequest, CommittingRequest};
 
 #[derive(Debug)]
@@ -238,7 +238,7 @@ impl PlaneMoney {
             .collect();
         // The instance's name is the caller's own, shared.
         let instance = request.context().instance_name();
-        let lane = format!("{instance}{PLANE_LANE_SEP}");
+        let lane = super::instance_lane(&instance);
         let session_lane = shared(&lane);
         let request_pool = shared(request.pool());
         let plan = request
@@ -343,7 +343,7 @@ impl PlaneMoney {
             return Err(NativeAdmissionError::Phase(AdmissionError::Principal));
         }
         let unit = request.unit();
-        let lane = format!("{}{PLANE_LANE_SEP}", request.context().instance());
+        let lane = super::instance_lane(request.context().instance());
         self.install_child_with(
             parent,
             unit,
@@ -402,7 +402,7 @@ impl PlaneMoney {
             key: request.key().clone(),
             cost: request.cost().clone(),
             pool: request.pool().to_owned(),
-            lane: format!("{}{PLANE_LANE_SEP}", request.context().instance()),
+            lane: super::instance_lane(request.context().instance()),
             classes,
             arrived: request.arrived(),
             mode,
@@ -546,6 +546,7 @@ impl PlaneMoney {
                         child_incurred: false,
                     }),
                     completion: Arc::default(),
+                    grant: Arc::downgrade(grant),
                 });
                 let open = Open::new(
                     money.clone(),

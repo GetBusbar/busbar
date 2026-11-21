@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-9012: Legacy audit table could not be migrated into the durable journal seam at boot"
+title: "BUSBAR-9012: Legacy audit table could not be migrated into the durable journal seam at boot — RETIRED"
 description: "What Busbar error BUSBAR-9012 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-9012
 ---
 
 **Area:** Boot & lifecycle (9xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-busbar found audit history in the legacy durable table but could not copy it into the neutral `plane_records` the durable audit seam now reads at boot — a store read/write hiccup, not a chain-verification failure. The migration is IDEMPOTENT and is retried on the next boot, so the pre-existing history reappears once the store is healthy; until then the seam-backed audit read (`GET /audit`) reflects only records written since this boot.
+RETIRED. Nothing emits this code: serving boots do not copy a legacy audit table. A 1.5 deployment's records, audit history included, are converted once by the 1.6 upgrade, which refuses rather than continue on a partial copy.
 
 ## How to fix it
 
-Investigate the governance store's write path at boot (the same store the audit log persists to). Once it accepts writes, restart so the one-time migration completes and the durable history is restored into the seam; a transient hiccup needs no action beyond confirming the store is healthy.
+Nothing emits this code. See docs/migration-1.6.md.
 
 ---
 

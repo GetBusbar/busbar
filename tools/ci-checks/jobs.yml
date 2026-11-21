@@ -98,6 +98,9 @@ ffi-loom:                              # W1-U0 !2438
   script:
     - if green_skip; then green_exit; fi
     - RUSTFLAGS="--cfg loom" k cargo test -p busbar-ffi --lib --release loom_tests
+    # C-STALE-PANIC's bare-store negative control (IF §14 round 13; busbar#266): the case must fail, so it runs
+    # as should_panic under the test-only cfg (live line: busbar-release ci/core.yml `ffi`).
+    - RUSTFLAGS="--cfg busbar_abi_test_bare_current" k cargo test -p busbar-plugin-test --test cases c_stale_panic
     - k_done
 
 # --- the plugin repos' jobs: lines for busbar-release template/gitlab-ci.yml (W1-FLEET renders them) -------------
@@ -128,3 +131,14 @@ c-alias:
   stage: check
   script:
     - cargo run --locked --quiet -p busbar-ci-checks -- c-alias "$HEADERS"
+
+# ORPHAN-TESTS: every .rs under dist/default/tests and crates/*/tests is compiled by a Cargo target.
+no-uncompiled-tests:
+  stage: check
+  tags: [size-s]
+  extends: .cache-all
+  rules: !reference [.checked, rules]
+  script:
+    - if green_skip; then green_exit; fi
+    - k cargo run --locked --quiet -p busbar-ci-checks -- no-uncompiled-tests
+    - k_done
