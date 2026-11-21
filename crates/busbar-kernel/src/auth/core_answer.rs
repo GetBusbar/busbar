@@ -206,14 +206,12 @@ pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
     answer
 }
 
-/// The `ClientRefusal` a row records and hands a plane to render.
-pub fn client_refusal(row: &Row, text: &str) -> crate::refusal::ClientRefusal {
+/// The `ClientRefusal` a row records and hands a plane to render. `text`: the words of a row that
+/// has none of its own, fixed in the program like the row's own, so the record copies neither.
+pub fn client_refusal(row: &Row, text: &'static str) -> crate::refusal::ClientRefusal {
     crate::refusal::ClientRefusal {
         status: row.status,
         code: row.code,
-        text: match row.text {
-            Some(fixed) => fixed.into(),
-            None => text.to_owned().into(),
-        },
+        text: std::borrow::Cow::Borrowed(row.text.unwrap_or(text)),
     }
 }
