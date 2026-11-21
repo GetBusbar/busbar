@@ -20,7 +20,10 @@ fn a_linked_hook_named_in_config_passes_preflight_and_an_unknown_one_is_refused(
     // This distribution links no hook image of its own: the fixture publishes the linked hook the
     // config names, as the image preparation publishes the facts of any linked hook image.
     crate::root::off_path::hooks::NATIVE.publish(
-        std::collections::BTreeMap::from([(linked_hook_name().to_owned(), linked_hook_name().to_owned())]),
+        std::collections::BTreeMap::from([(
+            linked_hook_name().to_owned(),
+            linked_hook_name().to_owned(),
+        )]),
         std::collections::BTreeSet::from([linked_hook_name().to_owned()]),
         std::collections::BTreeSet::new(),
     );
