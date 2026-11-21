@@ -1,6 +1,6 @@
 # Hooks: your logic on the request path
 
-Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check.
+Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check. A `prompt: rw` hook that names no `on_error` gets `reject`: a rewrite that fails, or that the plane cannot apply to the request, refuses the request rather than letting the content the hook was meant to change go on unchanged.
 
 When a rewrite fails and `on_error` names a fallback hook, core sends the fallback
 the original request projection, subject to that hook's content grants. Partial or
@@ -223,6 +223,11 @@ to the one registered upstream the caller's grant selected, so there is nothing 
 fails applies its own `on_error` exactly as on the pool plane — `on_error: reject` means a control
 an operator declared load-bearing cannot be skipped by being broken.
 
+The order is the pool plane's on every plane: each `prompt: rw` rewrite runs first, then the gates,
+so a gate screens the rewritten request (what would go upstream), never the caller's original. A
+rewrite the plane cannot apply to a tool call or an A2A message follows the rewriting hook's
+`on_error`, as above.
+
 A refusal is answered in the plane's own error vocabulary — MCP `-32000` with the hook's status and
 message, A2A a `-32004` ProtoJSON error body — and is recorded: the MCP per-call log carries the
 reason token `hook_rejected`, distinct from `not_granted`, because "your key does not reach this
@@ -281,7 +286,7 @@ A gate answers with exactly one of:
 - **reject** (`{"reject": {"status": 451, "message": "..."}}`): no upstream is dispatched; the caller gets a dialect-native error. Status clamped to 400 to 499 (default 403) so the caller's SDK catches the right typed class (429 → rate-limit, 401 → auth, …); message sanitized. Fail-closed: a malformed reject degrades to the defaults, never to silently routing the request. With `prompt: ro`, this is the PII-screen primitive: see content, say no, before it leaves your network.
 - **restrict** (`{"restrict": {"tags_any": ["baa"]}}`): only members carrying one of those `tags` may serve. The restriction **persists across failover** (every hop stays inside the surviving set); an empty intersection follows the gate's `on_empty` (default `reject`, fail-closed).
 - **order** (`{"order": [idx, ...]}`): rank the surviving candidates, most-preferred first (omitted members are demoted, not excluded). That order becomes the failover walk: Busbar tries your first choice, and on a pre-first-byte failure walks to your second. You choose the order; the breaker, concurrency caps, and failover budget still apply.
-- **rewrite** (`{"rewrite": {"messages": [...], "tools": [...]}}`): replace the request body (compression, redaction). Requires `prompt: rw`. Note the asymmetry: a hook *receives* messages as `{role, text}` (the flattened projection) but *replies* in body form (`{role, content}`); the system prompt is not rewritable; and a forwarded reply is capped (the plugin documents the cap, 64 KiB for the first-party forwarder), which bounds very large rewrites through the forwarder. Body-only: a rewrite never changes routing, the principal, or the target dialect. It fires **before dispatch and before the routing decision**, so both the decision and every upstream see the rewritten body, and it persists across failover. Token accounting (budgets, metrics) is on the provider-reported usage of the rewritten body: the savings are real and measured. A malformed/oversized rewrite follows `on_error` (default: proceed with the body **unmodified**; a broken compressor never corrupts a request). Pre-existing hazard, not introduced by reasoning-text projection but now more visible because of it: the write-back is **not index-aligned**. A hook that echoes what it was projected as literal `{role, content}` text loses every image/`tool_use`/`tool_result`/`signature`/cache-control block in that turn (only its text survives), and now also promotes any projected reasoning text (or the redacted-reasoning marker) into a real, visible content block shipped upstream. If your `rw` hook only inspects and passes through, prefer returning no `rewrite` (abstain) over echoing the projection verbatim.
+- **rewrite** (`{"rewrite": {"messages": [...], "tools": [...]}}`): replace the request body (compression, redaction). Requires `prompt: rw`. Note the asymmetry: a hook *receives* messages as `{role, text}` (the flattened projection) but *replies* in body form (`{role, content}`); the system prompt is not rewritable; and a forwarded reply is capped (the plugin documents the cap, 64 KiB for the first-party forwarder), which bounds very large rewrites through the forwarder. Body-only: a rewrite never changes routing, the principal, or the target dialect. It fires **before dispatch and before the routing decision**, so both the decision and every upstream see the rewritten body, and it persists across failover. Token accounting (budgets, metrics) is on the provider-reported usage of the rewritten body: the savings are real and measured. A malformed/oversized rewrite, or one the plane answers it cannot apply to this request (`R_INVALID`: the plane keeps the original), is the hook's failure and follows `on_error`. A `prompt: rw` hook that names no `on_error` fails closed (`reject`: a 503, and the unmodified body goes nowhere); an optional transformation such as a compressor sets `on_error: nothing` to proceed with the body **unmodified** instead. Either way a broken rewrite never corrupts a request, and the hook's audit record says `modify` only for a rewrite the plane applied (one it could not apply is recorded `pass`, failed). Pre-existing hazard, not introduced by reasoning-text projection but now more visible because of it: the write-back is **not index-aligned**. A hook that echoes what it was projected as literal `{role, content}` text loses every image/`tool_use`/`tool_result`/`signature`/cache-control block in that turn (only its text survives), and now also promotes any projected reasoning text (or the redacted-reasoning marker) into a real, visible content block shipped upstream. If your `rw` hook only inspects and passes through, prefer returning no `rewrite` (abstain) over echoing the projection verbatim.
 
 ## Ordering
 
@@ -314,7 +319,9 @@ A gate answers with exactly one of:
 |---|---|
 | Hook is slow | Cut off at `timeout_ms` (default 1 ms; raise it when your hook hits a DB or the network), decision coerced to `on_error` |
 | Hook errors, returns garbage, or is saturated | Same: `on_error` |
-| `on_error: nothing` (default) | **Does not participate**: the failing gate drops out of the decision entirely and can never displace another gate's verdict. The right posture for gates whose job is orthogonal to routing (a compressor, a logger-gate): their failure should never reshape traffic. |
+| A rewrite the plane cannot apply to the request | The plane keeps the original; the rewriting hook has failed, so its `on_error` applies (`reject` refuses the request; any other keeps the original) |
+| No `on_error` named | `reject` for a `prompt: rw` hook (a rewrite must not fail open); `nothing` for every other grant |
+| `on_error: nothing` (default except `prompt: rw`) | **Does not participate**: the failing gate drops out of the decision entirely and can never displace another gate's verdict. The right posture for gates whose job is orthogonal to routing (a compressor, a logger-gate): their failure should never reshape traffic. |
 | `on_error: weighted` | Falls back to the weighted floor: a broken hook is indistinguishable from no hook. Behaviorally identical to `nothing` (in the concurrent reconcile both mean "didn't participate"); the two names exist so a config reads correctly: `weighted` for ordering gates, `nothing` for everything else. |
 | `on_error: first` | Config order, deterministic |
 | `on_error: reject` | Fail closed with a 503, for security gates, where an unscreened request is worse than none. Docs mandate this for security gates. |
@@ -380,13 +387,22 @@ hook's decision logic is the same on either path.
 
 ## Management calls: `configure`, `describe`, `status`
 
-- **`configure`**: a hook plugin receives its `settings:` map when it is opened. A live change is
-  pushed with `PATCH /api/v1/admin/hooks/{name}/settings`: Busbar calls `configure` with the hook's
-  instance name, the new settings and a `settings_version`. The plugin must acknowledge that exact
-  version within 5s; only an exact acknowledgment commits the change (audited, versioned,
-  persisted). A refusal or timeout commits nothing and the operator gets a `400`. A
-  forwarder validates its own settings (a refused value refuses the whole push) and applies an
-  acknowledged change to the next call.
+- **Settings and admin writes**: a hook plugin receives its `settings:` map when it is opened.
+  Every admin write to the hooks (`POST /api/v1/admin/hooks`, `PUT` and `DELETE
+  /api/v1/admin/hooks/{name}`, `PATCH /api/v1/admin/hooks/{name}/settings`) builds a new
+  configuration generation the way a reload does: every hook it leaves is opened afresh with its
+  settings, the edited overlay is persisted, and only then is the new generation published. The
+  next call runs on the reopened hook; a deleted hook is closed and no longer called. Nothing is
+  committed on a refusal, and the running generation keeps serving with the old settings:
+  - the edited hook's own open refused, failed or timed out: `400` with reason `hook_no_ack`, the
+    hook's own words in `details.text`;
+  - any other refusal of the candidate: `400` with reason `config_candidate_refused` and
+    `details: {cause, detail}`, where `cause` is `instance_open_failed` (another instance did not
+    open; `detail` names it) or `candidate_invalid` (the candidate failed its build or validation).
+
+  A write serializes with other configuration changes for the length of one full reopen. Metric
+  series of the hook whose name and declaration are unchanged carry on across the write; a refused
+  write never touches them.
 - **Schema (`D_SCHEMA`)**: a hook image states its settings JSON Schema in its describe (`D_SCHEMA`),
   which admission holds to the authoritative-schema rules. Busbar serves that admitted schema at
   `GET /api/v1/admin/hooks/{name}/schema`; the schema a package's Statement carries is served only
