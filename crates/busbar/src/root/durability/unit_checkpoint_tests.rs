@@ -80,7 +80,7 @@ impl ActualStore {
         .expect("stage the actual Store");
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
-                "providers": {}, "auth": {"chain": []},
+                "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": {"module": module, "settings": {
                     "db_path": self.path.join("application.sqlite"),
                     "input_budget_bytes": 16 * 1024 * 1024,
