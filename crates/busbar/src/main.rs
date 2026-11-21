@@ -27,8 +27,11 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 /// Test builds count every allocation for the per-request work-budget gate (`perf/work-budget.toml`).
 #[cfg(all(not(target_env = "msvc"), test))]
 #[global_allocator]
-static GLOBAL: stats_alloc::StatsAlloc<tikv_jemallocator::Jemalloc> =
-    stats_alloc::StatsAlloc::new(tikv_jemallocator::Jemalloc);
+static GLOBAL: stats_alloc::StatsAlloc<
+    busbar_contract::size_census::Census<tikv_jemallocator::Jemalloc>,
+> = stats_alloc::StatsAlloc::new(busbar_contract::size_census::Census(
+    tikv_jemallocator::Jemalloc,
+));
 
 /// The allocator's build-time `malloc_conf` (`.cargo/config.toml` `JEMALLOC_SYS_WITH_MALLOC_CONF`)
 /// is the binary's, and the test build links the same jemalloc: what holds here holds in `busbar`.
@@ -1440,6 +1443,10 @@ async fn run(
         Arc::clone(&listener_plan),
         root::plane_node::node(),
         Arc::clone(&export_observers),
+        // The kernel the admin trust verbs decide in (`admin_trust` below): every reload judges in its book.
+        services
+            .kernel()
+            .unwrap_or_else(|| die("native candidate factory has no serving kernel")),
     );
     let root_rules = Arc::new(
         root_rules
@@ -2244,6 +2251,11 @@ mod native_full_journal;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_connection_clocks.rs"]
 mod native_connection_clocks;
+
+/// RSS-PER-CALL: a served, priced, settled call leaves no live heap behind, on the fixture.
+#[cfg(all(test, distribution_root, unix, not(target_env = "msvc")))]
+#[path = "tests/native_retained_memory.rs"]
+mod native_retained_memory;
 
 #[cfg(all(test, unix))]
 #[test]
