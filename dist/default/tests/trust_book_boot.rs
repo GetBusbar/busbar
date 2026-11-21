@@ -325,8 +325,8 @@ fn r305_probe_which_keys_the_book_lists_after_connect() {
     let agent = Scripted::start(200, &signed_card("1"));
     let unpinned = Scripted::start(200, &card("1"));
     let node = boot(&agent, &unpinned);
-    let _ = connect(&node, AGENT);
-    let _ = connect(&node, UNPINNED);
+    let a = connect(&node, AGENT).1;
+    let u = connect(&node, UNPINNED).1;
     let listed = book(&node);
     let keys: Vec<String> = listed["items"]
         .as_array()
@@ -336,5 +336,5 @@ fn r305_probe_which_keys_the_book_lists_after_connect() {
                 .collect()
         })
         .unwrap_or_default();
-    panic!("P305 keys: {}", keys.join(" "));
+    panic!("P305 {a}/{u} n={} keys: {}", keys.len(), keys.join(" "));
 }
