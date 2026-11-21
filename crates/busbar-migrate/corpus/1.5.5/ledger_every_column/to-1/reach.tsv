@@ -1,0 +1,2 @@
+vk_ops	pool:*	pool:*	-
+vk_team	pool:batch,pool:fast	pool:batch,pool:fast	-
