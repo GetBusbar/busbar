@@ -43,21 +43,6 @@ pub(crate) struct ReleaseAsset {
     pub filename: String,
 }
 
-#[must_use]
-pub(crate) fn release_asset(github: &str) -> Option<ReleaseAsset> {
-    release_asset_for(github, env!("BUSBAR_BUILD_TARGET"))
-}
-
-#[must_use]
-pub(crate) fn release_asset_for(github: &str, target: &str) -> Option<ReleaseAsset> {
-    let (path, tag) = github.split_once('@')?;
-    let (org, repo) = path.split_once('/')?;
-    if org.is_empty() {
-        return None;
-    }
-    pack_asset(repo, tag, target)
-}
-
 fn pack_asset(repo: &str, tag: &str, target: &str) -> Option<ReleaseAsset> {
     // The file name is joined under a directory: no part of the pin may add a path separator.
     if repo.is_empty() || tag.is_empty() || repo.contains(['/', '\\']) || tag.contains(['/', '\\'])
