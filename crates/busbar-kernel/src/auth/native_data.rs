@@ -506,11 +506,11 @@ impl NativeDataRoute {
         // core's binding (D6), so a plane need not restate it. A chain that never answers 401
         // writes none.
         .or_else(|| {
-            (!open)
-                .then(|| {
-                    super::resource_metadata::challenge(seat.public_url(), seat.audience.as_deref())
-                })
-                .flatten()
+            if open {
+                None
+            } else {
+                super::resource_metadata::challenge(seat.public_url(), seat.audience.as_deref())
+            }
         });
         if !seat.driver.caller().same_incarnation(target.caller())
             || !Arc::ptr_eq(seat.driver.core(), owners.generation.core())
