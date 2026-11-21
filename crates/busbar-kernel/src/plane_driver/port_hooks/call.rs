@@ -30,7 +30,7 @@ pub(super) struct Input<'a> {
     /// for a call made while the request itself allows its hooks.
     pub grant: Option<&'a crate::host_services::HookGrant>,
     pub candidates: &'a Candidates,
-    pub quantities: &'a Arc<[(Box<str>, f64)]>,
+    pub quantities: &'a Arc<super::Quantities>,
     /// A stage tap's facts; `None` on a request-stage call.
     pub stage: Option<&'a Arc<StageFacts>>,
     pub context: &'a crate::host_services::InvocationContext,
@@ -159,7 +159,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             None
         },
         content_type: if content {
-            input.projection.content_type.clone()
+            input.projection.content_type.as_ref().map(Arc::clone)
         } else {
             None
         },
@@ -286,6 +286,7 @@ async fn invoke(
         // No term at all for a call that did not ask for the route cost.
         let terms: Terms<'_> = input
             .quantities
+            .0
             .iter()
             .filter(|_| priced)
             .map(|(class, expected_units)| CostTermIn {

@@ -37,13 +37,16 @@ pub trait Shape {
     /// `members` of a pick, as the unit's hooks leave them: the walk's own pool (`primary`) or a
     /// The members are lent: a unit whose hooks leave them as they are answers the same list
     /// (`Cow::Borrowed`) and copies nothing; a narrowed or re-tiered list is its own. A borrowed
-    /// answer is `members` itself or a run of it, never a list from elsewhere.
+    /// answer is `members` itself or a run of it, never a list from elsewhere. `order` is the
+    /// walk's own list, lent empty: the hooks' order of the members, written into it (left empty,
+    /// the pick is the walk's own).
     fn shape<'m>(
         &self,
         pool: &str,
         members: &'m [Member],
         primary: bool,
-    ) -> Option<(Cow<'m, [Member]>, Vec<DestinationId>)>;
+        order: &mut Vec<DestinationId>,
+    ) -> Option<Cow<'m, [Member]>>;
 }
 
 /// The walk's whole budget over `pool`, seconds: the pool's request timeout, `0` for a pool that is
@@ -195,6 +198,9 @@ pub struct Walk {
     hops: usize,
     /// Members taken so far, every path counted.
     taken: u32,
+    /// The hooks' order of the current pick's members ([`Shape::shape`]): one list, cleared and
+    /// refilled pick to pick.
+    order: Vec<DestinationId>,
 }
 
 impl Walk {
@@ -207,6 +213,7 @@ impl Walk {
             phase: Phase::Primary(pool.clone()),
             hops: 0,
             taken: 0,
+            order: Vec::new(),
         }
     }
 
@@ -218,6 +225,7 @@ impl Walk {
             phase: Phase::Shed(Shed::empty_pool()),
             hops: 0,
             taken: 0,
+            order: Vec::new(),
         }
     }
 
@@ -332,10 +340,7 @@ impl Walk {
                         return Step::Shed(pool_shed(ports, &name, &[], now, token));
                     };
 
-                    let kept = |walk: &mut Self| {
-                        walk.shaped(pool, shape, primary)
-                            .map(|(members, _)| members)
-                    };
+                    let kept = |walk: &mut Self| walk.shaped(pool, shape, primary);
                     match &pool.on_exhausted {
                         OnExhausted::Status503 => {
                             return Step::Shed(match kept(self) {
@@ -411,7 +416,7 @@ impl Walk {
         }
         let pool = ports.pools.get(pool_name)?;
         let primary = matches!(&self.phase, Phase::Primary(name) if *name == pool_name);
-        let (members, _) = self.shaped(pool, Some(shape), primary).ok()?;
+        let members = self.shaped(pool, Some(shape), primary).ok()?;
         let member = members
             .iter()
             .find(|m| m.destination == destination)?
@@ -449,8 +454,10 @@ impl Walk {
             primary,
             now,
         } = at;
-        let (members, order) = self.shaped(pool, shape, primary)?;
-        let Some(mut picked) = pick_among(
+        let members = self.shaped(pool, shape, primary)?;
+        // The hooks' order is lent to the pick out of the walk, and handed back after it.
+        let order = std::mem::take(&mut self.order);
+        let picked = pick_among(
             &PickInput {
                 breaker: ports.breaker,
                 capacity: ports.capacity,
@@ -463,24 +470,20 @@ impl Walk {
                 token,
             },
             &mut self.ctx,
-        ) else {
+        );
+        let chosen = picked.and_then(|mut picked| {
+            let member = members
+                .iter()
+                .find(|m| m.destination == picked.destination)
+                .cloned()?;
+            let probe = picked.take_probe_epoch();
+            Some((member, picked.permit, probe))
+        });
+        self.order = order;
+        let Some((member, permit, probe)) = chosen else {
             return Ok(None);
         };
-        let Some(member) = members
-            .iter()
-            .find(|m| m.destination == picked.destination)
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        let probe = picked.take_probe_epoch();
-        Ok(Some(self.take(
-            &pool.name,
-            member,
-            picked.permit,
-            probe,
-            !primary,
-        )))
+        Ok(Some(self.take(&pool.name, member, permit, probe, !primary)))
     }
 
     /// `pool`'s admissible members as the unit's hooks `shape` them for a pick of the walk's own
@@ -491,16 +494,19 @@ impl Walk {
         pool: &'p Pool,
         shape: Option<&dyn Shape>,
         primary: bool,
-    ) -> Result<(Cow<'p, [Member]>, Vec<DestinationId>), Shed> {
+    ) -> Result<Cow<'p, [Member]>, Shed> {
+        self.order.clear();
         let admissible = pool.admissible_members();
         let Some(shape) = shape else {
-            return Ok((Cow::Borrowed(admissible), Vec::new()));
+            return Ok(Cow::Borrowed(admissible));
         };
-        shape.shape(&pool.name, admissible, primary).ok_or_else(|| {
-            let shed = Shed::restrict_no_lane();
-            self.phase = Phase::Shed(shed.clone());
-            shed
-        })
+        shape
+            .shape(&pool.name, admissible, primary, &mut self.order)
+            .ok_or_else(|| {
+                let shed = Shed::restrict_no_lane();
+                self.phase = Phase::Shed(shed.clone());
+                shed
+            })
     }
 
     /// Take `member` of `pool` for the next attempt: excluded from every pick of the unit after it.

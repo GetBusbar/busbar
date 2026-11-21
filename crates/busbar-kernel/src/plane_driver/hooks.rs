@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use busbar_contract::kept::Text;
 use busbar_contract::signal::SignalBag;
 use busbar_kernel_audit::record::HookApplied;
 
@@ -66,22 +67,22 @@ pub type HookRead = Arc<
 pub struct CandidateFacts {
     /// The member's stable index in the pool (what an order names).
     pub idx: usize,
-    /// The member's model.
-    pub model: String,
-    /// The member's provider.
-    pub provider: String,
+    /// The member's model: the operator's shared text, or the member's own name.
+    pub model: Text,
+    /// The member's provider: its route's shared text.
+    pub provider: Text,
     /// The member's weight.
     pub weight: u32,
     /// The member's context ceiling.
     pub context_max: Option<usize>,
-    /// The member's tier.
-    pub tier: Option<String>,
+    /// The member's tier: the operator's shared text.
+    pub tier: Option<Text>,
     /// The member's cost per million tokens.
     pub cost_per_mtok: Option<f64>,
     /// The host's plane-declared cost terms, already priced for this lane and generation.
     pub route_cost: SignalBag,
-    /// The member's tags.
-    pub tags: Vec<String>,
+    /// The member's tags: the operator's list, shared.
+    pub tags: Arc<[String]>,
     /// The member's latency average, in milliseconds.
     pub latency_ms: Option<f64>,
     /// The member's free concurrency.
@@ -96,19 +97,11 @@ pub struct CandidateFacts {
     pub latency_p95_ms: Option<u64>,
 }
 
-/// The candidates of the pool the walk routes a unit over.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Candidates {
-    /// The pool.
-    pub pool: String,
-    /// Its live members, in pool order.
-    pub members: Vec<CandidateFacts>,
-}
-
 /// A restrict a hook decided: only members carrying one of `tags_any`; `on_empty` when none does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restrict {
-    /// The tags, any of which admits a member: the deciding hook's own, moved out of its answer.
+    /// The tags, any of which admits a member: the deciding hook's own, moved out of its answer
+    /// as it wrote them (none empty once trimmed); each is read without its surrounding space.
     pub tags_any: Vec<Box<str>>,
     /// What an empty intersection does.
     pub on_empty: PolicyOnError,
@@ -116,10 +109,14 @@ pub struct Restrict {
     pub name: std::sync::Arc<str>,
 }
 
-/// Whether a member carrying `tags` is admitted by `r`: it carries one of the restrict's tags.
+/// Whether a member carrying `tags` is admitted by `r`: it carries one of the restrict's tags
+/// (each read without its surrounding space).
 fn admits(r: &Restrict, tags: &[String]) -> bool {
-    tags.iter()
-        .any(|tag| r.tags_any.iter().any(|wanted| **wanted == **tag))
+    tags.iter().any(|tag| {
+        r.tags_any
+            .iter()
+            .any(|wanted| wanted.trim() == tag.as_str())
+    })
 }
 
 /// THE CONSTRAINT THE HOOKS PUT ON THE WALK.
@@ -127,11 +124,13 @@ fn admits(r: &Restrict, tags: &[String]) -> bool {
 pub struct Constraint {
     /// The members of the routed pool the walk may pick from (`None` = every one).
     pub keep: Option<Vec<usize>>,
-    /// The order the walk tries them in (`None` = the walk's own pick).
-    pub order: Option<Vec<usize>>,
+    /// The order the walk tries them in (`None` = the walk's own pick): the deciding hook's own
+    /// list of member indexes, moved out of its answer.
+    pub order: Option<Vec<u32>>,
     /// An unordered preferred set; all other kept members remain fallback. Ordinary ranking,
     /// configured tiers and weighted rotation apply inside each group; affinity keeps precedence.
-    pub prioritize: Option<Vec<usize>>,
+    /// The deciding hook's own list of member indexes, moved out of its answer.
+    pub prioritize: Option<Vec<u32>>,
     /// The deciding name of the installed order or preferred set: the strategy word of a bound
     /// strategy, else the hook name.
     pub policy: Option<std::sync::Arc<str>>,
@@ -139,31 +138,53 @@ pub struct Constraint {
     pub restricts: Vec<Restrict>,
 }
 
+/// The restricts of a [`Constraint`] that narrow one list of members ([`Constraint::enforce`]):
+/// a member is kept when every one of them admits it.
+#[derive(Debug)]
+pub struct Narrowing<'c> {
+    held: smallvec::SmallVec<[&'c Restrict; 4]>,
+}
+
+impl Narrowing<'_> {
+    /// Whether a member carrying `tags` is kept.
+    #[must_use]
+    pub fn admits(&self, tags: &[String]) -> bool {
+        self.held.iter().all(|held| admits(held, tags))
+    }
+}
+
+/// Whether `index` (a member's index in its pool) is one of `indexes` (a hook's list).
+#[must_use]
+pub fn names_index(indexes: &[u32], index: usize) -> bool {
+    indexes
+        .iter()
+        .any(|named| usize::try_from(*named).is_ok_and(|named| named == index))
+}
+
 impl Constraint {
+    /// The restricts that narrow `members`, in the order they were decided: a member is kept when
+    /// every one of them admits it ([`Narrowing::admits`]). A restrict that would leave no member
+    /// either fails the walk or (`Weighted`) is passed over. No narrowed list is built: the caller
+    /// asks the narrowing of each member it holds.
     pub fn enforce<'m>(
         &self,
         members: impl IntoIterator<Item = (usize, &'m [String])> + Clone,
-    ) -> Result<Vec<usize>, &Restrict> {
-        // The restricts that narrow the members, in the order they were decided: a member is
-        // kept when every one of them admits it. A restrict that would leave no member either
-        // fails the walk or (`Weighted`) is passed over. No narrowed list is built on the way:
-        // only the kept indices, which the caller keeps.
-        let mut narrowing = smallvec::SmallVec::<[&Restrict; 4]>::new();
+    ) -> Result<Narrowing<'_>, &Restrict> {
+        let mut narrowing = Narrowing {
+            held: smallvec::SmallVec::new(),
+        };
         for r in &self.restricts {
-            let leaves_one = members.clone().into_iter().any(|(_, tags)| {
-                admits(r, tags) && narrowing.iter().all(|held| admits(held, tags))
-            });
+            let leaves_one = members
+                .clone()
+                .into_iter()
+                .any(|(_, tags)| admits(r, tags) && narrowing.admits(tags));
             if leaves_one {
-                narrowing.push(r);
+                narrowing.held.push(r);
             } else if !matches!(r.on_empty, PolicyOnError::Weighted) {
                 return Err(r);
             }
         }
-        Ok(members
-            .into_iter()
-            .filter(|(_, tags)| narrowing.iter().all(|held| admits(held, tags)))
-            .map(|(idx, _)| idx)
-            .collect())
+        Ok(narrowing)
     }
 }
 
@@ -195,6 +216,34 @@ mod tests {
         Ok(kept.into_iter().map(|(idx, _)| idx).collect())
     }
 
+    /// The members `constraint`'s narrowing keeps, in their order.
+    fn kept_of<'c>(
+        constraint: &'c Constraint,
+        members: &[(usize, &[String])],
+    ) -> Result<Vec<usize>, &'c Restrict> {
+        let narrowing = constraint.enforce(members.iter().copied())?;
+        Ok(members
+            .iter()
+            .filter(|(_, tags)| narrowing.admits(tags))
+            .map(|(idx, _)| *idx)
+            .collect())
+    }
+
+    #[test]
+    fn a_restrict_tag_is_read_without_its_surrounding_space() {
+        let held = members(&[&["a"], &["b"]]);
+        let lent: Vec<(usize, &[String])> = held
+            .iter()
+            .enumerate()
+            .map(|(at, tags)| (at, tags.as_slice()))
+            .collect();
+        let constraint = Constraint {
+            restricts: vec![restrict(&[" b "], PolicyOnError::Reject)],
+            ..Constraint::default()
+        };
+        assert_eq!(kept_of(&constraint, &lent), Ok(vec![1]));
+    }
+
     fn restrict(tags: &[&str], on_empty: PolicyOnError) -> Restrict {
         Restrict {
             tags_any: tags.iter().map(|tag| (*tag).into()).collect(),
@@ -219,12 +268,11 @@ mod tests {
             .map(|(at, tags)| (at + 10, tags.as_slice()))
             .collect();
         let kept = |restricts: Vec<Restrict>| {
-            Constraint {
+            let constraint = Constraint {
                 restricts,
                 ..Constraint::default()
-            }
-            .enforce(lent.iter().copied())
-            .map_err(|refusing| refusing.tags_any.clone())
+            };
+            kept_of(&constraint, &lent).map_err(|refusing| refusing.tags_any.clone())
         };
         assert_eq!(kept(Vec::new()), Ok(vec![10, 11, 12, 13]));
         assert_eq!(
@@ -294,7 +342,7 @@ mod tests {
                         ..Constraint::default()
                     };
                     assert_eq!(
-                        constraint.enforce(lent.iter().copied()),
+                        kept_of(&constraint, &lent),
                         listed(&constraint, &lent),
                         "{:?}",
                         constraint.restricts
