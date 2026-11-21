@@ -89,6 +89,13 @@ fn lifted(deploy: &DeployCfg, term: &str) -> Vec<&'static str> {
     if deploy.plane_insecure_transport.contains_key(term) {
         out.push("insecure_transport");
     }
+    if let Some(words) = deploy.plane_reserved.get(term) {
+        for word in crate::config::prepass::PLANE_SECTION_CORE_WORDS {
+            if words.get(word).is_some() {
+                out.push(word);
+            }
+        }
+    }
     out
 }
 
