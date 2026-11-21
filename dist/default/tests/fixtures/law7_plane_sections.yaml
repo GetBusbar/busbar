@@ -1,14 +1,14 @@
-tools:
+mcp:
   format: 2
   canonical_uri: "http://127.0.0.1:{data_port}/mcp"
   resource: { authorization_servers: ["http://127.0.0.1:{admin_port}"] }
   servers:
-    t1: { url: "https://t.example/rpc", pin: { mechanism: unpinned } }
-agents:
+    t1: { core_upstream: true, url: "https://t.example/rpc", pin: { mechanism: unpinned } }
+a2a:
   format: 2
   agents:
     a1: { url: "https://a.example/card", pin: unpinned }
-streams:
+streaming:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
   session:
     model: test-model

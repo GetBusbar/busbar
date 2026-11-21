@@ -45,7 +45,7 @@ const LLM_TERM: &str = busbar_contract::section::RESERVED_POOLS_KEY;
 pub(crate) struct RateCard {
     /// The plane's `rate_card:` map, as the document writes it: model -> entry (`units:
     /// { input, output, cache_read, cache_write, .. }`).
-    pub(crate) lanes: serde_json::Value,
+    pub(crate) lanes: busbar_contract::json::Value,
     /// The plane's `fees: { per_request }` (flat cents per request).
     pub(crate) per_request_fee: i64,
 }
@@ -122,20 +122,32 @@ impl NativeFixture {
         (addr, serving)
     }
 
-    /// A bearer for a fresh virtual data key named `name` (no grant field named: every pool),
-    /// minted by the App's governance as the admin API mints one, valid for the mint policy's
-    /// default key lifetime. The data chain's `keys` arm verifies it.
-    pub(crate) async fn mint(&self, name: &str) -> String {
+    /// A bearer for a fresh virtual data key named `name`, granted exactly the pools `pools`
+    /// (`allowed_pools`; a key that states no grant reaches nothing, the deny-by-default grant
+    /// rule), minted by the App's governance as the admin API mints one, valid for the mint
+    /// policy's default key lifetime. The data chain's `keys` arm verifies it.
+    pub(crate) async fn mint(&self, name: &str, pools: &[&str]) -> String {
+        self.mint_key(name, pools).await.1
+    }
+
+    /// [`NativeFixture::mint`], with the key record the governance stored for it: a test that
+    /// reads the key's own usage or its group names it by this record.
+    pub(crate) async fn mint_key(
+        &self,
+        name: &str,
+        pools: &[&str],
+    ) -> (busbar_contract::records::VirtualKey, String) {
         let app = self.app.load();
         let governance = app
             .governance
             .as_ref()
             .expect("the App governs keys on the application Store");
         let now = busbar_kernel::store::now();
-        let (_, secret) = governance
+        let (key, secret) = governance
             .mint_signed_async(
                 busbar_kernel::governance::NewKeySpec {
                     name: name.to_owned(),
+                    allowed_pools: Some(pools.iter().map(|pool| (*pool).to_owned()).collect()),
                     ..Default::default()
                 },
                 now + busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,
@@ -143,10 +155,11 @@ impl NativeFixture {
             )
             .await
             .expect("mint a data key");
-        secret
+        let bearer = secret
             .expose(&busbar_kernel::seal::lend())
             .as_str()
-            .to_owned()
+            .to_owned();
+        (key, bearer)
     }
 }
 
@@ -190,6 +203,10 @@ const CHILD: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE_CHILD";
 const WITNESS: &str = "native-listener-fixture: exercised";
 /// How long one fixture child may run, boot included.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long one fixture step (an answer, a join at teardown) may take, the bound this file's
+/// waits already use: well inside [`CHILD_TIMEOUT`], so a stuck step is named by its own
+/// refusal instead of timing the whole child out.
+const STEP: Duration = Duration::from_secs(10);
 
 /// A fixture boots one whole deployment, and a process boots once: its process-wide rows (the
 /// deployment id the host vtable keeps once, the connector's carrier hand-over) belong to that
@@ -197,6 +214,10 @@ const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
 /// test thread's name, [`CHILD`] set), and here judges the child: it must exit successfully
 /// within [`CHILD_TIMEOUT`] and print [`WITNESS`]. Returns `true` in the child, which runs the
 /// fixture.
+///
+/// The child's output is read while it runs, on its own thread: a child whose log outgrows the
+/// pipe would otherwise block on its next write and be judged timed out, and a child that does
+/// time out is judged with everything it printed, so the step it stopped at is named.
 fn in_own_process() -> bool {
     if std::env::var_os(CHILD).is_some() {
         return true;
@@ -220,34 +241,42 @@ fn in_own_process() -> bool {
             .spawn()
             .expect("start the fixture test in its own process"),
     );
+    let mut stdout = child.0.stdout.take().expect("the fixture child's output");
+    // Ends when the child's end of the pipe closes: at its exit, or once it is killed.
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = Vec::new();
+        stdout
+            .read_to_end(&mut output)
+            .expect("read the fixture child's output");
+        String::from_utf8_lossy(&output).into_owned()
+    });
     let until = std::time::Instant::now() + CHILD_TIMEOUT;
-    loop {
+    let status = loop {
         if let Some(status) = child.0.try_wait().expect("poll the fixture child") {
-            use std::io::Read;
-            let mut output = String::new();
-            child
-                .0
-                .stdout
-                .take()
-                .expect("the fixture child's output")
-                .read_to_string(&mut output)
-                .expect("read the fixture child's output");
-            assert!(
-                status.success(),
-                "the fixture child failed: {status}: {output}"
-            );
-            assert!(
-                output.contains(WITNESS),
-                "the fixture child did not complete its exercise: {output}"
-            );
-            return false;
+            break Some(status);
         }
-        assert!(
-            std::time::Instant::now() < until,
-            "the fixture child timed out"
-        );
+        if std::time::Instant::now() >= until {
+            child.0.kill().expect("stop the timed-out fixture child");
+            child.0.wait().expect("reap the timed-out fixture child");
+            break None;
+        }
         std::thread::park_timeout(Duration::from_millis(5));
-    }
+    };
+    let output = reader.join().expect("the fixture child's output reader");
+    let status = status
+        .unwrap_or_else(|| panic!("the fixture child timed out after {CHILD_TIMEOUT:?}: {output}"));
+    assert!(
+        status.success(),
+        "the fixture child failed: {status}: {output}"
+    );
+    assert!(
+        output.contains(WITNESS),
+        "the fixture child did not complete its exercise: {output}"
+    );
+    // What the child printed (a gate's measured counts) reaches the calling test's output.
+    print!("{output}");
+    false
 }
 
 /// Stage the application Store, boot the deployment in the production order, bind its money
@@ -266,6 +295,10 @@ where
     busbar_core_admin::install();
     // The operator credential's binding, installed as the production boot installs it.
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
+    // A present rate card is judged against what the admitted plane images declared they bill,
+    // as `main`'s `register_root` installs it: a card production refuses as incomplete never
+    // boots here.
+    busbar_kernel::config_validate::install_declared_units(root::migrate::declared_units);
     root::connector::install_io_reactor();
 
     let library = root::test_plugins::application_store_library();
@@ -565,15 +598,23 @@ where
             .map_or(0, |fees| fees.per_request),
     })
     .await;
-    workers
-        .stop()
+    tracing::info!("native listener fixture: the exercise returned; tearing the deployment down");
+    tokio::time::timeout(STEP, workers.stop())
         .await
+        .expect("the fixture's generation workers join within a step")
         .expect("join the fixture's generation workers");
     flusher.abort();
     if let Some(budget_flusher) = budget_flusher {
+        // The shutdown drain's money order (`root::shutdown`): the stop broadcast starts the money
+        // driver's drain passes; once the requests are done it is told to stop (`money_stop`),
+        // runs the final budget and metering flushes and returns. Without the stop it would pass
+        // until the drain clock's budget expired.
         let _ = flusher_stop.send(());
-        budget_flusher
+        drain_clock.set_requests_done();
+        drain_clock.stop_money();
+        tokio::time::timeout(STEP, budget_flusher)
             .await
+            .expect("the budget flusher joins within a step")
             .expect("the budget flusher joins after its final flush");
     }
     drop(exports);
@@ -588,6 +629,7 @@ where
 /// `rate_card:` and `fees: { per_request }`), exactly as stated. A deployment that writes no llm
 /// block and prices nothing is handed back unchanged: a card alone never configures the plane.
 fn priced_sections(card: &RateCard, sections: &str) -> String {
+    use busbar_contract::json::JsonContainerTrait as _;
     use busbar_contract::yaml::{MappingExt as _, Pairs, Value};
     let priced =
         card.lanes.as_object().is_none_or(|lanes| !lanes.is_empty()) || card.per_request_fee != 0;
@@ -651,8 +693,10 @@ fn llm_lanes(
 }
 
 /// The rate card a test states, parsed as the document reads it.
-fn stated(lanes: &serde_json::Value) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
-    serde_json::from_value(lanes.clone()).expect("the stated rate card is a card")
+fn stated(
+    lanes: &busbar_contract::json::Value,
+) -> std::collections::BTreeMap<String, config::RateEntryCfg> {
+    serde::Deserialize::deserialize(lanes).expect("the stated rate card is a card")
 }
 
 /// The fixture serves: its public liveness route answers over a real socket, the resolved rate
@@ -664,7 +708,7 @@ async fn native_listener_fixture() {
     // The prices this test states: the fixture configures no model, so its card prices no lane
     // (a rate entry is keyed by a configured model) and no request carries a flat fee.
     const PER_REQUEST_FEE: i64 = 0;
-    let lanes = serde_json::json!({});
+    let lanes = busbar_contract::json::json!({});
     let stated = stated(&lanes);
     with_native_fixture(
         Deployment::bare(RateCard {
@@ -690,13 +734,19 @@ async fn native_listener_fixture() {
 
             let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
             let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
-            let resp = reqwest::Client::new()
+            let probe = reqwest::Client::new()
                 .get(format!("http://{addr}{}", busbar_kernel::auth::LIVEZ_PATH))
-                .send()
+                .send();
+            let resp = tokio::time::timeout(STEP, probe)
                 .await
+                .expect("the native listener answers its liveness probe within a step")
                 .expect("the native listener answers a real HTTP request");
             assert_eq!(resp.status(), 200);
-            assert_eq!(resp.text().await.expect("the liveness body reads"), "ok");
+            let body = tokio::time::timeout(STEP, resp.text())
+                .await
+                .expect("the liveness body arrives within a step")
+                .expect("the liveness body reads");
+            assert_eq!(body, "ok");
             assert_eq!(
                 fixture.node.native_pending(),
                 0,
@@ -720,13 +770,13 @@ async fn native_listener_fixture() {
 
 /// A loopback upstream that answers every request with one OpenAI chat answer and counts the
 /// POSTs it was sent.
-struct ScriptedUpstream {
-    port: u16,
-    posts: Arc<std::sync::atomic::AtomicUsize>,
+pub(crate) struct ScriptedUpstream {
+    pub(crate) port: u16,
+    pub(crate) posts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ScriptedUpstream {
-    fn start(answer: String) -> Self {
+    pub(crate) fn start(answer: String) -> Self {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("bind the scripted upstream");
         let port = listener.local_addr().expect("its address").port();
@@ -753,30 +803,62 @@ impl ScriptedUpstream {
 }
 
 /// The plane deployment's one model, the only lane its card prices.
-const MODEL: &str = "fixture-model";
+pub(crate) const MODEL: &str = "fixture-model";
 /// The plane deployment's one pool, the anonymous caller's whole grant.
-const POOL: &str = "fixture";
+pub(crate) const POOL: &str = "fixture";
+/// The serving fixture's one pool ([`with_native_fixture_serving`]): a request names it.
+pub(crate) const SERVING_POOL: &str = "served";
 
-/// The card the plane deployment states: [`MODEL`] per token, every open class explicit 0, no
-/// flat fee.
-fn plane_card() -> RateCard {
+/// A test's card entry `units` (class -> rate) completed with every other open class the linked
+/// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
+/// class its plane declares or is refused at boot (fail closed, #42), so a test that bills only
+/// its own classes states the rest free through this call. The classes are read from the image,
+/// never listed here; a class the test priced keeps its rate.
+pub(crate) fn the_rest_free(
+    mut units: busbar_contract::json::Value,
+) -> busbar_contract::json::Value {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _};
+    let planes = root::migrate::declared_units(None)
+        .expect("the linked plane images describe the classes they bill");
+    let llm = planes
+        .iter()
+        .find(|plane| plane.instance == LLM_INSTANCE)
+        .expect("the llm plane image is linked");
+    let entry = units
+        .as_object_mut()
+        .expect("a card entry's units are a mapping");
+    for class in llm.open_classes() {
+        if !entry.contains_key(&class) {
+            entry.insert(&class, busbar_contract::json::json!(0));
+        }
+    }
+    units
+}
+
+/// The card the plane deployment states: [`MODEL`] per token, every other declared class
+/// explicitly free ([`the_rest_free`]), no flat fee.
+pub(crate) fn plane_card() -> RateCard {
     RateCard {
-        lanes: serde_json::json!({ MODEL: {
-            "units": {
-                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
-                "search_units": 0, "classifications": 0, "web_fetch_requests": 0,
-                "unitemized_tokens": 0, "images": 0, "audio_ms": 0,
-                "guardrail_automated_reasoning_policies": 0,
-                "guardrail_automated_reasoning_policy_units": 0,
-                "guardrail_content_policy_image_units": 0, "guardrail_content_policy_units": 0,
-                "guardrail_contextual_grounding_policy_units": 0,
-                "guardrail_sensitive_information_policy_free_units": 0,
-                "guardrail_sensitive_information_policy_units": 0,
-                "guardrail_topic_policy_units": 0, "guardrail_word_policy_units": 0,
-            },
+        lanes: busbar_contract::json::json!({ MODEL: {
+            "units": the_rest_free(busbar_contract::json::json!({
+                "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000
+            })),
         } }),
         per_request_fee: 0,
     }
+}
+
+/// One whole `units:` entry of an llm lane, as production accepts it: the four token classes at
+/// the stated prices and every other class the plane declares stated explicitly free (0).
+pub(crate) fn llm_lane_units(
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+) -> busbar_contract::json::Value {
+    the_rest_free(busbar_contract::json::json!({
+        "input": input, "output": output, "cache_read": cache_read, "cache_write": cache_write
+    }))
 }
 
 /// One configured instance of the linked LLM plane (OpenAI dialect), its block under its root term
@@ -805,7 +887,7 @@ fn llm_deployment(
 
 /// The plane deployment of this file's own tests: [`MODEL`] on the loopback `upstream`, the
 /// pool [`POOL`], and the anonymous caller granted exactly that pool.
-fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
+pub(crate) fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
     llm_deployment(
         plane_card(),
         MODEL,
@@ -821,8 +903,9 @@ fn plane_deployment(upstream: &ScriptedUpstream) -> Deployment {
 /// The fixture serving one configured instance of the linked LLM plane (OpenAI dialect): the
 /// provider at the loopback `upstream` URL and `model` on it, priced by `card`, with the `keys`
 /// data chain over a configured signing key (`auth.signing_key: { file: .. }`, the documented
-/// reference) so [`NativeFixture::mint`] keys are verified. Served and billed as production
-/// composes it ([`served_over`]).
+/// reference) so [`NativeFixture::mint`] keys are verified, and one pool [`SERVING_POOL`] over
+/// `model`: a request names the pool, as callers address the gateway. Served and billed as
+/// production composes it ([`served_over`]).
 pub(crate) async fn with_native_fixture_serving<F, Fut>(
     card: RateCard,
     model: &str,
@@ -844,18 +927,24 @@ pub(crate) async fn with_native_fixture_serving<F, Fut>(
         card,
         model,
         upstream,
+        // `keys` on the data chain needs an admin credential that can mint (BUSBAR-3115): the
+        // first-party operator credential, named in `auth.admin_auth` with its 1.6 settings.
         &format!(
-            "auth:\n  chain: [keys]\n  signing_key: {{ file: {:?} }}\n",
-            signing_key.display().to_string()
+            "identity-providers:\n  {operator}: {{ module: {operator}, settings: {{ sha256: \
+             {digest:?} }} }}\nauth:\n  chain: [keys]\n  admin_auth: [{operator}]\n  \
+             signing_key: {{ file: {key:?} }}\n",
+            operator = busbar_kernel::test_hooks::operator::PROVIDER,
+            digest = busbar_kernel::test_hooks::operator::SETTINGS_SHA256,
+            key = signing_key.display().to_string()
         ),
-        "",
+        &format!("  {SERVING_POOL}:\n    members:\n      - {{ model: {model} }}\n"),
     );
     with_native_fixture(deployment, exercise).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
 }
 
 /// The chat answer the scripted upstream gives every call.
-const CHAT_ANSWER: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
+pub(crate) const CHAT_ANSWER: &str = r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}"#;
 
 /// One anonymous OpenAI chat call naming `model`, over a real socket: its status and body.
 async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
@@ -873,7 +962,7 @@ async fn chat(addr: std::net::SocketAddr, model: &str) -> (u16, String) {
 }
 
 /// Wait until no native unit is installed on the node and its terminal book is empty.
-async fn retired(node: &root::plane_node::Node) {
+pub(crate) async fn retired(node: &root::plane_node::Node) {
     let gone = tokio::time::timeout(Duration::from_secs(10), async {
         while node.native_pending() != 0 || node.terminal_pending() != 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1056,7 +1145,7 @@ async fn native_listener_fixture_refuses_an_ungranted_pool_before_admission_and_
              allowed_pools: [{POOL}] }}\n"
         ),
         &format!(
-            "pools:\n  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+            "  {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
              {UNGRANTED_POOL}:\n    members:\n      - {{ model: {MODEL} }}\n"
         ),
     );
@@ -1100,6 +1189,102 @@ async fn native_listener_fixture_refuses_an_ungranted_pool_before_admission_and_
         // The caller is told its key may not use the pool (403), never that it does not exist
         // (it does) nor that an upstream failed (nothing was dialled).
         assert_eq!(status, 403, "the pool is not granted: {body}");
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
+
+/// Calls of the admission-return run: many times the 64 entries one native pulse examines.
+const RETURN_CALLS: usize = 2048;
+/// Kept-alive clients the run's calls are spread over, so they finish faster than one pulse a
+/// second could ever retire them.
+const RETURN_CLIENTS: usize = 32;
+/// How long after the last answer every finished call must have given its admission back: a few
+/// of the node's one-second ticks, far less than `RETURN_CALLS / 64` of them.
+const RETURN_WITHIN: Duration = Duration::from_secs(4);
+
+/// SPEED-CHATCAP (perf STATEMENT-5 blocker): a finished call gives its process admission back
+/// promptly, however many calls finished before it.
+///
+/// Every native unit stays installed on the node, holding its request's admission (one of the
+/// data listeners' `max_inbound_concurrent` places), until the node's pulse retires it. The pulse
+/// ran once a second over at most 64 entries, and the journal-progress pulse it is also woken by
+/// was lost whenever it fired during a drive (the drive's own journal confirmations fire it), so
+/// the node retired at most 64 finished calls a second. A kept-alive chat run faster than that
+/// filled the 8,160 data places with finished calls: on 1.6.0 release every call from about call
+/// 8,672 (8,160 + 64 a second) on was answered 503 "The gateway is at capacity", and each further
+/// second let 64 more through.
+///
+/// The perf fixture's shape (the anonymous caller, the llm plane on a loopback upstream, the
+/// default limits): [`RETURN_CALLS`] chat calls over [`RETURN_CLIENTS`] kept-alive clients, each
+/// call answered whole before that client's next. Every call is answered 200, and within
+/// [`RETURN_WITHIN`] of the last answer nothing is installed on the node and its terminal book is
+/// empty: every admission was given back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_listener_fixture_gives_back_every_finished_calls_admission_promptly() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let upstream = ScriptedUpstream::start(CHAT_ANSWER.to_owned());
+    with_native_fixture(plane_deployment(&upstream), |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let started = std::time::Instant::now();
+        let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut clients = tokio::task::JoinSet::new();
+        for _ in 0..RETURN_CLIENTS {
+            let next = Arc::clone(&next);
+            clients.spawn(async move {
+                let client = reqwest::Client::new();
+                loop {
+                    let call = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if call > RETURN_CALLS {
+                        return;
+                    }
+                    let resp = client
+                        .post(format!("http://{addr}/v1/chat/completions"))
+                        .header("content-type", "application/json")
+                        .body(format!(
+                            r#"{{"model":"{POOL}","messages":[{{"role":"user","content":"hi"}}]}}"#
+                        ))
+                        .send()
+                        .await
+                        .expect("the native listener answers the chat call");
+                    let status = resp.status().as_u16();
+                    let body = resp.text().await.expect("the chat answer reads");
+                    assert_eq!(
+                        status, 200,
+                        "call {call} of {RETURN_CALLS} is served, not refused for want of the \
+                         places finished calls still hold: {body}"
+                    );
+                }
+            });
+        }
+        while let Some(joined) = clients.join_next().await {
+            joined.expect("every client's calls are served");
+        }
+        let served = started.elapsed();
+        let last = std::time::Instant::now();
+        while fixture.node.native_pending() != 0 || fixture.node.terminal_pending() != 0 {
+            assert!(
+                last.elapsed() < RETURN_WITHIN,
+                "{RETURN_CALLS} calls answered in {served:?}; {:?} after the last answer {} \
+                 finished calls are still installed and {} entries are in the terminal book, each \
+                 holding its request's admission",
+                last.elapsed(),
+                fixture.node.native_pending(),
+                fixture.node.terminal_pending()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            fixture.node.native_open_unit_count(),
+            0,
+            "their money closed"
+        );
 
         shutdown_tx.send(()).expect("signal the listener to stop");
         tokio::time::timeout(Duration::from_secs(2), serving)

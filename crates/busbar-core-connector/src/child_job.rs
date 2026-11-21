@@ -139,10 +139,7 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use std::os::windows::{
-        ffi::OsStrExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    };
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::{GetLastError, LocalFree, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE},
         Security::{
@@ -181,39 +178,37 @@ mod platform {
         handle.as_raw_handle()
     }
 
+    /// Made once as a helper is set up, never per request: its wide texts are built off the request
+    /// path ([`crate::off_path::lines::private_directory`]); the OS calls are made here.
     pub(super) fn private_directory(path: &Path) -> Result<(), Error> {
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        if path[..path.len() - 1].contains(&0) {
-            return Err(Error::PrivateDirectory);
-        }
-        // Protected DACL: only owner rights; children inherit that restriction.
-        let sddl: Vec<u16> = "D:P(A;OICI;FA;;;OW)".encode_utf16().chain([0]).collect();
-        let mut descriptor = std::ptr::null_mut();
-        let converted = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                std::ptr::null_mut(),
-            )
-        };
-        if converted == 0 {
-            return Err(Error::PrivateDirectory);
-        }
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor,
-            bInheritHandle: 0,
-        };
-        let created = unsafe { CreateDirectoryW(path.as_ptr(), &attributes) };
-        unsafe {
-            LocalFree(descriptor);
-        }
-        if created == 0 {
-            Err(Error::PrivateDirectory)
-        } else {
-            Ok(())
-        }
+        crate::off_path::lines::private_directory(path, |path, sddl| {
+            let mut descriptor = std::ptr::null_mut();
+            let converted = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                )
+            };
+            if converted == 0 {
+                return Err(Error::PrivateDirectory);
+            }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            let created = unsafe { CreateDirectoryW(path.as_ptr(), &attributes) };
+            unsafe {
+                LocalFree(descriptor);
+            }
+            if created == 0 {
+                Err(Error::PrivateDirectory)
+            } else {
+                Ok(())
+            }
+        })
     }
 
     /// The system directory, read once per process: it does not move while the process runs.
@@ -221,20 +216,15 @@ mod platform {
         static DIRECTORY: std::sync::OnceLock<Option<std::path::PathBuf>> =
             std::sync::OnceLock::new();
         DIRECTORY
-            .get_or_init(read_system_directory)
+            .get_or_init(|| {
+                // Read once per process: the buffer is made off the request path.
+                crate::off_path::lines::read_system_directory(|buffer| {
+                    (unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) })
+                        as usize
+                })
+            })
             .as_deref()
             .ok_or(Error::SystemDirectory)
-    }
-
-    fn read_system_directory() -> Option<std::path::PathBuf> {
-        let mut buffer = vec![0u16; 32_768];
-        let length =
-            unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-        if length == 0 || length >= buffer.len() {
-            return None;
-        }
-        let path = crate::off_path::lines::system_directory_path(&buffer[..length]);
-        path.is_absolute().then_some(path)
     }
 
     pub(super) struct Job {

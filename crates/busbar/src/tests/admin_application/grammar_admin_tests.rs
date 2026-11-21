@@ -55,6 +55,7 @@ async fn served(tag: &str) -> Served {
         "store": { "module": module, "settings": settings },
         "plugins": crate::root::test_plugins::config_document(&plugin_config),
         "advanced": {  },
+        "outbound": { "block_private_addresses": false },
         "identity-providers": {},
     });
     document["identity-providers"][operator] = json::json!({

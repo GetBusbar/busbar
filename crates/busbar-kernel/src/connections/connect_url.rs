@@ -183,10 +183,13 @@ impl Minted {
 /// from an instance since reconfigured to another plugin is not completed) is the one that begins or completes
 /// the login over its own upstream table.
 pub struct ConnectSeats<R> {
-    seats: BTreeMap<Box<str>, (Box<str>, Arc<StoreConnections<R>>)>,
+    seats: BTreeMap<Box<str>, Seat<R>>,
     /// Every configured upstream's `connect_callback` path, once each: the paths core mounts the callback on.
     callbacks: BTreeSet<Box<str>>,
 }
+
+/// One plane instance's seat: the plugin that owns it and its connections.
+type Seat<R> = (Box<str>, Arc<StoreConnections<R>>);
 
 impl<R> Default for ConnectSeats<R> {
     fn default() -> Self {

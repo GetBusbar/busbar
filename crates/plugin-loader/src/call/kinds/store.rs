@@ -4,12 +4,11 @@
 //! Store: `read`, `scan`, `commit`, `clock` (async, one blob each) and `info` (plain, no arguments).
 
 use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::pool::PooledOut;
 
-use super::Chained;
 use crate::call::{self, Frame, Mono};
 
 pub const READ: u8 = 0;
@@ -27,7 +26,7 @@ impl Proxy {
         drv: &'a mut Driver<'a, N>,
         at: Mono,
         req: PooledOut,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, READ, at, (), req, true)
     }
 
@@ -37,7 +36,7 @@ impl Proxy {
         drv: &'a mut Driver<'a, N>,
         at: Mono,
         req: PooledOut,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, SCAN, at, (), req, true)
     }
 
@@ -47,7 +46,7 @@ impl Proxy {
         drv: &'a mut Driver<'a, N>,
         at: Mono,
         cand: PooledOut,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, COMMIT, at, (), cand, true)
     }
 
@@ -57,7 +56,7 @@ impl Proxy {
         drv: &'a mut Driver<'a, N>,
         at: Mono,
         dataset: PooledOut,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, CLOCK, at, (), dataset, true)
     }
 

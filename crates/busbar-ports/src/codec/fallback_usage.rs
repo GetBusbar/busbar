@@ -23,6 +23,8 @@ pub struct Declaration<'a> {
     project_keys: &'a [Box<str>],
     /// D_CONTENT_TYPE: the type of the plane's CONTENT; `None` = the plane states no CONTENT.
     content_type: Option<&'a str>,
+    /// D_WANT_KEY*: the only capacity names a W_NEEDS may state.
+    want_keys: &'a [Box<str>],
 }
 
 /// Host lifecycle facts. This validator does not mint the selected/prepared/committed seal.
@@ -50,6 +52,7 @@ impl<'a> Declaration<'a> {
             attempt_classes: &[],
             project_keys: &[],
             content_type: None,
+            want_keys: &[],
         }
     }
 
@@ -89,6 +92,7 @@ impl<'a> Declaration<'a> {
             attempt_classes,
             project_keys: &[],
             content_type: None,
+            want_keys: &[],
         })
     }
 
@@ -105,6 +109,18 @@ impl<'a> Declaration<'a> {
             content_type,
             ..self
         }
+    }
+
+    /// The same declaration with the capacity names the plane declared (D_WANT_KEY*, 1.6 growth): the only
+    /// names its W_NEEDS may state.
+    #[must_use]
+    pub const fn with_wants(self, want_keys: &'a [Box<str>]) -> Self {
+        Self { want_keys, ..self }
+    }
+
+    /// Whether `name` is a capacity name (D_WANT_KEY) this plane declared.
+    pub fn is_want_key(self, name: &str) -> bool {
+        self.want_keys.iter().any(|declared| &**declared == name)
     }
 
     /// Whether `key` is a PROJECT_FIELD name this plane declared.

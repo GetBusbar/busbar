@@ -20,7 +20,7 @@ The thousands digit is the area.
 | [BUSBAR-1006](/docs/1.6/errors/BUSBAR-1006/) | Admin store operation failed (generic 500; store detail logged server-side) | 1.6.0 |
 | [BUSBAR-1007](/docs/1.6/errors/BUSBAR-1007/) | Admin store blocking task failed to join (cancelled or panicked) | 1.6.0 |
 | [BUSBAR-1008](/docs/1.6/errors/BUSBAR-1008/) | Group delete could not read keys to check bindings (admin 500) | 1.6.0 |
-| [BUSBAR-1009](/docs/1.6/errors/BUSBAR-1009/) | Admin /usage blocking task failed to join (cancelled or panicked) | 1.6.0 |
+| [BUSBAR-1009](/docs/1.6/errors/BUSBAR-1009/) | Admin /usage blocking task failed to join (cancelled or panicked) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-1010](/docs/1.6/errors/BUSBAR-1010/) | Store in-flight queue exhausted: new store writes are refused until slots free up | 1.6.0 |
 | [BUSBAR-1011](/docs/1.6/errors/BUSBAR-1011/) | A store commit whose earlier send may have applied was fenced on retry | 1.6.0 |
 | [BUSBAR-1012](/docs/1.6/errors/BUSBAR-1012/) | A live store commit was answered STALE: the slot queue invariant was broken | 1.6.0 |
@@ -57,7 +57,7 @@ The thousands digit is the area.
 |---|---|---|
 | [BUSBAR-3003](/docs/1.6/errors/BUSBAR-3003/) | Config overlay unreadable/corrupt on apply (refusing to overwrite) | 1.6.0 |
 | [BUSBAR-3004](/docs/1.6/errors/BUSBAR-3004/) | Config overlay written by a newer busbar on apply (refusing to overwrite) | 1.6.0 |
-| [BUSBAR-3005](/docs/1.6/errors/BUSBAR-3005/) | Config overlay corrupt at boot (starting on base config.yaml alone) | 1.6.0 |
+| [BUSBAR-3005](/docs/1.6/errors/BUSBAR-3005/) | Config overlay corrupt at boot (starting on base config.yaml alone) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3006](/docs/1.6/errors/BUSBAR-3006/) | Config overlay written by a newer busbar (boot refuses to start) | 1.6.0 |
 | [BUSBAR-3007](/docs/1.6/errors/BUSBAR-3007/) | Config overlay patch does not parse (entry not applied) | 1.6.0 |
 | [BUSBAR-3008](/docs/1.6/errors/BUSBAR-3008/) | plugins.min_versions floor is not valid semver (anti-downgrade disarmed) | 1.6.0 |
@@ -71,7 +71,7 @@ The thousands digit is the area.
 | [BUSBAR-3016](/docs/1.6/errors/BUSBAR-3016/) | --list-plugins refused a config that exists but is not readable | 1.6.0 |
 | [BUSBAR-3017](/docs/1.6/errors/BUSBAR-3017/) | Config-settings read found the overlay unreadable/corrupt (reported no root overrides) | 1.6.0 |
 | [BUSBAR-3018](/docs/1.6/errors/BUSBAR-3018/) | Config-settings read found a newer-busbar overlay (reported no root overrides) | 1.6.0 |
-| [BUSBAR-3019](/docs/1.6/errors/BUSBAR-3019/) | Config-settings overlay read task failed to join (500 rather than a fabricated 200) | 1.6.0 |
+| [BUSBAR-3019](/docs/1.6/errors/BUSBAR-3019/) | Config-settings overlay read task failed to join (500 rather than a fabricated 200) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3020](/docs/1.6/errors/BUSBAR-3020/) | rate_card entry prices a model at ALL ZERO (metered as free, uncapped) | 1.6.0 |
 | [BUSBAR-3021](/docs/1.6/errors/BUSBAR-3021/) | A deprecated environment variable is set and still honored — RETIRED *(retired)* | 1.5.0 |
 | [BUSBAR-3023](/docs/1.6/errors/BUSBAR-3023/) | Config overlay rejected at read (the reason, naming the key and the file) — RETIRED *(retired)* | 1.6.0 |
@@ -83,7 +83,7 @@ The thousands digit is the area.
 | [BUSBAR-3029](/docs/1.6/errors/BUSBAR-3029/) | A retired launch environment variable is set (converted or ignored) | 1.6.0 |
 | [BUSBAR-3030](/docs/1.6/errors/BUSBAR-3030/) | An auth plugin states the operator credential but is not first-party (ignored) | 1.6.0 |
 | [BUSBAR-3101](/docs/1.6/errors/BUSBAR-3101/) | A registration is named with a reserved word | 1.6.0 |
-| [BUSBAR-3102](/docs/1.6/errors/BUSBAR-3102/) | A model definition is invalid | 1.6.0 |
+| [BUSBAR-3102](/docs/1.6/errors/BUSBAR-3102/) | A model definition is invalid — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3103](/docs/1.6/errors/BUSBAR-3103/) | A model, pool or provider is named after a reserved route prefix | 1.6.0 |
 | [BUSBAR-3104](/docs/1.6/errors/BUSBAR-3104/) | A pool shares its name with a provider or a model | 1.6.0 |
 | [BUSBAR-3105](/docs/1.6/errors/BUSBAR-3105/) | A pool's member list is invalid | 1.6.0 |
@@ -101,7 +101,7 @@ The thousands digit is the area.
 | [BUSBAR-3117](/docs/1.6/errors/BUSBAR-3117/) | A global limit or timing setting is out of range | 1.6.0 |
 | [BUSBAR-3118](/docs/1.6/errors/BUSBAR-3118/) | A rate card or fee is invalid | 1.6.0 |
 | [BUSBAR-3119](/docs/1.6/errors/BUSBAR-3119/) | A group's limits are invalid | 1.6.0 |
-| [BUSBAR-3120](/docs/1.6/errors/BUSBAR-3120/) | The store block is missing or names no module | 1.6.0 |
+| [BUSBAR-3120](/docs/1.6/errors/BUSBAR-3120/) | A feature needs a store the config does not name, or the store block names no module | 1.6.0 |
 | [BUSBAR-3121](/docs/1.6/errors/BUSBAR-3121/) | A secret reference or secret module setting is invalid | 1.6.0 |
 | [BUSBAR-3122](/docs/1.6/errors/BUSBAR-3122/) | A metadata host list entry can never match | 1.6.0 |
 | [BUSBAR-3123](/docs/1.6/errors/BUSBAR-3123/) | A provider definition is invalid | 1.6.0 |
@@ -122,8 +122,8 @@ The thousands digit is the area.
 | [BUSBAR-3138](/docs/1.6/errors/BUSBAR-3138/) | An outbound.tls trust anchor was accepted | 1.6.0 |
 | [BUSBAR-3139](/docs/1.6/errors/BUSBAR-3139/) | An outbound.tls trust anchor expires within 30 days | 1.6.0 |
 | [BUSBAR-3140](/docs/1.6/errors/BUSBAR-3140/) | No trust anchor applies to a TLS destination | 1.6.0 |
-| [BUSBAR-3141](/docs/1.6/errors/BUSBAR-3141/) | Plaintext is not admitted to this destination | 1.6.0 |
-| [BUSBAR-3144](/docs/1.6/errors/BUSBAR-3144/) | A plaintext destination entry is not an exact host or IP | 1.6.0 |
+| [BUSBAR-3141](/docs/1.6/errors/BUSBAR-3141/) | Plaintext is not admitted to this destination — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-3144](/docs/1.6/errors/BUSBAR-3144/) | A plaintext destination entry is not an exact host or IP — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3145](/docs/1.6/errors/BUSBAR-3145/) | A destination wildcard is too wide | 1.6.0 |
 | [BUSBAR-3147](/docs/1.6/errors/BUSBAR-3147/) | System CA bundle entries were not used | 1.6.0 |
 | [BUSBAR-3148](/docs/1.6/errors/BUSBAR-3148/) | An outbound.tls destination entry is invalid | 1.6.0 |
@@ -138,8 +138,8 @@ The thousands digit is the area.
 | [BUSBAR-3402](/docs/1.6/errors/BUSBAR-3402/) | The retired migration command could not read the file it was given — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3403](/docs/1.6/errors/BUSBAR-3403/) | The retired migration command could not resolve its working directory — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3404](/docs/1.6/errors/BUSBAR-3404/) | The retired migration command refused the file — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-3405](/docs/1.6/errors/BUSBAR-3405/) | Migration carried refresh_ttl over to verify_ttl, whose meaning differs | 1.6.0 |
-| [BUSBAR-3406](/docs/1.6/errors/BUSBAR-3406/) | Migration widened a retired delegated admin scope to full | 1.6.0 |
+| [BUSBAR-3405](/docs/1.6/errors/BUSBAR-3405/) | Migration carried refresh_ttl over to verify_ttl, whose meaning differs — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-3406](/docs/1.6/errors/BUSBAR-3406/) | Migration widened a retired delegated admin scope to full — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3407](/docs/1.6/errors/BUSBAR-3407/) | An empty allowed_pools list now means no pools | 1.6.0 |
 | [BUSBAR-3408](/docs/1.6/errors/BUSBAR-3408/) | Migration added a binding that keeps 1.5.5's ungoverned access | 1.6.0 |
 | [BUSBAR-3409](/docs/1.6/errors/BUSBAR-3409/) | BUSBAR_WORKER_THREADS was not a positive integer and was not captured — RETIRED *(retired)* | 1.6.0 |
@@ -154,18 +154,18 @@ The thousands digit is the area.
 | [BUSBAR-4002](/docs/1.6/errors/BUSBAR-4002/) | Login plugin offload saturated (permit not acquired; login rejected fail-closed) | 1.6.0 |
 | [BUSBAR-4003](/docs/1.6/errors/BUSBAR-4003/) | Login plugin call panicked (login rejected fail-closed) | 1.6.0 |
 | [BUSBAR-4004](/docs/1.6/errors/BUSBAR-4004/) | auth.chain is empty (open relay) | 1.6.0 |
-| [BUSBAR-4005](/docs/1.6/errors/BUSBAR-4005/) | Auth chain offload saturated (permit not acquired; request denied fail-closed) | 1.6.0 |
-| [BUSBAR-4006](/docs/1.6/errors/BUSBAR-4006/) | Auth chain panicked (request denied fail-closed) | 1.6.0 |
+| [BUSBAR-4005](/docs/1.6/errors/BUSBAR-4005/) | Auth chain offload saturated (permit not acquired; request denied fail-closed) — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-4006](/docs/1.6/errors/BUSBAR-4006/) | Auth chain panicked (request denied fail-closed) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4007](/docs/1.6/errors/BUSBAR-4007/) | admin_auth names a module with no resolved plugin | 1.6.0 |
 | [BUSBAR-4008](/docs/1.6/errors/BUSBAR-4008/) | Admin auth offload saturated (permit not acquired; request denied fail-closed) | 1.6.0 |
 | [BUSBAR-4009](/docs/1.6/errors/BUSBAR-4009/) | Admin auth chain did not complete in time (request denied fail-closed) | 1.6.0 |
 | [BUSBAR-4010](/docs/1.6/errors/BUSBAR-4010/) | Admin request forbidden (audit record suppressed this window) | 1.6.0 |
 | [BUSBAR-4011](/docs/1.6/errors/BUSBAR-4011/) | auth.chain names `keys` alongside upstream_credentials: passthrough | 1.6.0 |
 | [BUSBAR-4012](/docs/1.6/errors/BUSBAR-4012/) | Token-exchange refused an unsafe self-serve subject | 1.6.0 |
-| [BUSBAR-4013](/docs/1.6/errors/BUSBAR-4013/) | Egress API key contains invalid header bytes (auth header omitted) | 1.6.0 |
-| [BUSBAR-4014](/docs/1.6/errors/BUSBAR-4014/) | Minted OAuth token contains invalid header bytes (auth header omitted) | 1.6.0 |
-| [BUSBAR-4015](/docs/1.6/errors/BUSBAR-4015/) | OAuth token endpoint returned a 200 with an empty access_token | 1.6.0 |
-| [BUSBAR-4016](/docs/1.6/errors/BUSBAR-4016/) | OAuth token mint (refresh) failed; retrying | 1.6.0 |
+| [BUSBAR-4013](/docs/1.6/errors/BUSBAR-4013/) | Egress API key contains invalid header bytes (auth header omitted) — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-4014](/docs/1.6/errors/BUSBAR-4014/) | Minted egress credential contains invalid header bytes (auth header omitted) — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-4015](/docs/1.6/errors/BUSBAR-4015/) | Credential source returned a 200 with an empty credential — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-4016](/docs/1.6/errors/BUSBAR-4016/) | Credential mint (refresh) failed; retrying — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4017](/docs/1.6/errors/BUSBAR-4017/) | Scheduled trust sweep could not be attempted (registration not contacted) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4018](/docs/1.6/errors/BUSBAR-4018/) | Scheduled trust sweep could not authenticate the upstream (failed contact recorded) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4019](/docs/1.6/errors/BUSBAR-4019/) | Upstream drifted from the approved pin (registration demoted) — RETIRED *(retired)* | 1.6.0 |
@@ -177,7 +177,7 @@ The thousands digit is the area.
 | [BUSBAR-4025](/docs/1.6/errors/BUSBAR-4025/) | oauth_as generated an ephemeral ES256 signing key (tokens die on restart) | 1.6.0 |
 | [BUSBAR-4026](/docs/1.6/errors/BUSBAR-4026/) | admin_auth chain is EMPTY (it identifies no one; 1.6.0 has no open admin posture) | 1.6.0 |
 | [BUSBAR-4027](/docs/1.6/errors/BUSBAR-4027/) | create_key request body failed to parse (client 400) | 1.6.0 |
-| [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_pools names an unconfigured pool (key still created) | 1.6.0 |
+| [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_pools names an unconfigured pool (key still created) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4029](/docs/1.6/errors/BUSBAR-4029/) | update_key request body failed to parse (client 400) | 1.6.0 |
 | [BUSBAR-4032](/docs/1.6/errors/BUSBAR-4032/) | Sender-constrained (DPoP) credential refused | 1.6.0 |
 | [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Credential sign-in throttled: the client's source spent its budget | 1.6.0 |
@@ -189,7 +189,7 @@ The thousands digit is the area.
 | [BUSBAR-4039](/docs/1.6/errors/BUSBAR-4039/) | Credential sign-in refused: no signing key to key the login limiter | 1.6.0 |
 | [BUSBAR-4040](/docs/1.6/errors/BUSBAR-4040/) | Credential method held open after repeated provider outages | 1.6.0 |
 | [BUSBAR-4041](/docs/1.6/errors/BUSBAR-4041/) | An account has been throttled for more than four consecutive windows | 1.6.0 |
-| [BUSBAR-4042](/docs/1.6/errors/BUSBAR-4042/) | Operator token is shorter than 32 bytes | 1.6.0 |
+| [BUSBAR-4042](/docs/1.6/errors/BUSBAR-4042/) | Operator token is shorter than 32 bytes — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4043](/docs/1.6/errors/BUSBAR-4043/) | Self-serve sign-in or refresh refused: the subject's key is on hold | 1.6.0 |
 | [BUSBAR-4044](/docs/1.6/errors/BUSBAR-4044/) | Admin request to re-enable a revoked key refused (revoked is terminal) | 1.6.0 |
 | [BUSBAR-4045](/docs/1.6/errors/BUSBAR-4045/) | Credential sign-in throttled: the account's failure ceiling is reached | 1.6.0 |
@@ -242,7 +242,7 @@ The thousands digit is the area.
 | [BUSBAR-6003](/docs/1.6/errors/BUSBAR-6003/) | Plugin loaded UNVERIFIED (permitted by an explicit plugins.trust opt-in) | 1.6.0 |
 | [BUSBAR-6004](/docs/1.6/errors/BUSBAR-6004/) | Cannot fingerprint the plugins dir (bypassing the catalog cache) | 1.6.0 |
 | [BUSBAR-6005](/docs/1.6/errors/BUSBAR-6005/) | Plugin catalog scan gate not acquired within the wait bound (retryable 503) | 1.6.0 |
-| [BUSBAR-6006](/docs/1.6/errors/BUSBAR-6006/) | Plugin catalog blocking task failed to join (fail-soft to the compiled-in row) | 1.6.0 |
+| [BUSBAR-6006](/docs/1.6/errors/BUSBAR-6006/) | Plugin catalog blocking task failed to join (fail-soft to the compiled-in row) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6007](/docs/1.6/errors/BUSBAR-6007/) | Plugin rollback could not persist the version pin (nothing swapped, fail-closed) | 1.6.0 |
 | [BUSBAR-6008](/docs/1.6/errors/BUSBAR-6008/) | Plugin rollback rebuild failed AND reverting the version pin failed (disk out of sync) | 1.6.0 |
 | [BUSBAR-6009](/docs/1.6/errors/BUSBAR-6009/) | --validate plugin pre-flight failed (structure, trust, conflict, or store resolution) | 1.6.0 |
@@ -251,7 +251,7 @@ The thousands digit is the area.
 | [BUSBAR-6012](/docs/1.6/errors/BUSBAR-6012/) | First-party anti-downgrade floor could not be persisted (it will not survive a restart) | 1.6.0 |
 | [BUSBAR-6013](/docs/1.6/errors/BUSBAR-6013/) | Plugin-supplied text exceeded its cap and was cut | 1.6.0 |
 | [BUSBAR-6014](/docs/1.6/errors/BUSBAR-6014/) | A plugin call was refused by an ABI rule | 1.6.0 |
-| [BUSBAR-6015](/docs/1.6/errors/BUSBAR-6015/) | A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused) | 1.6.0 |
+| [BUSBAR-6015](/docs/1.6/errors/BUSBAR-6015/) | A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6017](/docs/1.6/errors/BUSBAR-6017/) | A plugin declares a retired ABI value | 1.6.0 |
 | [BUSBAR-6018](/docs/1.6/errors/BUSBAR-6018/) | A plugin's error-number declaration was refused; it runs without error codes — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6019](/docs/1.6/errors/BUSBAR-6019/) | A plugin reported an error number it did not declare | 1.6.0 |
@@ -261,14 +261,14 @@ The thousands digit is the area.
 | Code | What it reports | Since |
 |---|---|---|
 | [BUSBAR-7030](/docs/1.6/errors/BUSBAR-7030/) | Stateful plane on the in-memory store — plane task state is lost on restart | 1.6.0 |
-| [BUSBAR-7087](/docs/1.6/errors/BUSBAR-7087/) | Egress credential has invalid header bytes (auth header omitted) | 1.6.0 |
+| [BUSBAR-7087](/docs/1.6/errors/BUSBAR-7087/) | Egress credential has invalid header bytes (auth header omitted) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-7089](/docs/1.6/errors/BUSBAR-7089/) | Persisted plane task row could not be read back (not resumable) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-7090](/docs/1.6/errors/BUSBAR-7090/) | SSRF-refused push callback reached the task store (dropped) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-7091](/docs/1.6/errors/BUSBAR-7091/) | Spent-approval ledger unreachable — redemption refused — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-7092](/docs/1.6/errors/BUSBAR-7092/) | Durable plane call log enumerates a principal with NO records — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-7093](/docs/1.6/errors/BUSBAR-7093/) | Durable plane per-call record could not be written (evidence lost) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-7094](/docs/1.6/errors/BUSBAR-7094/) | Durable plane demotion record could not be written | 1.6.0 |
-| [BUSBAR-7095](/docs/1.6/errors/BUSBAR-7095/) | Durable plane demotion record could not be cleared | 1.6.0 |
+| [BUSBAR-7094](/docs/1.6/errors/BUSBAR-7094/) | Durable plane demotion record could not be written — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-7095](/docs/1.6/errors/BUSBAR-7095/) | Durable plane demotion record could not be cleared — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-7096](/docs/1.6/errors/BUSBAR-7096/) | Durable plane demotion records could not be read at boot | 1.6.0 |
 | [BUSBAR-7097](/docs/1.6/errors/BUSBAR-7097/) | Verify-on-call refused a call because the upstream's advertised surface drifted — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-7098](/docs/1.6/errors/BUSBAR-7098/) | Verify-on-call could not reach an upstream to re-verify, and refused fail-closed — RETIRED *(retired)* | 1.6.0 |
@@ -287,14 +287,14 @@ The thousands digit is the area.
 | [BUSBAR-8002](/docs/1.6/errors/BUSBAR-8002/) | Revocation denylist re-sync failed (keeping the previously-known revocations) | 1.6.0 |
 | [BUSBAR-8003](/docs/1.6/errors/BUSBAR-8003/) | Refused to synthesize a governance key (principal id collides with a reserved namespace) | 1.6.0 |
 | [BUSBAR-8004](/docs/1.6/errors/BUSBAR-8004/) | Unrecognized limit window (enforcing as all-time 'total') | 1.6.0 |
-| [BUSBAR-8005](/docs/1.6/errors/BUSBAR-8005/) | Self-serve refresh left an inconsistent binding (tombstone AND rollback both failed) | 1.6.0 |
-| [BUSBAR-8006](/docs/1.6/errors/BUSBAR-8006/) | Self-serve refresh: cache reconcile failed after tombstoning the prior binding | 1.6.0 |
+| [BUSBAR-8005](/docs/1.6/errors/BUSBAR-8005/) | Self-serve refresh left an inconsistent binding (tombstone AND rollback both failed) — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-8006](/docs/1.6/errors/BUSBAR-8006/) | Self-serve refresh: cache reconcile failed after tombstoning the prior binding — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8007](/docs/1.6/errors/BUSBAR-8007/) | Group missing at accrual (tokens ledgered to the key bucket only) | 1.6.0 |
 | [BUSBAR-8008](/docs/1.6/errors/BUSBAR-8008/) | Metering flush: some keys failed to persist this tick (retained for retry) | 1.6.0 |
-| [BUSBAR-8009](/docs/1.6/errors/BUSBAR-8009/) | delete_key: tombstone committed and key evicted, but cache reconcile failed | 1.6.0 |
-| [BUSBAR-8010](/docs/1.6/errors/BUSBAR-8010/) | rotate_key: new generation committed, but cache reconcile failed (new secret not returned) | 1.6.0 |
+| [BUSBAR-8009](/docs/1.6/errors/BUSBAR-8009/) | delete_key: tombstone committed and key evicted, but cache reconcile failed — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-8010](/docs/1.6/errors/BUSBAR-8010/) | rotate_key: new generation committed, but cache reconcile failed (new secret not returned) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8011](/docs/1.6/errors/BUSBAR-8011/) | Budget flush: some buckets failed to persist this tick (re-marked dirty for retry) | 1.6.0 |
-| [BUSBAR-8012](/docs/1.6/errors/BUSBAR-8012/) | IGNORE OVERLAY: config overlay not merged (running on base config alone) | 1.6.0 |
+| [BUSBAR-8012](/docs/1.6/errors/BUSBAR-8012/) | CONFIG ONLY: config overlay not merged (running on base config alone) | 1.6.0 |
 | [BUSBAR-8013](/docs/1.6/errors/BUSBAR-8013/) | Provider api_key did not resolve (degraded to an empty key) — RETIRED, see BUSBAR-8020 *(retired)* | 1.6.0 |
 | [BUSBAR-8014](/docs/1.6/errors/BUSBAR-8014/) | auth.chain is empty — OPEN RELAY (every request admitted unauthenticated) | 1.6.0 |
 | [BUSBAR-8015](/docs/1.6/errors/BUSBAR-8015/) | Store settings hold a secret reference that does not resolve here | 1.6.0 |
@@ -304,14 +304,14 @@ The thousands digit is the area.
 | [BUSBAR-8019](/docs/1.6/errors/BUSBAR-8019/) | Metering accumulator at cap: a cell was coalesced into an overflow sentinel | 1.6.0 |
 | [BUSBAR-8020](/docs/1.6/errors/BUSBAR-8020/) | Provider api_key did not resolve (boot refuses) | 1.6.0 |
 | [BUSBAR-8021](/docs/1.6/errors/BUSBAR-8021/) | An entitlement check named a scope kind its plane did not declare | 1.6.0 |
-| [BUSBAR-8022](/docs/1.6/errors/BUSBAR-8022/) | A unit reported a usage class its plane never declared (the line is refused, not billed) | 1.6.0 |
+| [BUSBAR-8022](/docs/1.6/errors/BUSBAR-8022/) | A unit reported a usage class its plane never declared (the line is refused, not billed) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8023](/docs/1.6/errors/BUSBAR-8023/) | A stored recoverable credential opens under neither at-rest key (it does not authenticate) | 1.6.0 |
 | [BUSBAR-8024](/docs/1.6/errors/BUSBAR-8024/) | Recoverable credentials are not yet re-sealed under the current at-rest key | 1.6.0 |
 | [BUSBAR-8025](/docs/1.6/errors/BUSBAR-8025/) | A recoverable credential written before 1.6.0 is stored in the clear | 1.6.0 |
 | [BUSBAR-8026](/docs/1.6/errors/BUSBAR-8026/) | A plane member's upstream credential could not be refreshed | 1.6.0 |
 | [BUSBAR-8027](/docs/1.6/errors/BUSBAR-8027/) | A plane member's upstream credential lapsed or was revoked at its source | 1.6.0 |
 | [BUSBAR-8028](/docs/1.6/errors/BUSBAR-8028/) | A plugin's rotated credential could not be applied | 1.6.0 |
-| [BUSBAR-8029](/docs/1.6/errors/BUSBAR-8029/) | A plugin instance's scheduled tick failed | 1.6.0 |
+| [BUSBAR-8029](/docs/1.6/errors/BUSBAR-8029/) | A plugin instance's scheduled tick failed — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-8030](/docs/1.6/errors/BUSBAR-8030/) | Governed admission paused (draining, or finished requests await settlement) | 1.6.0 |
 | [BUSBAR-8031](/docs/1.6/errors/BUSBAR-8031/) | A unit checkpoint flush batch was refused whole; smaller batches were used | 1.6.0 |
 | [BUSBAR-8101](/docs/1.6/errors/BUSBAR-8101/) | The admin resource named in the request does not exist | 1.6.0 |
@@ -332,15 +332,15 @@ The thousands digit is the area.
 
 | Code | What it reports | Since |
 |---|---|---|
-| [BUSBAR-9001](/docs/1.6/errors/BUSBAR-9001/) | Durable audit log could not be read at boot (starting with an empty ring) | 1.6.0 |
+| [BUSBAR-9001](/docs/1.6/errors/BUSBAR-9001/) | Durable audit log could not be read at boot (starting with an empty ring) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-9002](/docs/1.6/errors/BUSBAR-9002/) | TLS accept loop failing persistently (backing off) | 1.6.0 |
 | [BUSBAR-9003](/docs/1.6/errors/BUSBAR-9003/) | Telemetry slot table full (further label sets fall back to the metrics macros) | 1.6.0 |
 | [BUSBAR-9007](/docs/1.6/errors/BUSBAR-9007/) | Boot refused (fatal misconfiguration or startup error; process exits non-zero) | 1.6.0 |
 | [BUSBAR-9008](/docs/1.6/errors/BUSBAR-9008/) | Configured worker-thread count is invalid — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-9009](/docs/1.6/errors/BUSBAR-9009/) | Shutdown-signal handler not installed (that signal won't trigger graceful drain) | 1.6.0 |
-| [BUSBAR-9010](/docs/1.6/errors/BUSBAR-9010/) | jemalloc idle-purge fallback unavailable (idle RSS may not return to the OS) | 1.6.0 |
+| [BUSBAR-9010](/docs/1.6/errors/BUSBAR-9010/) | jemalloc idle-purge fallback unavailable (idle RSS may not return to the OS) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-9011](/docs/1.6/errors/BUSBAR-9011/) | --generate-signing-key could not mint a key (OS entropy source unavailable) | 1.6.0 |
-| [BUSBAR-9012](/docs/1.6/errors/BUSBAR-9012/) | Legacy audit table could not be migrated into the durable journal seam at boot | 1.6.0 |
+| [BUSBAR-9012](/docs/1.6/errors/BUSBAR-9012/) | Legacy audit table could not be migrated into the durable journal seam at boot — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-9013](/docs/1.6/errors/BUSBAR-9013/) | Waiting on another writer's first start of this dataset (no listener bound yet) | 1.6.0 |
 | [BUSBAR-9014](/docs/1.6/errors/BUSBAR-9014/) | Took over a stalled first start (the previous owner is retired) | 1.6.0 |
 | [BUSBAR-9015](/docs/1.6/errors/BUSBAR-9015/) | First-start takeover not confirmed (outcome unknown or refused) | 1.6.0 |
@@ -357,7 +357,7 @@ The thousands digit is the area.
 | [BUSBAR-9026](/docs/1.6/errors/BUSBAR-9026/) | This node is in restore quarantine: the Store was restored and is not yet declared — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-9101](/docs/1.6/errors/BUSBAR-9101/) | The command line names an argument busbar does not know | 1.6.0 |
 | [BUSBAR-9102](/docs/1.6/errors/BUSBAR-9102/) | A command's arguments do not fit together | 1.6.0 |
-| [BUSBAR-9103](/docs/1.6/errors/BUSBAR-9103/) | A command-line flag is missing its value | 1.6.0 |
+| [BUSBAR-9103](/docs/1.6/errors/BUSBAR-9103/) | A command-line flag is missing its value — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-9201](/docs/1.6/errors/BUSBAR-9201/) | A plane needs a transport protocol that no installed transport provides | 1.6.0 |
 
 This page is generated from the Busbar source; do not edit it by hand.

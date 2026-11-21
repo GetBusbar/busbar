@@ -12,8 +12,11 @@
 //! ROUTE_MEDIA is filed nowhere (no key in the grammar). LIFT (empty name, one JSON pointer, once per
 //! pointer) moves a literal secret out of the settings bag into a planned 0600 secret file under the
 //! config directory and leaves a `{file: <path>}` reference; the value never enters a report. Any
-//! other section, and any fragment at all on a stamped boot (a current config moves nothing), refuses
-//! CONFIG naming the instance index. Each fragment's own schema is the boot's strict parse of the
+//! other section refuses CONFIG naming the instance index. On a stamped boot (a current config moves
+//! nothing) every fragment refuses too, but one: a plane's TRUST_APPROVAL beside the conversion of its
+//! own older section (a stamped document whose section still holds the operator's root inline, RULES
+//! "old settings are migrated, never refused"); one handed back for a section it did not convert
+//! refuses. Each fragment's own schema is the boot's strict parse of the
 //! result (`Check`), which runs on the planned document before anything is written.
 
 use std::fmt;
@@ -121,9 +124,18 @@ pub struct Applied {
     text: String,
     report: Vec<String>,
     secrets: Vec<SecretFile>,
+    renamed: Vec<crate::renamed_pools::Renamed>,
 }
 
 impl Applied {
+    /// The groups a plane's answer renamed, `(1.5.5 name, written name)` (MIG-RENAME-GRANTS): the
+    /// role bindings of [`Applied::text`] already grant the written names, and the records step
+    /// rewrites each stored key's grant the same way.
+    #[must_use]
+    pub fn renamed(&self) -> &[(String, String)] {
+        &self.renamed
+    }
+
     /// The document after the settled answers.
     #[must_use]
     pub fn text(&self) -> &str {
@@ -255,9 +267,19 @@ fn settle_block(
         // are lifted off the section before the plane reads it, so the plane's bag never carries
         // them: they stay as the operator wrote them. A bag that states one otherwise is a plane
         // writing core's configuration: refused, nothing written. The one exception is a route
-        // audience the plane's migrate adds ([`settle_routes`]).
+        // audience the plane's migrate adds ([`settle_routes`]). The reserved section keys core
+        // consumes (the all-section `hooks:` attach list, `upstream_credentials`,
+        // `usage_observations`) are core's the same way: a plane's bag that leaves one out never
+        // drops the operator's (an all-pools gate would otherwise vanish on the upgrade).
         let mut settled = bag.clone();
-        for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS {
+        for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS
+            .into_iter()
+            .chain(
+                busbar_contract::section::RESERVED_SECTION_KEYS
+                    .iter()
+                    .copied(),
+            )
+        {
             let written = block.get_key(key);
             if key == busbar_kernel::config::prepass::PLANE_ROUTES_KEY {
                 if let Some(routes) =
@@ -659,7 +681,9 @@ fn find_known(value: &Value, at: &str, known: &[SecureString], found: &mut Optio
 
 /// Apply `settled` to `text` (config.yaml, after the chain): each instance's bag replaced, its
 /// CORE_CFG filed, its LIFT pointers lifted. `stamped` is a stamped boot or a reload: no fragment is
-/// then accepted. Nothing is written; the secret files are the caller's to write ([`write_secrets`]).
+/// then accepted but a plane's TRUST_APPROVAL handed back with the conversion of its own older
+/// section (the block the answer settles changes). Nothing is written; the secret files are the
+/// caller's to write ([`write_secrets`]).
 ///
 /// # Errors
 /// CONFIG naming the instance index for any rule above, or when the patch writer cannot keep the
@@ -675,11 +699,13 @@ pub fn apply_settled(
 ) -> Result<Applied, Refusal> {
     let mut report = Vec::new();
     let mut secrets = Vec::new();
+    let mut renamed: Vec<crate::renamed_pools::Renamed> = Vec::new();
     if settled.is_empty() {
         return Ok(Applied {
             text: text.to_owned(),
             report,
             secrets,
+            renamed,
         });
     }
     let template = Template::read(text, env, "config.yaml")?;
@@ -695,11 +721,17 @@ pub fn apply_settled(
             text: text.to_owned(),
             report,
             secrets,
+            renamed,
         });
     };
     for answer in settled {
         let index = answer.index;
-        if stamped && !answer.core_cfg.is_empty() {
+        if stamped
+            && answer
+                .core_cfg
+                .iter()
+                .any(|frag| frag.section != section::TRUST_APPROVAL)
+        {
             return Err(refuse(
                 index,
                 "answered core config for a current config, which moves nothing; the instance \
@@ -719,7 +751,25 @@ pub fn apply_settled(
                 &format!("`{shown}` is not an instance block of this document"),
             )
         })?;
+        let before = (stamped && !answer.core_cfg.is_empty()).then(|| block.clone());
+        let handed = (answer.placement == BagPlacement::Block).then(|| block.clone());
         settle_block(block, answer, &dir, &mut report, &mut secrets)?;
+        if let Some(handed) = handed {
+            renamed.extend(crate::renamed_pools::renamed(&handed, block));
+        }
+        if let Some(before) = before {
+            // On a stamped document an approval stands only beside the conversion it came from:
+            // the instance's own section, written in an older shape that held the operator's root
+            // inline, is converted in the same answer. A section already canonical moves nothing.
+            if yaml::same_tree(&Value::Map(before), &Value::Map(block.clone())) {
+                return Err(refuse(
+                    index,
+                    "answered a trust approval for a current config whose section it did not \
+                     convert, which moves nothing; an approval is handed back only with the \
+                     conversion of the older section that held it",
+                ));
+            }
+        }
         for frag in &answer.core_cfg {
             match frag.section {
                 section::LIMITS | section::LIFT => {}
@@ -742,6 +792,14 @@ pub fn apply_settled(
             }
         }
     }
+    // A 1.5.5 name two answers renamed differently is no certain rename for either.
+    let twice: Vec<String> = renamed
+        .iter()
+        .filter(|(old, _)| renamed.iter().filter(|(other, _)| other == old).count() > 1)
+        .map(|(old, _)| old.clone())
+        .collect();
+    renamed.retain(|(old, _)| !twice.contains(old));
+    crate::renamed_pools::rewrite_bindings(root, &renamed, &mut report);
     let patched = rewrite(text, template.tree(), &after, "config.yaml")?;
     if patched != text {
         template.parity(&patched, &after, env, "config.yaml")?;
@@ -750,6 +808,7 @@ pub fn apply_settled(
         text: patched,
         report,
         secrets,
+        renamed,
     })
 }
 
