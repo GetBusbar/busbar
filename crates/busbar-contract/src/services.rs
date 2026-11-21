@@ -11,6 +11,10 @@ use crate::abi::host::service::ItemSpan;
 use crate::abi::mechanism::call::Outcome;
 use crate::kinds::codes::KindCode;
 
+/// A reading of the kernel's one clock: defined in [`crate::clock`], named here for the services
+/// that hand it out.
+pub use crate::clock::Reading;
+
 /// Opaque process-local incarnation. Cloning preserves identity; reopening never does.
 /// This value is never serialized as a persistence key.
 ///
@@ -102,15 +106,6 @@ impl Caller {
 
 /// The error text of a service this host does not serve.
 pub const UNSERVED: &str = "unimplemented";
-
-/// A reading of the kernel's one clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reading {
-    /// Nanoseconds since the Unix epoch.
-    pub wall_ns: u64,
-    /// Nanoseconds since the clock's fixed origin.
-    pub mono_ns: u64,
-}
 
 /// Where a pended service's result goes: called once, from any thread. The mechanism stores the
 pub type Later = Box<dyn FnOnce(Stored) + Send>;

@@ -280,6 +280,17 @@ fn plane_head_span() {
     }
 }
 
+/// ENGINE-DESCRIBE-REQUIRES-SECTION: the config section a described plane requires, the next free number
+/// after HS_ROUTE (ABI numbers are frozen: nothing before it moved).
+#[test]
+fn plane_requires_section() {
+    use plane::tag as p;
+    assert_eq!(p::D_REQUIRES_SECTION, 0x01B2);
+    assert!(is_describe(p::D_REQUIRES_SECTION) && p::LIST.contains(&p::D_REQUIRES_SECTION));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_REQUIRES_SECTION));
+    assert_eq!(p::HS_ROUTE, 0x01B1);
+}
+
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
 #[test]
 fn group_path() {
