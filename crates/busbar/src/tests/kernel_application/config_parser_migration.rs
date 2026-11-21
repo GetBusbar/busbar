@@ -25,7 +25,6 @@ fn malformed_or_retired_inputs_are_refused_without_mutating_the_authored_documen
         "group_map: {staff: {rpm_limit: 3, future_cap: 7}}\n",
         "governance: {budget_groups: {staff: opaque}}\n",
         "governance: {budget_groups: {staff: {max_budget_cents: 3, future_cap: 7}}}\n",
-        "export: {7: {module: unknown-sink, settings: {keep: original}}}\n",
         "identity-providers: opaque\n",
         "identity-providers: [opaque]\n",
         "auth: [opaque]\n",
@@ -65,4 +64,41 @@ fn malformed_or_retired_inputs_are_refused_without_mutating_the_authored_documen
         assert_eq!(files, ["config.yaml", "providers.yaml"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// The plan keeps an unknown export module as written (`busbar_migrate` former_builtins
+/// `report_plugins`); the boot's own judgement refuses it (D66). The refusal and the
+/// no-mutation properties of the retired plan case, on the path that refuses.
+#[test]
+fn an_unknown_export_module_is_refused_at_boot_without_mutating_the_authored_document() {
+    crate::dist_root_install::install();
+    let source = "export: {7: {module: unknown-sink, settings: {keep: original}}}\n";
+    let dir = std::env::temp_dir().join(format!("busbar-c3-boot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.yaml");
+    std::fs::write(&path, source).unwrap();
+    std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
+    let providers = dir.join("providers.yaml");
+    let refused = busbar_kernel::rt::multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the validation runtime")
+        .block_on(crate::root::cli::validate_judged(
+            &path,
+            Some(&providers),
+            false,
+        ))
+        .map(drop)
+        .expect_err("an unknown export module must be refused at boot")
+        .render();
+    assert!(refused.contains("unknown-sink"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["config.yaml", "providers.yaml"]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
