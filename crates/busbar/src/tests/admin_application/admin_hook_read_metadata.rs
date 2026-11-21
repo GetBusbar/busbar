@@ -526,11 +526,14 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
 
     assert_eq!(body["version"], 0, "fresh config is version 0");
     assert!(body["auth"]["chain"].is_array());
-    assert!(body["pools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["name"] == "p"));
+    assert!(
+        body["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "p"),
+        "the effective snapshot lists the configured pool: {body}"
+    );
     assert!(body["models"]
         .as_array()
         .unwrap()

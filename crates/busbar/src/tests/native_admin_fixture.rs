@@ -333,8 +333,20 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     let shared = crate::root::boot::images::process().expect("the process's one loader resources");
     let images = crate::root::boot::images::fixture(process, &plugins)
         .expect("the deployment's admitted images supply its grammar");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(&document, &images.grammar)
+    let mut deploy = busbar_kernel::config::deploy_from_deserializer(&document, &images.grammar)
         .expect("the served admin deployment parses");
+    // The document is typed under the read that holds these images, as the boot's is
+    // (`main.rs`: `prepared_read` then `typed_prepared`): only a prepared read retains the
+    // provider catalogs its planes resolve (`pools.models`, the pools), so a bare grammar would
+    // boot with no model and no pool.
+    std::sync::Arc::new(
+        images
+            .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(&plugins))
+            .map_err(|refusal| refusal.0)
+            .expect("the admitted images prepare the deployment's read"),
+    )
+    .attach(&mut deploy)
+    .expect("the deployment was parsed under the read's own grammar");
     let defs = match providers {
         Some(defs) => defs,
         None => busbar_kernel::config::providers::catalog_from_str("{}\n", &images.grammar)
