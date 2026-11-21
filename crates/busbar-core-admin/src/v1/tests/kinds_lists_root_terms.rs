@@ -26,6 +26,7 @@ const fn plane(key: &'static str, term: &'static str) -> PlaneDeclaration {
         fee_units: &[],
         metric_families: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         record_kinds: &[],
         required_config_sections: &[],
         trust_keys: &[],
