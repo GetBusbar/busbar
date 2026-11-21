@@ -4354,8 +4354,8 @@ fn listener_refusals(tail: &str) -> Vec<String> {
 const LISTENER_TLS: &str = "{ cert: { module: source, settings: { id: cert } }, key: { module: source, settings: { id: key } } }";
 
 /// #359 SEC-L1 (owner ruling L1 "Refuse, give remedy"): a root listener without TLS refuses to boot unless its
-/// explicit, audited acceptance is written beside it. No address is exempt (the default loopback admin
-/// listener included), the refusal is coded and carries the one-line remedy, and only `plaintext` with a real
+/// explicit, audited acceptance is written beside it. Only a listener bound solely to loopback is exempt (UD-22: the default admin
+/// listener), the refusal is coded and carries the one-line remedy, and only `plaintext` with a real
 /// reason is an acceptance.
 #[test]
 fn a_root_listener_without_tls_refuses_unless_its_plaintext_acceptance_is_written() {
@@ -4368,15 +4368,15 @@ fn a_root_listener_without_tls_refuses_unless_its_plaintext_acceptance_is_writte
         })
     };
 
-    // Neither TLS nor an acceptance: both listeners refuse, loopback admin included, each with its remedy.
+    // Neither TLS nor an acceptance: the default data listener (0.0.0.0) refuses with its remedy; the default admin listener is bound to loopback only, which needs no acceptance (UD-22, docs BUSBAR-3172).
     let errors = listener_refusals("");
     assert!(
         refused(&errors, "listen_insecure_transport"),
         "a plaintext data listener refuses with its remedy: {errors:?}"
     );
     assert!(
-        refused(&errors, "admin_listen_insecure_transport"),
-        "the default loopback admin listener has no exemption: {errors:?}"
+        !refused(&errors, "admin_listen_insecure_transport"),
+        "the default loopback admin listener needs no acceptance: {errors:?}"
     );
     let errors = listener_refusals("admin_listen: 0.0.0.0:9090\nadmin_require_mtls: false\n");
     assert!(
