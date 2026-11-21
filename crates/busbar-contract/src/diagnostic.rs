@@ -160,22 +160,39 @@ macro_rules! diag_debug {
     };
 }
 
-/// A plugin instance's scheduled tick failed; the driver retries it with backoff instead of
-/// stopping. Emitted by the plugin loader's tick driver, which names no kernel catalog.
+/// RETIRED in 1.6.0: nothing emits it. The plugin loader drives no tick for a secret or auth
+/// plugin instance, so there is no scheduled tick that can fail.
 pub const PLUGIN_TICK_FAILED: Diagnostic = Diagnostic {
     code: 8029,
     class: Class::Governance,
     slug: "plugin-tick-failed",
-    title: "A plugin instance's scheduled tick failed",
+    title: "A plugin instance's scheduled tick failed — RETIRED",
     severity: Severity::Actionable,
-    summary: "busbar drives the tick of each secret and auth plugin instance that asks for one \
-              (its own token refresh or version watch). A tick answered neither ready nor \
-              pending (it failed, faulted or timed out). The schedule does not stop: the tick is \
-              retried with a jittered backoff (1 second doubling to 60 seconds) until it succeeds \
-              or the instance closes. Reported on the first failure and then at most once a \
-              minute per instance.",
-    action: "Check the plugin's own log lines for the instance named. A tick that keeps failing \
-             usually means the plugin cannot reach the service it refreshes against.",
+    summary: "RETIRED. Nothing emits this code: busbar drives no scheduled tick for a secret or \
+              auth plugin instance, so there is no tick that can fail and be retried. A plugin \
+              that refreshes its own credential reports its failures in its own log lines, under \
+              its own `BUSBAR-<plugin>-NNNN` codes.",
+    action: "Nothing emits this code. Check the plugin's own log lines for the instance named.",
+    since: "1.6.0",
+    retired: true,
+};
+
+/// A plugin reported an error number it did not declare in D_ERRORS (PLUGIN-ERROR-CODES §2.5).
+/// WARN once per instance slot; the text is kept without a code; no audit row. Emitted by the
+/// plugin loader's error book, which names no kernel catalog.
+pub const PLUGIN_ERROR_NUMBER_UNDECLARED: Diagnostic = Diagnostic {
+    code: 6019,
+    class: Class::Plugins,
+    slug: "plugin-error-number-undeclared",
+    title: "A plugin reported an error number it did not declare",
+    severity: Severity::Actionable,
+    summary: "A plugin failed a call or wrote a log line with an error number that is not in its \
+              D_ERRORS declaration (or declared none), or above 9999. Core kept the plugin's text \
+              and wrote no `BUSBAR-<plugin>-NNNN` code for it. This warning fires once per \
+              instance; the instance keeps serving.",
+    action: "Report the plugin to its author with the logged `number`: the plugin's \
+             docs/diagnostics.json and its declared numbers disagree (its C-ERRORS conformance \
+             case catches this in its own CI).",
     since: "1.6.0",
     retired: false,
 };
