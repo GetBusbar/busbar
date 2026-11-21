@@ -274,6 +274,28 @@ fn plane_config(sections: &Map, decl: &PlaneDecl) -> Value {
     Value::from(config)
 }
 
+/// Each configured plane's own configuration keyed by its instance id, as `GET /config` carries
+/// it: the same `config` the plane's instance serves here, under the same secret rule, opaque to
+/// core (RULES D.1: a plane's block is handed over whole; core has no pools or models section).
+pub(crate) fn plane_configs(
+    app: &App,
+) -> Result<std::collections::BTreeMap<String, serde_json::Value>, AdminError> {
+    let sections = super::config_tree::under_rule(app, |rule| {
+        super::config_tree::projected_sections(app, rule)
+    });
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .copied()
+        .filter(|decl| app.plane_configured(decl))
+        .map(|decl| {
+            let bytes = busbar_contract::json::to_vec(&plane_config(&sections, decl))
+                .map_err(|_| AdminError::Internal)?;
+            let config = serde_json::from_slice(&bytes).map_err(|_| AdminError::Internal)?;
+            Ok((decl.key.to_owned(), config))
+        })
+        .collect()
+}
+
 fn sha(bytes: &[u8]) -> String {
     busbar_contract::redacted::sha256_hex(bytes)
 }
@@ -1194,10 +1216,10 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
     row.insert("category", Value::from(category));
     // A plane kind names the one root config term its image declared (D4): read from the
     // registered declaration, never from a list core keeps.
-    if let Some(decl) = busbar_kernel::plane_driver::registry::plane_decls()
+    let decl = busbar_kernel::plane_driver::registry::plane_decls()
         .iter()
-        .find(|decl| plane_kind(decl.key) == kind)
-    {
+        .find(|decl| plane_kind(decl.key) == kind);
+    if let Some(decl) = decl {
         row.insert("root_term", Value::from(decl.config_section));
     }
     row.insert("display", Value::from(display));
@@ -1209,13 +1231,31 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
             _ => Vec::new(),
         }),
     );
-    let mut attributes = Map::new();
-    attributes.insert("type", Value::from("object"));
-    row.insert("record_attributes", Value::from(attributes));
+    row.insert(
+        "record_attributes",
+        record_attributes(decl.map_or(&[][..], |decl| decl.record_attributes)),
+    );
     row.insert("descriptors_uniform", Value::from(uniform));
     let digest = digest_of(&Value::from(row.clone()));
     row.insert("etag", Value::from(quoted(&digest[..32]).as_str()));
     Value::from(row)
+}
+
+/// THE JSON SCHEMA OF A KIND'S RECORD ATTRIBUTES (§5.2 `record_attributes`): an object of the
+/// facts the plane declared its records carry, each the plane's text, by the plane's name and
+/// nothing else. Core names none of them: a kind that declares none is the empty object.
+pub(crate) fn record_attributes(declared: &[busbar_contract::plane::RecordAttribute]) -> Value {
+    let mut properties = Map::new();
+    for attribute in declared {
+        let mut text = Map::new();
+        text.insert("type", Value::from("string"));
+        properties.insert(attribute.name, Value::from(text));
+    }
+    let mut schema = Map::new();
+    schema.insert("type", Value::from("object"));
+    schema.insert("properties", Value::from(properties));
+    schema.insert("additionalProperties", Value::from(false));
+    Value::from(schema)
 }
 
 fn digest_views(views: &[Descriptor]) -> String {
