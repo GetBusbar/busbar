@@ -484,15 +484,15 @@ units; do not add a currency field. See [the admin API](admin-api.md).
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not
 rely on the retired host journal for rate-card recovery.
 
-## Release-candidate checks
+## Checks after upgrading
 
 - Exercise the HTTP spend-cap matrix above through the actual listener and live policy.
   Confirm declared routes and configured prefixes, unknown/unconfigured paths returning 404,
   and refusal audit/no-upstream-call behavior. Renderer-only tests do not establish these
   end-to-end guarantees.
 
-This section records required checks while 1.6.0 is in development. These are **not instructions
-to add pre-release keys**. Replace this section with verified final behavior before release:
+These are the checks to run after upgrading. They are **not instructions to add keys**; each states
+behavior 1.6.0 verifies:
 
 - Confirm the removal of core `upstreams` and `advanced.allow_destinations`, and the restored
   per-registration `allow_private` shape, including automatic migration and private-host policy.
@@ -556,14 +556,14 @@ Direct contract plugins must rebuild against the current 1.6 SDK. The retired ho
 callback has been removed; principal scope decisions use the plane `ENTITLE` intent. Admission
 rejects artifacts carrying an earlier common host-table layout fingerprint.
 
-### Removed pre-release limits and drain settings
+### Removed limits and drain settings
 
-The pre-release `limits.migration_index_bytes`, `limits.migration_value_bytes`,
+The `limits.migration_index_bytes`, `limits.migration_value_bytes`,
 `limits.datagram_line_memory_bytes`, `advanced.shutdown`, and `advanced.governance`
 keys are refused. The current startup Store frame bound is fixed at 64 MiB;
 datagram LINE pairings retain their former unlimited default. The shutdown drain
 budget is fixed at 20 seconds and the governed settlement backlog cap at 20,000.
-Released 1.5.5 configurations do not contain these pre-release settings.
+Released 1.5.5 configurations do not contain these settings.
 
 ## Other changes from 1.5.5
 
@@ -577,7 +577,7 @@ compatibility flag: 1.6.0 removes a 1.5.5 surface rather than keeping it beside 
 Core owns the whole command line; no plugin of any kind defines a flag.
 
 - `busbar --stdio` serves the one configured plane line route on the process's own stdin and
-  stdout, for a host that runs Busbar as a child process. Pre-release builds spelled the MCP
+  stdout, for a host that runs Busbar as a child process. Builds before 1.6.0 spelled the MCP
   form `--mcp-stdio`; that spelling is an unknown argument. See
   [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#inbound-busbar---stdio).
 - `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
