@@ -138,7 +138,7 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
         .body(
             json::json!({
                 "name": "cfg-hook",
-                "config": {"kind": "gate", "module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook"}, "settings": {"url": "http://127.0.0.1:1/"}}
+                "config": {"kind": "gate", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}}
             })
             .to_string(),
         )
@@ -153,7 +153,7 @@ async fn test_admin_v1_hook_settings_patch_commit_on_ack_and_schema() {
     let patched = admin(client.patch(format!(
         "http://{addr}/api/v1/admin/hooks/cfg-hook/settings"
     )))
-    .body(json::json!({"settings": {"url": "http://127.0.0.1:1/", "timeout_ms": 40}}).to_string())
+    .body(json::json!({"settings": {"url": "https://127.0.0.1:1/", "timeout_ms": 40}}).to_string())
     .send()
     .await
     .unwrap();
