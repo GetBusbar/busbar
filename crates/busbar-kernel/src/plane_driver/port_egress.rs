@@ -1572,14 +1572,10 @@ impl PortUpstream for PortEgress {
             // when the named member answered, rejected when nothing was reached.
             if let Some(named) = asked.get() {
                 let reached = ran.as_ref().is_ok_and(|ran| ran.member.is_some());
-                crate::audit_ring::AUDIT.record_by(
-                    "admin.egress",
-                    &format!("{}:{named}", operator.instance),
-                    if reached {
-                        crate::audit_ring::OUTCOME_APPLIED
-                    } else {
-                        crate::audit_ring::OUTCOME_REJECTED
-                    },
+                crate::cold::plane_driver::operator_egress_audit(
+                    &operator.instance,
+                    named,
+                    reached,
                     &operator.principal,
                 );
             }
