@@ -169,6 +169,18 @@ impl Node {
             })
     }
 
+    /// Test probe (RSS-PER-CALL): of every ordinary terminal slot a native unit was installed with,
+    /// how many are still alive.
+    #[cfg(test)]
+    pub(crate) fn ordinary_slots_alive() -> usize {
+        ordinary_watch()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|slot| slot.strong_count() > 0)
+            .count()
+    }
+
     /// Test probe (RSS-PER-CALL): of the installed native units, how many lack each of
     /// [`Node::advance_native`]'s retirement joins, in its order: `[no terminal, no staged line,
     /// journal unconfirmed, money checkpoint unconfirmed, fee join incomplete, no notary receipt,
@@ -259,6 +271,11 @@ impl Node {
             &owner.binding().request().storage(),
         )
         .map_err(|_| failure(InputError::Capacity))?;
+        #[cfg(test)]
+        ordinary_watch()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::downgrade(&ordinary));
         let class = owner.binding().request().class();
         let key = owner.context().key;
         let call = owner.context().call;
@@ -1072,3 +1089,11 @@ mod retire_tests;
 #[cfg(test)]
 #[path = "native_open_units_tests.rs"]
 mod open_units_tests;
+
+/// Test probe (RSS-PER-CALL): a weak handle on every ordinary terminal slot installed.
+#[cfg(test)]
+fn ordinary_watch() -> &'static std::sync::Mutex<Vec<std::sync::Weak<NativeOrdinaryTerminalSlot>>> {
+    static WATCH: std::sync::Mutex<Vec<std::sync::Weak<NativeOrdinaryTerminalSlot>>> =
+        std::sync::Mutex::new(Vec::new());
+    &WATCH
+}
