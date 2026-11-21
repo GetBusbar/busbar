@@ -420,7 +420,7 @@ async fn a_store_restored_to_an_older_backup_neither_repeats_a_generation_nor_re
     let now = crate::store::now();
 
     // The run before the restore.
-    let core = crate::real_store::core_over(backend.clone()).await;
+    let core = started(backend.clone()).await;
     let gov = crate::governance::GovState::new_with_core(core.clone(), None, None)
         .await
         .unwrap();
@@ -446,7 +446,7 @@ async fn a_store_restored_to_an_older_backup_neither_repeats_a_generation_nor_re
 
     // The operator restores the backup with the backend's own tooling and starts the node again.
     memory.restore(&backup);
-    let core = crate::real_store::core_over(backend.clone()).await;
+    let core = started(backend.clone()).await;
     let gov = crate::governance::GovState::new_with_core(core.clone(), None, None)
         .await
         .unwrap();
@@ -491,7 +491,7 @@ async fn the_restore_witness_reports_a_restore_and_nothing_across_a_plain_restar
     let memory = Arc::new(MemoryBackend::default());
     let backend: Arc<dyn busbar_contract::persistence::PersistenceBackend> = memory.clone();
     let boot = || async {
-        let core = crate::real_store::core_over(backend.clone()).await;
+        let core = started(backend.clone()).await;
         let owner = Arc::new(BootIdentity::new(core).unwrap());
         let taken = owner.take_node("witness-host").await.unwrap();
         (owner, taken)
@@ -535,4 +535,16 @@ async fn the_restore_witness_reports_a_restore_and_nothing_across_a_plain_restar
     assert_eq!(after.restore.rewind, None);
     assert_eq!(after.restore.band, restored.restore.band);
     let _ = std::fs::remove_file(&witness);
+}
+
+/// A core store as a node's boot leaves it: admitted, with its first start published.
+async fn started(
+    backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+) -> Arc<CoreStore> {
+    let core = crate::real_store::core_over(backend).await;
+    if let Some(proof) = core.first_start() {
+        proof.freeze(Vec::new()).await.unwrap();
+        proof.publish().await.unwrap();
+    }
+    core
 }
