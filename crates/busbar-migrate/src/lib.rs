@@ -304,13 +304,13 @@ pub struct Inputs<'a> {
     pub env: OsEnv<'a>,
     /// v1.5.5's interpolation of config.yaml.
     pub interpolate: Interpolate<'a>,
-    /// `--ignore-overlay` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
+    /// `--config-only` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
     pub ignore_overlay: bool,
 }
 
 impl<'a> Inputs<'a> {
     /// `path`, `facts` and `check`, with an empty overlay environment, the text taken as already
-    /// resolved, and `--ignore-overlay` unset.
+    /// resolved, and `--config-only` unset.
     #[must_use]
     pub fn new(path: &'a Path, facts: &'a Facts, check: Check<'a>) -> Self {
         Self {

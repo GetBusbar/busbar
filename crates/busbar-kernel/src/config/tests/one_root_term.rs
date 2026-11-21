@@ -89,6 +89,13 @@ fn lifted(deploy: &DeployCfg, term: &str) -> Vec<&'static str> {
     if deploy.plane_insecure_transport.contains_key(term) {
         out.push("insecure_transport");
     }
+    if let Some(words) = deploy.plane_reserved.get(term) {
+        for word in crate::config::prepass::PLANE_SECTION_CORE_WORDS {
+            if words.get(word).is_some() {
+                out.push(word);
+            }
+        }
+    }
     out
 }
 
@@ -196,14 +203,13 @@ fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
             "core's `{word}` is in core's lifted view: {lifted:?}"
         );
     }
-    // Core reads no other key: not even the audience a plane's block used to carry (D6).
+    // Core reads no other key: not even the audience a plane's block used to carry (D6). The only
+    // audience reader, `recognizer::plane_audiences`, takes the settled `routes.<id>.audience` map and
+    // no plane block, so `canonical_uri` in the bag (asserted above to reach the plane untouched)
+    // yields no audience: with no route audience written there is none.
     assert!(
-        recognizer::plane_audiences(
-            &deploy.instance_sections,
-            &crate::config::min3::RouteAudiences::new(),
-            |_| true
-        )
-        .is_empty(),
+        recognizer::plane_audiences(&crate::config::min3::RouteAudiences::new(), |_| true)
+            .is_empty(),
         "core read `canonical_uri` out of the plane's block"
     );
 }
