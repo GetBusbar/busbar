@@ -465,8 +465,8 @@ impl Breaker for Book {
         self.observed.lock().unwrap().push((d, o));
         false
     }
-    fn suppressing(&self, d: DestinationId, _: u64) -> bool {
-        self.cooldown.lock().unwrap().contains_key(&d)
+    fn suppressed_since(&self, d: DestinationId, _: u64) -> Option<u64> {
+        self.cooldown.lock().unwrap().contains_key(&d).then_some(0)
     }
     fn probed(&self, d: DestinationId, o: Outcome, _: u64, _: &Pass<Route>) {
         if o == Outcome::Success {

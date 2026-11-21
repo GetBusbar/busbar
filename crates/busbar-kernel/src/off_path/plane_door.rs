@@ -628,32 +628,45 @@ pub(crate) fn build(
             )
         })
     });
-    let (facing, opened) = match settings_of(section.section, &section.value).and_then(|bytes| {
-        owned.and_then(|owned| (d.reg.facing)(&bytes, &owned, ctx.public_url, &dialects))
-    }) {
-        Ok(f) => (f, true),
-        Err(refusal) => {
-            tracing::error!(plane = d.reg.key, "{refusal}");
+    let (facing, opened, refused_ms) =
+        match settings_of(section.section, &section.value).and_then(|bytes| {
+            owned.and_then(|owned| (d.reg.facing)(&bytes, &owned, ctx.public_url, &dialects))
+        }) {
+            Ok(f) => (f, true, 0),
+            Err(refusal) => {
+                tracing::error!(plane = d.reg.key, "{refusal}");
 
-            if let Some(prior) = ctx.prior.and_then(|prior| prior.plane_slot(decl.key)) {
-                if prior.downcast_ref::<DoorSlot>().is_some_and(|prior| {
-                    prior.opened
-                        && prior.section.section == d.reg.section
-                        && prior
-                            .section
-                            .door
-                            .is_some_and(|door| door.reg.key == decl.key)
-                }) {
-                    return Some(std::sync::Arc::clone(prior));
+                let prior = ctx.prior.and_then(|prior| prior.plane_slot(decl.key));
+                let same = prior
+                    .and_then(|prior| prior.downcast_ref::<DoorSlot>())
+                    .filter(|prior| {
+                        prior.section.section == d.reg.section
+                            && prior
+                                .section
+                                .door
+                                .is_some_and(|door| door.reg.key == decl.key)
+                    });
+                if let (Some(prior), Some(slot)) = (prior, same) {
+                    if slot.opened {
+                        return Some(std::sync::Arc::clone(prior));
+                    }
                 }
+                // A plane already refused keeps the time its refusal began across reloads.
+                let refused_ms = same
+                    .filter(|slot| !slot.opened && slot.refused_ms != 0)
+                    .map_or_else(|| crate::store::now_ms().max(1), |slot| slot.refused_ms);
+                (
+                    busbar_contract::plane_calls::DoorFacing::default(),
+                    false,
+                    refused_ms,
+                )
             }
-            (busbar_contract::plane_calls::DoorFacing::default(), false)
-        }
-    };
+        };
     Some(std::sync::Arc::new(DoorSlot {
         section,
         facing,
         opened,
+        refused_ms,
     }))
 }
 
