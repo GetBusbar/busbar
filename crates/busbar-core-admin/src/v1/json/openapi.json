@@ -63,7 +63,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "delta": {
             "additionalProperties": {
@@ -127,7 +128,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "delta": {
             "additionalProperties": {
@@ -223,12 +225,13 @@
             "const": 6
           },
           "effect": {
-            "enum": [
+            "x-busbar-extensible-enum": true,
+            "type": "string",
+            "x-busbar-known-values": [
               "applied",
               "not_applied",
               "unknown"
-            ],
-            "x-busbar-extensible-enum": true
+            ]
           },
           "fingerprint": {
             "description": "SHA256 of exact request bytes",
@@ -252,11 +255,12 @@
             "type": "boolean"
           },
           "recovery": {
-            "enum": [
+            "x-busbar-extensible-enum": true,
+            "type": "string",
+            "x-busbar-known-values": [
               "receipt",
               "reconcile_ledger_recovery"
-            ],
-            "x-busbar-extensible-enum": true
+            ]
           },
           "retry": {
             "const": "same_action_only"
@@ -393,7 +397,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "effective_until": {
             "description": "The end of the corrected window. Required: it must lie strictly after\n`effective_from` and not after the request's arrival. Absent or null is refused.",
@@ -404,7 +409,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "per_request_fee": {
             "default": null,
@@ -460,7 +466,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "effective_from": {
             "format": "uint64",
@@ -470,7 +477,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "effective_until": {
             "format": "uint64",
@@ -483,7 +491,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "history_seq": {
             "description": "The history sequence number the correction was appended at.",
@@ -553,7 +562,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "host": {
             "type": "string"
@@ -1016,7 +1026,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -1089,7 +1100,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "client_request_id": {
             "description": "Scheme 4: the caller's own `X-Request-Id`, kept beside the minted `request_id`; absent when\nthe request sent none (or an invalid one), and on older schemes.",
@@ -1223,7 +1235,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "unconditional": {
             "description": "Scheme 4: whether the request was admitted on `If-Match: *`, a deliberately unconditional\nmutation; absent on older schemes.",
@@ -1502,7 +1515,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "down_to_ms": {
             "format": "uint64",
@@ -1512,7 +1526,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "every": {
             "format": "uint64",
@@ -1608,7 +1623,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "to": {
             "format": "uint64",
@@ -1740,7 +1756,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "entry_id": {
             "description": "Original 24-hex entry identity.",
@@ -2020,7 +2037,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "hash": {
             "description": "The record's chain hash.",
@@ -2380,7 +2398,8 @@
               "representation": "json-integer-token",
               "signed": false
             },
-            "x-busbar-integer-token": "unsigned"
+            "x-busbar-integer-token": "unsigned",
+            "x-busbar-unit": "ms"
           },
           "user": {
             "default": "no",
@@ -2535,7 +2554,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "x-busbar-unit": "ms"
           },
           "user": {
             "anyOf": [
@@ -2951,15 +2971,15 @@
             ]
           },
           "desired_status": {
-            "enum": [
+            "type": "string",
+            "x-busbar-extensible-enum": true,
+            "x-busbar-known-values": [
               "disabled",
               "absent",
               "loaded",
               "unreadable",
               "newer_version"
-            ],
-            "type": "string",
-            "x-busbar-extensible-enum": true
+            ]
           },
           "note": {
             "description": "A human note describing the live-vs-reload split (absent on a GET).",
@@ -3017,12 +3037,13 @@
             "type": "object"
           },
           "layer": {
-            "enum": [
+            "x-busbar-extensible-enum": true,
+            "type": "string",
+            "x-busbar-known-values": [
               "base",
               "overlay",
               "merged"
-            ],
-            "x-busbar-extensible-enum": true
+            ]
           },
           "layers": {
             "additionalProperties": {
@@ -3056,11 +3077,12 @@
             "type": "array"
           },
           "view": {
-            "enum": [
+            "x-busbar-extensible-enum": true,
+            "type": "string",
+            "x-busbar-known-values": [
               "effective",
               "declared"
-            ],
-            "x-busbar-extensible-enum": true
+            ]
           }
         },
         "required": [
@@ -3129,7 +3151,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "version": {
             "description": "The `App.config_version` this snapshot corresponds to (monotonic per process).",
@@ -3180,7 +3203,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "version": {
             "format": "uint64",
@@ -3408,7 +3432,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "decision": {
             "description": "`approved`, `revoked`, `demoted` or `quarantined`.",
@@ -3559,7 +3584,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "last_drift_ms": {
             "format": "uint64",
@@ -3572,7 +3598,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "pending": {
             "type": "boolean"
@@ -3612,7 +3639,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "revoked": {
             "type": "boolean"
@@ -3642,7 +3670,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           }
         },
         "required": [
@@ -3717,7 +3746,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "expires_in": {
             "default": null,
@@ -3766,7 +3796,19 @@
         "required": [
           "name"
         ],
-        "type": "object"
+        "type": "object",
+        "patternProperties": {
+          "^allowed_[a-z][a-z0-9_]*$": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint."
+          }
+        }
       },
       "CreatedKeyView": {
         "description": "`POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when the mint named\n`issue`) each issued credential. The issued fields are absent on a token-only mint.",
@@ -3805,7 +3847,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "credentials": {
             "description": "The request-signing credential index: public ids only, never a secret.",
@@ -3825,7 +3868,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "enabled": {
             "type": "boolean"
@@ -3843,7 +3887,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "group": {
             "type": [
@@ -3963,7 +4008,19 @@
           "expires_at",
           "group_provisioned"
         ],
-        "type": "object"
+        "type": "object",
+        "patternProperties": {
+          "^allowed_[a-z][a-z0-9_]*$": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint."
+          }
+        }
       },
       "Describe": {
         "properties": {
@@ -4075,7 +4132,32 @@
                 "text",
                 "plugin_diag"
               ],
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "check": {
+                  "type": "string",
+                  "description": "What was checked"
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`ok` or `failed`"
+                },
+                "observed_at": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "When it was observed, Unix seconds",
+                  "x-busbar-unit": "s"
+                },
+                "detail": {
+                  "description": "What core read"
+                },
+                "text": {
+                  "description": "The plugin's own words; null when it gave none"
+                },
+                "plugin_diag": {
+                  "description": "The plugin's diagnostic; null when it gave none"
+                }
+              }
             },
             "type": "array"
           },
@@ -4117,16 +4199,19 @@
                 "const": "lifecycle_settings"
               },
               "reason": {
-                "enum": [
-                  null,
+                "x-busbar-extensible-enum": true,
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-busbar-known-values": [
                   "source_mapping_unavailable",
                   "no_disk_base",
                   "source_binding_unavailable",
                   "config_locked",
                   "schema_unavailable",
                   "image_unavailable"
-                ],
-                "x-busbar-extensible-enum": true
+                ]
               }
             },
             "required": [
@@ -4157,7 +4242,199 @@
             "type": [
               "object",
               "null"
-            ]
+            ],
+            "properties": {
+              "settings": {
+                "description": "Core-written; null where it does not apply"
+              },
+              "watchdog": {
+                "description": "Core-written; null where it does not apply"
+              },
+              "crossings": {
+                "description": "Core-written; null where it does not apply"
+              },
+              "dispatch": {
+                "description": "Core-written; null where it does not apply"
+              },
+              "open": {
+                "description": "Core-written; null where it does not apply"
+              },
+              "records": {
+                "description": "Core-written; null where it does not apply"
+              },
+              "scrub": {
+                "description": "Core-written; null where it does not apply"
+              },
+              "plane": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "A plane instance: what core holds about it; null on any other instance",
+                "required": [
+                  "facts",
+                  "routes",
+                  "last_refresh"
+                ],
+                "properties": {
+                  "facts": {
+                    "type": "object",
+                    "description": "The plane's declaration",
+                    "properties": {
+                      "plane": {
+                        "type": "string",
+                        "description": "Its registry key"
+                      },
+                      "fallback": {
+                        "type": "boolean",
+                        "description": "Whether the unqualified 1.5.5 lanes are its"
+                      },
+                      "config_section": {
+                        "type": "string",
+                        "description": "The configuration section it declares"
+                      },
+                      "root_term": {
+                        "type": "string",
+                        "description": "Its one root config term (the section it declares)"
+                      },
+                      "owned_config_sections": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "scope_kinds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "The kinds its grant (`allowed_<root term>`) reaches"
+                      },
+                      "subject_noun": {
+                        "type": "string"
+                      },
+                      "admin_noun": {
+                        "type": "string"
+                      },
+                      "audit_kind": {
+                        "type": "string"
+                      },
+                      "signing": {
+                        "type": "boolean",
+                        "description": "Whether it signs with a domain of its own"
+                      },
+                      "billable_classes": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "class",
+                            "family"
+                          ],
+                          "properties": {
+                            "class": {
+                              "type": "string"
+                            },
+                            "family": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "fee_units": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "metric_families": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "kind",
+                            "label_keys"
+                          ],
+                          "properties": {
+                            "name": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string"
+                            },
+                            "label_keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "served_op_classes": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "op",
+                            "name"
+                          ],
+                          "properties": {
+                            "op": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "record_kinds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "routes": {
+                    "type": "array",
+                    "description": "The ROUTE_ADMIN routes its seats mount: the route id, the path under the admin mount and the methods its mask admits",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "route",
+                        "path",
+                        "methods"
+                      ],
+                      "properties": {
+                        "route": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "methods": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "last_refresh": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "description": "Its last provider-catalog refresh report; null before one"
+                  }
+                }
+              }
+            }
           },
           "state": {
             "description": "The instance's own state answer; null before it has one"
@@ -4199,6 +4476,14 @@
         "properties": {
           "auth": {
             "$ref": "#/components/schemas/AuthView"
+          },
+          "config_digest": {
+            "description": "The digest of the effective configuration of this read's generation (see\n`InfoView.config_digest`): compare it with a desired configuration's digest to detect\ndrift. Null when the generation captured no configured view.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "config_generation": {
             "description": "The durable config generation at the time of this read (see `InfoView.config_generation`):\nthe number inside the config-plane ETag, and the one to compare across reads and restarts.",
@@ -4257,6 +4542,7 @@
         "required": [
           "version",
           "config_generation",
+          "config_digest",
           "auth",
           "planes",
           "providers",
@@ -4282,7 +4568,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "public_key": {
             "description": "The engine identity key's raw 32-byte Ed25519 public key, lowercase hex.",
@@ -4314,7 +4601,9 @@
             "properties": {
               "code": {
                 "description": "Known server codes; forward-compatible readers preserve unknown code strings instead of failing the whole response.",
-                "enum": [
+                "type": "string",
+                "x-busbar-extensible-enum": true,
+                "x-busbar-known-values": [
                   "not_found",
                   "unauthorized",
                   "method_not_allowed",
@@ -4331,9 +4620,7 @@
                   "idempotency_mismatch",
                   "mutation_applied",
                   "action_in_flight"
-                ],
-                "type": "string",
-                "x-busbar-extensible-enum": true
+                ]
               },
               "details": {
                 "description": "Typed per reason (`x-busbar-reasons.<reason>.details_schema`); never a secret.",
@@ -4387,7 +4674,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "delta": {
             "additionalProperties": {
@@ -4588,7 +4876,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "buckets": {
             "description": "One row per enforcement bucket, in the group's resolved bucket order. Empty for a group\nwith only a `concurrent` limit (or none); there is no windowed ledger to read.",
@@ -4840,7 +5129,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "desired": {
             "$ref": "#/components/schemas/HookDesiredStatus"
@@ -5012,7 +5302,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "transport": {
             "$ref": "#/components/schemas/HookTransportView"
@@ -5077,6 +5368,14 @@
             "$ref": "#/components/schemas/BuildInfo",
             "description": "What this binary was compiled with: the proof that the plugin surface is the binary's, not\nconfiguration's."
           },
+          "config_digest": {
+            "description": "The digest of the effective configuration this generation runs: lowercase hex SHA-256 of\nthe canonical (key-sorted) JSON of its sanitized configured view, where a secret is only\nits reference, never its value. The same on a reload of the same configuration, changed by\na change to any section; equal to `GET /config` `config_digest` of the same generation.\nNull when the generation captured no configured view.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "config_generation": {
             "description": "The durable config generation (ADMIN-API-1.6 6.1): advanced in the Store before every\npublication, so it never repeats across restarts. The ETag of every config resource is\n`\"<deployment_id>.<config_generation>\"`. This is not the per-process `config_version`\ncounter that mutation responses carry; compare this one to learn whether the configuration\nchanged.",
             "format": "uint64",
@@ -5139,7 +5438,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "version": {
             "description": "busbar semantic version (`CARGO_PKG_VERSION`). Informational: clients negotiate on\n`/whoami.features` and discovery, never on this.",
@@ -5160,6 +5460,7 @@
           "incarnation",
           "started_at_ms",
           "config_generation",
+          "config_digest",
           "warnings",
           "crypto"
         ],
@@ -5185,7 +5486,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           }
         },
         "required": [
@@ -5286,17 +5588,19 @@
                     },
                     "since": {
                       "minimum": 0,
-                      "type": "integer"
+                      "type": "integer",
+                      "x-busbar-unit": "s"
                     },
                     "status": {
-                      "enum": [
+                      "x-busbar-extensible-enum": true,
+                      "type": "string",
+                      "x-busbar-known-values": [
                         "ok",
                         "degraded",
                         "failed",
                         "disabled",
                         "starting"
-                      ],
-                      "x-busbar-extensible-enum": true
+                      ]
                     }
                   },
                   "required": [
@@ -5352,7 +5656,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "kind": {
             "$ref": "#/components/schemas/KindView"
@@ -5430,7 +5735,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "kind": {
             "type": "string"
@@ -5464,7 +5770,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "budget_period": {
             "description": "Always `\"total\"` (the key attribution window).",
@@ -5531,7 +5838,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -5581,7 +5889,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "reason": {
             "type": "string"
@@ -5614,7 +5923,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -5710,7 +6020,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "credentials": {
             "description": "The request-signing credential index: public ids only, never a secret.",
@@ -5730,7 +6041,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "enabled": {
             "type": "boolean"
@@ -5751,7 +6063,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "group": {
             "type": [
@@ -5835,16 +6148,28 @@
           "credentials",
           "origin"
         ],
-        "type": "object"
+        "type": "object",
+        "patternProperties": {
+          "^allowed_[a-z][a-z0-9_]*$": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint."
+          }
+        }
       },
       "KindView": {
-        "enum": [
+        "type": "string",
+        "x-busbar-extensible-enum": true,
+        "x-busbar-known-values": [
           "usage",
           "metering",
           "correction"
-        ],
-        "type": "string",
-        "x-busbar-extensible-enum": true
+        ]
       },
       "KindsPage": {
         "properties": {
@@ -5852,7 +6177,9 @@
             "items": {
               "properties": {
                 "category": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "plane",
                     "auth",
                     "store",
@@ -5861,8 +6188,7 @@
                     "hook",
                     "transport",
                     "core"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 },
                 "descriptors_uniform": {
                   "type": "boolean"
@@ -5907,6 +6233,21 @@
                     "type": "object"
                   },
                   "type": "array"
+                },
+                "root_term": {
+                  "type": "string",
+                  "description": "A plane kind only: the one root config term its image declared (its configuration section). Absent on any other kind"
+                },
+                "grant_field": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "A plane kind only: the key member that grants it, `allowed_<root term>` (POST /keys, role bindings); null when the plane declares no kind a grant can name. Absent on any other kind"
+                },
+                "served": {
+                  "type": "boolean",
+                  "description": "A plane kind only: whether the document writes its root term's section; a linked plane whose section is absent is listed but not opened. Absent on any other kind"
                 }
               },
               "required": [
@@ -6045,7 +6386,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -6091,7 +6433,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "lane": {
             "type": "string"
@@ -6229,7 +6572,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -6287,7 +6631,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "dimension": {
             "description": "The balance's dimension.",
@@ -6400,7 +6745,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "oldest_open_hold_age_secs": {
             "format": "uint64",
@@ -6410,7 +6756,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "open_dispute_count": {
             "format": "uint64",
@@ -6462,7 +6809,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -6504,7 +6852,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "fee_count": {
             "description": "One per billable client request on this row.",
@@ -6701,11 +7050,11 @@
           },
           "state": {
             "description": "`approved`.",
-            "enum": [
-              "approved"
-            ],
             "type": "string",
-            "x-busbar-extensible-enum": true
+            "x-busbar-extensible-enum": true,
+            "x-busbar-known-values": [
+              "approved"
+            ]
           }
         },
         "required": [
@@ -6787,19 +7136,21 @@
             "type": "object"
           },
           "operation": {
-            "enum": [
+            "x-busbar-extensible-enum": true,
+            "type": "string",
+            "x-busbar-known-values": [
               "key.rotate",
               "key.patch",
               "key.delete"
-            ],
-            "x-busbar-extensible-enum": true
+            ]
           },
           "recovery": {
-            "enum": [
+            "x-busbar-extensible-enum": true,
+            "type": "string",
+            "x-busbar-known-values": [
               "rotate_with_new_action",
               "reread_resource"
-            ],
-            "x-busbar-extensible-enum": true
+            ]
           },
           "resource": {
             "description": "Non-secret key:<id> identity",
@@ -6868,13 +7219,13 @@
       },
       "OperationState": {
         "description": "Where an idempotent operation stands.",
-        "enum": [
+        "type": "string",
+        "x-busbar-extensible-enum": true,
+        "x-busbar-known-values": [
           "applied",
           "rejected",
           "in_flight"
-        ],
-        "type": "string",
-        "x-busbar-extensible-enum": true
+        ]
       },
       "OperationView": {
         "description": "`GET /operations/{key}`: one idempotent operation record.",
@@ -6903,7 +7254,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "config_generation": {
             "format": "uint64",
@@ -6935,7 +7287,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "request_sha256": {
             "type": "string"
@@ -7157,7 +7510,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -7745,7 +8099,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "reason_sha256": {
             "description": "The SHA-256 of the stated reason, as stored (the text itself is not kept).",
@@ -7763,7 +8118,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           }
         },
         "required": [
@@ -7788,18 +8144,19 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "author": {
             "description": "The stored author: `opening` (the first entry, from instant zero), `change` (a change of\nthe configured card), `amend` (a correction) or `migrated` (copied from a node's journal).",
-            "enum": [
+            "type": "string",
+            "x-busbar-extensible-enum": true,
+            "x-busbar-known-values": [
               "opening",
               "change",
               "amend",
               "migrated"
-            ],
-            "type": "string",
-            "x-busbar-extensible-enum": true
+            ]
           },
           "authored_from_ms": {
             "description": "The start the writer stored with the entry, in milliseconds since the epoch, before any\nactivation moved it. Equal to `effective_from_ms` unless an activation moved it.",
@@ -7810,7 +8167,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "base_key": {
             "description": "The key of the entry this one extended, when it extended one.",
@@ -7843,7 +8201,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "effective_until_ms": {
             "description": "The first instant its window does not cover, exclusive, in milliseconds since the epoch.\nAbsent: the window is open-ended. A configuration entry is stored open-ended; the entry\nwritten after it ends it, and `in_force` says where.",
@@ -7857,7 +8216,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "entry_id": {
             "description": "The id the ledger files counts priced by this entry under: the first 12 bytes of the\nSHA-256 of the key, 24 lowercase hexadecimal digits.",
@@ -7912,12 +8272,12 @@
           },
           "written_as": {
             "description": "How the entry was written: `configuration` (a configuration resolved a card) or\n`correction` (the amend verb, `POST /ledger/amend-rate-history`).",
-            "enum": [
+            "type": "string",
+            "x-busbar-extensible-enum": true,
+            "x-busbar-known-values": [
               "configuration",
               "correction"
-            ],
-            "type": "string",
-            "x-busbar-extensible-enum": true
+            ]
           }
         },
         "required": [
@@ -8134,7 +8494,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "until_ms": {
             "description": "The first instant after it, exclusive, in milliseconds since the epoch. Absent: open,\nthe card in force now and from now on until another entry is written.",
@@ -8148,7 +8509,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           }
         },
         "required": [
@@ -8366,7 +8728,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "credentials": {
             "description": "The request-signing credential index: public ids only, never a secret.",
@@ -8386,7 +8749,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "enabled": {
             "type": "boolean"
@@ -8407,7 +8771,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "group": {
             "type": [
@@ -8504,7 +8869,19 @@
           "credentials",
           "origin"
         ],
-        "type": "object"
+        "type": "object",
+        "patternProperties": {
+          "^allowed_[a-z][a-z0-9_]*$": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint."
+          }
+        }
       },
       "SettingsModification": {
         "properties": {
@@ -8563,7 +8940,9 @@
         "type": "object"
       },
       "StateView": {
-        "enum": [
+        "type": "string",
+        "x-busbar-extensible-enum": true,
+        "x-busbar-known-values": [
           "intent",
           "applied",
           "condition_conflict",
@@ -8571,9 +8950,7 @@
           "verdict_landed",
           "verdict_not_landed",
           "settled"
-        ],
-        "type": "string",
-        "x-busbar-extensible-enum": true
+        ]
       },
       "StoreRestoreReq": {
         "description": "`POST /store-restore`: the backup to restore. There is no default and no empty one.",
@@ -8648,15 +9025,15 @@
           },
           "state": {
             "description": "`new` (sighted and never approved, or revoked: refused), `approved` (approved, not sighted\nsince), `same` (sighted as approved), `drifted` (sighted other than approved: refused until\nre-approved) or `quarantined` (the counterparty's catalogue moved: refused until re-approved).",
-            "enum": [
+            "type": "string",
+            "x-busbar-extensible-enum": true,
+            "x-busbar-known-values": [
               "new",
               "approved",
               "same",
               "drifted",
               "quarantined"
-            ],
-            "type": "string",
-            "x-busbar-extensible-enum": true
+            ]
           }
         },
         "required": [
@@ -8705,7 +9082,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "ttl_ms": {
             "description": "The shortest re-verify TTL across counterparties; 0 when there are none.",
@@ -8716,7 +9094,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           }
         },
         "required": [
@@ -9006,7 +9385,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "ms"
           },
           "arrived_at_precision": {
             "description": "`ms` for `v7` records; `s` before, whose arrival is the sealed second times 1000.",
@@ -9283,7 +9663,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "us"
           },
           "total_us": {
             "description": "Until the last frame was handed over.",
@@ -9297,7 +9678,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "us"
           },
           "ttft_us": {
             "description": "To the first body write.",
@@ -9311,7 +9693,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "us"
           }
         },
         "required": [
@@ -9415,7 +9798,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "by_key": {
             "description": "Per-key aggregation (same class shape). CAPPED at the top 1000 rows by spend (the\nFinOps-relevant ordering); `by_key_truncated` says the cap fired, never a silent cut.",
@@ -9496,7 +9880,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "start": {
             "format": "uint64",
@@ -9506,7 +9891,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -9555,7 +9941,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -9637,7 +10024,8 @@
           "as_of": {
             "description": "Unix milliseconds",
             "minimum": 0,
-            "type": "integer"
+            "type": "integer",
+            "x-busbar-unit": "ms"
           },
           "fields": {
             "items": {
@@ -9681,7 +10069,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           },
           "id": {
             "description": "The key id for a `key`, the principal id for an `identity_provider`; `null` otherwise.",
@@ -9734,7 +10123,8 @@
               "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
               "integer_format": "uint64",
               "representation": "json-integer-token"
-            }
+            },
+            "x-busbar-unit": "s"
           }
         },
         "required": [
@@ -9814,6 +10204,171 @@
           "rate"
         ],
         "type": "object"
+      },
+      "MetricsDocument": {
+        "type": "object",
+        "description": "`GET /metrics` and `GET /metrics/hooks` as JSON: every family in one answer.",
+        "required": [
+          "families",
+          "cursor"
+        ],
+        "properties": {
+          "families": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetricFamily"
+            }
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always null: every series is in the one answer"
+          }
+        }
+      },
+      "MetricFamily": {
+        "type": "object",
+        "required": [
+          "name",
+          "type",
+          "labels",
+          "help",
+          "owner",
+          "series"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "x-busbar-extensible-enum": true,
+            "type": "string",
+            "x-busbar-known-values": [
+              "counter",
+              "gauge",
+              "histogram",
+              "summary",
+              "untyped"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The label names its series use, in first-seen order (`le` is a histogram bucket coordinate, not a label)"
+          },
+          "help": {
+            "type": "string"
+          },
+          "owner": {
+            "description": "`core` for core's own `busbar_*` families; `plugin` for what reached the registry from a plugin",
+            "x-busbar-extensible-enum": true,
+            "type": "string",
+            "x-busbar-known-values": [
+              "core",
+              "plugin"
+            ]
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/MetricSample"
+                },
+                {
+                  "$ref": "#/components/schemas/MetricHistogram"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "MetricSample": {
+        "type": "object",
+        "description": "One series of a counter, gauge, summary or untyped family.",
+        "required": [
+          "labels",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Present when the series' name is not its family's (a summary's `_sum` and `_count`)"
+          },
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The series' label pairs"
+          },
+          "value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The recorded value; null when it is not a finite number"
+          }
+        }
+      },
+      "MetricHistogram": {
+        "type": "object",
+        "description": "One series of a histogram family: its cumulative buckets, then sum and count.",
+        "required": [
+          "labels",
+          "buckets",
+          "sum",
+          "count"
+        ],
+        "properties": {
+          "labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The series' label pairs"
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "le",
+                "count"
+              ],
+              "properties": {
+                "le": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "The recorded value; null when it is not a finite number"
+                }
+              }
+            }
+          },
+          "sum": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The recorded value; null when it is not a finite number"
+          },
+          "count": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "The recorded value; null when it is not a finite number"
+          }
+        }
       }
     },
     "securitySchemes": {
@@ -11110,7 +11665,8 @@
         "details_schema": {
           "properties": {
             "decided_at": {
-              "type": "integer"
+              "type": "integer",
+              "x-busbar-unit": "s"
             },
             "operation": {
               "type": [
@@ -11303,7 +11859,8 @@
           "properties": {
             "decided_at": {
               "description": "Wall seconds the attempt was stamped at",
-              "type": "integer"
+              "type": "integer",
+              "x-busbar-unit": "s"
             },
             "decided_by": {
               "properties": {
@@ -11331,11 +11888,12 @@
               ]
             },
             "ruling": {
-              "enum": [
+              "x-busbar-extensible-enum": true,
+              "type": "string",
+              "x-busbar-known-values": [
                 "approve",
                 "revoke"
-              ],
-              "x-busbar-extensible-enum": true
+              ]
             }
           },
           "type": "object"
@@ -44079,12 +44637,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44129,12 +44688,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44269,12 +44829,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44319,12 +44880,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44408,12 +44970,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44511,12 +45074,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44641,12 +45205,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44691,12 +45256,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44831,12 +45397,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44881,12 +45448,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -44970,12 +45538,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -45073,12 +45642,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -46077,12 +46647,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -46127,12 +46698,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -46267,12 +46839,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -46317,12 +46890,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -46459,12 +47033,13 @@
               "x-busbar-trust-effect": {
                 "description": "Host-created classification of this answer's effect: `applied`, `not_applied` (nothing changed) or `unknown` (the decision may still land; replay the same Idempotency-Key). Never derived from a request header.",
                 "schema": {
-                  "enum": [
+                  "x-busbar-extensible-enum": true,
+                  "type": "string",
+                  "x-busbar-known-values": [
                     "applied",
                     "not_applied",
                     "unknown"
-                  ],
-                  "x-busbar-extensible-enum": true
+                  ]
                 }
               }
             }
@@ -46518,6 +47093,289 @@
         "x-busbar-required-scope": "full",
         "x-busbar-since": "1.6.0",
         "x-busbar-verb": "member_approve"
+      }
+    },
+    "/healthz": {
+      "get": {
+        "summary": "Serving health: judged from the live seats of this generation, every plane alike. No credential",
+        "security": [],
+        "operationId": "GetHealthz",
+        "responses": {
+          "200": {
+            "description": "Serving: a member some seat walks is usable, or no seat walks a member and every configured plane is open",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "const": "ok"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not serving: `no usable lanes` (every member a seat walks is suppressed by its breaker), or `plane '<key>' configured but not open`",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/livez": {
+      "get": {
+        "summary": "Process liveness, independent of readiness and of shutdown deregistration. No credential",
+        "security": [],
+        "operationId": "GetLivez",
+        "responses": {
+          "200": {
+            "description": "The process is live",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "const": "ok"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "summary": "Admission readiness: the process admits new work (not stopping, the money journal accepts, every configured plane opened, a walked member usable). No credential",
+        "security": [],
+        "operationId": "GetReadyz",
+        "responses": {
+          "200": {
+            "description": "Ready",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "const": "ok"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "const": "not ready"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Every metric family of the registry: core's and the plugins', in the representation `Accept` selects: Prometheus text (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-busbar-required-scope": "read-only",
+        "x-busbar-verb": "get_metrics",
+        "operationId": "GetMetrics",
+        "responses": {
+          "200": {
+            "description": "The families",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              },
+              "Vary": {
+                "schema": {
+                  "type": "string",
+                  "const": "Accept"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsDocument"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "description": "Prometheus text exposition format 0.0.4"
+                }
+              },
+              "application/openmetrics-text": {
+                "schema": {
+                  "type": "string",
+                  "description": "OpenMetrics text format 1.0.0"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing/invalid admin credential (error code `unauthorized`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal failure (error code `internal`); the detail is logged server-side, never returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The registry cannot be read: `telemetry_disabled` when `telemetry.enabled: false`, not ready, or its answer does not fit the request's output budget (error code `unavailable`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Other typed administrative refusal. Branch on known codes while preserving unknown strings; retry depends on operation semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics/hooks": {
+      "get": {
+        "summary": "The metric families the hooks reported through their declared METRIC records, in the representation `Accept` selects: Prometheus text (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-busbar-required-scope": "read-only",
+        "x-busbar-verb": "get_metrics_hooks",
+        "operationId": "GetMetricsHooks",
+        "responses": {
+          "200": {
+            "description": "The families",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              },
+              "Vary": {
+                "schema": {
+                  "type": "string",
+                  "const": "Accept"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsDocument"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "description": "Prometheus text exposition format 0.0.4"
+                }
+              },
+              "application/openmetrics-text": {
+                "schema": {
+                  "type": "string",
+                  "description": "OpenMetrics text format 1.0.0"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing/invalid admin credential (error code `unauthorized`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal failure (error code `internal`); the detail is logged server-side, never returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The registry cannot be read: `telemetry_disabled` when `telemetry.enabled: false`, not ready, or its answer does not fit the request's output budget (error code `unavailable`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Other typed administrative refusal. Branch on known codes while preserving unknown strings; retry depends on operation semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },

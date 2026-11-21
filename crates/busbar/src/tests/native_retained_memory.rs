@@ -266,8 +266,8 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         let (refused, refused_held) = settled_heap(&fixture).await;
         busbar_contract::size_census::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
         let refused_stacks = busbar_contract::size_census::take_stacks();
-        for (stack, count) in refused_stacks.iter().take(12) {
-            println!("native_retained_memory: refused live 192B stack x{count}:\n{stack}");
+        for (stack, count, bytes) in refused_stacks.iter().take(12) {
+            println!("native_retained_memory: refused live stack x{count} {bytes} B:\n{stack}");
         }
         let refused_sizes = busbar_contract::size_census::snapshot();
         let per_refused = (refused - warm) / CALLS as i128;
@@ -280,18 +280,23 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         let last_sizes = busbar_contract::size_census::snapshot();
         busbar_contract::size_census::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
         let served_stacks = busbar_contract::size_census::take_stacks();
-        for (stack, count) in served_stacks.iter().take(12) {
-            println!("native_retained_memory: served live 192B stack x{count}:\n{stack}");
+        for (stack, count, bytes) in served_stacks.iter().take(12) {
+            println!("native_retained_memory: served live stack x{count} {bytes} B:\n{stack}");
         }
         // DIAGNOSTIC (RSS-PER-CALL, removed before landing): the most retained stacks lead the
         // failure so its first line names them.
-        let top = |stacks: &[(String, u32)]| {
-            stacks.first().map_or_else(
-                || "none".to_owned(),
-                |(stack, count)| {
-                    format!("x{count} {}", busbar_contract::size_census::headline(stack))
-                },
-            )
+        let top = |stacks: &[(String, u32, usize)]| {
+            stacks
+                .iter()
+                .take(3)
+                .map(|(stack, count, bytes)| {
+                    format!(
+                        "x{count} {bytes} B {}",
+                        busbar_contract::size_census::headline(stack)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ; ")
         };
         let (refused_top, served_top) = (top(&refused_stacks), top(&served_stacks));
         // Idle: nothing served, nothing to settle; whatever grows now grows with time.
@@ -327,7 +332,7 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         println!("native_retained_memory: {per_call} B a served call");
         assert!(
             per_call < PER_CALL_BOUND,
-            "live 192B: refused {refused_top} | served {served_top} | each served call left \
+            "live big: served {served_top} | refused {refused_top} | each served call left \
              {per_call} B of live heap behind (bound {PER_CALL_BOUND} B; a \
              refused call {per_refused} B): \
              {warm} B after {WARM} calls ({warm_held}), {last} B after {CALLS} more \
