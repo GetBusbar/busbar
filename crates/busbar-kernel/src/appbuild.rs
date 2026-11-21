@@ -2376,6 +2376,7 @@ async fn build_app_native(
                     Some(owner) => gs.with_fee_debt_owner(owner),
                     None => gs,
                 };
+                let gs = if storeless { gs.names_no_store() } else { gs };
                 gs.install_transition_self_holds(transition_holds);
                 let gs = Arc::new(gs);
 

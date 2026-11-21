@@ -69,9 +69,10 @@ async fn a_store_less_node_refuses_a_never_sighted_or_unapproved_member_at_its_s
     let mut startup = Startup::new(backend, limits(), true).expect("startup over the table");
     while startup.advance().await.expect("startup advances") != Progress::Admitted {}
     let core = startup.store().expect("the admitted core store");
-    assert!(
-        super::is_process_table(&core),
-        "the node runs on its process table"
+    assert_eq!(
+        core.info().durability,
+        busbar_contract::persistence::Durability::Ephemeral,
+        "the node runs on its process table, which keeps nothing past the process"
     );
 
     let record = Arc::new(crate::trust::demotion::DemotionRecord::new());

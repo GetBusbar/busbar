@@ -1998,6 +1998,9 @@ pub(crate) struct ServingReady {
     public_url: Option<String>,
     prefix: Arc<BootSecrets>,
     converting: bool,
+    /// The config names no `store:` (UD-09): core runs on its process table, and a seat verify must
+    /// have a trust book attached to it.
+    storeless: bool,
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
     /// Each plane section's `pools:`, walked natively (#108, route-classes K2 amendment).
     section_pools: super::plane_seats::SectionPoolsByInstance,
@@ -2509,6 +2512,7 @@ fn prepare_serving_owned(
         prefix,
         public_url: cfg.public_url.clone(),
         converting,
+        storeless: cfg.store.is_none(),
         normalization_source,
         section_pools,
         audiences: with_route_audiences(Default::default(), &cfg.min3.route_audiences)?,
@@ -2635,6 +2639,7 @@ pub(super) async fn finish_with_store(
         public_url,
         prefix,
         converting,
+        storeless,
         normalization_source,
         section_pools,
         audiences,
@@ -2667,10 +2672,6 @@ pub(super) async fn finish_with_store(
         refresh,
     } = super::provisioning::prepare(Arc::clone(&core), Arc::new(LogEvents), provisioning).await?;
     // A push that names an operator CA (`PUSH_TRUST`) is resolved through the binder its instance was bound by.
-    // SEC-REVIEW-P2: a seat verify with no trust book approves every configured member. A node whose
-    // config names no store binds its trust record to its process table; if that ever failed, it
-    // refuses to serve rather than verify its planes' members against no book.
-    let storeless = busbar_kernel::persistence::unpersisted::is_process_table(&core);
     let push = Arc::new(
         StorePushQueue::new(Arc::clone(&core), Arc::new(RetryPolicyImpl::default()))
             .with_binder(Arc::clone(&built.binder)),
@@ -2688,6 +2689,9 @@ pub(super) async fn finish_with_store(
         .as_ref()
         .and_then(|kernel| kernel.plane_trust_book())
         .map(Arc::new);
+    // SEC-REVIEW-P2: a seat verify with no trust book approves every configured member. A node whose
+    // config names no store binds its trust record to its process table; if that ever failed, it
+    // refuses to serve rather than verify its planes' members against no book.
     if trust.is_none() && storeless {
         return Err(
             "this config names no `store:` and no trust decision record is attached to the \
