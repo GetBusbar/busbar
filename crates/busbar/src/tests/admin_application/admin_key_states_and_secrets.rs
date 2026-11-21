@@ -648,22 +648,40 @@ async fn a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_r
         .unwrap();
     assert_eq!(retired.status().as_u16(), 400);
 
-    // The kind-generic mint names an issued kind; none is admitted here (`auth.chain` is empty),
-    // so it is refused too. The issued secret's own shape is proved against the sigv4 image in
-    // dist/default/tests/sigv4_both_ways.rs.
-    let created = client
+    // An issued kind no admitted auth plugin declares is refused and writes nothing.
+    let undeclared = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
         .header("authorization", "Bearer admintok")
-        .json(&json::json!({"name": "acme-key", "issue": ["sigv4"]}))
+        .json(&json::json!({"name": "acme-key", "issue": ["no-such-kind"]}))
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 400);
-    let body = json::parse_value(&created.bytes().await.unwrap()).unwrap();
+    assert_eq!(undeclared.status().as_u16(), 400);
+    let body = json::parse_value(&undeclared.bytes().await.unwrap()).unwrap();
     assert!(
         body["issued"].is_null() && body["token"].is_null(),
         "{body}"
     );
+
+    // The sigv4 kind is declared by the admitted sigv4 image: the mint answers the pair once.
+    let created = client
+        .post(format!("http://{addr}/api/v1/admin/keys"))
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "acme-sigv4", "issue": ["sigv4"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status().as_u16(), 201);
+    let body = json::parse_value(&created.bytes().await.unwrap()).unwrap();
+    let issued = &body["issued"][0];
+    assert_eq!(issued["kind"].as_str(), Some("sigv4"), "{body}");
+    assert!(
+        issued["public_id"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("AKIA") && s.len() == 20),
+        "{body}"
+    );
+    assert_eq!(issued["secret"].as_str().map(str::len), Some(40), "{body}");
 
     let plain = json::parse_value(
         &client

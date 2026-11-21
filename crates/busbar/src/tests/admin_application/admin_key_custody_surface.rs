@@ -217,12 +217,12 @@ async fn a_mint_naming_an_issued_kind_no_auth_plugin_declares_is_refused_and_wri
     let refused = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
         .header("authorization", "Bearer admintok")
-        .json(&json::json!({"name": "no-at-rest", "issue": ["sigv4"]}))
+        .json(&json::json!({"name": "no-at-rest", "issue": ["no-such-kind"]}))
         .send()
         .await
         .unwrap();
-    // No admitted auth plugin declares `sigv4` here (`auth.chain` is empty), so the kind is judged
-    // against the declaration and refused before any key is written.
+    // No admitted auth plugin declares `no-such-kind`, so the kind is judged
+    // against the declarations and refused before any key is written.
     assert_eq!(refused.status().as_u16(), 400);
     let body = json::parse_value(&refused.bytes().await.unwrap()).unwrap();
     let message = body["error"]["message"].as_str().unwrap_or_default();
