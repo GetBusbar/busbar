@@ -123,11 +123,8 @@ fn former_names_match_and_name_conflict_at_add() {
     assert_eq!(first.registry().identity_of(ALIAS), None);
 }
 
-#[test]
-#[ignore = "owner: W1-K9; blocked (re-checked on dev 2026-11-16): boot does not yet open the planes, stores and hooks through the MIN-3 Registry (min3_boot configured(), OUTSTANDING rows 7 to 10)"]
-fn every_word_resolves_module_in_old_and_current_configs() {
-    todo!("owner: W1-K9 (C-ALIAS)")
-}
+// The booted arm (every word resolves `module:` in a 1.5.5 and a stamped config) boots the real binary, so it runs
+// in the distribution: dist/default/tests/c_alias_module_words_boot.rs::every_word_resolves_module_in_old_and_current_configs.
 
 /// Image grammar is available without a binder or an instance Needs implementation. Extending a candidate
 /// cannot mutate an already-frozen generation, and duplicate admission still refuses by name.
