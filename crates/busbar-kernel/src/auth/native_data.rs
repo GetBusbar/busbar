@@ -911,12 +911,7 @@ pub(crate) fn governed_key(
         &app.role_bindings,
         super::ChainVerdict::Identified {
             module: prepared.provider_text(),
-            principal: super::Principal {
-                id: identity.subject().to_owned(),
-                name: None,
-                roles: identity.groups().map(str::to_owned).collect(),
-                ttl_secs: identity.cache_s().map(u64::from),
-            },
+            principal: super::principal_of_identity(identity),
             resolved: None,
             signed_authority: None,
         },

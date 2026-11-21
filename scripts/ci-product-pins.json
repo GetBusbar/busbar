@@ -283,7 +283,7 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://github.com/GetBusbar/busbar-plane-decisions",
-      "commit": "602b6d65796b9451c7afde32d5a75365b9f38583",
+      "commit": "2c8bb0839f676c9921c9a5ee802ac026e552b4ba",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
