@@ -148,7 +148,7 @@ impl PluginFloor {
             .map_err(error)?;
         let ReadResult::Values {
             observed_at,
-            values,
+            mut values,
         } = result
         else {
             return Err("plugin floor observation was not coherent".into());
@@ -171,9 +171,10 @@ impl PluginFloor {
             return Err(unreadable_version(&candidate));
         }
         let plugin_floor = if candidate.first_party && !candidate.linked {
+            // The floor row MOVES out of its custody (the same allocation, never a copy).
             values[0]
-                .as_ref()
-                .map(|v| String::from_utf8(v.expose(&seal).clone()).map_err(error))
+                .take()
+                .map(|v| String::from_utf8(v.into_exposed(&seal)).map_err(error))
                 .transpose()?
         } else {
             None

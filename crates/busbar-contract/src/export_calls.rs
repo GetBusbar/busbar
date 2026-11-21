@@ -12,6 +12,10 @@ pub const INFLIGHT_KEY: &str = "max_inflight_deliveries";
 /// The in-flight bound of an export instance whose settings state none: 1.5.5's default for its
 pub const DEFAULT_INFLIGHT: u32 = 64;
 
+/// Lines one export instance holds queued before the next line is shed: the export pump's own bound, and the
+/// kernel's default per-instance delivery admission when a plugin states none.
+pub const MAX_QUEUED_LINES: usize = 4096;
+
 /// One metric family of a host recorder's snapshot, in the recorder's render order. The loader
 /// lowers it to `crate::abi::export::ScrapeFamily` for the `scrape` op.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
