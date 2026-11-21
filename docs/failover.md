@@ -4,15 +4,15 @@ When a lane fails, Busbar reroutes the request to another pool member before the
 
 Cross-references: [Circuit breaker](/docs/circuit-breaker/) (how lanes trip) · [Pools](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/pools.md) (structure) · [Configuration](/docs/configuration/) (field reference).
 
-This page is the **LLM plane's** failover. The MCP and A2A planes share the same neutral `pools:` map — a pool's kind is inferred from its members — and have their own answer when a target is tripped; see [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#failover-pools-toolspools) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#failover-pools-agentspools).
+This page is the **LLM plane's** failover. MCP and A2A failover pools live under their own plane section (`tools.pools.<name>`, `agents.pools.<name>`), not in the top-level `pools:` map, and those planes have their own answer when a target is tripped; see [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#failover-pools-toolspools) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md#failover-pools-agentspools).
 
 ## The first-byte boundary
 
-<svg viewBox="0 0 760 250" role="img" aria-label="A timeline split at the first byte reaching the client: before it, Busbar can transparently reroute connect errors, timeouts, 429s, and 5xxs, bounded by a per-request failover budget (max_hops 3, timeout_secs, and a per-attempt attempt_timeout_ms cap); after it, no failover is possible because the client already holds tokens." style="width:100%;height:auto;max-width:760px;font-family:ui-sans-serif,system-ui,sans-serif;">
-  <rect x="0" y="0" width="760" height="250" fill="#111a2e"/>
+<svg viewBox="0 0 760 200" role="img" aria-label="A timeline split at the first byte reaching the client: before it, Busbar can transparently reroute connect errors, timeouts, 429s, and 5xxs, bounded by a per-request failover budget (max_hops 3, timeout_secs, and a per-attempt attempt_timeout_ms cap); after it, no failover is possible because the client already holds tokens." style="width:100%;height:auto;max-width:760px;font-family:ui-sans-serif,system-ui,sans-serif;">
+  <rect x="0" y="0" width="760" height="200" fill="#111a2e"/>
   <!-- divider marker -->
   <text x="420" y="24" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="700">first byte reaches client</text>
-  <line x1="420" y1="32" x2="420" y2="200" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <line x1="420" y1="32" x2="420" y2="150" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4"/>
   <!-- green (before) -->
   <rect x="56" y="46" width="360" height="72" rx="12" fill="#16210b" stroke="#a3e635" stroke-opacity="0.5" stroke-width="2"/>
   <text x="236" y="70" text-anchor="middle" fill="#bef264" font-size="15" font-weight="700">Failover window</text>
@@ -24,12 +24,12 @@ This page is the **LLM plane's** failover. The MCP and A2A planes share the same
   <text x="564" y="97" text-anchor="middle" fill="#fca5a5" font-size="10.5">client already holds tokens</text>
   <!-- captions -->
   <text x="236" y="138" text-anchor="middle" fill="#94a3b8" font-size="11">The bulk of real provider failures land here.</text>
-  <text x="600" y="138" text-anchor="middle" fill="#94a3b8" font-size="11">Mid-stream death → SSE error; client retries.</text>
+  <text x="564" y="138" text-anchor="middle" fill="#94a3b8" font-size="11">Mid-stream death → SSE error; client retries.</text>
   <!-- time axis -->
-  <line x1="56" y1="210" x2="700" y2="210" stroke="#94a3b8" stroke-width="1.5"/>
-  <polygon points="700,205 712,210 700,215" fill="#94a3b8"/>
-  <text x="56" y="228" text-anchor="start" fill="#94a3b8" font-size="10.5">request starts</text>
-  <text x="712" y="228" text-anchor="end" fill="#94a3b8" font-size="10.5">time →</text>
+  <line x1="56" y1="160" x2="700" y2="160" stroke="#94a3b8" stroke-width="1.5"/>
+  <polygon points="700,155 712,160 700,165" fill="#94a3b8"/>
+  <text x="56" y="178" text-anchor="start" fill="#94a3b8" font-size="10.5">request starts</text>
+  <text x="712" y="178" text-anchor="end" fill="#94a3b8" font-size="10.5">time →</text>
 </svg>
 
 Failover is bounded by when the upstream starts streaming a response body to the client. Before the first upstream byte reaches the client, any transport or pre-response failure (connect error, timeout waiting for headers, transient upstream response) transparently fails over to another pool member. From the client's perspective, the request is still in flight.
@@ -102,7 +102,7 @@ pools:
 
 Four actions are available (the bare keywords are exactly `reject` and `least_bad`; no other spellings are accepted):
 
-- **`reject`** (default): return `503` with `Retry-After`. When a member is in breaker cooldown, `Retry-After` is the soonest genuine cooldown expiry; when exhaustion is pure saturation (every member at its `max_concurrent` limit, breakers closed), it is a small saturation floor rather than the misleading `1`.
+- **`reject`** (default): return `503` with `Retry-After`. When a member is in breaker cooldown, `Retry-After` is the soonest genuine cooldown expiry; when exhaustion is pure saturation (every member at its `max_concurrent` limit, breakers closed), it is the at-capacity floor (2 seconds) rather than the misleading `1`.
 - **`least_bad`**: select the least-bad member (the one whose cooldown expires soonest that still has a free concurrency permit) and send the request anyway, even though its breaker is Open, with a loud degraded-service warning. A soonest member that is itself at capacity is skipped in favour of a servable sibling rather than returning a hard `503`.
 - **`{ fallback_pool: <name> }`**: route to another named pool. Loop-guarded: cycles through the fallback chain are detected and broken.
 - **`{ queue: { max_ms: <ms> } }`**: wait a **bounded** time for a concurrency permit to free on an at-capacity member, then dispatch on the freed lane. The waiter acquires directly on the candidate lanes' own FIFO semaphores, so a freed permit wakes **exactly one** waiter (no lost wakeup, no thundering herd). The wait is bounded by `min(max_ms, remaining failover budget)` (it can never block past `failover.timeout_secs`), and the moment it wins a permit it **re-checks the breaker** on that lane (which may have tripped Open while queued); a lane whose breaker opened while waiting is dropped and the wait continues on the rest. On deadline, a closed semaphore, or no remaining candidates it falls through to `reject` (`503` + `Retry-After`). Queueing only helps **at-capacity** (saturation) exhaustion: if every excluded member is dead / budget-exhausted / breaker-open, nothing will free a slot, so the wait is skipped and it sheds immediately. `max_ms` is validated `> 0` and `<=` the resolved failover budget (`failover.timeout_secs × 1000`). Live park depth is exported as `busbar_pool_queued{pool}`.
