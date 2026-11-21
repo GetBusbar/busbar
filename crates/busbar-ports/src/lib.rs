@@ -17,6 +17,7 @@
 pub mod auth;
 pub mod export;
 pub mod hook;
+pub mod metric;
 pub mod network;
 pub mod plane;
 pub mod secret;
