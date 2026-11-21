@@ -268,10 +268,8 @@ impl GovState {
         let grouped = projection
             .billed_by_lane()
             .map_err(|_| CountError::Overflow)?;
-        let lanes: smallvec::SmallVec<[_; 4]> = grouped
-            .iter()
-            .map(|(lane, counts)| (lane.as_str(), counts))
-            .collect();
+        let mut lanes: smallvec::SmallVec<[_; 4]> = smallvec::SmallVec::new();
+        lanes.extend(grouped.iter().map(|(lane, counts)| (lane.as_str(), counts)));
         if durable {
             self.accrue_lanes_targets(
                 &snapshot.targets,
