@@ -154,6 +154,7 @@ fn plane(key: &'static str, families: &'static [MetricFamily]) -> PlaneDeclarati
         trust_keys: &[],
         caller_credential_refusal: None,
         served_op_classes: &[],
+        record_attributes: &[],
     }
 }
 
@@ -215,4 +216,15 @@ fn a_plane_carried_family_with_a_wrong_label_set_is_refused() {
     )
     .unwrap_err();
     assert!(err.contains(PLANE_REQUESTS_TOTAL), "{err}");
+}
+
+/// The per-key spend and token gauges read the all-time attribution bucket, not the current budget
+/// window; their help text must say so.
+#[test]
+fn the_key_spend_and_token_help_says_all_time_not_budget_window() {
+    for name in [KEY_SPEND_CENTS, KEY_TOKENS_TOTAL] {
+        let d = HOST_METRICS.iter().find(|d| d.name == name).expect(name);
+        assert!(d.help.contains("all-time"), "{name}: {}", d.help);
+        assert!(!d.help.contains("budget window"), "{name}: {}", d.help);
+    }
 }
