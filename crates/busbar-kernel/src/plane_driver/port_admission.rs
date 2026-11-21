@@ -322,7 +322,7 @@ impl Pending {
                     .request_walk()
                     .ok_or_else(|| unresolved("the seat's members state no walk"))?;
                 let receipt = allocation
-                    .forward(&self.routes, walk, wants.member.as_deref())
+                    .forward(&self.routes, walk, wants.walk_selector())
                     .map_err(|error| {
                         if !matches!(error, super::request_admission::AdmissionError::Scope) {
                             tracing::warn!(?error, "a request's walk could not be resolved");
