@@ -50,6 +50,7 @@ pub(crate) struct AdminServing {
     providers: Option<std::collections::HashMap<String, busbar_kernel::config::ProviderDef>>,
     book: bool,
     edits: Vec<Edit>,
+    assembled: Vec<Edit>,
 }
 
 impl AdminServing {
@@ -71,6 +72,7 @@ impl AdminServing {
             providers: None,
             book: true,
             edits: Vec::new(),
+            assembled: Vec::new(),
         }
     }
 
@@ -156,6 +158,19 @@ impl AdminServing {
         edit: impl FnOnce(&mut busbar_kernel::state::App) + 'static,
     ) -> Self {
         self.edits.push(Box::new(edit));
+        self
+    }
+
+    /// Apply `edit` to the App once its routes are assembled (`export::plugin::assemble_routes`,
+    /// which replaces every export route with the configured exports'), before its listener slots
+    /// are planned over them: a test's own export route table stands where a configured exporter's
+    /// would.
+    #[must_use]
+    pub(crate) fn assembled(
+        mut self,
+        edit: impl FnOnce(&mut busbar_kernel::state::App) + 'static,
+    ) -> Self {
+        self.assembled.push(Box::new(edit));
         self
     }
 }
@@ -265,6 +280,8 @@ pub(crate) struct Prepared {
     /// The limits still to confirm: only when the test binds the rate-card history itself.
     limits: Option<busbar_kernel::InstalledLimits>,
     wrap_admin: Option<Box<dyn FnOnce(axum::Router) -> axum::Router>>,
+    /// Edits applied once the deployment's routes are assembled (see [`AdminServing::assembled`]).
+    assembled: Vec<Edit>,
 }
 
 /// The process's start stage over the staged `plugins` (the linked AND dropped-in images' words,
@@ -304,6 +321,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
         providers,
         book,
         edits,
+        assembled,
     } = serving;
     // The document states the very plugin policy its Store is admitted under, so the grammar
     // admission gives at open is the one the document was read under (BUSBAR-3170).
@@ -476,6 +494,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             book,
             limits,
             wrap_admin: None,
+            assembled,
         },
     )
 }
@@ -516,6 +535,7 @@ impl Prepared {
             book,
             limits,
             wrap_admin,
+            assembled,
         } = self;
         if let Some(limits) = limits {
             limits
@@ -604,6 +624,9 @@ impl Prepared {
             export_registry,
         )
         .expect("assemble the deployment's routes");
+        for edit in assembled {
+            edit(&mut app);
+        }
 
         let served = served_over(&native, &app, &node);
         // Every admin apply prepares its next generation through the native candidate factory over

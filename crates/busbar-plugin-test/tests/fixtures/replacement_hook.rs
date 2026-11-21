@@ -21,7 +21,7 @@ use busbar_plugin_abi::hook::{self, Verdict};
 use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::Out;
+use busbar_plugin_abi::records::{Out, Writer as _};
 use busbar_plugin_abi::types::Bytes;
 use busbar_plugin_abi::Hook;
 

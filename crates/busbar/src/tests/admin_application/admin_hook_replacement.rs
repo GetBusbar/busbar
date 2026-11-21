@@ -161,7 +161,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     };
 
     let missing = admin(client.put(format!("http://{addr}/api/v1/admin/hooks/nope")))
-        .body(json::json!({"config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}}}).to_string())
+        .body(json::json!({"config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}}}).to_string())
         .send()
         .await
         .unwrap();
@@ -171,7 +171,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
         .body(
             json::json!({
                 "name": "rep",
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}}
+                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}}
             })
             .to_string(),
         )
@@ -207,7 +207,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
 
     let escalate = admin(client.put(format!("http://{addr}/api/v1/admin/hooks/rep")))
         .body(
-            json::json!({"config": {"kind": "gate", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}, "prompt": "rw"}})
+            json::json!({"config": {"kind": "gate", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}, "prompt": "rw"}})
                 .to_string(),
         )
         .send()
@@ -219,7 +219,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
         .header("if-match", "\"0\"")
         .body(
             json::json!({
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}},
+                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}},
             })
             .to_string(),
         )
@@ -242,7 +242,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
         .header("if-match", etag)
         .body(
             json::json!({
-                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"http://127.0.0.1:1/"}, "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook, never dialed"}},
+                "config": {"kind": "tap", "module": "webrequest", "settings": {"url":"https://127.0.0.1:1/"}},
             })
             .to_string(),
         )
