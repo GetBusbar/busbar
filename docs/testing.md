@@ -42,5 +42,3 @@ A behavior change ships a test that fails without it: the failing test is commit
 fix. A test is never weakened to make a change pass; a test that asserts something the design no
 longer wants is changed to assert what it does want, and the change is recorded in the commit.
 See [CONTRIBUTING](../CONTRIBUTING.md).
-
-DOCS160-GUARD red proof (planted, removed by the next commit): set `auth.planted_stale_key`.
