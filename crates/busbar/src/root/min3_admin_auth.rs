@@ -82,6 +82,15 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
     app.native_admin = Some(Arc::new(
         busbar_kernel::auth::native_admin::NativeAdmin::new(chains, unset).with_keys(keys),
     ));
+    // `POST /auth/cache/flush` revokes what this candidate's chains cached: every opened instance's
+    // partition of the one verdict cache they share, by its identity-provider name.
+    app.native_verdicts = Some(Arc::new(
+        busbar_kernel::auth::verdicts::NativeVerdicts::new(
+            Arc::clone(&auth.owners.cache),
+            auth.in_opened_order()
+                .map(|(name, instance)| (Box::from(name), instance.opened.who.instance)),
+        ),
+    ));
     Ok(())
 }
 
