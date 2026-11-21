@@ -5,9 +5,8 @@ Each check below names the key it relies on and what it proves.
 
 **What protects you, and what doesn't.** These signatures protect you only if you check them. If you
 pull `latest` or download a binary without verifying it, you are trusting the registries. The
-installer served from `getbusbar.com` runs the binary check below for you.
-
-<!-- docs-truth: install.sh is not in this repository (README.md uses getbusbar.com/install.sh); the claim that it verifies the binary cannot be checked from here. Confirm at the release-candidate pass. -->
+installer, [`install.sh`](../install.sh) (served byte-identical at `https://getbusbar.com/install.sh`),
+runs the binary check below for you and refuses to install on any mismatch.
 
 <!-- docs-truth: pending the 1.6.0 key ceremony (#1713): release/allowed_signers is comment-only until the owner names the release keys, and the publish gate refuses to release while the file differs from the owner's own trust file. The keys, key names and "take effect with 1.6.0" text below describe what ships once that lands. -->
 
@@ -41,19 +40,28 @@ binary that does.
 
 ## A binary
 
+Releases are served from our own host, `https://getbusbar.com/download/busbar/<tag>/`, and
+`https://getbusbar.com/download/busbar/latest.json` names the newest final release. Every release
+directory holds `SHA256SUMS` (the SHA-256 of every file in the release) and `SHA256SUMS.sigstore.json`,
+the cosign bundle of the signature over `SHA256SUMS` by the release signing key
+[`release/engine-artifacts.pub`](../release/engine-artifacts.pub).
+
 ```sh
 V=1.6.0
-base=https://github.com/GetBusbar/busbar/releases/download/v$V
-curl -fsSLO "$base/SHA256SUMS" -fsSLO "$base/SHA256SUMS.sig" -fsSLO "$base/busbar-x86_64-unknown-linux-gnu.tar.gz"
-curl -fsSL https://getbusbar.com/keys/allowed_signers -o allowed_signers   # compare with release/allowed_signers
-ssh-keygen -Y verify -f allowed_signers -I busbar-release -n busbar-release -s SHA256SUMS.sig < SHA256SUMS
+base=https://getbusbar.com/download/busbar/v$V
+curl -fsSLO "$base/SHA256SUMS" -fsSLO "$base/SHA256SUMS.sigstore.json" -fsSLO "$base/busbar-x86_64-unknown-linux-gnu.tar.gz"
+cosign verify-blob --key engine-artifacts.pub --bundle SHA256SUMS.sigstore.json SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing          # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-`ssh-keygen` comes with OpenSSH 8.2 or later, which macOS, Linux and Windows already ship. A
-"Good signature" line, followed by `OK` for your file, means two things:
-- the founder's hardware key signed this list of digests;
+`Verified OK` from cosign, followed by `OK` for your file, means two things:
+- the release signing key signed this list of digests;
 - your download matches the list.
+
+[`install.sh`](../install.sh) makes the same two checks before it installs anything: `cosign
+verify-blob` when cosign is installed, otherwise openssl over the same ECDSA P-256 signature in the
+bundle against the same pinned key. A signature by any other key, a checksum mismatch, a missing
+bundle or no verifier at all refuses, and an existing installation is left as it was.
 
 Each release has a CycloneDX SBOM per target, `busbar-v<V>-<target>.cdx.json`, listed in the same
 `SHA256SUMS`.
@@ -62,7 +70,7 @@ Each release has a CycloneDX SBOM per target, `busbar-v<V>-<target>.cdx.json`, l
 
 Each release is cut under an annotated version tag that the release key signed. The publish gate
 refuses to publish unless `v<V>` is such a tag, verifies against `allowed_signers`, and names the
-release commit, and the GitHub Release is created on that same tag object.
+release commit, and the release is published from that same tag object.
 
 ```sh
 git fetch origin tag v$V
@@ -76,10 +84,10 @@ Releases up to 1.5.5 were tagged without a signature.
 
 The first-boot migration reads `plugin-index.json` to rewrite a 1.5.5 configuration's
 `plugins.fetch` pins and to find the release of a plugin built for this core. Each release publishes
-it as an asset of its own GitHub Release, the URL the binary fetches by default:
+it in its release directory on the download host, the URL the binary fetches by default:
 
 ```
-https://github.com/GetBusbar/busbar/releases/download/v<V>/plugin-index.json
+https://getbusbar.com/download/busbar/v<V>/plugin-index.json
 ```
 
 It is listed in that release's `SHA256SUMS`, so the release key's signature covers it:
