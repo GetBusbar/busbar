@@ -167,6 +167,7 @@ impl AdminService {
                 .app
                 .config_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             warnings,
             crypto: InfoCrypto {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
@@ -1203,6 +1204,7 @@ impl AdminService {
                 .app
                 .config_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             auth: self.get_auth().await?,
             pools: self.list_pools().await?.items,
             models: self.list_models().await?.items,
