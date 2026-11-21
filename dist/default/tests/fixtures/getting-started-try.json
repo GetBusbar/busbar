@@ -1,7 +1,7 @@
 {
   "install": "curl -fsSL https://getbusbar.com/install.sh | sh",
   "part1": {
-    "config": "# config.yaml (dev/minimal, open data plane, local trial only)\nstore: { module: memory }\nlisten: \"127.0.0.1:8080\"             # loopback: plaintext is allowed for a local trial (one startup warning)\nauth:\n  chain: [anonymous]                 # open: callers present no credential (a missing chain is refused)\n  role_bindings:\n    anonymous:\n      \"*\": { allowed_pools: [\"*\"] }  # deny by default: even the open caller reaches only what is granted\nproviders:\n  anthropic:\n    api_key: { env: ANTHROPIC_KEY }   # the NAME of the env var to read the key from, NOT the key itself\n\npools:                                # the LLM plane's section; its models live inside it\n  models:\n    claude-sonnet-4-5:\n      provider: anthropic",
+    "config": "# config.yaml (dev/minimal, open data plane, local trial only)\nconfig_version: 1                    # the 1.6.0 config stamp: an unstamped file is upgraded as a 1.5.5 config\nstore: { module: memory }\nlisten: \"127.0.0.1:8080\"             # loopback: plaintext is allowed for a local trial (one startup warning)\nauth:\n  chain: [anonymous]                 # open: callers present no credential (a missing chain is refused)\n  role_bindings:\n    anonymous:\n      \"*\": { allowed_pools: [\"*\"] }  # deny by default: even the open caller reaches only what is granted\nproviders:\n  anthropic:\n    api_key: { env: ANTHROPIC_KEY }   # the NAME of the env var to read the key from, NOT the key itself\n\npools:                                # the LLM plane's section; its models live inside it\n  models:\n    claude-sonnet-4-5:\n      provider: anthropic",
     "steps": [
       {
         "name": "run",
@@ -26,11 +26,11 @@
     ]
   },
   "part2": {
-    "config": "# config.yaml, same provider and model, now with client auth and one limit\nstore: { module: memory }\nlisten: \"127.0.0.1:8080\"                   # loopback: plaintext is allowed for a local trial (one startup warning)\nidentity-providers:\n  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }\n\nauth:\n  chain:\n    - keys                                    # callers present minted signed keys\n  signing_key: { env: BUSBAR_SIGNING_KEY }    # required with `keys`; `busbar --generate-signing-key`\n  admin_auth: [admin-tokens]                  # a bare identity-provider name (an auth module above)\n\nproviders:\n  anthropic:\n    api_key: { env: ANTHROPIC_KEY }\n\npools:\n  models:                                     # the LLM plane's root; models live inside it\n    claude-sonnet-4-5:\n      provider: anthropic\n\ngroups:\n  demo:\n    limits:\n      - { requests: 2, per: minute }          # the control: two requests a minute, then denial",
+    "config": "# config.yaml, same provider and model, now with client auth and one limit\nconfig_version: 1\nstore: { module: memory }\nlisten: \"127.0.0.1:8080\"                   # loopback: plaintext is allowed for a local trial (one startup warning)\nidentity-providers:\n  admin-tokens: { module: admin-tokens, settings: { sha256: \"${BUSBAR_ADMIN_TOKEN_SHA256}\" } }   # only the digest, never the token\n\nauth:\n  chain:\n    - keys                                    # callers present minted signed keys\n  signing_key: { env: BUSBAR_SIGNING_KEY }    # required with `keys`; `busbar --generate-signing-key`\n  admin_auth: [admin-tokens]                  # a bare identity-provider name (an auth module above)\n\nproviders:\n  anthropic:\n    api_key: { env: ANTHROPIC_KEY }\n\npools:\n  models:                                     # the LLM plane's root; models live inside it\n    claude-sonnet-4-5:\n      provider: anthropic\n\ngroups:\n  demo:\n    limits:\n      - { requests: 2, per: minute }          # the control: two requests a minute, then denial",
     "steps": [
       {
         "name": "run",
-        "cmd": "export BUSBAR_SIGNING_KEY=$(./busbar --generate-signing-key)\nexport BUSBAR_ADMIN_TOKEN='dev-admin-token'\n\nBUSBAR_CONFIG=./config.yaml ./busbar",
+        "cmd": "export BUSBAR_SIGNING_KEY=$(./busbar --generate-signing-key)\nexport BUSBAR_ADMIN_TOKEN='dev-admin-token'\nexport BUSBAR_ADMIN_TOKEN_SHA256=$(printf %s \"$BUSBAR_ADMIN_TOKEN\" | openssl dgst -sha256 -r | cut -d' ' -f1)\n\nBUSBAR_CONFIG=./config.yaml ./busbar",
         "serve": true
       },
       {
