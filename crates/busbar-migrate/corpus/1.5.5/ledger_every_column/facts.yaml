@@ -1,0 +1,19 @@
+# The LLM plane (root term `pools`): its map of the 1.5.5 count columns to its units, the column
+# rows of plane-llm D_LEGACY_CLASS at the pinned rev ada0133f45.
+operator_modules: [admin-tokens]
+env:
+  OPENAI_KEY: "corpus-openai-key"
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+legacy:
+  term: pools
+  columns:
+    - [tokens_input, input]
+    - [tokens_output, output]
+    - [tokens_cache_read, cache_read]
+    - [tokens_cache_write, cache_write]
+    - [tokens_cache_creation, cache_write]
+# 1.5.5 refused this document too: a plugin store with plugins.enabled false ("store.module:
+# 'busbar-store-sqlite-plugin' requires the plugin subsystem", v1.5.5 crates/busbar/src/main.rs:1844).
+# The shipped binary refuses it in the same words until the store plugin is installed.
+real_binary_refuses: [BUSBAR-6009]

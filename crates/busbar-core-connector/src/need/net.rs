@@ -279,7 +279,7 @@ pub(super) async fn handshake(
     let tls = TlsConnector::from(config)
         .connect(name, net)
         .await
-        .map_err(|_| NeedErr::Tls)?;
+        .map_err(|error| io_err(&error))?;
     let (_, conn) = tls.get_ref();
     let alpn: Box<str> = conn
         .alpn_protocol()
@@ -526,7 +526,7 @@ impl NeedIo for ConnectorIo {
                 conn: Stream::Plain(net),
                 alpn: "".into(),
                 resumed: false,
-                channel_binding: Box::default(),
+                channel_binding: crate::tls::client::EndPointBinding::default(),
             });
         };
         let alpn = if plan.alpn.is_empty() {
