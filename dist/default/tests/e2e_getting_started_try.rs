@@ -287,13 +287,6 @@ impl Shell {
     }
 
     fn simple(&mut self, args: &[String], stdin: Option<&str>) -> String {
-        let assignment = |word: &str| {
-            word.split_once('=').filter(|(name, _)| {
-                !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && !name.starts_with(|c: char| c.is_ascii_digit())
-            })
-        };
         let mut env = Vec::new();
         let mut at = 0;
         while let Some((name, value)) = args.get(at).and_then(|word| assignment(word)) {
@@ -585,6 +578,15 @@ impl Shell {
 enum Word {
     Text(String),
     Pipe,
+}
+
+/// `NAME=VALUE` as a shell assignment word: the name and the value.
+fn assignment(word: &str) -> Option<(&str, &str)> {
+    word.split_once('=').filter(|(name, _)| {
+        !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// The index of the `)` closing the `(` at `open`, quotes respected.
