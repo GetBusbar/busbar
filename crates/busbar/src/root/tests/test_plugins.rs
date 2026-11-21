@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "native_store_startup.rs"]
 mod native_fixture;
-pub(crate) use native_fixture::core_over;
+pub(crate) use native_fixture::{core_over, started};
 
 /// Build a canonical fixture reference from the admitted source owner's grammar.
 pub fn source_reference(
@@ -156,9 +156,28 @@ pub fn trusted_config(directory: &Path) -> busbar_kernel::config::PluginsCfg {
     trusted_config_with_key(directory, &key(0x5a))
 }
 
+/// [`trusted_config`] whose publisher also signs the exact canonical `candidates` a test installs
+/// later through the admin API (a configured publisher signs only the names its `plugins` lists).
+pub fn trusted_config_admitting(
+    directory: &Path,
+    candidates: &[&str],
+) -> busbar_kernel::config::PluginsCfg {
+    trusted_config_naming(directory, &key(0x5a), candidates)
+}
+
 pub(crate) fn trusted_config_with_key(
     directory: &Path,
     signing_key: &SigningKey,
+) -> busbar_kernel::config::PluginsCfg {
+    trusted_config_naming(directory, signing_key, &[])
+}
+
+/// The staged archives' canonical names and `candidates`, each named once: several archives may
+/// carry one image, and the trust policy refuses a publisher that names a plugin twice.
+fn trusted_config_naming(
+    directory: &Path,
+    signing_key: &SigningKey,
+    candidates: &[&str],
 ) -> busbar_kernel::config::PluginsCfg {
     let mut archives: Vec<_> = std::fs::read_dir(directory)
         .expect("the fixture plugin directory exists")
@@ -180,6 +199,16 @@ pub(crate) fn trusted_config_with_key(
             })
         })
         .collect();
+    let names: std::collections::BTreeSet<String> = archives
+        .iter()
+        .map(|path| {
+            tarball::unpack(&std::fs::read(path).expect("fixture archive reads"))
+                .expect("fixture archive unpacks")
+                .manifest
+                .name
+        })
+        .chain(candidates.iter().map(|name| (*name).to_owned()))
+        .collect();
     let mut config = busbar_kernel::config::PluginsCfg {
         enabled: true,
         dir: directory.to_string_lossy().into_owned(),
@@ -192,15 +221,7 @@ pub(crate) fn trusted_config_with_key(
         .publishers
         .push(busbar_kernel::config::PluginPublisher {
             name: FIXTURE_PUBLISHER.into(),
-            plugins: archives
-                .iter()
-                .map(|path| {
-                    tarball::unpack(&std::fs::read(path).expect("fixture archive reads"))
-                        .expect("fixture archive unpacks")
-                        .manifest
-                        .name
-                })
-                .collect(),
+            plugins: names.into_iter().collect(),
             keys: vec![busbar_kernel::config::PluginPublisherKey {
                 public_key: hex::encode(signing_key.verifying_key().as_bytes()),
                 revoked: false,

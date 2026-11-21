@@ -96,7 +96,7 @@ async fn serve(name: &str) -> Served {
     )
     .to_string();
     let mut document = json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "auth": { "chain": [], "admin_auth": [operator.as_str()],
                   "signing_key": { "file": shown(&signing_key) } },
         "store": { "module": module.as_str(), "settings": settings },
@@ -106,7 +106,8 @@ async fn serve(name: &str) -> Served {
     });
     document["plugins"] = plugins;
     document["identity-providers"][operator.as_str()] = json!({
-        "module": operator.as_str(), "token": { "file": shown(&operator_token) },
+        "module": operator.as_str(),
+        "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
