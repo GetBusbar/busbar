@@ -14,11 +14,27 @@ use crate::bridge_fixture::{self as fx, Describe, Status};
 /// bridge's CURRENT was restored on unwind, so no dead chain's mail is reachable); a later chain of X's instance
 /// that reads the stash FAULTs StaleHandle (the second panic, from a stale read); and a fresh chain still works.
 ///
-/// The round-13 negative controls (a bridge built with bare stores instead of the guard must fail this case;
-/// a sync entry makes zero abi thread-local accesses) need a test-only build of busbar-ffi's poll and are not
-/// in this arm; the guard's restore on unwind is also pinned by `bridge::tests` in busbar-plugin-abi.
+/// The guard's restore on unwind is also pinned by `bridge::tests` in busbar-plugin-abi. The bare-store
+/// negative control is `the_bare_store_build_fails_the_case` below; the zero-TLS-access control is
+/// busbar-plugin-abi's (its bridge owns the abi thread-locals a sync entry could touch).
 #[test]
+#[cfg(not(busbar_abi_test_bare_current))]
 fn a_stale_stash_after_a_panic_faults() {
+    the_case();
+}
+
+/// The round-13 negative control: in the test-only build `--cfg busbar_abi_test_bare_current`, busbar-ffi's
+/// `CurrentGuard` sets CURRENT with a bare store and never restores it, so after the panic CURRENT still names
+/// the dead chain, the stale read is let through, and the case must fail. CI job `ffi` (busbar-release
+/// `ci/core.yml`) runs this file under that cfg and so requires the case red.
+#[test]
+#[cfg(busbar_abi_test_bare_current)]
+#[should_panic]
+fn the_bare_store_build_fails_the_case() {
+    the_case();
+}
+
+fn the_case() {
     let instance = fx::instance();
     assert_eq!(fx::done(&instance, b"stash-panic"), Status::FAULT);
     assert_eq!(fx::describe(Describe::ReadPanicked), Status::FAULT);
