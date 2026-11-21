@@ -61,6 +61,7 @@ pub use signed_routes::SignedRoute;
 mod steps;
 mod styles;
 mod templates;
+mod upstream_auth_1_5;
 mod version;
 pub use version::Grammar;
 
