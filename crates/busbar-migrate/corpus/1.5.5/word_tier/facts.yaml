@@ -1,0 +1,10 @@
+# Nothing beyond the operator credential.
+operator_modules: [admin-tokens]
+env:
+  OPENAI_KEY: "corpus-openai-key"
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+# 1.5.5 refused this document too: hooks naming a plugin module with plugins.enabled false ("the hooks
+# registry names plugin module(s) [busbar-webrequest-hook], which require the plugin subsystem", v1.5.5
+# crates/busbar/src/main.rs:1867). Its `cheapest` strategy is the linked ranking hook's and is accepted.
+real_binary_refuses: [BUSBAR-6009]
