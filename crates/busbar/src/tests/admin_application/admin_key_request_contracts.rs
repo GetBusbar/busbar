@@ -554,14 +554,31 @@ async fn test_patch_key_enables_disables_and_validates_at_create_parity() {
         "a revoked key is never re-enabled"
     );
     let body = json::parse_value(&reenable.bytes().await.unwrap()).unwrap();
+    // The documented admin error envelope (docs/admin-api.md, "The error contract"): the
+    // diagnostic `code` beside `error` with `reason`, `request_id`, `retryable` and `details`.
+    assert_eq!(body["code"].as_str(), Some("BUSBAR-8107"), "{body}");
+    let error = &body["error"];
+    assert_eq!(error["code"].as_str(), Some("conflict"), "{body}");
+    assert_eq!(error["reason"].as_str(), Some("key_revoked"), "{body}");
     assert_eq!(
-        body,
-        json::json!({"error": {"code": "conflict", "message": format!(
-            "BUSBAR-4044: key '{id}' is revoked, and a revoked key is never re-enabled; delete it \
-             instead, and a self-serve subject's next sign-in issues a new key. See \
-             https://getbusbar.com/docs/1.6/errors/BUSBAR-4044"
-        )}}),
+        error["message"].as_str(),
+        Some(
+            format!(
+                "BUSBAR-4044: key '{id}' is revoked, and a revoked key is never re-enabled; \
+                 delete it instead, and a self-serve subject's next sign-in issues a new key. \
+                 See https://getbusbar.com/docs/1.6/errors/BUSBAR-4044"
+            )
+            .as_str()
+        ),
+        "{body}"
     );
+    assert!(
+        error["request_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("r_")),
+        "{body}"
+    );
+    assert_eq!(error["retryable"].as_bool(), Some(false), "{body}");
     let after = json::parse_value(
         &client
             .get(&key_url)
