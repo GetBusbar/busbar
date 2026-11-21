@@ -251,16 +251,18 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
         busbar_contract::json::to_string(&upstream.ca_pem).expect("a YAML-compatible PEM string");
     let registration = |name: &str| {
         format!(
-            r#"  {name}:
-    url: "https://127.0.0.1:{port}/mcp"
-    tls:
-      pin_spki: ["{pin}"]
-      trust: {ca}
-    pin: {{ mechanism: cert_spki }}
-    verify_ttl: "0s"
-    tools_allow:
-      {TOOL}:
-        description: "{TOOL_DESCRIPTION}"
+            r#"    {name}:
+      url: "https://127.0.0.1:{port}/mcp"
+      tls:
+        pin_spki: ["{pin}"]
+        trust: {ca}
+      core_upstream: true
+      allow_private: true
+      pin: {{ mechanism: cert_spki }}
+      verify_ttl: "0s"
+      tools_allow:
+        {TOOL}:
+          description: "{TOOL_DESCRIPTION}"
 "#,
             port = upstream.port,
             pin = upstream.pin,
@@ -269,7 +271,7 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
     let approval =
         |name: &str| format!("    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n");
     format!(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{}{}trust:\n  tools:\n{}{}",
+        "tools:\n  format: 2\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  servers:\n{}{}trust:\n  tools:\n{}{}",
         registration("probe"),
         registration("other"),
         approval("probe"),
