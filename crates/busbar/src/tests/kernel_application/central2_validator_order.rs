@@ -57,13 +57,13 @@ fn secrets_block_rejects_builtin_resolver_names() {
         let errs = busbar_kernel::config_validate::validate(&cfg).unwrap_err();
         let refusal = errs
             .iter()
-            .find(|e| e.starts_with(&format!("secrets.{reserved}: ")))
+            .find(|e| e.starts_with(&format!("BUSBAR-3121: secrets.{reserved}: ")))
             .unwrap_or_else(|| panic!("reserved '{reserved}' not refused: {errs:?}"));
         assert!(
             refusal.starts_with(&format!(
-                "secrets.{reserved}: the '{reserved}' secret module takes no \
+                "BUSBAR-3121: secrets.{reserved}: the '{reserved}' secret module takes no \
                  module-level config; its settings ("
-            )) && refusal.ends_with(
+            )) && refusal.contains(
                 ") belong on each individual secret reference, not in the top-level `secrets:` \
                  block"
             ),
