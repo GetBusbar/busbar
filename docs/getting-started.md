@@ -11,7 +11,16 @@ One binary and one YAML file. No interpreter, no database, no sidecar.
 curl -fsSL https://getbusbar.com/install.sh | sh      # busbar + providers.yaml into ./
 
 cat > config.yaml <<'EOF'
+listen: "127.0.0.1:8080"          # loopback: serves without TLS (one boot warning)
 store: { module: memory }
+identity-providers:               # the admin credential: SHA-256 of your admin token
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }
+auth:
+  chain: [anonymous]              # an explicit open relay for this trial
+  admin_auth: [admin-tokens]
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: [fast] }
 providers:
   anthropic: { api_key: { env: ANTHROPIC_KEY } }   # the NAME of the env var, never the key
 models:
@@ -23,7 +32,10 @@ pools:
 EOF
 
 export ANTHROPIC_KEY=sk-ant-...
-BUSBAR_CONFIG=./config.yaml ./busbar &
+export BUSBAR_ADMIN_TOKEN=$(openssl rand -base64 32)   # send as Authorization: Bearer
+export BUSBAR_ADMIN_TOKEN_SHA256=$(printf %s "$BUSBAR_ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+./busbar --config ./config.yaml --validate
+./busbar --config ./config.yaml &
 
 curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model":"fast","messages":[{"role":"user","content":"Hello!"}]}'
@@ -32,8 +44,14 @@ curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
 Or run the container, which ships a bootable default configuration:
 
 ```bash
-docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN getbusbar/busbar
+docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar
 ```
+
+`BUSBAR_ADMIN_TOKEN_SHA256` is the SHA-256 (64 lower-case hex) of your admin token, computed as
+above. A configuration with no `auth:` block, or `auth: { chain: [] }`, is refused: name
+`anonymous` explicitly for an open relay, or use `chain: [keys]` and mint virtual keys through the
+admin API. A listener bound to anything but loopback needs `tls:` or an explicit
+`listen_insecure_transport` acceptance; see [operations](operations.md).
 
 Every configuration names its Store; there is no default. `memory` is compiled in and ephemeral, so
 keys, usage counters, ledgers, the audit trail and rate-card history reset on restart, and one
@@ -56,7 +74,7 @@ container images. On ARM Linux there are two builds; the table in
 
 ## Next steps
 
-- [Configuration](configuration.md) and [config at a glance](config-at-a-glance.md).
+- [Configuration](configuration.md) and [config at a glance](https://getbusbar.com/docs/config-at-a-glance/).
 - [Architecture](architecture.md): how a request flows through Busbar.
 - [Operations](operations.md): listeners, TLS, health, shutdown and backup.
 - [Verify a release](verify.md) before you run it in production.
