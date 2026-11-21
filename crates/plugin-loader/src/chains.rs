@@ -1054,10 +1054,10 @@ impl Registry {
 
     /// The instance's `max_out` (D_MAX_OUT, clamped by core's own ceiling for the kind).
     fn max_out_of(&self, d: &Described) -> usize {
-        let core = if d.kind == KindCode::Store {
-            self.ceilings.max_out_store
-        } else {
-            self.ceilings.max_out
+        let core = match d.kind {
+            KindCode::Store => self.ceilings.max_out_store,
+            KindCode::Plane => self.ceilings.max_out_plane,
+            _ => self.ceilings.max_out,
         };
         let declared = d
             .items
@@ -1944,6 +1944,14 @@ mod tests {
         assert_eq!(
             registry.max_out_of(&declaring_max_out(KindCode::Plane, (BODY as u64) * 2)),
             BODY
+        );
+        // A configured body cap is the plane's ceiling.
+        let four = 4 << 20;
+        assert_eq!(
+            registry_over(crate::instance::Ceilings::DEFAULT)
+                .with_plane_max_out(four)
+                .max_out_of(&declaring_max_out(KindCode::Plane, eight as u64)),
+            four
         );
         // Every other kind keeps its own ceiling.
         assert_eq!(
