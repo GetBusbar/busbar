@@ -235,13 +235,29 @@ deadline and the drain grace. Tests: `a_peer_that_stops_reading_is_closed_at_the
 (`crates/busbar-core-connector/src/tests/transport_session_tests.rs`).
 
 ### T8: Supply-chain tampering (boundary 7)
-A backdoored binary, image or plugin must be detectable. **Mitigation in this tree:** release signing is designed to run in the release pipeline, never in a GitHub workflow or with a CI-held key (a source
-rule, `crates/busbar-contract/tests/source_rules/workflows.rs`, prevents GitHub Actions from returning);
-dropped-in plugins are signature-checked before they load (see the plugin threat below).
+A backdoored binary, image or plugin is detectable. **Mitigation:** release files are signed in the
+release pipeline, never in a GitHub workflow (a source rule,
+`crates/busbar-contract/tests/source_rules/workflows.rs`, keeps GitHub Actions out of release
+signing), and the release key that signs them is held by no CI system.
+Dropped-in plugins are signature-checked before they load (see the plugin threat below).
 Dependency checks use `deny.toml` through internal CI. GitHub is a public source mirror only.
 
+**Release signing and verification, 1.6.0:** the release key `busbar-release-2026a` (backup
+`busbar-release-2026b`) is a hardware key the founder holds, and every signature needs a physical touch.
+Its OpenSSH signatures (namespace `busbar-release`) cover `SHA256SUMS`, which lists every binary, SBOM,
+`plugin-index.json` and plugin tarball; `SHA256SUMS.plugins`; `IMAGES`, which pins each image index by
+digest; and `release-evidence.json`. The annotated tag `v1.6.0` is signed by the same key (namespace
+`git`) and names the release commit. Each container image index also carries a cosign signature,
+recorded in the public Rekor log. Users verify the release key's signatures against
+`release/allowed_signers`, the same list published at `https://getbusbar.com/keys/allowed_signers`.
+Deploy images by digest. The verification steps for binaries, images, the version tag and plugins are in
+[docs/verify.md](https://getbusbar.com/docs/verify/).
 
-**Release availability:** the 1.6.0 provenance producer and verifier are implemented, but production signing and publication are not activated. No published 1.6.0 attestation bundle or production verification identity is claimed here. Verify each released binary, container and plugin using that artifact's published verification material; a signed plugin does not authenticate its host engine. See the [release verification guide](https://getbusbar.com/docs/deploy/binary/) for published releases and current development limitations.
+First-party plugins are verified when the loader loads them: the plugin keys document must be signed by a
+root key compiled into the binary, and the release manifest must be signed by the release signer that
+document names and list the plugin's exact SHA-256 for this target. A plugin that fails any link is refused.
+A verified plugin does not authenticate its host engine. SLSA provenance and independent rebuild
+reproducibility are outside the 1.6.0 verification scope.
 
 ### T9: Malicious or tampered plugin (boundary 6)
 A plugin is native code in Busbar's process with the process's privileges, so a hostile plugin is a
