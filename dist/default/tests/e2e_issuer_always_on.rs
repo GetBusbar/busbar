@@ -7,9 +7,10 @@
 //! only states its settings.
 //!
 //! The deployment protects two resources, one per plane instance: the llm plane's chat route bound
-//! to audience A (`pools.routes.2.audience`) and the MCP plane bound to audience B (its
-//! `canonical_uri`). The issuer's scopes reach Approve through `auth.role_bindings.oauth_as`, the
-//! reserved provider name (R22), bound here to the group `issued`.
+//! to audience A (`pools.routes.2.audience`) and the MCP plane's `/mcp` route bound to audience B
+//! (`tools.routes.2.audience`). The issuer's scopes reach Approve through
+//! `auth.role_bindings.oauth_as`, the reserved provider name (R22), bound here to the group
+//! `issued`.
 //!
 //! 1. With the block granting the scope: the RFC 8414 metadata names `public_url` as the issuer; a
 //!    client registers, sends the operator's browser through `/authorize` with PKCE S256 for
@@ -49,6 +50,8 @@ const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 /// The llm plane's chat route (`/v1/chat/completions`), the route bound to audience A.
 const CHAT_ROUTE: u32 = 2;
+/// The MCP plane's `/mcp` route, the route bound to audience B.
+const MCP_ROUTE: u32 = 2;
 const INITIALIZE: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"1"}}}"#;
 
 /// What one deployment writes beyond the fixed part.
@@ -226,6 +229,8 @@ pools:
     "{CHAT_ROUTE}": {{ audience: "http://127.0.0.1:{data}/llm" }}
 tools:
   canonical_uri: "http://127.0.0.1:{data}/mcp"
+  routes:
+    "{MCP_ROUTE}": {{ audience: "http://127.0.0.1:{data}/mcp" }}
 {block}"#,
         admin_sha256 = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes()),
         signing = signing.display(),

@@ -184,6 +184,7 @@ fn write_configs(
         dir.join("config.yaml"),
         format!(
             r#"listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{accept: [plaintext], reason: "loopback test listener"}}
 admin_listen: "127.0.0.1:{admin_port}"
   response_headers:
     server_timing: {server_timing}

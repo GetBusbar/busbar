@@ -2446,6 +2446,7 @@ async fn build_app_native(
 
     let admin_modules = crate::auth::AdminAuthChain::build_on(
         &auth_cfg,
+        &cfg.identity_providers,
         plugin_registry.as_ref(),
         &secret_resolver,
     )
