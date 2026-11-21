@@ -17,6 +17,12 @@ const CANDIDATE_BODY_CAP: usize = 5_000_123;
 /// The LLM plane's instance name: what its card and fees are keyed by.
 const LLM: &str = "llm";
 use crate::root::test_plugins as plugins;
+/// The fixture's data listener serves plaintext deliberately. The operator file states that
+/// acceptance, so a document edit rebuilt from it is judged as the serving generation was
+/// (BUSBAR-3172 refuses the candidate otherwise).
+fn served_plaintext() -> json::Value {
+    json::json!({ "accept": ["plaintext"], "reason": "test fixture data listener" })
+}
 /// A price and a non-price change in one settings PUT. ROOT-TERM-CUT: the per-request fee is the
 /// LLM plane's own (`pools.fees.per_request`), so it changes only through a document edit of the
 /// plane block; root settings carry no fee.
@@ -90,6 +96,7 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": served_plaintext(),
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -190,6 +197,7 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": served_plaintext(),
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -329,6 +337,28 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
 }
 
 /// How many `config.reload` rows the audit holds as rejected.
+/// One line naming why an actual-root child failed: its served node's warnings and errors, then
+/// its panic (location and message), escape sequences removed.
+fn child_cause(errors: &str) -> String {
+    let plain: String = errors
+        .split('\u{1b}')
+        .enumerate()
+        .map(|(at, piece)| match at {
+            0 => piece,
+            _ => piece.split_once('m').map_or(piece, |(_, rest)| rest),
+        })
+        .collect();
+    let mut cause: Vec<&str> = plain
+        .lines()
+        .filter(|line| line.contains(" WARN ") || line.contains(" ERROR "))
+        .take(4)
+        .collect();
+    if let Some((_, panic)) = plain.split_once("panicked at ") {
+        cause.extend(panic.lines().take(2));
+    }
+    cause.join(" | ")
+}
+
 fn rejected_reloads() -> usize {
     busbar_kernel::audit::auditlog::AUDIT_LOG
         .list_filtered(
@@ -379,9 +409,18 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                     .args(["--exact", &name, "--nocapture"])
                     .env(CASE, case)
                     .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .expect("start exact actual-root scenario"),
             );
+            // The child's panic and the served node's warnings are on its stderr: drained while
+            // it runs (a full pipe would stall it) and named on the failure's first line.
+            let mut errors = child.0.stderr.take().unwrap();
+            let errors = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                errors.read_to_string(&mut text).map(|_| text)
+            });
             let until = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
@@ -394,9 +433,11 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    let errors = errors.join().unwrap().unwrap();
                     assert!(
                         status.success(),
-                        "actual-root scenario {case} failed: {status}: {output}"
+                        "actual-root scenario {case} failed: {status}: {}\n--- stderr:\n{errors}\n--- stdout:\n{output}",
+                        child_cause(&errors)
                     );
                     assert!(
                         output.contains(WITNESS),
@@ -454,6 +495,7 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
         );
         let mut document = json::json!({
             "providers": {},
+            "listen_insecure_transport": served_plaintext(),
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -532,7 +574,10 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
             .mode
             .store(if unknown { 2 } else { 1 }, Ordering::SeqCst);
 
-        assert_eq!(put(addr, fee).await.status(), StatusCode::BAD_REQUEST);
+        let refused = put(addr, fee).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        // The refusal's own words: they tell a refusal before config persistence from one after.
+        let refusal = refused.text().await.unwrap_or_default();
         assert!(Arc::ptr_eq(&handle.load(), &before));
         assert_eq!(handle.load().config_version, before.config_version);
         assert_eq!(live_price(&book), before_price);
@@ -542,10 +587,13 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                 .as_ref()
                 .map(|limits| limits.request_body_max_bytes)
         );
+        let stored = stored_fee(&overlay, &config_path).await;
+        // The refusal's reason leads: a failure summary keeps only a line's first characters.
+        let reason = refusal.split("\"message\":\"").nth(1).unwrap_or(&refusal);
         assert_eq!(
-            stored_fee(&overlay, &config_path).await,
+            stored,
             Some(fee),
-            "config and prices can use different Stores"
+            "s={stored:?} {reason} | case {case}, wanted {fee}: config and prices can use different Stores"
         );
         let submitted = price_faults.attempts(target_tag);
         assert!(
@@ -737,9 +785,18 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
                     .args(["--exact", &name, "--nocapture"])
                     .env(CASE, case)
                     .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .expect("start exact actual-root scenario"),
             );
+            // The child's panic and the served node's warnings are on its stderr: drained while
+            // it runs (a full pipe would stall it) and named on the failure's first line.
+            let mut errors = child.0.stderr.take().unwrap();
+            let errors = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                errors.read_to_string(&mut text).map(|_| text)
+            });
             let until = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
@@ -752,9 +809,11 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    let errors = errors.join().unwrap().unwrap();
                     assert!(
                         status.success(),
-                        "actual-root scenario {case} failed: {status}: {output}"
+                        "actual-root scenario {case} failed: {status}: {}\n--- stderr:\n{errors}\n--- stdout:\n{output}",
+                        child_cause(&errors)
                     );
                     assert!(
                         output.contains(WITNESS),
@@ -804,6 +863,7 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
         );
         let mut document = json::json!({
             "providers": {},
+            "listen_insecure_transport": served_plaintext(),
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -909,9 +969,18 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
                     .args(["--exact", &name, "--nocapture"])
                     .env(CASE, case)
                     .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .expect("start exact actual-root scenario"),
             );
+            // The child's panic and the served node's warnings are on its stderr: drained while
+            // it runs (a full pipe would stall it) and named on the failure's first line.
+            let mut errors = child.0.stderr.take().unwrap();
+            let errors = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                errors.read_to_string(&mut text).map(|_| text)
+            });
             let until = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
@@ -924,9 +993,11 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    let errors = errors.join().unwrap().unwrap();
                     assert!(
                         status.success(),
-                        "actual-root scenario {case} failed: {status}: {output}"
+                        "actual-root scenario {case} failed: {status}: {}\n--- stderr:\n{errors}\n--- stdout:\n{output}",
+                        child_cause(&errors)
                     );
                     assert!(
                         output.contains(WITNESS),
@@ -971,6 +1042,7 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": served_plaintext(),
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
@@ -1194,9 +1266,18 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
                     .args(["--exact", &name, "--nocapture"])
                     .env(CASE, case)
                     .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .expect("start exact actual-root scenario"),
             );
+            // The child's panic and the served node's warnings are on its stderr: drained while
+            // it runs (a full pipe would stall it) and named on the failure's first line.
+            let mut errors = child.0.stderr.take().unwrap();
+            let errors = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                errors.read_to_string(&mut text).map(|_| text)
+            });
             let until = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
@@ -1209,9 +1290,11 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    let errors = errors.join().unwrap().unwrap();
                     assert!(
                         status.success(),
-                        "actual-root scenario {case} failed: {status}: {output}"
+                        "actual-root scenario {case} failed: {status}: {}\n--- stderr:\n{errors}\n--- stdout:\n{output}",
+                        child_cause(&errors)
                     );
                     assert!(
                         output.contains(WITNESS),
@@ -1256,6 +1339,7 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": served_plaintext(),
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },

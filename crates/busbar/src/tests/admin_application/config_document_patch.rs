@@ -178,11 +178,15 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
     let signing_key = directory.join("hidden-signing-reference");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
     let plugin_config = plugins::trusted_config(&directory);
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
+    // The data chain is the deliberate anonymous posture the native boot asks for (an empty chain
+    // is refused): admin requests are judged by `admin_auth` alone. The file states it, so every
+    // reload and candidate reads the very document that serves.
     let mut document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": {"chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key}},
+        "auth": {"chain": ["anonymous"], "admin_auth": [operator], "signing_key": {"file": signing_key}},
         "store": {"module": module, "settings": plugins::application_store_settings(&directory)},
         "plugins": plugins::config_document(&plugin_config),
         "limits": {"request_body_max_bytes": BASE_CAP},
@@ -239,50 +243,30 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         &crate::root::boot::axis_test_grammar(),
     )
     .unwrap();
-    let config = busbar_kernel::config::resolve(&deploy, &defs).unwrap();
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual configured Store opens")
-        .admit()
-        .await;
-    let overlay = OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional config persistence");
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        Default::default(),
-        Default::default(),
-        (Some(config_path.clone()), Some(providers_path.clone())),
-        None,
-        &rules,
-        Some(anchor),
-        true,
+    // The deployment boots in the production order and serves on its native listeners, so every
+    // operator request is judged by the native admin authority (ADMIN-SERVED-HARNESS).
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document.clone(), plugin_config)
+            .providers(defs.clone())
+            .config_paths(Some(config_path.clone()), Some(providers_path.clone()))
+            .edit(move |app| {
+                // This fixture models the executable with no explicit CLI/environment catalog override.
+                app.providers_override = None;
+                busbar_kernel::config::readback::ConfiguredView::capture_documents(
+                    app, &deploy, &defs,
+                );
+            }),
     )
-    .await
-    .expect("the actual root builds the admin application");
-    // This fixture models the executable with no explicit CLI/environment catalog override.
-    app.providers_override = None;
-    busbar_kernel::config::readback::ConfiguredView::capture_documents(&mut app, &deploy, &defs);
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("actual Store rate history boots");
-    limits.keep().await.expect("actual boot limits activate");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual Store hydrates before writes");
-    let (_data, admin, handle) =
-        busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
+    .await;
+    let served = prepared.serve(app).await;
+    let rules = Arc::clone(&served.current().root_rules);
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the actual Store supports conditional config persistence");
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _kept) = served.into_parts();
     // Exercise the response projection through the same synchronous callback seam used by doors.
     if phase == "persistence" {
         handle.on_apply(Box::new(|app| {
@@ -305,9 +289,6 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         }));
     }
     let boot_snapshot = handle.load();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await.unwrap() });
     let client = crate::root::test_plugins::operator_client();
     let endpoint = format!("http://{addr}/api/v1/admin/config/settings");
     let before = get(&client, &endpoint).await;
@@ -887,8 +868,11 @@ pub(super) fn ran_in_child(child: &str, witness: &str) -> bool {
     }
 }
 
-/// One actual admin application whose configured Store reports `durability: Ephemeral`, as the
-/// in-memory Store does (BUSBAR-8016). The overlay and the boot Store are that Store.
+/// One actual admin application over the actual configured Store, booted in the production order
+/// and served on its native listeners (`native_admin`), so every operator request is judged by
+/// the native admin authority. The ephemeral variant writes its configuration overlay through a
+/// Store that reports `durability: Ephemeral`, as the in-memory Store does (BUSBAR-8016): the
+/// fact every admin write reads (`OverlayStore::is_ephemeral`).
 pub(super) struct EphemeralAdmin {
     pub(super) addr: std::net::SocketAddr,
     pub(super) handle: Arc<busbar_kernel::state::AppHandle>,
@@ -896,7 +880,8 @@ pub(super) struct EphemeralAdmin {
     pub(super) config_path: std::path::PathBuf,
     pub(super) directory: std::path::PathBuf,
     pub(super) document: serde_json::Value,
-    server: tokio::task::JoinHandle<()>,
+    /// The served deployment, kept for the fixture's lifetime; taken (and stopped) on drop.
+    served: Option<crate::distribution::rig::native_admin::ServedAdmin>,
     retain_files: bool,
 }
 
@@ -909,7 +894,12 @@ impl EphemeralAdmin {
 
 impl Drop for EphemeralAdmin {
     fn drop(&mut self) {
-        self.server.abort();
+        // Stop serving admin and release the deployment (its listeners, workers and Store)
+        // before the files it was started from are removed.
+        if let Some(served) = self.served.take() {
+            served.handle.abort();
+            drop(served);
+        }
         if !self.retain_files {
             let _ = std::fs::remove_dir_all(&self.directory);
         }
@@ -919,8 +909,9 @@ impl Drop for EphemeralAdmin {
 pub(super) async fn ephemeral_admin(
     tag: &str,
     rules: impl FnOnce(
-        Arc<dyn busbar_kernel::appbuild::RootRules>,
-    ) -> Arc<dyn busbar_kernel::appbuild::RootRules>,
+            Arc<dyn busbar_kernel::appbuild::RootRules>,
+        ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+        + 'static,
 ) -> EphemeralAdmin {
     configured_admin(tag, rules, true).await
 }
@@ -936,8 +927,9 @@ pub(super) async fn durable_admin_in_directory(directory: std::path::PathBuf) ->
 async fn configured_admin(
     tag: &str,
     rules: impl FnOnce(
-        Arc<dyn busbar_kernel::appbuild::RootRules>,
-    ) -> Arc<dyn busbar_kernel::appbuild::RootRules>,
+            Arc<dyn busbar_kernel::appbuild::RootRules>,
+        ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+        + 'static,
     ephemeral: bool,
 ) -> EphemeralAdmin {
     configured_admin_in_directory(plugins::scratch(tag), rules, ephemeral).await
@@ -946,8 +938,9 @@ async fn configured_admin(
 async fn configured_admin_in_directory(
     directory: std::path::PathBuf,
     rules: impl FnOnce(
-        Arc<dyn busbar_kernel::appbuild::RootRules>,
-    ) -> Arc<dyn busbar_kernel::appbuild::RootRules>,
+            Arc<dyn busbar_kernel::appbuild::RootRules>,
+        ) -> Arc<dyn busbar_kernel::appbuild::RootRules>
+        + 'static,
     ephemeral: bool,
 ) -> EphemeralAdmin {
     crate::dist_root_install::install();
@@ -965,11 +958,15 @@ async fn configured_admin_in_directory(
     );
     std::fs::write(directory.join("store.tar.gz"), archive).unwrap();
     let plugin_config = plugins::trusted_config(&directory);
-    let operator = crate::root::test_plugins::bind_operator();
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
+    // The data chain is the deliberate anonymous posture the native boot asks for (an empty chain
+    // is refused): admin requests are judged by `admin_auth` alone. The file states it, so every
+    // reload and candidate reads the very document that serves.
     let document = serde_json::json!({
         "providers": {},
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": {"chain": [], "admin_auth": [operator]},
+        "auth": {"chain": ["anonymous"], "admin_auth": [operator]},
         "store": {"module": module, "settings": plugins::application_store_settings(&directory)},
         "plugins": plugins::config_document(&plugin_config),
         "limits": {"request_body_max_bytes": BASE_CAP},
@@ -997,24 +994,43 @@ async fn configured_admin_in_directory(
         &crate::root::boot::axis_test_grammar(),
     )
     .unwrap();
-    let config = busbar_kernel::config::resolve(&deploy, &defs).unwrap();
-    let boot_rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let crate::root::min3_boot::fixture::Fixture {
-        backend: opened,
-        rules: boot_rules,
-        owners: _owners,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, boot_rules.clone())
-        .await
-        .expect("the actual configured Store opens");
-    let anchor = if ephemeral {
-        crate::root::real_store::core_over(Arc::new(crate::root::real_store::EphemeralInfo(opened)))
-            .await
+    let serving =
+        crate::distribution::rig::native_admin::AdminServing::new(document.clone(), plugin_config)
+            .providers(defs.clone())
+            .config_paths(Some(config_path.clone()), Some(providers_path))
+            .wrap_rules(rules)
+            .edit(move |app| {
+                // This fixture models the executable with no explicit CLI/environment catalog override.
+                app.providers_override = None;
+                busbar_kernel::config::readback::ConfiguredView::capture_documents(
+                    app, &deploy, &defs,
+                );
+            });
+    // The deployment's own Store is durable (the actual SQLite image): the ephemeral variant
+    // writes its configuration overlay through a Store whose backend reports `Ephemeral`, as the
+    // in-memory Store does. The App is built over no overlay and then carries that one, exactly as
+    // a build handed it would (`App::overlay_path` is the only place a build keeps it), and every
+    // reload reopens that same Store (`OverlayStore::reopen_for_reload_async`).
+    let serving = if ephemeral {
+        let core = crate::root::real_store::core_over(Arc::new(
+            crate::root::real_store::EphemeralInfo(crate::root::real_store::native_backend().await),
+        ))
+        .await;
+        let overlay = OverlayStore::from_core(core)
+            .expect("the in-memory Store still carries the config overlay");
+        serving
+            .without_overlay()
+            .edit(move |app| app.overlay_path = Some(overlay))
     } else {
-        crate::root::real_store::core_over(opened).await
+        serving
     };
-    let overlay = OverlayStore::from_core(anchor.clone())
-        .expect("the in-memory Store still carries the config overlay");
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(serving).await;
+    let served = prepared.serve(app).await;
+    let overlay = served
+        .current()
+        .overlay_path
+        .clone()
+        .expect("the served App writes through its Store overlay");
     if ephemeral {
         assert_eq!(
             overlay.core_store_handle().unwrap().info().durability,
@@ -1026,48 +1042,15 @@ async fn configured_admin_in_directory(
             busbar_contract::persistence::Durability::Ephemeral
         );
     }
-    let (mut app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        Default::default(),
-        Default::default(),
-        (Some(config_path.clone()), Some(providers_path)),
-        None,
-        &boot_rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the actual root builds the admin application on an in-memory Store");
-    app.providers_override = None;
-    busbar_kernel::config::readback::ConfiguredView::capture_documents(&mut app, &deploy, &defs);
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("actual Store rate history boots");
-    limits.keep().await.expect("actual boot limits activate");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    app.root_rules = rules(app.root_rules.clone());
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual Store hydrates before writes");
-    let (_data, admin, handle) =
-        busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await.unwrap() });
+    let handle = Arc::clone(served.handle());
     EphemeralAdmin {
-        addr,
+        addr: served.addr,
         handle,
         overlay,
         config_path,
         directory,
         document,
-        server,
+        served: Some(served),
         retain_files: false,
     }
 }
@@ -1127,7 +1110,8 @@ async fn test_admin_v1_config_document_live_edit_not_blamed_for_config_yaml_expo
 }
 
 /// The shape `door_steps::Rules` returns for a written, unopened plane section, keyed on a valid
-/// live value so a test can make the build report it.
+/// live value so a test can make the build report it. Every other rule is the served
+/// deployment's own (its native config reader, candidate factory and publication judge).
 struct PlaneOnMarker {
     inner: Arc<dyn busbar_kernel::appbuild::RootRules>,
 }
@@ -1135,11 +1119,55 @@ struct PlaneOnMarker {
 const PLANE_MARKER: usize = 2_097_152;
 
 impl busbar_kernel::appbuild::RootRules for PlaneOnMarker {
+    fn prepare_read(
+        &self,
+        input: &busbar_kernel::config::grammar::PhaseOneIn<'_>,
+    ) -> Result<
+        busbar_kernel::config::grammar::PreparedConfigRead,
+        busbar_kernel::config::GrammarRefusal,
+    > {
+        self.inner.prepare_read(input)
+    }
+    fn prepare_candidate<'a>(
+        &'a self,
+        cfg: &'a busbar_kernel::config::RootCfg,
+        plugins: &'a busbar_kernel::config::PluginsCfg,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
+    > {
+        self.inner.prepare_candidate(cfg, plugins)
+    }
+    fn grammar(
+        &self,
+        input: &busbar_kernel::config::grammar::PhaseOneIn<'_>,
+    ) -> Result<busbar_kernel::config::Grammar, busbar_kernel::config::GrammarRefusal> {
+        self.inner.grammar(input)
+    }
+    fn secret_resolver<'a>(
+        &'a self,
+        cfg: &'a busbar_kernel::config::RootCfg,
+        plugins: &'a busbar_kernel::config::PluginsCfg,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<Arc<busbar_kernel::config::secret::SecretResolver>, String>,
+    > {
+        self.inner.secret_resolver(cfg, plugins)
+    }
     fn check(&self, cfg: &busbar_kernel::config::RootCfg) -> Result<(), String> {
         self.inner.check(cfg)
     }
+    fn held_document(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<busbar_contract::secure::SecureString> {
+        self.inner.held_document(path)
+    }
     fn check_built(&self, app: &mut busbar_kernel::state::App) -> Result<(), String> {
         self.inner.check_built(app)
+    }
+    fn check_publication(&self, app: &busbar_kernel::state::App) -> Result<(), String> {
+        self.inner.check_publication(app)
     }
     fn mounted_plugin_paths(
         &self,
@@ -1165,6 +1193,11 @@ impl busbar_kernel::appbuild::RootRules for PlaneOnMarker {
     }
     fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
         self.inner.unloaded_plane_refusal(keys)
+    }
+    fn fee_debt_owner(
+        &self,
+    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+        self.inner.fee_debt_owner()
     }
 }
 
