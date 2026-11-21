@@ -175,6 +175,10 @@ pub struct RootInstall {
     /// module's chains are built natively by the root (its admin chains in `root::min3_admin_auth`), never opened through
     /// the door auth axis. `None` = no native auth image is admitted.
     pub native_auth: Option<fn(&str) -> bool>,
+    /// The shapes core mints issued credentials with (IF §12.8): per issued kind an admitted native auth image
+    /// declares (`D_ISSUED_KIND`), the shape its `D_ISSUED_SHAPE` states, as the root's image prepare decoded them
+    /// at admission. `None` = no admitted image declares an issued kind, and every mint naming one is refused.
+    pub native_issued: Option<fn() -> crate::issued::IssuedShapes>,
     /// What the root keeps of each resolved configuration beside the generation built from it
     /// ([`crate::appbuild::ConfigProjection`]), taken by every build. `None` = a generation keeps
     /// no projection.
@@ -430,6 +434,15 @@ pub fn native_auth_answers(module: &str) -> bool {
     root_rows()
         .native_auth
         .is_some_and(|answers| answers(module))
+}
+
+/// The issued shapes the admitted native auth images declare ([`RootInstall::native_issued`]); empty when the root
+/// installs none.
+#[must_use]
+pub fn native_issued_shapes() -> crate::issued::IssuedShapes {
+    root_rows()
+        .native_issued
+        .map_or_else(crate::issued::IssuedShapes::default, |shapes| shapes())
 }
 
 /// Operator remedy shared by the store refusals.
