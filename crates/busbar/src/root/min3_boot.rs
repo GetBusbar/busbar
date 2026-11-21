@@ -304,12 +304,6 @@ impl std::fmt::Debug for Booted {
 }
 
 impl Booted {
-    pub(crate) fn has_exports(&self) -> bool {
-        self._opened
-            .iter()
-            .any(|(_, _, port)| matches!(port, Some(OpenedPort::Export(_))))
-    }
-
     /// The boot's one summary line: what ran, never a value.
     fn describe(&self) -> String {
         let held = |secret: &Option<SecureVec>| {
@@ -1935,12 +1929,13 @@ impl ServingReady {
         Arc::clone(self.candidate_secrets.resolver())
     }
 
-    /// Reserve the complete candidate before any export pump receives a producer handle.
+    /// Reserve the complete candidate before any export pump receives a producer handle: the
+    /// exports this generation opens (a runtime candidate opens none).
     pub(crate) fn export_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.instances
+        self.reserved
             .iter()
-            .filter(|instance| instance.kind == KindCode::Export)
-            .map(|instance| instance.name.clone())
+            .filter(|(_, prepared)| prepared.kind() == KindCode::Export)
+            .map(|(_, prepared)| prepared.name().to_owned())
     }
 }
 
@@ -2318,13 +2313,17 @@ fn prepare_serving_owned(
     if let Some(fixed) = &fixed_transports {
         fixed.check(&effective_images, &instances)?;
     }
+    // A runtime candidate (it carries the boot's fixed transports) reopens neither the boot's
+    // physical transports nor its exports: both stay the boot's instances for the process. The
+    // kernel projects the candidate's export routes onto the boot sinks and marks a changed export
+    // membership pending restart.
     let reserved = rest
         .into_iter()
         .filter(|index| {
             fixed_transports.is_none()
                 || instances
                     .get(*index as usize)
-                    .is_none_or(|one| one.kind != KindCode::Transport)
+                    .is_none_or(|one| !matches!(one.kind, KindCode::Transport | KindCode::Export))
         })
         .map(|index| {
             let (_, spec) = specs
