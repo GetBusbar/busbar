@@ -169,6 +169,9 @@ pub(crate) struct Entry {
     pub(crate) anchors: Vec<Anchor>,
     pub(crate) include_roots: bool,
     pub(crate) pins: Vec<[u8; 32]>,
+    /// `verify: pin`: the far end is trusted by its pinned key alone (no chain, name or validity
+    /// check); parse guarantees `pins` is not empty.
+    pub(crate) pin_only: bool,
     pub(crate) identity: Option<(Vec<CertificateDer<'static>>, Arc<PrivateKeyDer<'static>>)>,
     pub(crate) plaintext: bool,
 }

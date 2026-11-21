@@ -272,11 +272,15 @@ code-execution foothold. **Mitigation:**
   out-of-scope names and authenticated revocations are hard refusals regardless of that flag
   (`crates/plugin-loader/src/sign.rs`). Signature provenance grants no runtime egress privilege.
 - **Version floors.** `plugins.min_versions` requires trusted proof at or above an explicit floor.
-  The current code also retains Busbar-specific automatic high-water and rollback handling
-  (`crates/plugin-loader/src/sign.rs`, `crates/busbar/src/root/durability/plugin_floor.rs`).
-  Its persisted state inherits Store durability. This is not evidence of equal automatic
-  anti-rollback handling for every publisher. **Required:** publisher-neutral lifecycle and
-  runtime permissions must be qualified for configured publishers as well as Busbar packages.
+  Every trusted publisher, configured ones as well as Busbar, also gets an automatic per-name
+  high-water mark: an older validly signed release of a plugin this deployment has loaded is
+  refused, and only the audited `plugins/rollback` pin admits it, for that name only, without
+  lowering the persisted floor (`crates/busbar-artifact-verifier/src/sign.rs`,
+  `crates/plugin-loader/src/off_path/highwater.rs`,
+  `crates/busbar-kernel/src/persistence/plugin_floor.rs`). An `allow_untrusted` load proves no
+  version and carries no automatic floor. The persisted floor inherits Store durability.
+  **Required:** publisher-neutral runtime permissions must be qualified for configured
+  publishers as well as Busbar packages.
 - **Root lifecycle.** Multiple named roots are accepted through build-time `BUSBAR_RELEASE_PUBKEY`.
   A root-signed keys document can rotate or revoke delegated release signers; it cannot install
   or revoke an embedded engine root. Root replacement needs an authenticated engine update.
@@ -371,15 +375,19 @@ nor a loopback/Unix destination is an automatic exemption in this gate. Signatur
 independent of transport policy.
 
 **Limits:** this gate is not evidence that every runtime socket and carrier has passed the same
-end-to-end check. `PinnedKeyVerifier` layers a pin over chain/name verification; it is not a
-pin-only verifier (`crates/busbar-core-connector/src/tls/client.rs`). A listener with no TLS config
-currently gets identity/plaintext connection security (`crates/busbar-core-connector/src/off_path/tls.rs`, `prepare`). A TLS-capable
+end-to-end check. A pin on an `outbound.tls.destinations` entry is layered over chain/name
+verification; with `verify: pin` the peer is verified by its pinned key alone
+(`PinnedKeyVerifier`, `crates/busbar-core-connector/src/tls/client.rs`). The listener TLS seam
+refuses a binding with no TLS config (`crates/busbar-core-connector/src/off_path/tls.rs`,
+`prepare`); a root listener serves plaintext only on its `listen_insecure_transport` /
+`admin_listen_insecure_transport` acceptance, or when bound to loopback alone, which the boot
+warns about (`crates/busbar-kernel/src/config/listener_acceptance.rs`). A TLS-capable
 adapter, valid TLS config and a crypto backend are not evidence that a live socket performed
 the required handshake.
 
-**Required:** every kind must verify TLS by default, with explicit, scoped and audited
-acceptance where verified TLS is impossible; the approved pin-only option also needs
-implementation and qualification. Qualify all ingress/egress paths, STARTTLS, datagrams, pool
+**Release gate:** every kind must verify TLS by default, with explicit, scoped and audited
+acceptance where verified TLS is impossible; the pin-only option (`verify: pin`) also needs
+runtime qualification. Qualify all ingress/egress paths, STARTTLS, datagrams, pool
 reuse and failure paths on the assembled runtime. These requirements remain required for 1.6.0;
 the limits above do not waive them.
 
