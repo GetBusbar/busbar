@@ -44,10 +44,55 @@ fn step_2b_reads_none_and_2c_reads_the_stored_id() {
     todo!("owner: W1-K9 (C-DEPLOYMENT-ID)")
 }
 
+/// (c), C-PANIC-HOST's injection arm: with the id published, inside a real entry (`entry::guard`), busbar-plugin-abi's
+/// `conformance` injection makes the next HOST body panic: the raw `deployment` answers all zero (the safe layer
+/// reads None), the panic is caught once per armed call and nothing unwinds into the caller; the next read is the id
+/// again. The id is process-wide and keep-once, so the arm runs in its own process.
 #[test]
-#[ignore = "owner: W1-H1 (blocked: entry::guard, GetBusbar/busbar#272)"]
 fn the_conformance_injection_answers_all_zero_without_unwinding() {
-    todo!("owner: W1-H1 (C-DEPLOYMENT-ID)")
+    own_process(
+        "c_deployment_id::the_conformance_injection_answers_all_zero_without_unwinding",
+        injection_arm,
+    );
+}
+
+fn injection_arm() {
+    use busbar_plugin_abi::host::HostExt;
+    use busbar_plugin_abi::host_side::entry;
+    use busbar_plugin_abi::host_side::host_vt::{conformance, HOST};
+    use busbar_plugin_abi::host_side::pool::Pool;
+
+    set_deployment(ID);
+    let deployment = HOST.fns().deployment.expect("HOST carries deployment");
+    let mut out = Pool::global().acquire(4096);
+    let (published, injected, safe, again, caught) = entry::guard(0x00C0_FFEE, 1, &mut out, |_| {
+        let before = conformance::caught();
+        let published = HOST.scoped(|ctx| deployment(ctx).0);
+        conformance::arm_panic();
+        let injected = HOST.scoped(|ctx| deployment(ctx).0);
+        conformance::arm_panic();
+        let safe = HOST.deployment_id();
+        let again = HOST.deployment_id().map(|id| id.0);
+        (
+            published,
+            injected,
+            safe,
+            again,
+            conformance::caught() - before,
+        )
+    })
+    .expect("the entry ran");
+    assert_eq!(published, ID, "the published id inside the entry");
+    assert_eq!(injected, [0; 16], "a panicking body answers all zero");
+    assert_eq!(
+        safe, None,
+        "the safe layer reads the all-zero answer as None"
+    );
+    assert_eq!(again, Some(ID), "the next read is the id again");
+    assert_eq!(
+        caught, 2,
+        "each armed call was caught once, inside the host"
+    );
 }
 
 #[test]
