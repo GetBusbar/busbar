@@ -203,7 +203,7 @@ mod write_behind {
         let s = Arc::new(services(Arc::clone(&store), Arc::clone(&pool) as Arc<dyn Offload>).await);
         let (acked, mut answer) = ack();
         pool.arm();
-        s.record_write(&caller(), TASK, b"a", value(b"1"), acked)
+        s.record_write(&caller(), TASK, b"a".to_vec(), value(b"1"), acked)
             .unwrap();
         assert_eq!(
             answer.try_recv(),
@@ -247,7 +247,7 @@ mod write_behind {
             s.record_write(
                 &caller(),
                 TASK,
-                format!("k{i:04}").as_bytes(),
+                format!("k{i:04}").into_bytes(),
                 value(format!("v{i}").as_bytes()),
                 Box::new(move |r| g.lock().unwrap().push(r)),
             )
@@ -286,7 +286,7 @@ mod write_behind {
         let (s, store, gate) = gated().await;
         let entered = gate.entered.notified();
         let (acked, mut answer) = ack();
-        s.record_write(&caller(), TASK, b"a", value(b"1"), acked)
+        s.record_write(&caller(), TASK, b"a".to_vec(), value(b"1"), acked)
             .unwrap();
         entered.await;
         assert_eq!(
@@ -313,7 +313,7 @@ mod write_behind {
         let (s, store, gate) = gated().await;
         let entered = gate.entered.notified();
         let (acked, mut answer) = ack();
-        s.record_write(&caller(), TASK, b"a", value(b"1"), acked)
+        s.record_write(&caller(), TASK, b"a".to_vec(), value(b"1"), acked)
             .unwrap();
         entered.await;
 

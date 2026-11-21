@@ -1300,7 +1300,7 @@ fn a_burst_of_writes_is_one_batch_and_the_writer_reads_it_at_once() {
         s.record_write(
             &me,
             "approval",
-            key.as_bytes(),
+            key.as_bytes().to_vec(),
             bytes(format!("v{i}")),
             noop(),
         )
@@ -1317,7 +1317,7 @@ fn a_burst_of_writes_is_one_batch_and_the_writer_reads_it_at_once() {
     s.record_write(
         &caller("other"),
         "approval",
-        b"k07",
+        b"k07".to_vec(),
         bytes("theirs".into()),
         noop(),
     )
@@ -1329,8 +1329,14 @@ fn a_burst_of_writes_is_one_batch_and_the_writer_reads_it_at_once() {
     assert_eq!(stored("inst", b"k49"), Some(b"v49".to_vec()));
     assert_eq!(stored("other", b"k07"), Some(b"theirs".to_vec()));
 
-    s.record_write(&me, "approval", b"k50", bytes("v50".into()), noop())
-        .unwrap();
+    s.record_write(
+        &me,
+        "approval",
+        b"k50".to_vec(),
+        bytes("v50".into()),
+        noop(),
+    )
+    .unwrap();
     assert_eq!(held.drain(), 1);
     assert_eq!(stored("inst", b"k50"), Some(b"v50".to_vec()));
 }
@@ -1356,11 +1362,12 @@ fn a_flush_the_pool_refuses_leaves_the_writes_readable_and_queued_for_the_next()
     rt.shutdown_background();
     let me = caller("inst");
     let v = RecordBytes::new(b"v".to_vec()).unwrap();
-    s.record_write(&me, "approval", b"k", v.clone(), noop())
+    s.record_write(&me, "approval", b"k".to_vec(), v.clone(), noop())
         .unwrap();
     assert_eq!(run(|l| s.records_get(&me, "approval", b"k", l)).bytes, b"v");
 
-    s.record_write(&me, "approval", b"k2", v, noop()).unwrap();
+    s.record_write(&me, "approval", b"k2".to_vec(), v, noop())
+        .unwrap();
     assert_eq!(s.pending().queued(), 2);
 }
 
@@ -1572,7 +1579,7 @@ fn a_write_is_answered_only_once_the_store_took_it() {
     .unwrap();
     let (got, acked) = answers();
     let v = RecordBytes::new(b"v".to_vec()).unwrap();
-    s.record_write(&caller("inst"), "approval", b"k", v, acked())
+    s.record_write(&caller("inst"), "approval", b"k".to_vec(), v, acked())
         .unwrap();
 
     assert!(got.lock().unwrap().is_empty());
@@ -1600,7 +1607,7 @@ fn a_write_the_store_refuses_answers_failed_and_leaves_the_overlay() {
     .unwrap();
     let (got, acked) = answers();
     let v = RecordBytes::new(b"v".to_vec()).unwrap();
-    s.record_write(&caller("inst"), "approval", b"k", v, acked())
+    s.record_write(&caller("inst"), "approval", b"k".to_vec(), v, acked())
         .unwrap();
     assert_eq!(held.drain(), 1);
     assert_eq!(*got.lock().unwrap(), vec![Err(WRITE_FAILED)]);
@@ -1648,7 +1655,7 @@ fn every_answered_write_is_durable_once_across_a_graceful_restart() {
         for i in 0..100 {
             let key = format!("k{i:03}");
             let v = record(&format!("{round}{i}"));
-            s.record_write(&me, "approval", key.as_bytes(), v, acked())
+            s.record_write(&me, "approval", key.as_bytes().to_vec(), v, acked())
                 .unwrap();
         }
     }
@@ -1684,19 +1691,19 @@ fn a_write_past_the_queue_bound_is_refused_and_leaves_the_queued_value() {
     let held = Arc::new(Held::default());
     let s = writer(&backing, Arc::new(Arc::clone(&held)));
     let me = caller("inst");
-    s.record_write(&me, "approval", b"k", record("v1"), noop())
+    s.record_write(&me, "approval", b"k".to_vec(), record("v1"), noop())
         .unwrap();
     for i in 1..crate::host_records::QUEUE_CAP {
         s.record_write(
             &me,
             "approval",
-            format!("f{i}").as_bytes(),
+            format!("f{i}").into_bytes(),
             record("v"),
             noop(),
         )
         .unwrap();
     }
-    let refused = s.record_write(&me, "approval", b"k", record("v2"), noop());
+    let refused = s.record_write(&me, "approval", b"k".to_vec(), record("v2"), noop());
     assert_eq!(refused, Err(QUEUE_FULL));
 
     assert_eq!(
@@ -1715,8 +1722,14 @@ fn the_tick_restarts_a_flush_the_pool_did_not_run() {
     let held = Arc::new(Held::default());
     let s = writer(&backing, Arc::new(Arc::clone(&held)));
     let (got, acked) = answers();
-    s.record_write(&caller("inst"), "approval", b"k", record("v"), acked())
-        .unwrap();
+    s.record_write(
+        &caller("inst"),
+        "approval",
+        b"k".to_vec(),
+        record("v"),
+        acked(),
+    )
+    .unwrap();
 
     drop(std::mem::take(&mut *held.0.lock().unwrap()));
     assert!(got.lock().unwrap().is_empty());
@@ -2276,7 +2289,7 @@ fn an_instance_declaring_a_kernel_record_kind_is_refused_at_admit() {
             r.s.record_write(
                 &caller("squatter"),
                 kind,
-                b"key",
+                b"key".to_vec(),
                 value,
                 Box::new(|_| panic!("an unadmitted instance queued a write"))
             ),
