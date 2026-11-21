@@ -11,6 +11,7 @@ use std::collections::HashMap;
 /// plane's (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
 fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
