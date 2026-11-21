@@ -278,6 +278,7 @@ fn upstream(idle_s: u64) -> UpstreamDef {
     UpstreamDef {
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         name: "member".into(),
         url: None,
         command: Some(StdioCommand {
