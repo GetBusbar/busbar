@@ -7,7 +7,7 @@
 //! field states its unit, the discovery and key bodies declare the members they serve, and the
 //! probes and metrics the admin listener answers are operations of the document.
 
-use busbar_contract::json::{self as facade, JsonValueTrait as _, Value};
+use busbar_contract::json::{self as facade, JsonContainerTrait as _, JsonValueTrait as _, Value};
 
 const OAS_OPERATION_STATUSES: &str =
     include_str!("../../../../tests/fixtures/openapi_operation_statuses_key.txt").trim_ascii();
