@@ -883,7 +883,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                 .await;
             }
             KernelVerb::GetTrust => {
-                return bound::trust_list_effect(self.trust.as_ref());
+                return bound::trust_list_effect(self.trust.as_ref(), self.request.path()).await;
             }
             KernelVerb::TrustApprove | KernelVerb::TrustRevoke => {
                 let ruling = if verb == KernelVerb::TrustApprove {
