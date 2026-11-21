@@ -199,6 +199,15 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         .map(|section| leaked(section))
         .collect::<Vec<_>>()
         .leak();
+    let record_attributes: &'static [busbar_contract::plane::RecordAttribute] = plane
+        .record_attributes
+        .iter()
+        .map(|&(name, source)| busbar_contract::plane::RecordAttribute {
+            name: leaked(name),
+            source,
+        })
+        .collect::<Vec<_>>()
+        .leak();
     let declaration = PlaneDeclaration {
         key: leaked(plane.instance),
         fallback: plane.legacy,
@@ -219,6 +228,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         trust_keys: &[],
         caller_credential_refusal: None,
         served_op_classes: &[],
+        record_attributes,
     };
     let hooks = PlaneHooks {
         wire_format_names: |_| &[],
