@@ -554,12 +554,12 @@ fn a_tick_answer_is_pushes_and_emits_in_order() {
         .unwrap();
     r.put_pod_tail(t::EMIT, &EmitRec { carrier: 7 }, b"line one")
         .unwrap();
-    let out = decode_tick(r.as_bytes().to_vec()).unwrap();
-    let pushes: Vec<_> = out.pushes().collect();
-    assert_eq!(pushes, [(60, nested.as_bytes())]);
-    let emits: Vec<_> = out.emits().collect();
-    assert_eq!(emits, [(7, &b"line one"[..])]);
-    assert_eq!(decode_tick(Vec::new()).unwrap().pushes().count(), 0);
+    let out = decode_tick(r.as_bytes()).unwrap();
+    assert_eq!(out.pushes.len(), 1);
+    assert_eq!(out.pushes[0].0, 60);
+    assert_eq!(out.pushes[0].1, nested.as_bytes());
+    assert_eq!(out.emits, vec![(7, b"line one".to_vec())]);
+    assert!(decode_tick(&[]).unwrap().pushes.is_empty());
 }
 
 /// A held channel whose CH_READY tail is refused, and that says when it is dropped (detached).
