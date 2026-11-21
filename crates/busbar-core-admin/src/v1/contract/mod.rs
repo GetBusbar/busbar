@@ -90,6 +90,14 @@ pub enum AdminError {
         plugin_diag: Option<String>,
         condition: Option<String>,
     },
+    /// An error whose raiser names the declared condition it answers (ADMIN-API-1.6 section 1.2
+    /// `reason`): the wrapped error's code, status and message, with `cond`'s reason. Built with
+    /// [`AdminError::declared`], where the refusal is decided, so a condition survives the
+    /// transaction or service layer it is raised in.
+    Declared {
+        cond: taxonomy::Cond,
+        error: Box<AdminError>,
+    },
     /// The configuration candidate a write builds was refused, never by the edited instance's own
     /// open (that is `hook_no_ack`): `cause` is `instance_open_failed` (another instance did not
     /// open; `detail` names it) or `candidate_invalid` (the candidate failed its build or
@@ -113,6 +121,25 @@ impl AdminError {
             text,
             plugin_diag,
             condition,
+        }
+    }
+
+    /// This error, answering the declared condition `cond` (see [`AdminError::Declared`]). A
+    /// condition named again replaces the earlier one: the nearer decision is the finer one.
+    #[must_use]
+    pub fn declared(self, cond: taxonomy::Cond) -> Self {
+        let error = match self {
+            AdminError::Declared { error, .. } => error,
+            other => Box::new(other),
+        };
+        AdminError::Declared { cond, error }
+    }
+
+    /// The error under any declared condition: the variant its code, status and message are.
+    pub fn bare(&self) -> &AdminError {
+        match self {
+            AdminError::Declared { error, .. } => error.bare(),
+            other => other,
         }
     }
 
@@ -145,6 +172,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).code(),
             AdminError::UnpricedClass { .. } => "unpriced_class",
             AdminError::PluginText { .. } => "invalid_request",
+            AdminError::Declared { error, .. } => error.code(),
             AdminError::CandidateRefused { .. } => "invalid_request",
         }
     }
@@ -164,6 +192,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).http_status(),
             AdminError::UnpricedClass { .. } => 409,
             AdminError::PluginText { .. } => 400,
+            AdminError::Declared { error, .. } => error.http_status(),
             AdminError::CandidateRefused { .. } => 400,
         }
     }
@@ -217,6 +246,7 @@ impl AdminError {
                     "usage cannot be priced: the rate card in force names no price for `{lane}`"
                 ),
             },
+            AdminError::Declared { error, .. } => error.message(),
         }
     }
 }
@@ -247,7 +277,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
 /// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 12;
+pub const ADMIN_API_REVISION: u32 = 17;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
@@ -302,6 +332,16 @@ pub struct InfoView {
     /// counter that mutation responses carry; compare this one to learn whether the configuration
     /// changed.
     pub config_generation: u64,
+    /// The digest of the effective configuration this generation runs: lowercase hex SHA-256 of
+    /// the canonical (key-sorted) JSON of its sanitized configured view, where a secret is only
+    /// its reference, never its value. The same on a reload of the same configuration, changed by
+    /// a change to any section; equal to `GET /config` `config_digest` of the same generation.
+    /// Null when the generation captured no configured view.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub config_digest: Option<String>,
     /// Conditions an operator should know about this process, oldest first; empty normally.
     pub warnings: Vec<InfoWarning>,
     /// Whether this binary runs a validated crypto module, and the linked backend's validation
@@ -412,25 +452,6 @@ pub struct InfoWarning {
     pub since_ms: u64,
 }
 
-/// A pool in the topology read (`GET /api/v1/admin/pools`). Summary shape today: name + the member
-/// models and their weights. LIVE per-member status (breaker state, available concurrency, latency
-/// EWMA, budget/rate headroom) is an additive follow-up; the field set
-/// only grows.
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct PoolView {
-    pub name: String,
-    pub members: Vec<PoolMemberView>,
-}
-
-/// One member of a pool: the model it targets and its SWRR weight.
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct PoolMemberView {
-    pub model: String,
-    pub weight: u32,
-}
-
 /// The LIVE per-pool detail (the `core/routing` view `pools`), the reliability/capacity dashboard
 /// data: each member's breaker state, concurrency headroom, in-flight
 /// count, latency EWMA, and success/error tallies, read from the SAME store signals the routing seam
@@ -477,17 +498,6 @@ pub struct PoolMemberStatusView {
     /// Epoch seconds of the most recent trip; `None` = never tripped. The `core/routing` view
     /// `pools` serves it multiplied by 1000, as epoch milliseconds.
     pub last_trip_at: Option<u64>,
-}
-
-/// A model lane in the topology read (`GET /api/v1/admin/models`): the config key + its upstream
-/// provider. No credentials, ever.
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct ModelView {
-    pub model: String,
-
-    #[serde(rename = "provider")]
-    pub upstream: String,
 }
 
 /// A provider in the topology read (`GET /api/v1/admin/providers`): the provider name + how many model
@@ -997,6 +1007,10 @@ pub struct PluginReloadView {
     pub plugins: Vec<PluginView>,
     /// A human note on when a store change actually takes effect.
     pub note: &'static str,
+    /// The `Idempotency-Key` this reload was sent with: `GET /operations/{key}` reads its
+    /// record. Omitted when the request carried none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_key: Option<String>,
 }
 
 /// The result of an EXPLICIT plugin ROLLBACK (`POST /api/v1/admin/plugins/rollback`, 1.5.0
@@ -1058,10 +1072,12 @@ impl<T> Page<T> {
 
 /// The EFFECTIVE config snapshot (`GET /api/v1/admin/config`): the running configuration as busbar
 /// resolved it, for drift detection (compare against your desired config) and one-shot inspection.
-/// Composed from the same REDACTED reads as the individual endpoints (auth chain names, pool/model/
-/// provider topology, hook definitions, global-hook wiring), so it carries NO secret: no client
-/// tokens, no provider keys, no hook payloads. Additive-only; the source-layer annotation (base vs
-/// overlay) lands with the config overlay substrate.
+/// Composed from the same REDACTED reads as the individual endpoints (auth chain names, provider
+/// library, hook definitions, global-hook wiring, each plane's own section), so it carries NO
+/// secret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:
+/// what a plane configures (an LLM plane's pools and models, say) rides opaque under `planes`.
+/// Additive-only; the source-layer annotation (base vs overlay) lands with the config overlay
+/// substrate.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct EffectiveConfigView {
@@ -1073,9 +1089,19 @@ pub struct EffectiveConfigView {
     /// The durable config generation at the time of this read (see `InfoView.config_generation`):
     /// the number inside the config-plane ETag, and the one to compare across reads and restarts.
     pub config_generation: u64,
+    /// The digest of the effective configuration of this read's generation (see
+    /// `InfoView.config_digest`): compare it with a desired configuration's digest to detect
+    /// drift. Null when the generation captured no configured view.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub config_digest: Option<String>,
     pub auth: AuthView,
-    pub pools: Vec<PoolView>,
-    pub models: Vec<ModelView>,
+    /// Each configured plane's own configuration, keyed by its instance id: exactly the `config`
+    /// `GET /kinds/{kind}/instances/{id}` serves for that plane (its declared root section and the
+    /// sections it owns, under the secret rule). Core does not read inside it.
+    pub planes: std::collections::BTreeMap<String, serde_json::Value>,
     pub providers: Vec<ProviderView>,
     pub hooks: Vec<HookView>,
     /// Names fired on EVERY request: the hooks attached at the reserved all-pools key `pools.hooks:`

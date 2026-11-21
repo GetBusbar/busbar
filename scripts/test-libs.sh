@@ -128,7 +128,23 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   if [ "$want" = "  " ] || [ "${want#* issuer-squat-plane }" != "$want" ]; then
     test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
   fi
+  # The loader's example cdylibs are built into the job's own target directory: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* loader-examples }" != "$want" ]; then
+    test_loader_examples || { echo "test-libs: loader-examples NOT provisioned"; failed=1; }
+  fi
   return "$failed"
+}
+
+# The loader's example cdylibs (crates/plugin-loader/tests/fixtures: native_schema_bomb, ...). The root tests find them
+# beside their own test binary (target/<profile>/examples, root/tests/test_plugins.rs `libraries`), not by a variable,
+# and `cargo test` only checks an example, so they are built here into the job's target directory (the one CARGO_TARGET_DIR
+# names), same debug profile as the tests. A miss is a failure of the job's set-up, never a skipped test.
+test_loader_examples() {
+  local root
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-loader --examples || return 1
+  test -n "$(find "${CARGO_TARGET_DIR:-$root/target}/debug/examples" -maxdepth 1 -name '*native_schema_bomb*' \( -name '*.so' -o -name '*.dylib' \) -print -quit)" || { echo "test-libs: busbar-plugin-loader built no native_schema_bomb image"; return 1; }
+  echo "test-libs: busbar-plugin-loader examples built into ${CARGO_TARGET_DIR:-$root/target}/debug/examples"
 }
 
 # The SDK test kit's issuer-squat plane image (crates/busbar-plugin-test/tests/fixtures/issuer_squat_plane.rs;

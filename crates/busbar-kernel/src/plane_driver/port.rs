@@ -346,6 +346,29 @@ impl PortDriver {
         Arc::clone(&self.fee_units)
     }
 
+    /// [`Self::fee_units`] a unit of a route whose record states `charges` may report: those its
+    /// route charges (DESIGN-REFINE MONEY-DECLARED-UNITS). A route that charges no fee unit (a
+    /// counted unit charges none) reports none, so the fee charged at its admission is refunded
+    /// at its end, whatever it reports: it settles at nothing.
+    #[must_use]
+    pub fn fee_units_charged(&self, charges: &crate::auth::route_record::Charges) -> Arc<[u32]> {
+        use crate::auth::route_record::Charges;
+        match charges {
+            Charges::Every => self.fee_units(),
+            Charges::Only(names) => self
+                .fee_units()
+                .iter()
+                .copied()
+                .filter(|at| {
+                    usize::try_from(*at)
+                        .ok()
+                        .and_then(|at| self.usage.get(at))
+                        .is_some_and(|class| names.iter().any(|name| **name == **class))
+                })
+                .collect(),
+        }
+    }
+
     /// The routes this instance declares, sorted by where core mounts them.
     #[must_use]
     pub fn routes(&self) -> &PortRoutes {
@@ -1896,9 +1919,15 @@ async fn drive_session(
                 decision: refusal,
             }))
         }
-        Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {
+        Err(SessionError::HookRefused(refusal)) => Ok(Served::Refused(Refused {
+            items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+            decision: refusal,
+        })),
+        Err(SessionError::AdmissionRefused(refusal)) => {
+            let mut items = super::port_auth::refuse_request(port, req, body, &refusal, effects);
+            super::port_admission::challenge_scope_refusal(&refusal, &mut items);
             Ok(Served::Refused(Refused {
-                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+                items,
                 decision: refusal,
             }))
         }
