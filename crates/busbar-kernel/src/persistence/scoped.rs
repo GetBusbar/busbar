@@ -592,6 +592,20 @@ impl ScopedStore {
             .redeem(token, expires_at)
             .await
     }
+
+    /// A single-use claim guarding something outside the Store; see
+    /// [`super::claims::Claims::redeem_since`] for `issued_at`.
+    pub async fn redeem_since(
+        &self,
+        kind: &str,
+        token: &str,
+        issued_at: u64,
+        expires_at: u64,
+    ) -> Result<ClaimOutcome, ClaimError> {
+        super::claims::Claims::authorized(&self.store, &self.instance, kind)
+            .redeem_since(token, issued_at, expires_at)
+            .await
+    }
     pub async fn retry_claim(
         &self,
         kind: &str,

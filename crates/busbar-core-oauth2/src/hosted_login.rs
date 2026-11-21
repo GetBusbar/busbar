@@ -462,7 +462,7 @@ fn session_expired() -> Response {
 /// Spend the login's state: a cookie completes at most once, fleet-wide.
 async fn claim_once(app: &App, cookie: &LoginCookie) -> Result<(), Box<Response>> {
     let expires_at = cookie.iat.saturating_add(u64::from(LOGIN_COOKIE_MAX_AGE));
-    match claim_login_state(app, &cookie.state, expires_at).await {
+    match claim_login_state(app, &cookie.state, cookie.iat, expires_at).await {
         StateClaim::Fresh => Ok(()),
         StateClaim::Replayed => Err(clear_and(session_expired())),
         StateClaim::Unavailable => Err(clear_and(provider_unreachable(None))),

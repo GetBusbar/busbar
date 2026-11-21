@@ -9,6 +9,7 @@ use busbar_contract::Secret;
 
 use super::{
     facade::CoreStore,
+    restore::{self, RestoreBand, RestoreCheck, RESTORE_SCHEMA},
     scoped::{Expected, Mutation, Outcome, Predicate, Request, ScopedStore},
 };
 
@@ -698,6 +699,11 @@ pub struct BootIdentity {
     core: Arc<CoreStore>,
     records: BootRecords,
     holder: [u8; 16],
+    /// What this identity's first node allocation found when it compared the Store with the
+    /// node's restore witness (#331).
+    restore: std::sync::OnceLock<RestoreCheck>,
+    /// The node-local restore witness, when the node was started with one.
+    witness: std::sync::OnceLock<Arc<restore::Witness>>,
 }
 impl BootIdentity {
     pub fn new(core: Arc<CoreStore>) -> Result<Self, String> {
@@ -709,11 +715,99 @@ impl BootIdentity {
                     KEYSET_SCHEMA,
                     DEPLOYMENT_SCHEMA,
                     GENERATION_SCHEMA,
+                    RESTORE_SCHEMA,
                 ],
             )?,
             core,
             holder: random()?,
+            restore: std::sync::OnceLock::new(),
+            witness: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Compare the Store with this node's restore witness, once per identity (the caller holds the
+    /// records gate). A Store behind the witness was restored to an older backup: the dataset's
+    /// restore epoch is bumped (or another node's bump adopted), the witness mark advances in the
+    /// Store and then in the file, and the band is handed to the core store's claims.
+    async fn restore_locked(&self) -> Result<RestoreCheck, String> {
+        if let Some(check) = self.restore.get() {
+            return Ok(*check);
+        }
+        let dataset = self.core.info().dataset.0;
+        let path = restore::witness_path();
+        let band_key = restore::band_key();
+        loop {
+            let file = match &path {
+                Some(path) => restore::load(path)?,
+                None => None,
+            }
+            // A witness of another dataset says nothing about this one: it starts a new baseline.
+            .filter(|row| row.dataset == dataset);
+            let id = match file {
+                Some(row) => row.id,
+                None => random()?,
+            };
+            let mark_key = restore::mark_key(&id);
+            let mut observed = self
+                .records
+                .records
+                .read(&[(RESTORE_SCHEMA, &band_key), (RESTORE_SCHEMA, &mark_key)])
+                .await
+                .map_err(error)?
+                .into_iter();
+            let band_raw = observed.next().ok_or("restore band observation missing")?;
+            let mark_raw = observed.next().ok_or("restore mark observation missing")?;
+            let stored = RestoreBand::of(band_raw.as_ref())?;
+            let mark = restore::mark_of(mark_raw.as_ref())?;
+            let now_s = self.now_ms().await? / 1_000;
+            let (band, rewind) = restore::judge(file, mark, stored, now_s);
+            let check = RestoreCheck { band, rewind };
+            let Some(path) = &path else {
+                // No witness: this node reads the band other nodes recorded and keeps no mark.
+                self.core.note_restore(band);
+                return Ok(*self.restore.get_or_init(|| check));
+            };
+            let seq = mark
+                .unwrap_or(0)
+                .max(file.map_or(0, |row| row.seq))
+                .checked_add(1)
+                .ok_or("restore witness sequence exhausted")?;
+            let mut mutations = vec![put(
+                RESTORE_SCHEMA,
+                mark_key.clone(),
+                seq.to_be_bytes().to_vec(),
+            )];
+            if band != stored {
+                mutations.push(put(RESTORE_SCHEMA, band_key.clone(), band.bytes()));
+            }
+            let predicates = vec![
+                predicate(RESTORE_SCHEMA, mark_key, mark_raw),
+                predicate(RESTORE_SCHEMA, band_key.clone(), band_raw),
+            ];
+            if !self.records.decide(predicates, mutations).await? {
+                continue;
+            }
+            let row = restore::WitnessRow {
+                dataset,
+                id,
+                seq,
+                epoch: band.epoch,
+            };
+            // The operator asked for the witness: a start that cannot write it is refused.
+            restore::save(path, row)?;
+            let _ = self.witness.set(Arc::new(restore::Witness {
+                path: path.clone(),
+                row: Mutex::new(row),
+            }));
+            self.core.note_restore(band);
+            return Ok(*self.restore.get_or_init(|| check));
+        }
+    }
+
+    /// The restore check this identity's node allocation made, `None` before it ran.
+    #[must_use]
+    pub fn restore_check(&self) -> Option<RestoreCheck> {
+        self.restore.get().copied()
     }
     async fn now_ms(&self) -> Result<u64, String> {
         let now = self
@@ -769,6 +863,7 @@ impl BootIdentity {
     pub async fn take_node(self: &Arc<Self>, host: &str) -> Result<TakenNode, String> {
         let _gate = self.records.gate.lock().await;
         self.records.resume().await?;
+        let restore = self.restore_locked().await?;
         for _ in 0..ID_ATTEMPTS {
             let key = host_key(host);
             let lease_at = lease_key(host);
@@ -813,6 +908,7 @@ impl BootIdentity {
                         return Ok(TakenNode {
                             id: assignment.id,
                             taken_at_ms: now,
+                            restore,
                             lease: Some(NodeLease {
                                 owner: self.clone(),
                                 host: host.into(),
@@ -901,6 +997,7 @@ impl BootIdentity {
                 return Ok(TakenNode {
                     id,
                     taken_at_ms: now,
+                    restore,
                     lease: Some(NodeLease {
                         owner: self.clone(),
                         host: host.into(),
@@ -980,19 +1077,36 @@ impl BootIdentity {
         }
     }
 
-    /// Compare-and-sets the durable config generation to `max(stored, prior) + 1` and returns it
-    /// (ADMIN-API-1.6 6.1). The caller publishes only after this returns; an error refuses the
-    /// publication. Another node's concurrent advance makes the compare fail and the loop re-reads.
+    /// Compare-and-sets the durable config generation to
+    /// `max(max(stored, prior) + 1, restore_epoch << 40)` and returns it (ADMIN-API-1.6 6.1,
+    /// DES-331 §B3.4: a restored Store's generation rewound with it, so the restore epoch bands it
+    /// above every number served before the restore). The caller publishes only after this returns;
+    /// an error refuses the publication. Another node's concurrent advance makes the compare fail
+    /// and the loop re-reads.
     pub async fn advance_generation(&self, prior: u64) -> Result<u64, String> {
         let _gate = self.records.gate.lock().await;
         self.records.resume().await?;
+        let band_key = restore::band_key();
         loop {
-            let held = self
+            let mut observed = self
                 .records
                 .records
-                .get(GENERATION_SCHEMA, GENERATION_KEY)
+                .read(&[
+                    (GENERATION_SCHEMA, GENERATION_KEY),
+                    (RESTORE_SCHEMA, &band_key),
+                ])
                 .await
-                .map_err(error)?;
+                .map_err(error)?
+                .into_iter();
+            let held = observed
+                .next()
+                .ok_or("config generation observation missing")?;
+            let band = RestoreBand::of(
+                observed
+                    .next()
+                    .ok_or("restore band observation missing")?
+                    .as_ref(),
+            )?;
             let held_bytes = held
                 .as_ref()
                 .map(|row| row.expose(&crate::seal::lend()).clone());
@@ -1005,7 +1119,8 @@ impl BootIdentity {
             let next = stored
                 .max(prior)
                 .checked_add(1)
-                .ok_or_else(|| "config generation exhausted".to_string())?;
+                .ok_or_else(|| "config generation exhausted".to_string())?
+                .max(band.generation_floor());
             let applied = self
                 .records
                 .decide(
@@ -1552,6 +1667,8 @@ pub struct TakenNode {
     /// The store clock (ms) `take_node` read: a predecessor renewed no later than this (SEALING-FIX
     /// §3.6.2 "Dead at start").
     pub taken_at_ms: u64,
+    /// What the boot found when it compared the Store with this node's restore witness (#331).
+    pub restore: RestoreCheck,
     pub lease: Option<NodeLease>,
 }
 #[derive(Clone)]
@@ -1650,6 +1767,12 @@ impl NodeLease {
                 return Ok(false);
             };
             let writer_row = LeaseRow::parse(writer_bytes.expose(&crate::seal::lend()))?;
+            // Every renewal and the clean stop advance the restore witness in the same commit, so
+            // the witness is never more than one renewal behind the Store it watches.
+            let witness = match owner.witness.get() {
+                Some(witness) => Some((witness, owner.witness_step(witness).await?)),
+                None => None,
+            };
             let stopped_ms = if release { owner.now_ms().await? } else { 0 };
             let expires_ms = if release {
                 0
@@ -1700,13 +1823,62 @@ impl NodeLease {
                 self.released.store(true, Ordering::SeqCst);
                 return Ok(true);
             }
+            if let Some((_, (held, next))) = &witness {
+                predicates.push(predicate(
+                    RESTORE_SCHEMA,
+                    restore::mark_key(&next.id),
+                    held.clone(),
+                ));
+                mutations.push(put(
+                    RESTORE_SCHEMA,
+                    restore::mark_key(&next.id),
+                    next.seq.to_be_bytes().to_vec(),
+                ));
+            }
             if owner.records.decide(predicates, mutations).await? {
                 if release {
                     self.released.store(true, Ordering::SeqCst);
                 }
+                if let Some((witness, (_, next))) = witness {
+                    witness.advanced(next).await;
+                }
                 return Ok(true);
             }
         }
+    }
+}
+
+impl BootIdentity {
+    /// The next restore witness step: the Store's mark, checked to be the one this node last
+    /// wrote (the renewal's predicate expects it), and the row one sequence on. A mark that moved under a running node means
+    /// the Store was restored or changed beneath it, and the renewal is refused.
+    async fn witness_step(
+        &self,
+        witness: &restore::Witness,
+    ) -> Result<(Option<Secret<Vec<u8>>>, restore::WitnessRow), String> {
+        let row = witness.row();
+        let key = restore::mark_key(&row.id);
+        let held = self
+            .records
+            .records
+            .get(RESTORE_SCHEMA, &key)
+            .await
+            .map_err(error)?;
+        if restore::mark_of(held.as_ref())? != Some(row.seq) {
+            return Err(format!(
+                "the Store's restore witness mark is not the one this node wrote (sequence {}): \
+                 the Store was restored or changed beneath a running node",
+                row.seq
+            ));
+        }
+        let next = restore::WitnessRow {
+            seq: row
+                .seq
+                .checked_add(1)
+                .ok_or("restore witness sequence exhausted")?,
+            ..row
+        };
+        Ok((held, next))
     }
 }
 

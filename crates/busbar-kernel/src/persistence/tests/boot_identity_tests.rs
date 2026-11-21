@@ -477,3 +477,62 @@ async fn a_store_restored_to_an_older_backup_neither_repeats_a_generation_nor_re
     assert!(crate::auth::replay_claimed(Some(&gov), "provider", &fresh, later).await);
     let _ = std::fs::remove_file(&witness);
 }
+
+/// The witness reports nothing across an ordinary restart, and the restore it does report names
+/// the epoch it bumped and where the Store stood.
+#[tokio::test]
+async fn the_restore_witness_reports_a_restore_and_nothing_across_a_plain_restart() {
+    use crate::real_store::memory_backend::MemoryBackend;
+    let witness = std::env::temp_dir().join(format!(
+        "busbar-restore-witness-{}",
+        hex::encode(random::<8>().unwrap())
+    ));
+    std::env::set_var("BUSBAR_RESTORE_WITNESS", &witness);
+    let memory = Arc::new(MemoryBackend::default());
+    let backend: Arc<dyn busbar_contract::persistence::PersistenceBackend> = memory.clone();
+    let boot = || async {
+        let core = crate::real_store::core_over(backend.clone()).await;
+        let owner = Arc::new(BootIdentity::new(core).unwrap());
+        let taken = owner.take_node("witness-host").await.unwrap();
+        (owner, taken)
+    };
+
+    let (_, first) = boot().await;
+    assert_eq!(
+        first.restore,
+        RestoreCheck::default(),
+        "a first start is a baseline"
+    );
+    let lease = first.lease.unwrap();
+    assert!(lease.refresh().await.unwrap());
+    lease.release().await.unwrap();
+
+    let (owner, plain) = boot().await;
+    assert_eq!(
+        plain.restore,
+        RestoreCheck::default(),
+        "a plain restart is no restore"
+    );
+    assert!(owner.advance_generation(0).await.unwrap() < 1 << 40);
+    let backup = memory.backup();
+    let lease = plain.lease.unwrap();
+    assert!(lease.refresh().await.unwrap());
+    lease.release().await.unwrap();
+
+    memory.restore(&backup);
+    let (owner, restored) = boot().await;
+    let rewind = restored.restore.rewind.expect("the restore is detected");
+    assert_eq!(restored.restore.band.epoch, 1);
+    assert!(rewind.recorded_here);
+    assert!(rewind.stored_seq < rewind.witnessed_seq, "{rewind:?}");
+    assert_eq!(owner.restore_check(), Some(restored.restore));
+    let lease = restored.lease.unwrap();
+    assert!(lease.refresh().await.unwrap());
+    lease.release().await.unwrap();
+
+    // The restore is recorded once: the next start finds the Store level with its witness again.
+    let (_, after) = boot().await;
+    assert_eq!(after.restore.rewind, None);
+    assert_eq!(after.restore.band, restored.restore.band);
+    let _ = std::fs::remove_file(&witness);
+}
