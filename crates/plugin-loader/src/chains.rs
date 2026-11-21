@@ -1019,6 +1019,7 @@ impl Registry {
             deadline: Instant::now() + OPEN_DEADLINE,
             stack: CallStack::default(),
             out_of_process: false,
+            mono_ns: 0,
             limits: s.limits,
         };
         let mut drv = Driver::new(needs, caller)
