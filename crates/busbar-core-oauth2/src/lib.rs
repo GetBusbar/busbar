@@ -131,5 +131,6 @@ pub fn install<C: Connections>() {
         mount_operator: mount::seam_mount_operator,
         judge: issuer::seam_judge,
         challenge: challenge::seam_challenge,
+        no_route: mount::seam_no_route,
     });
 }
