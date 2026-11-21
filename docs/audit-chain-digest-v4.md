@@ -3,7 +3,7 @@
 
 # The busbar audit chain, `busbar.audit.digest.v4`
 
-**`v4` is `v2` less `currency`, plus `incarnation`, `node`, `hooks[].head` and `hooks[].failed`. It is verify-only: records this build seals use the newer recipes ([`v7`](audit-chain-digest-v7.md) and the [link line](audit-link-v1.md)), and this page stays published so a `v4` record already on disk keeps verifying.** A unit's key restarts
+**`v4` is `v2` less `currency`, plus `incarnation`, `node`, `hooks[].head` and `hooks[].failed`. It is verify-only: records this build seals are link lines ([`audit-link-v1`](audit-link-v1.md) or, for a unit carrying selected billing, [`audit-link-v2`](audit-link-v2.md); [`v7`](audit-chain-digest-v7.md) is the newest per-record-signed recipe and is also verify-only), and this page stays published so a `v4` record already on disk keeps verifying.** A unit's key restarts
 at every boot of a node, so `unit_key` alone named two different units across two boots;
 `incarnation` — which boot of the node the unit ran in — follows `unit_key` directly, and the pair is
 unique. Nodes share one store, and a monotonic reading compares only against readings of the node
@@ -418,26 +418,31 @@ Three tests hold this section down, in
 * `the_published_table_reproduces_the_published_examples_digest` — the page checks out on its own
   terms, over committed artifacts only, with no chain sealed and no source consulted.
 * `the_published_table_still_describes_what_this_build_seals` — the same check run over the
-  [`v7` page](audit-chain-digest-v7.md): a record sealed by this build, published through the range
-  read, and re-digested **from that page's table**. This is the one that
+  [`v7` page](audit-chain-digest-v7.md): a record sealed by this build and re-labelled as the `v7`
+  line the previous build sealed, published through the range read, and re-digested **from that
+  page's table**. This is the one that
   catches a build whose field order drifted: such a build agrees with itself perfectly, so every
   other test in the crate stays green.
 * `the_published_key_set_checks_the_published_examples_signature` — the derived key identifier and
   the preimage spelling are re-derived from this page, not from the code's constants.
 
-The worked example's record is also asserted to keep its exact record hash and signature by
-`the_legacy_v4_worked_example_keeps_its_exact_record_hash_and_signature` in
-`crates/busbar-kernel/src/tests/members/audit/sign_tests.rs`. The page cannot drift from the code without
-one of these going red.
+The worked example's 489-byte preimage is re-derived from a sealed record by
+`the_worked_examples_preimage_is_the_length_the_spec_quotes` in
+`crates/busbar-kernel/src/tests/members/audit/sign_tests.rs`, and the example bodies verify with
+their original signatures in `busbar-audit-verify` by
+`published_v2_and_v4_examples_verify_with_their_original_signatures` in
+`crates/busbar-kernel-audit/src/bin/audit_verify/tests.rs`. The page cannot drift from the code
+without one of these going red.
 
 ---
 
 ## 8. Versioning
 
 The example bodies on this page name `"recipe": "busbar.audit.digest.v4"` and `"signature_domain":
-"busbar.audit.record.v1"`. A node of this build seals under [`v7`](audit-chain-digest-v7.md) (with the
-[link line](audit-link-v1.md) for newer lines), so a range body from it names that recipe, not this
-one; this page is for the `v4` records that remain. Every record in a range body also names
+"busbar.audit.record.v1"`. A node of this build seals link lines, answers the head and key-set
+reads under `busbar.audit.digest.v7` and the range read under the link recipe's envelope
+(`busbar.audit.link.v1`, signature domain `busbar.audit.stamp.v1`), not this one; this page is for
+the `v4` records that remain. Every record in a range body also names
 the recipe IT was sealed under, in its own `recipe` member, which is not a digest input. A verifier
 should refuse a recipe it does not know rather than guess.
 
@@ -453,9 +458,7 @@ alone that `v4` is `v2` less exactly `currency`, plus exactly `incarnation`, `no
 and `hooks[].failed`
 (`the_v2_page_is_kept_and_v4_is_v2_less_currency_plus_incarnation_and_node`).
 
-`node` entered `v4` before the 1.6.0 tag, while `v4` was still being defined and before any release
-sealed a `v4` record (the owner's 2026-09-28 rule for a layout's first version: it is edited in place,
-with its golden regenerated in the same commit, until the tag). From the 1.6.0 tag on, a future recipe
-gets a new name and lives **beside** these. The field order here then never changes: moving it would
+This field order, `node` included, is `v4` as released in 1.6.0. A future recipe gets a new name
+and lives **beside** these; the field order here never changes: moving it would
 make every chain already on disk report its own history as tampered at the next boot, which is the
 one migration this contract may never make quietly.

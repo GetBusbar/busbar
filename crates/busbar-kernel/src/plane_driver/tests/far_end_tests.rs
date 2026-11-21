@@ -670,6 +670,7 @@ fn rig(
                     keep: super::ResponseKeep::default(),
                     rides: Vec::new(),
                     spelled: Vec::new(),
+                    accept: None,
                     anchors: Default::default(),
                     auth: Some(AuthBinding::Configured(
                         crate::plane_driver::ConfiguredAuthBinding {
@@ -2982,6 +2983,7 @@ async fn a_required_restrict_refuses_at_the_fallback_pool() {
                 tags_any: vec!["baa".into()],
                 on_empty: crate::config::PolicyOnError::Reject,
                 name: "compliance".into(),
+                by_policy: false,
             }],
             ..Constraint::default()
         },

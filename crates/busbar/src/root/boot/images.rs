@@ -95,6 +95,40 @@ pub(crate) fn prepare(
     })
 }
 
+/// The part of a D_SCHEMA that decides whether it admits any module-level setting.
+#[derive(serde::Deserialize)]
+struct SettingsShape {
+    #[serde(rename = "maxProperties")]
+    max_properties: Option<u64>,
+    #[serde(rename = "additionalProperties")]
+    additional: Option<Additional>,
+    properties: Option<BTreeMap<String, serde::de::IgnoredAny>>,
+    #[serde(rename = "patternProperties")]
+    patterns: Option<BTreeMap<String, serde::de::IgnoredAny>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Additional {
+    Allowed(bool),
+    Schema(serde::de::IgnoredAny),
+}
+
+/// Whether a secret image's D_SCHEMA admits any module-level setting. Stating a schema is not
+/// declaring settings: the linked `env` and `file` images state `maxProperties: 0` (an empty object
+/// only), so their `secrets:` block is refused. An unreadable schema declares none (fail closed).
+fn schema_takes_settings(schema: &str) -> bool {
+    let Ok(shape) = busbar_contract::json::parse_str::<SettingsShape>(schema) else {
+        return false;
+    };
+    let closed = matches!(shape.additional, Some(Additional::Allowed(false)));
+    let names_none = |names: Option<&BTreeMap<String, serde::de::IgnoredAny>>| {
+        names.is_none_or(BTreeMap::is_empty)
+    };
+    shape.max_properties != Some(0)
+        && !(closed && names_none(shape.properties.as_ref()) && names_none(shape.patterns.as_ref()))
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ImageProof {
     kind: busbar_plugin_abi::types::KindCode,
@@ -123,7 +157,10 @@ impl FileImages {
                 .filter(|identity| {
                     self.images.described(identity).is_some_and(|described| {
                         described.kind == busbar_plugin_abi::types::KindCode::Secret
-                            && described.schema.is_some()
+                            && described
+                                .schema
+                                .as_deref()
+                                .is_some_and(schema_takes_settings)
                     })
                 })
                 .map(String::as_str),
@@ -235,12 +272,31 @@ impl FileImages {
             let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
                 .map(|class| (&*class.class, Self::unit_family(class.unit)))
                 .collect();
+            let required: Vec<&str> = describe.required_sections.iter().map(|s| &**s).collect();
+            // The facts its records carry: each fact key it declared for core to fill.
+            let record_attributes: Vec<(&str, busbar_contract::plane::AttributeSource)> =
+                (describe.fact_keys.iter())
+                    .filter_map(|(_, flags, name)| {
+                        use busbar_contract::plane::AttributeSource;
+                        use busbar_plugin_abi::plane::{FK_CORE_NAMED, FK_CORE_SERVED};
+                        let source = if flags & FK_CORE_SERVED != 0 {
+                            AttributeSource::Served
+                        } else if flags & FK_CORE_NAMED != 0 {
+                            AttributeSource::Named
+                        } else {
+                            return None;
+                        };
+                        Some((&**name, source))
+                    })
+                    .collect();
             decls.push(described_plane(&DescribedPlane {
                 instance,
                 section,
                 kinds: &kinds,
                 classes: &classes,
                 legacy: !describe.legacy_classes.is_empty(),
+                required_sections: &required,
+                record_attributes: &record_attributes,
             }));
         }
         install_described_planes(decls)
@@ -255,6 +311,11 @@ impl FileImages {
         ));
         crate::root::native_operator::NATIVE.publish_auth_names(
             crate::root::native_operator::auth_names_of(&self.images, &self.aliases),
+        );
+        // The shapes core mints issued credentials with (IF §12.8): each admitted auth image's D_ISSUED_KIND and the
+        // D_ISSUED_SHAPE the loader decoded and checked at `add`, never a statement mark.
+        crate::root::native_operator::NATIVE.publish_issued(
+            busbar_kernel::issued::IssuedShapes::new(self.images.issued_shapes()),
         );
     }
 
@@ -333,10 +394,16 @@ impl FileImages {
         cfg: &busbar_kernel::config::RootCfg,
     ) -> Result<BootImages, String> {
         use busbar_plugin_abi::types::KindCode;
-        let store = cfg
-            .store
-            .as_ref()
-            .ok_or_else(busbar_kernel::config::store_required)?;
+        // UD-09: a config that names no store protects no store image (none is admitted for it).
+        let Some(store) = cfg.store.as_ref() else {
+            let proofs = self
+                .proofs
+                .iter()
+                .filter(|(_, proof)| matches!(proof.kind, KindCode::Secret | KindCode::Transport))
+                .map(|(name, proof)| (name.clone(), proof.clone()))
+                .collect();
+            return Ok(BootImages { proofs });
+        };
         let identity = self
             .images
             .identities()
@@ -699,13 +766,28 @@ fn with_http_instances(
             (!paths.is_empty()).then(|| (name.to_owned(), paths))
         })
         .collect();
+    // The top-level sections each instance requires a document to carry (its describe's
+    // D_REQUIRES_SECTION): the read refuses a document omitting one.
+    let required: Vec<(String, Vec<String>)> = sections
+        .names()
+        .filter_map(|name| {
+            let describe = images
+                .described(sections.identity_of_section(name)?)?
+                .plane_describe()?;
+            let required: Vec<String> = (describe.required_sections.iter())
+                .map(|section| section.to_string())
+                .collect();
+            (!required.is_empty()).then(|| (name.to_owned(), required))
+        })
+        .collect();
     let grammar = name_sections(grammar, &by_identity, |identity| {
         proofs.get(identity).and_then(|proof| proof.digest)
     });
     Ok(grammar
         .with_http_instances(serving)
         .with_section_keys(keys)
-        .with_registration_paths(registrations))
+        .with_registration_paths(registrations)
+        .with_required_sections(required))
 }
 
 /// The recognizer's strict-parse Section items are the planes' instance names. A plane the

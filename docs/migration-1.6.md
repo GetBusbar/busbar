@@ -10,14 +10,11 @@ database schema and data migration during initialization; core does not convert 
 physical schema. Keep the original files and a complete Store backup until you have verified
 the upgrade.
 
-> This guide is being checked against development builds. The release-candidate check must
-> finish before it is used as the final 1.6.0 upgrade procedure. Approved changes still awaiting
-> integration are listed under [release-candidate checks](#release-candidate-checks). No Store
-> backend is yet qualified for this upgrade by complete, direct CI migration evidence. A
-> successful build or ordinary Store test run does not establish upgrade or rollback safety.
-
 ## Before you start
 
+- Leaving 1.4.x or older? Upgrade to 1.5.5 first ([Upgrade to 1.5.5](upgrade-to-1.5.5.md)), then start
+  1.6.0 on the result. A pre-1.5 config started directly on 1.6.0 is refused with an error that names
+  that path.
 - Get 1.6.0 builds of every external kind implementation you use: stores, authentication,
   secret sources, hooks, exports, planes and transports. A native library built for 1.5.5
   cannot be reused. Third-party authors must rebuild against the
@@ -90,9 +87,7 @@ investigate the conflict; do not overwrite it to force the upgrade through.
 ### Shared datasets with a changing core record format
 
 The maintenance procedure for a core record-format change requires a full stop, including
-readers. The reviewed protocol is still being integrated and qualified; these preconditions
-do not assert that a development binary can already perform that conversion. A configuration
-stamp and a plugin's physical database migration are separate from core record-format admission.
+readers. A configuration stamp and a plugin's physical database migration are separate from core record-format admission.
 
 - Inventory all dataset users and credentials, including read-only nodes, export, replay,
   repair and bootstrap jobs. Withdraw traffic and new administrative writes, and settle
@@ -114,8 +109,7 @@ stamp and a plugin's physical database migration are separate from core record-f
   as described below.
 
 These are operator preconditions. A quiet writer list, socket probe or successful build cannot
-prove them. The final executable, converter and backend cohort still requires direct migration,
-interruption, recovery and rollback evidence before this procedure is qualified.
+prove them.
 
 ## Rolling back
 
@@ -171,14 +165,16 @@ current YAML or plugin settings. Invalid overlay JSON and unsupported overlay ve
 the upgrade; review the report and retained original before accepting the fold.
 
 1.6.0 checks the overlay only on this one upgrade boot. A stamped boot does not read that old overlay file or its environment selector. The CLI option
-`--safe-mode` and the 1.6 interim `--ignore-overlay` are removed; each returns a usage error naming `--config-only`. After migration, `--config-only` boots
+`--safe-mode` and `--ignore-overlay` are removed; each returns a usage error naming `--config-only`. After migration, `--config-only` boots
 from the base configuration alone and leaves the **Store** overlay untouched; boot without it
 to apply the stored configuration again.
 
-### Every configuration names its Store
+### A store-less 1.5.5 configuration gets the Store it ran on
 
-A current configuration requires `store.module`; an omitted Store is not a default selection.
-When upgrading a store-less 1.5.5 config, migration names the build's single linked ephemeral
+Configuration is literal: a 1.6.0 configuration with no `store:` block has no Store, boots, and
+refuses by name each feature that keeps records past the process (see
+[`store`](configuration.md#store)). A 1.5.5 configuration with no block ran on the Store built
+into 1.5.5, so the upgrade writes that Store into it, with its report line. When upgrading a store-less 1.5.5 config, migration names the build's single linked ephemeral
 Store. A standard build with that implementation produces `store: { module: memory }`.
 A build with no such implementation, or several, refuses and asks you to name one.
 An ephemeral Store loses its state on restart; the migration does not make it durable.
@@ -190,18 +186,24 @@ backup or recovery procedure.
 ### Environment inputs
 
 A 1.5.5 launcher still starts. Boot and `--validate` say one `BUSBAR-3029` line for each retired
-variable that is set, before configuration migration or validation, never echoing its value, and
-go on as the table says. Move the values into configuration and remove the variables from the
-launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
+variable in the table that is set, before configuration migration or validation, never echoing its
+value, and go on as the table says. Move the values into configuration and remove the variables
+from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 
 | Retired variable | What 1.6 does with it | Current configuration |
 |---|---|---|
 | `BUSBAR_PROVIDERS` | read as the catalog path, as 1.5.5 did, unless `--providers` names one | `providers_file:` or `--providers` |
-| `BUSBAR_WORKER_THREADS` | ignored: one data worker per CPU core the process may use | none (set the CPU limit) |
-| `TOKIO_WORKER_THREADS` | ignored, as above | none (set the CPU limit) |
+| `BUSBAR_WORKER_THREADS` | ignored | none: one data worker per CPU core |
+| `TOKIO_WORKER_THREADS` | ignored | none: one data worker per CPU core |
 | `BUSBAR_UPSTREAM_HTTP1_ONLY` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.http1_only` |
 | `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
-| `BUSBAR_CONFIG_OVERLAY` | one-time old-overlay selection only | no serving equivalent |
+
+The data worker count is no longer configurable: 1.6.0 runs one data worker per CPU core the
+process may use (its CPU affinity and container CPU limit).
+
+`BUSBAR_CONFIG_OVERLAY` is read only on the one-time upgrade boot, to select the old overlay file
+(see [the old overlay moves into the Store](#the-old-overlay-moves-into-the-store)); it has no
+serving equivalent and no `BUSBAR-3029` line.
 
 The 1.6.0 container no longer sets `BUSBAR_PROVIDERS`. Put `providers.yaml` beside the selected
 config or name it with `providers_file:`. `BUSBAR_CONFIG` and `-c`/`--config` still select the
@@ -238,11 +240,20 @@ without a grant and prints a warning. Review and narrow it: the binding grants e
 a group or budget (a binding that names no `allowed_*` reaches nothing). Keep any deliberately configured per-role restrictions.
 
 Key access is deny by default in 1.6.0: a key or binding reaches only the kinds it is granted, and one
-that states no `allowed_*` reaches nothing. 1.5.5 had only the model plane, so the upgrade gives every
-1.5.5 key and role binding `allowed_pools` exactly as it had it, and a key or binding with no
-`allowed_pools` gets `allowed_pools: ["*"]` (the same reach as 1.5.5). It writes nothing else: a plane
-installed later is reachable by no migrated key until you grant it. See the grant rule in
+that states no `allowed_*` reaches nothing. 1.5.5 had only the model plane, so the upgrade keeps every
+role binding's `allowed_pools` exactly as written, and writes `allowed_pools: ["*"]` (the same reach as
+1.5.5) on each binding that had none, in one report line naming them. A stored 1.5.5 key keeps its
+`allowed_pools`; one with none still reaches every pool. Nothing else is granted: a plane installed
+later is reachable by no migrated key or binding until you grant it. See the grant rule in
 [configuration](configuration.md#authrole_bindings-provider-scoped-role-policy).
+
+A 1.5.5 pool named like a key the model plane now reads in its `pools:` block (for example
+`discovery` or `webhooks`) is renamed by the upgrade (`discovery_pool`; `discovery_pool_2` when that is
+taken), never refused. The same upgrade rewrites every stored key and role binding that granted the
+old name to grant the new one, so each reaches exactly the pool it reached in 1.5.5. A grant that
+already named the new name, which was no 1.5.5 pool and reached nothing, is removed rather than handed
+the renamed pool. Callers, hooks and `fallback_pool` entries that name the old pool must be updated by
+hand; the upgrade report names each renamed pool.
 
 Hook definitions use `module:` and `phase: [...]`. Old overlay hooks are converted from
 `plugin:` and `at:` during folding. For authored configuration or API requests, use the current
@@ -250,11 +261,19 @@ spellings; for example, `at: response` becomes `phase: [response]`. Read `fires_
 stages. An omitted phase list selects the four core phases, not every future phase.
 
 Cloud-metadata exceptions `security.allow_metadata_hosts`, `security.allow_all_metadata` and
-`providers.<name>.allow_metadata_hosts` (and the same key in a providers catalog) are removed with one
-warning (BUSBAR-3411) that names every removed path and never an entry value, and an audit record
+`providers.<name>.allow_metadata_hosts` are removed with one warning (BUSBAR-3411) that names every
+removed path and never an entry value; the same key in a providers catalog entry is removed with
+its own BUSBAR-3411 line. An audit record
 of the removed paths is written once the upgrade completes. No configuration admits
 cloud-metadata destinations. `security.blocked_metadata_hosts` still extends the denylist;
 entries that name no usable host are removed and reported.
+
+The LLM provider keys `max_output_key`, `anthropic_adaptive_thinking`, `native_structured_output` and
+`model_capabilities` (on a providers catalog entry, a `providers.<name>` deployment entry, and inside
+an entry) need no edit. 1.5.5 typed them in the core provider grammar; 1.6.0 has the llm plane own
+them. Core keeps them verbatim in the entry's options and hands them, unchanged and in order, to the
+plane whose schema declares them, which validates the values as 1.5.5 did. The upgrade leaves them
+where they are; a plane that does not declare a key refuses it at boot.
 
 ### Recoverable credentials and literal secrets
 
@@ -279,12 +298,18 @@ old overlay or invent historical core settings. Supported settings normalization
 before guarded write-back; if that write fails, the authored file is retained and a warning is
 logged. A stamp does not bypass Store format admission or plugin initialization.
 
-The production boot now passes settled settings to the writer, including its literal-secret
-externalization path (`0600` `.secret` files and references in place of literals). This source
-integration is not complete release evidence: verify the selected artifacts' actual converted
-settings, protected files and references, restart readback and reload behavior. Do not assume
-that every literal in every configuration source has been externalized merely because boot
-succeeded. Preserve the original secret sources until the converted deployment is verified.
+A settled answer is never allowed to carry a secret's value into the configuration file. Outside
+the positions an instance's plugin declares secret, no setting may hold a value resolved for that
+instance (or a base64, hex or percent encoding of it) unless you wrote that same text there. A
+plugin that hands one back is refused as a configuration error naming the instance and the
+setting, never the value, and nothing is written. Settled changes that carry no resolved secret
+are written as before.
+
+The conversion boot passes each instance's settled settings to the writer. A literal secret an
+instance lifts out of its settings is written to a `0600` `.secret` file in a directory beside config.yaml and
+replaced by a reference to it. Only what an instance lifts is externalized: review the converted
+settings, the new files and their references, and preserve the original secret sources until the
+converted deployment is verified.
 
 ### Transport security
 
@@ -311,9 +336,12 @@ plaintext dial of that plane: serve the provider over `https://` and remove it w
 is written for an `https://` provider, into a providers catalog, or where you already wrote the
 plane's `insecure_transport`. A provider sent a credential (an `api_key` other than `none`) at a
 host that is not loopback is not carried: 1.6.0 never sends a credential in clear off loopback
-(BUSBAR-3146), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
-`api_key: none`.
-Add it after stopping 1.5.5, which does not understand the new field. Store DSN details and
+(such a dial is refused, BUSBAR-5051), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
+`api_key: none`. A plaintext provider that no installed plane declares it dials is also reported
+(BUSBAR-3160) with nothing written. A provider whose token endpoint (`token_url`) is `http://` on loopback gets
+the same carried acceptance on its own outbound binding (one BUSBAR-3162 line); a plaintext
+`token_url` on any other host is reported (BUSBAR-3160) and nothing is written.
+Add any acceptance of your own after stopping 1.5.5, which does not understand the field. Store DSN details and
 implementation-specific error codes belong to the selected kind's own documentation; do not
 assume a code emitted by one implementation applies to another.
 
@@ -353,12 +381,9 @@ listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific 
 admin_listen_insecure_transport: { accept: [plaintext], reason: "<deployment-specific justification>" }
 ```
 
-The reason is required (one printable line, at most 256 characters, not the `<why>` placeholder)
-and `plaintext` is the only word a listener accepts. A listener with TLS takes no acceptance:
-writing both is refused. The acceptance is file-only; the Store overlay cannot set it, and an
-overlay that sets TLS later makes a file acceptance inert (the boot warns that it can be removed).
-Each listener served in the clear under an acceptance prints an error banner at boot and writes a
-`config.insecure_transport_accepted` audit row with resource `listener:<setting>:accept=plaintext`.
+The upgrade writes this acceptance, with a reason, for each listener 1.5.5 served on the network
+without TLS. The rules for the acceptance (its reason, where it may be written, the boot banner and
+audit row) are in [Configuration: listeners without TLS](configuration.md#listeners-without-tls).
 An acceptance never implies admin mTLS: a network-exposed `admin_listen` without
 `admin_tls.client_ca` still refuses unless `admin_require_mtls: false` is set.
 
@@ -411,16 +436,8 @@ build. Update clients before accepting the upgrade.
 | `POST /signing-key/rotate` (it reported the key id and changed nothing) | None. Rotating the signing key is an operator action: replace `auth.signing_key`, restart every node in lockstep, and re-mint every key |
 
 Send the admin credential as `Authorization: Bearer <token>`, the only admin scheme in 1.6.0; the
-`x-admin-token` header is removed. A client still sending its token in `x-admin-token` (and no
-`Authorization` credential) is answered `401 unauthorized` whose message reads: the x-admin-token
-header is no longer accepted, send the token as `Authorization: Bearer <token>`. The header's value
-is never echoed, logged or audited (the admin audit log records `admin.retired_header`). A request
-carrying both is judged on `Authorization` alone. Busbar still strips `x-admin-token` from every
-forwarded request, so a token an old client sends there never reaches a plane or an upstream.
-
-`admin_auth: []` is refused at boot; delete it and give the operator credential its settings,
-`settings: {sha256: "<digest>"}`, where `<digest>` is the SHA-256 of your admin token as 64
-lower-case hex characters (the boot refusal shows how to mint both).
+`x-admin-token` header is removed. An old client still using it gets `401` with a message naming
+the fix; what is logged, audited and forwarded is in [Admin API: authentication](admin-api.md#authentication--scopes).
 
 Start with `GET /kinds`, then `GET /kinds/{kind}/instances`, then the instance and its advertised
 views and operations. Do not infer a kind name or operation from an artifact filename.
@@ -467,6 +484,23 @@ instance IDs. Resolve a reported collision and update clients that select by ins
 which `/healthz` showed as `crypto_module`, are the `core/process` instance's `state.crypto`
 (`{backend, module, api, validated_mode, validation}`, `/kinds/core/instances/process`).
 
+### Operator credential
+
+The operator (admin) credential is the SHA-256 of the admin token, on its `identity-providers`
+definition:
+
+```yaml
+identity-providers:
+  admin-tokens: { module: admin-tokens, settings: { sha256: "<64 lower-case hex>" } }
+auth:
+  admin_auth: [admin-tokens]
+```
+
+The first 1.6.0 boot writes this digest in place of a 1.5.5 `token:` reference. A `token:` written
+on the definition in 1.6.0 is refused with the same replacement. `admin_auth: []` is refused at
+boot; delete it and give the operator credential its settings as above (the boot refusal shows how
+to compute the digest, for example `printf %s "$TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1`).
+
 ## Usage and rate cards
 
 Review prices explicitly. Migration removes root `cache_write_utok: 0`, the 1.5.5 spelling of
@@ -484,49 +518,6 @@ units; do not add a currency field. See [the admin API](admin-api.md).
 
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not
 rely on the retired host journal for rate-card recovery.
-
-## Release-candidate checks
-
-- Exercise the HTTP spend-cap matrix above through the actual listener and live policy.
-  Confirm declared routes and configured prefixes, unknown/unconfigured paths returning 404,
-  and refusal audit/no-upstream-call behavior. Renderer-only tests do not establish these
-  end-to-end guarantees.
-
-This section records required checks while 1.6.0 is in development. These are **not instructions
-to add pre-release keys**. Replace this section with verified final behavior before release:
-
-- Confirm the removal of core `upstreams` and `advanced.allow_destinations`, and the restored
-  per-registration `allow_private` shape, including automatic migration and private-host policy.
-- `auth.require_if_match` is the 1.6.0 spelling; `auth.policy.require_if_match` is refused as an
-  unknown field (the kernel parser and the admin config form both place it at the auth level). List
-  the removed `auth.policy` keys and fixed engine constants against the final strict schema.
-- Confirm the removals of pool-level legacy fields, browser-login tuning, plugin log settings,
-  credential-at-rest configuration and the remaining retired settings; distinguish automatic
-  rewrites from required operator edits.
-- Recheck optional rate-card units and the final unpriced-unit behavior; an old requirement to
-  populate every `units` map must not be carried into the release procedure.
-- Reconcile first-boot providers-catalog selection with the removal of serving environment
-  overrides. Verify preservation or an explained refusal for each retired launch variable;
-  a warning followed by different worker-count or upstream-protocol behavior is not sufficient.
-- Recheck the final administrative resource model; a proposed replacement for `/config/settings`,
-  `/config/apply`, RPC roots and instance `ops` must not be documented as implemented before it lands.
-
-- Require direct CI migration evidence for each selected Store artifact: a real 1.5.5 dataset,
-  initialization into the current format, preserved core records, interruption and retry,
-  refusal of live old writers and newer data, and restoration of the pre-upgrade backup.
-  Keep backend qualification open until those checks pass; fixture setup failures and partial
-  migration tests do not qualify a backend.
-- Qualify the restricted pre-serving admission and recovery protocol for shared core
-  record-format changes; a warning followed by ordinary startup is not sufficient.
-- Verify that plugin initialization results reach configuration write-back on the first boot,
-  stamped boots and reloads, including literal-secret externalization and restart readback.
-  The production MIN-3 boot now collects settled results and invokes the writer; this still
-  requires direct through-boot evidence with the selected artifacts. A generic SDK fixture
-  proves its own declared case, not a backend migration or real application readiness.
-- Check kind operations, authentication-token migration, exports, plane behavior, telemetry
-  attribute changes and Store rollback requirements against the final core and artifact cohort.
-- Run the final docs-versus-code check at the release-candidate SHA, including every link,
-  command, diagnostic, migration warning and supported upgrade/rollback path.
 
 ## Telemetry queries
 
@@ -549,7 +540,9 @@ infrastructure. Plugins must use the Need API and its core-held
 
 ### Declared upstream registrations
 
-The core `upstreams:` and `advanced.allow_destinations` keys are removed (a configuration that still carries `advanced.allow_destinations` loads: the key is ignored and one warning line says so). Keep each upstream's `url` or `command`, `tls`, `auth`, `upstream_credentials`, and optional boolean `allow_private` within the registration declared by its plane. Private reach applies to that registration only; it does not bypass metadata, own-listener, or TLS checks. A pre-release flat `upstreams:` document is refused with guidance rather than assigned to a plane by guesswork.
+The core `upstreams:` and `advanced.allow_destinations` keys are removed (a configuration that still carries `advanced.allow_destinations` loads: the key is ignored and one warning line says so). Keep each upstream's `url` or `command`, `tls`, `auth`, `upstream_credentials`, and optional boolean `allow_private` within the registration declared by its plane. Private reach applies to that registration only; it does not bypass metadata, own-listener, or TLS checks. A top-level `upstreams:` key is refused as an unknown field, with guidance to move each entry into the registration that uses it; it is never assigned to a plane by guesswork.
+
+A 1.5.5 MCP registration's upstream credential becomes core's `auth` on the same registration. `token_exchange: {token_url, subject_token, subject_token_type}` with `aud:` becomes `auth: {token_exchange: {token_url, subject_token, subject_token_type, resource: <aud>}}`, and `oauth:` (under an effective `upstream_credentials: connection`) becomes `auth: {connection: <oauth>}`; references are carried as written and one line per registration reports the move. The upgrade refuses, naming the registration and never a value, everything 1.5.5 refused here: a `token_url` that is not https (plaintext only to a loopback host), a `token_exchange:` with no `aud:` or one on `transport: stdio`, an `aud:` that is not an absolute http(s) URI without fragment or userinfo, `oauth:` without an effective `connection`, `connection` without `oauth:`, over plaintext or stdio, or beside `token_exchange:`, an `oauth:` with an insecure issuer, resource, redirect or endpoint or an invalid scope token, an `aud:` that differs from `oauth.resource`, `upstream_credentials: passthrough` on a registration or as the section default, and an `auth:` written beside these keys.
 
 A legacy A2A `client_identity: {cert: ..., key: ...}` is refused without modifying the source config. Combine the certificate chain and private key into one PEM secret and use `tls: {client_identity: {module: file, settings: {path: /run/secrets/client.pem}}}` in the canonical registration. The plane cannot combine opaque references, and neither part is silently discarded.
 
@@ -557,14 +550,13 @@ Direct contract plugins must rebuild against the current 1.6 SDK. The retired ho
 callback has been removed; principal scope decisions use the plane `ENTITLE` intent. Admission
 rejects artifacts carrying an earlier common host-table layout fingerprint.
 
-### Removed pre-release limits and drain settings
+### Removed limits and drain settings
 
-The pre-release `limits.migration_index_bytes`, `limits.migration_value_bytes`,
-`limits.datagram_line_memory_bytes`, `advanced.shutdown`, and `advanced.governance`
-keys are refused. The current startup Store frame bound is fixed at 64 MiB;
-datagram LINE pairings retain their former unlimited default. The shutdown drain
-budget is fixed at 20 seconds and the governed settlement backlog cap at 20,000.
-Released 1.5.5 configurations do not contain these pre-release settings.
+`limits.migration_index_bytes`, `limits.migration_value_bytes`,
+`limits.datagram_line_memory_bytes` and `advanced.governance` are not 1.6.0 settings: each is
+refused as an unknown key. Released 1.5.5 configurations do not contain them. The shutdown drain
+budget is fixed at 20 seconds. `advanced.shutdown.deregister_delay` is not refused: it moved to
+`shutdown.deregister_delay` (see [configuration reading](#configuration-reading)).
 
 ## Other changes from 1.5.5
 
@@ -578,11 +570,10 @@ compatibility flag: 1.6.0 removes a 1.5.5 surface rather than keeping it beside 
 Core owns the whole command line; no plugin of any kind defines a flag.
 
 - `busbar --stdio` serves the one configured plane line route on the process's own stdin and
-  stdout, for a host that runs Busbar as a child process. Pre-release builds spelled the MCP
-  form `--mcp-stdio`; that spelling is an unknown argument. See
+  stdout, for a host that runs Busbar as a child process. There is no `--mcp-stdio`. See
   [the MCP stdio entry point](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#inbound-busbar---stdio).
 - `--migrate-config`, `--migrate-overlay` and `--safe-mode` are gone, as described above.
-  `--config-only` replaces `--safe-mode` (and the interim `--ignore-overlay`), which are usage errors.
+  `--config-only` replaces `--safe-mode` and `--ignore-overlay`, which are usage errors naming it.
 
 ### Listener TLS
 
@@ -599,23 +590,27 @@ listener needs nothing.
 listener, never on `listen`, and publishes the admin listener's address for them. In 1.6.0 that
 address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:8081`, `https` when
 `admin_tls` is set): reach it with `ssh -L 8081:127.0.0.1:8081` or `kubectl port-forward`. Any other
-`admin_listen` with `oauth_as:` refuses to start (BUSBAR-3129), and changing `admin_listen` or
-`admin_tls` while `oauth_as:` is on needs a restart.
+`admin_listen` with `oauth_as:` refuses to start (BUSBAR-3129). An apply or reload that changes
+`admin_listen` or `admin_tls` while `oauth_as:` is written, or while the issuer serves, is refused,
+naming the address bound at boot: restart busbar to change it. A written `oauth_as:` block that
+cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an `issuer` other than
+`public_url`, or nothing to sign with) refuses boot and the apply, naming the key.
 
 ### Authentication, keys and sign-in
 
 - **The admin token becomes a digest on the first boot.** The first 1.6.0 boot replaces the
   1.5.5 admin token (an `identity-providers.<name>.token:` secret reference) with a one-way
-  SHA-256 digest in `config.yaml`, in the admin-tokens plugin's `settings: {sha256: [...]}`.
-  Core resolves the reference once during the migration; the plugin never reads the 1.5.5 form.
-  There is no opt-out and the boot warns. The digest is never logged; the audit label is
+  SHA-256 digest in `config.yaml`, written in the reference's place as
+  `settings: {sha256: "<64 lower-case hex>"}`; see [operator credential](#operator-credential).
+  Core resolves the reference once during the migration; a `token:` on that definition is refused
+  in 1.6.0. There is no opt-out and the boot warns. The digest is never logged; the audit label is
   `sha256[<index>]` plus the generation. Rotate the token through the admin API, not by editing
   the file. Keep the plaintext token wherever your clients read it from: Busbar no longer holds it.
 - **A reload no longer changes the admin credential.** In 1.5.5 a reload or apply that changed
   the admin token (its `token:` reference, or the secret behind it) took effect at once. In 1.6.0
-  the operator credential is bound at process start: a reload whose operator credential differs
-  from the running one, removes it, or adds one where the process started with none is refused
-  as a whole and the running credential keeps serving. Edit `config.yaml` and restart to change
+  the operator credential is bound at process start: a reload that would change, add or remove
+  the operator credential is refused and the running credential keeps serving
+  ([operator credential](operations.md#governance-and-the-admin-api)). Edit `config.yaml` and restart to change
   it.
 - **`keys` is still core's.** Virtual keys are minted only by `POST /api/v1/admin/keys` for a
   principal holding `full` admin scope. No authentication plugin mints keys.
@@ -661,8 +656,10 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   `busbar=debug,hyper=warn` work and `off` is honoured.
 - A provider `api_key` reference that does not resolve refuses boot and any apply or reload.
   An upstream that needs no credential declares `api_key: none`; the migration does not insert it.
-- `auth.policy.require_if_match` is spelled `auth.require_if_match`, and the browser-login
-  `max_failures` setting is removed: the limit is fixed at 3.
+- `auth.policy.require_if_match` is spelled `auth.require_if_match`; `auth.policy` refuses it as an
+  unknown field. Sign-in failure ceilings are `auth.login_limits.per_account.max_failures` and
+  `.window`, which an identity provider's `browser_login.max_failures` (1 to 100) and
+  `browser_login.failure_window` override for that provider.
 - `advanced.response_headers.route_policy` is kept, still opt-in and off by default: the upgrade
   carries it as you wrote it (from config.yaml or the settings overlay), and its home is now
   `telemetry.response_headers.route_policy` (the old key is read there with one warning line). On,
@@ -676,12 +673,13 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   configuration (or settings overlay, or settings `PUT`) that carries the key still loads and
   applies: the value is ignored, never written back, and one warning line names the key at boot
   and on every apply. A value of `0`, which 1.5.5 refused, is ignored the same way.
-- `advanced.worker_threads` is no longer a setting: one data worker per CPU core the process may
-  use (its CPU affinity and container CPU limit). An old key is ignored with one warning line.
+- `advanced.worker_threads` is removed: a configuration that carries it still loads, the value is
+  ignored with one warning, and the upgrade drops the key. One data worker runs per CPU core the
+  process may use.
 - Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
   `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
   `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
-  `telemetry.response_headers.server_timing`; the 1.6 development keys `advanced.tls`,
+  `telemetry.response_headers.server_timing`; `advanced.tls`,
   `advanced.proxy_resolution` and `advanced.block_private_addresses` are under `outbound`,
   `advanced.trusted_proxies` and `advanced.forwarded_header` are `client_address.trusted_proxies`
   and `client_address.header`, and `advanced.shutdown.deregister_delay` is
@@ -709,6 +707,14 @@ address is derived only from a loopback `admin_listen` (`http(s)://127.0.0.1:808
   your convenience. A `transport:` entry in an older configuration that names the module
   `tcp` or `stdio` is removed by the upgrade, with one line in its report. One difference you may notice: a line from a `transport: stdio` server may be
   at most 4 MiB. The stdio plugin's line limit was a setting; that setting is no longer read.
+- **The four exporters 1.5.5 linked in are separately installed plugins.** `prometheus`,
+  `otlp`, `request-log-webhook` and `request-log-file` are `busbar-export-prometheus`,
+  `busbar-export-otlp`, `busbar-export-webhook` and `busbar-export-file`, not linked into the
+  default build. The upgrade keeps each `export:` instance that names one as written and adds
+  `uninstalled: { accept: skip, reason: "..." }` to it, with one report line naming the plugin to
+  install, so the deployment boots. Until that plugin is installed the instance is skipped with
+  a warning at every boot and exports nothing (no `/metrics`, no request log). Install the plugin,
+  then remove the acceptance; see [`export`](configuration.md#export).
 
 ### Requests and callers
 

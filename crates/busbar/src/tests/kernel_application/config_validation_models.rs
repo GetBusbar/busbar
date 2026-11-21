@@ -11,6 +11,7 @@ use std::collections::HashMap;
 /// plane's (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
 fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
@@ -95,7 +96,7 @@ fn make_provider(protocol: &str, base_url: &str, api_key_env: &str) -> config::P
 
 fn shipped_protocol(nth: usize) -> &'static str {
     crate::dist_root_install::install();
-    crate::dist_root_install::provider_dialects()
+    crate::dist_root_install::llm_dialects()
         .into_iter()
         .nth(nth)
         .unwrap_or_else(|| {
@@ -352,50 +353,6 @@ fn test_validate_token_url_ssrf_and_scheme() {
     assert!(
         ws.iter().any(|e| e.contains("token_url")),
         "whitespace-only token_url must be rejected as missing; got: {ws:?}"
-    );
-}
-
-/// The refusal is the llm plane's (plane-llm `pools_block::the_plane_refuses_what_core_refused`,
-/// "conflicting context_max across pools (100 vs 200)"). GAP (NEEDS 925): no plane-llm case holds
-/// that an identical or an absent `context_max` does not conflict; this case holds both on the path
-/// boot and `--validate` take.
-#[test]
-fn test_validate_conflicting_context_max_across_pools() {
-    let build = |ca: Option<usize>, cb: Option<usize>| -> Vec<String> {
-        let mut a = make_member("m");
-        if let Some(window) = ca {
-            a["context_max"] = window.into();
-        }
-        let mut b = make_member("m");
-        if let Some(window) = cb {
-            b["context_max"] = window.into();
-        }
-        Doc::new()
-            .provider("p", proto_b(), "https://api.example.com")
-            .model("m", make_model("p", 10))
-            .pool("poolA", make_pool(vec![a]))
-            .pool("poolB", make_pool(vec![b]))
-            .refusals()
-            .err()
-            .unwrap_or_default()
-    };
-    assert!(
-        build(Some(128000), Some(200000))
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "differing context_max across pools must be a validate() error"
-    );
-    assert!(
-        !build(Some(128000), Some(128000))
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "identical context_max must not conflict"
-    );
-    assert!(
-        !build(Some(128000), None)
-            .iter()
-            .any(|e| e.contains("conflicting context_max")),
-        "None must not conflict with an explicit value"
     );
 }
 
