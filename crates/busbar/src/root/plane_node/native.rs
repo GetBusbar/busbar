@@ -232,6 +232,17 @@ impl Node {
             arrived,
             owner.context().origin,
         );
+        // OAUTH-CORE S14: the unit's record names the client core's issuer minted its credential
+        // for, when it did.
+        if let Some((issuer, client)) = allocation.minted_via() {
+            native.post.minted_via(
+                key,
+                busbar_kernel_audit::MintedVia {
+                    issuer: issuer.to_owned(),
+                    client: client.to_owned(),
+                },
+            );
+        }
         Ok((handle, unit, ordinary))
     }
 }

@@ -223,7 +223,11 @@ fn malformed_header_layout_is_not_replayed() {
 /// The record `GET /operations/{key}` sends for a stored operation, as the client sees it.
 #[cfg(feature = "openapi-schema")]
 fn operation_reply(looked: Looked) -> busbar_contract::json::Value {
-    let body = operation_body("key-1", "alice", looked)
+    let live = Live {
+        incarnation: Some("inc-a"),
+        config_generation: 7,
+    };
+    let body = operation_body("key-1", "alice", looked, &live)
         .unwrap_or_else(|_| panic!("the stored operation reads"));
     busbar_contract::json::parse_value(body.to_string().as_bytes()).unwrap()
 }
@@ -350,4 +354,82 @@ fn the_documented_operation_states_are_the_ones_the_reply_sends() {
         sent, named,
         "the states sent are exactly the states documented"
     );
+}
+
+/// A settled answer for `status` whose stored reply is `body`, as the idempotency store holds it.
+fn settled_reply(status: u16, generation: u64, body: &[u8]) -> Looked {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    Looked::Done {
+        answer: encode_answer(status, 10, generation, &[9; 32], &headers, body).unwrap(),
+        completed_at: 11,
+    }
+}
+
+fn record_under(
+    looked: Looked,
+    incarnation: &'static str,
+    generation: u64,
+) -> busbar_contract::json::Value {
+    let live = Live {
+        incarnation: Some(incarnation),
+        config_generation: generation,
+    };
+    let body = operation_body("restart-1", "alice", looked, &live)
+        .unwrap_or_else(|_| panic!("the stored operation reads"));
+    busbar_contract::json::parse_value(body.to_string().as_bytes()).unwrap()
+}
+
+/// ADMIN-OPS-IDEMPOTENT (b): a restart's 202 names the incarnation that accepted it; the record
+/// under its operation_key has no result while that incarnation still serves, and once another
+/// incarnation serves its result is that incarnation and the new process's generation, so a
+/// client learns completion from the operation, never by re-reading /info.
+#[test]
+fn a_restart_operation_reaches_its_result_with_the_new_incarnation() {
+    let accepted = br#"{"restarting":true,"note":"draining","incarnation_before":"inc-a","operation_key":"restart-1"}"#;
+
+    let draining = record_under(settled_reply(202, 4, accepted), "inc-a", 4);
+    assert_eq!(draining["state"], "applied");
+    assert!(
+        draining["result"].is_null(),
+        "the accepting incarnation still serves, so the restart has not completed: {draining:?}"
+    );
+
+    let restarted = record_under(settled_reply(202, 4, accepted), "inc-b", 1);
+    assert_eq!(restarted["state"], "applied");
+    assert_eq!(restarted["result"]["incarnation"], "inc-b", "{restarted:?}");
+    assert_eq!(
+        restarted["result"]["config_generation"].as_u64(),
+        Some(1),
+        "{restarted:?}"
+    );
+    assert_eq!(restarted["response"]["operation_key"], "restart-1");
+}
+
+/// An apply or reload completes with its reply: its result is the generation it left and no
+/// incarnation (it did not change process). A rejected operation has no result.
+#[test]
+fn an_applied_operation_result_is_its_generation_and_a_rejected_one_has_none() {
+    let applied = record_under(settled_reply(200, 9, br#"{"applied":true}"#), "inc-a", 12);
+    assert_eq!(
+        applied["result"]["config_generation"].as_u64(),
+        Some(9),
+        "{applied:?}"
+    );
+    assert!(applied["result"]["incarnation"].is_null(), "{applied:?}");
+
+    let refused = record_under(
+        settled_reply(
+            409,
+            9,
+            br#"{"restarting":true,"incarnation_before":"inc-a"}"#,
+        ),
+        "inc-b",
+        12,
+    );
+    assert_eq!(refused["state"], "rejected");
+    assert!(refused["result"].is_null(), "{refused:?}");
 }
