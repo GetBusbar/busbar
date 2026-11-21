@@ -534,13 +534,9 @@ impl AdminService {
                 plugins.append(&mut dynamic_auth);
             }
             PluginQuery::Hooks => {
-                plugins.push(PluginView::basic(
-                    "weighted".to_string(),
-                    "hooks",
-                    "compiled-in",
-                    None,
-                    None,
-                ));
+                // 1.6.0: hooks are native images and nothing links one in, so no hook is listed
+                // `compiled-in`. `weighted` is a reserved on_error/on_empty terminal and the
+                // default pool ordering strategy, not a hook plugin; it has no catalog row.
                 let mut externals: Vec<PluginView> = self
                     .app
                     .hook_registry
