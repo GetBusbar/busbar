@@ -161,8 +161,13 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201, "hook registered");
-    let created_body: json::Value = created.json().await.unwrap();
+    let created_status = created.status().as_u16();
+    let created_text = created.text().await.unwrap();
+    assert_eq!(
+        created_status, 201,
+        "hook registered: {created_text}"
+    );
+    let created_body: json::Value = json::parse_str(&created_text).unwrap();
     assert_eq!(created_body["name"], "compress");
     assert_eq!(created_body["kind"], "gate");
     assert_eq!(created_body["global"], true);
