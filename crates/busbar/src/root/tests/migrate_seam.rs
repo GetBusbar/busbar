@@ -419,6 +419,97 @@ fn a_stamped_boot_writes_the_settled_answer_back_once() {
     );
 }
 
+/// docs/migration-1.6.md "Conversion and canonical settings": a stamped boot's normalization writes
+/// a literal secret at a declared secret position out to its `0600` `.secret` file, as the
+/// conversion boot does, before config.yaml names that file. A config.yaml that references a file
+/// nobody wrote would refuse the next start.
+#[test]
+fn a_stamped_boot_writes_a_lifted_secret_to_its_file_before_naming_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("stamped-secret");
+    let stamped =
+        "config_version: 1\nstore: {module: m, settings: {url: db, password: stamped-literal-1}}\n";
+    let config = scratch.config(stamped);
+    let settled = [busbar_migrate::Settled {
+        placement: busbar_migrate::BagPlacement::Settings,
+        allowed_lifts: std::iter::once("/password".to_owned()).collect(),
+        known_secrets: Vec::new(),
+        index: 0,
+        path: vec!["store".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(
+            r#"{"url": "db", "password": "stamped-literal-1"}"#,
+        )),
+        core_cfg: Vec::new(),
+    }];
+    normalize_in(&config, &SecureString::from(stamped), &settled, &|_| Ok(()))
+        .expect("the stamped normalization is accepted");
+    let written = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        !written.contains("stamped-literal-1"),
+        "the literal stays in config.yaml: {written}"
+    );
+    // The reference is `{file: <dir>/store.<tag>.secret}` beside config.yaml.
+    let named = written
+        .split(|c: char| c.is_whitespace() || matches!(c, '{' | '}' | ',' | '"' | '\''))
+        .find(|word| word.ends_with(".secret"))
+        .unwrap_or_else(|| panic!("config.yaml names no secret file: {written}"));
+    let file = std::path::PathBuf::from(named);
+    assert_eq!(
+        file.parent(),
+        config
+            .parent()
+            .map(|dir| std::path::absolute(dir).unwrap())
+            .as_deref(),
+        "the secret file is beside config.yaml: {written}"
+    );
+    let meta = std::fs::metadata(&file).unwrap_or_else(|e| {
+        panic!(
+            "config.yaml names {}, which was not written: {e}",
+            file.display()
+        )
+    });
+    let file = file.display().to_string();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{file}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"stamped-literal-1");
+    // The next stamped boot reads the reference, lifts nothing and keeps the file.
+    normalize_in(&config, &SecureString::from(written.as_str()), &[], &|_| {
+        Ok(())
+    })
+    .expect("the written document is accepted");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), written);
+    assert_eq!(std::fs::read(&file).unwrap(), b"stamped-literal-1");
+}
+
+/// A `.secret` file already holding other bytes is never overwritten, and config.yaml is then kept
+/// as authored: it never names a file that does not hold its own secret.
+#[test]
+fn a_stamped_boot_keeps_config_yaml_when_its_secret_file_holds_other_bytes() {
+    let scratch = Scratch::new("stamped-secret-clash");
+    let stamped =
+        "config_version: 1\nstore: {module: m, settings: {url: db, password: stamped-literal-2}}\n";
+    let config = scratch.config(stamped);
+    let settled = [busbar_migrate::Settled {
+        placement: busbar_migrate::BagPlacement::Settings,
+        allowed_lifts: std::iter::once("/password".to_owned()).collect(),
+        known_secrets: Vec::new(),
+        index: 0,
+        path: vec!["store".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(
+            r#"{"url": "db", "password": "stamped-literal-2"}"#,
+        )),
+        core_cfg: Vec::new(),
+    }];
+    // Where the lift files it: plan once on a copy of the document.
+    let planned = busbar_migrate::apply_settled(stamped, &config, &settled, true, |_| None)
+        .expect("the lift is planned");
+    let target = planned.secrets()[0].path().to_path_buf();
+    std::fs::write(&target, b"someone-else").unwrap();
+    normalize_in(&config, &SecureString::from(stamped), &settled, &|_| Ok(()))
+        .expect("a write-back failure keeps the authored file and boots on");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), stamped);
+    assert_eq!(std::fs::read(&target).unwrap(), b"someone-else");
+}
+
 // ---- Step 4 and 5S/5C over the opened store (MIGRATE-ON-BOOT r42 §3 4a, 4b, 5; §6; §9 C2) ----
 
 mod records_step {
