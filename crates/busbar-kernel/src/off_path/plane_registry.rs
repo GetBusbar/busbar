@@ -193,6 +193,12 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         .map(|kind| leaked(kind))
         .collect::<Vec<_>>()
         .leak();
+    let required_config_sections: &'static [&'static str] = plane
+        .required_sections
+        .iter()
+        .map(|section| leaked(section))
+        .collect::<Vec<_>>()
+        .leak();
     let record_attributes: &'static [busbar_contract::plane::RecordAttribute] = plane
         .record_attributes
         .iter()
@@ -218,7 +224,7 @@ pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
         fee_units,
         metric_families: &[],
         record_kinds: &[],
-        required_config_sections: &[],
+        required_config_sections,
         trust_keys: &[],
         caller_credential_refusal: None,
         served_op_classes: &[],
