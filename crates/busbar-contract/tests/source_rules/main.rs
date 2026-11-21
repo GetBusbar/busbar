@@ -17,6 +17,7 @@ mod old_door_gone;
 mod plane_agnostic_auth;
 mod refusal_reason;
 mod rt_builders;
+mod seam_surface;
 mod secrets;
 mod threat_model_paths;
 mod uncounted_cap;

@@ -105,6 +105,8 @@ const ADDED_REASONS: &[&str] = &[
     "config_locked",
     "plugin_refused",
     "plugin_rejected",
+    // ADMIN-OPS-IDEMPOTENT: a present but malformed `Idempotency-Key` is refused, never ignored.
+    "malformed_idempotency_key",
 ];
 
 #[cfg(feature = "openapi-schema")]
