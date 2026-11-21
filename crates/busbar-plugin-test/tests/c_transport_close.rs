@@ -14,7 +14,7 @@
 //!   socket or to a quarantined instance), `core_close_writes_the_goodbye_before_the_connection_closes`,
 //!   `the_framer_s_close_ends_the_session_with_no_e_close`, `peer_eof_with_nothing_left_ends_the_session_with_no_e_close`,
 //!   `a_core_drain_close_to_a_stopped_reader_is_bounded_by_the_drain_grace`, `e_close_never_goes_through_emit`.
-//! - busbar (root) `root::listener_native_serve::tests::`: `a_connection_ended_by_a_passed_deadline_reports_cr_timeout`
+//! - busbar (root) `root::listener_native::serving::tests::`: `a_connection_ended_by_a_passed_deadline_reports_cr_timeout`
 //!   and `an_upgraded_session_at_its_planes_ceiling_is_closed_cr_timeout` (CR_TIMEOUT).
 //! - busbar-default `revoked_session_ends` (`tests/e2e_websocket_upgrade.rs`, the transport-ws image): a revoked
 //!   key's live session is ended CR_REVOKED.

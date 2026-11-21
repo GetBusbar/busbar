@@ -90,6 +90,12 @@ pub enum AdminError {
         plugin_diag: Option<String>,
         condition: Option<String>,
     },
+    /// The configuration candidate a write builds was refused, never by the edited instance's own
+    /// open (that is `hook_no_ack`): `cause` is `instance_open_failed` (another instance did not
+    /// open; `detail` names it) or `candidate_invalid` (the candidate failed its build or
+    /// validation). Nothing is committed (`config_candidate_refused`, DES-NATIVE-HOOKS-PARITY r3
+    /// B.2(2)). `code = invalid_request`; core's own words, scrubbed, ride in `details.detail`.
+    CandidateRefused { cause: &'static str, detail: String },
 }
 
 use busbar_kernel::admin::gate::ApiError;
@@ -139,6 +145,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).code(),
             AdminError::UnpricedClass { .. } => "unpriced_class",
             AdminError::PluginText { .. } => "invalid_request",
+            AdminError::CandidateRefused { .. } => "invalid_request",
         }
     }
 
@@ -157,6 +164,7 @@ impl AdminError {
             AdminError::RetryLater { .. } => ApiError::Unavailable(String::new()).http_status(),
             AdminError::UnpricedClass { .. } => 409,
             AdminError::PluginText { .. } => 400,
+            AdminError::CandidateRefused { .. } => 400,
         }
     }
 
@@ -187,6 +195,18 @@ impl AdminError {
                     "the hook did not acknowledge the settings push".into()
                 }
                 _ => "the plugin refused the request".into(),
+            },
+            // Core's own words only: an instance's open failure may carry plugin text, which
+            // stays in `details.detail`.
+            AdminError::CandidateRefused { cause, detail } => match *cause {
+                "instance_open_failed" => {
+                    "the configuration candidate was refused: another instance did not open; \
+                     nothing committed"
+                        .into()
+                }
+                _ => {
+                    format!("the configuration candidate was refused; nothing committed: {detail}")
+                }
             },
             AdminError::UnpricedClass { lane, class } => match class {
                 Some(class) => format!(
