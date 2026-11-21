@@ -27,7 +27,7 @@ use super::port_auth::{
     admit, catalog, refuse, Admitted, Credentials, NoTickets, Principal, Subject, TicketDoor,
 };
 use super::port_carrier::PortCarrier;
-use super::port_channels::{decode_tick, TickOut};
+use super::port_channels::TickAnswer;
 use super::port_charge::charge;
 use super::port_egress::{PortUpstream, SessionFacts};
 use super::port_intents::{IntentHost, Namespace, Resolver};
@@ -231,8 +231,8 @@ impl PortSeat {
         };
         let who = self.who.caller();
         let mut queued = 0;
-        for (ttl_s, recs) in &out.pushes {
-            match queue.enqueue(&who, *ttl_s, recs).await {
+        for (ttl_s, recs) in out.tick().pushes() {
+            match queue.enqueue(&who, ttl_s, recs).await {
                 Ok(()) => queued += 1,
                 Err(denied) => {
                     tracing::warn!(instance = %self.instance, ?denied, "a plane push was not queued");
@@ -740,7 +740,7 @@ impl PortDriver {
     ///
     /// # Errors
     /// The plane refused, failed or faulted, or its answer is not records.
-    async fn tick(&self, mono_ns: u64) -> Result<TickOut, PortError> {
+    async fn tick(&self, mono_ns: u64) -> Result<TickAnswer, PortError> {
         let cx = CallCx {
             deadline: busbar_contract::mono_instant::instant_at(mono_ns) + TICK_GRACE,
             request_id: 0,
@@ -748,17 +748,17 @@ impl PortDriver {
             mono_ns,
         };
         let answer = self.port.admin(cx, ADMIN_TICK, &[]).await?;
-        let out = decode_tick(&answer).map_err(|_| PortError::Failed {
+        let out = TickAnswer::read(answer).map_err(|_| PortError::Failed {
             code: F_INTERNAL,
             text: "the plane tick answer is not records".into(),
             retry_after_s: None,
             backend_status: None,
             error: None,
         })?;
-        for (carrier, bytes) in &out.emits {
+        for (carrier, bytes) in out.tick().emits() {
             self.services.line_carriers().emit_from_plane(
                 self.caller.incarnation(),
-                *carrier,
+                carrier,
                 bytes,
             );
         }

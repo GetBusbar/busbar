@@ -249,7 +249,7 @@ impl PortMoney {
                         "a plane reported usage past micro-units: rounded half-even"
                     );
                 }
-                let resource = format!("unit:{} class:{class}", ctx.key.get());
+                let resource = crate::cold::money::usage_class_resource(ctx.key.get(), class);
                 let anonymous = PrincipalId::anonymous();
                 self.audit.record(
                     action,
@@ -383,7 +383,8 @@ impl PortMoney {
         if let (UsageInvalid::Class, Some(class)) = (why, usage.undeclared()) {
             let lane = self.seam.lane(ctx).unwrap_or_default();
             let plane = busbar_kernel_ledger::cost::split_plane_lane(&lane).0;
-            let resource = format!("unit:{} plane:{plane} class:{class}", ctx.key.get());
+            let resource =
+                crate::cold::money::undeclared_class_resource(ctx.key.get(), plane, class);
             let anonymous = PrincipalId::anonymous();
             self.audit.record(
                 ACTION_USAGE_CLASS_UNDECLARED,
@@ -404,11 +405,8 @@ impl PortMoney {
             return;
         }
         let lane = self.seam.lane(ctx).unwrap_or_default();
-        let mut resource = format!(
-            "unit:{} lane:{lane} reason:{}",
-            ctx.key.get(),
-            reason.as_str()
-        );
+        let mut resource =
+            crate::cold::money::unread_resource(ctx.key.get(), &lane, reason.as_str());
         match what {
             Unread::Stated(usage) => {
                 resource.push_str(" stated:");

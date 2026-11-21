@@ -334,6 +334,19 @@ fn refuse_conflicts<'a>(
     Ok(())
 }
 
+/// The route method bit of an OpenAPI operation key, its case ignored: the key is upper-cased in a
+/// buffer of the longest method's length (`OPTIONS`, `CONNECT`); a longer key names no method.
+fn method_bit_of(op: &str) -> u32 {
+    const LONGEST_METHOD: usize = "OPTIONS".len();
+    let mut upper = [0u8; LONGEST_METHOD];
+    let Some(held) = upper.get_mut(..op.len()) else {
+        return 0;
+    };
+    held.copy_from_slice(op.as_bytes());
+    held.make_ascii_uppercase();
+    std::str::from_utf8(held).map_or(0, busbar_contract::route::method_bit)
+}
+
 /// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
 fn patterns_conflict(a: &str, b: &str) -> bool {
     enum Seg {
@@ -424,7 +437,7 @@ fn declared_rates(
             let refused = || RouteRefused::AdminRate {
                 pattern: pattern.into(),
             };
-            let bit = method_bit(&op.to_ascii_uppercase());
+            let bit = method_bit_of(op);
             if bit & mutating == 0 || declared.as_str() != Some(MutationClass::Config.label()) {
                 return Err(refused());
             }

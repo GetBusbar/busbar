@@ -1828,7 +1828,11 @@ impl ErrorBook {
             _ => {
                 if !latch.load(Ordering::Relaxed) {
                     latch.store(true, Ordering::Relaxed);
-                    tracing::warn!(number = n, "plugin error number not declared");
+                    busbar_contract::diag_warn!(
+                        busbar_contract::diagnostic::PLUGIN_ERROR_NUMBER_UNDECLARED,
+                        number = n,
+                        "plugin error number not declared"
+                    );
                 }
                 None
             }
