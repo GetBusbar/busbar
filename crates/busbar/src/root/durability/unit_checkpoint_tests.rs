@@ -80,7 +80,7 @@ impl ActualStore {
         .expect("stage the actual Store");
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
-                "providers": {}, "auth": {"chain": []},
+                "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": {"module": module, "settings": {
                     "db_path": self.path.join("application.sqlite"),
                     "input_budget_bytes": 16 * 1024 * 1024,
@@ -1578,6 +1578,7 @@ async fn selected_recovery_keeps_signed_partition_and_rejects_replayed_attributi
             boot_nonce: [7; 16],
             user: Some("original-user".into()),
             labels: vec![("purpose".into(), "original".into())],
+            minted_via: None,
         }),
         incarnation: 7,
         principal: report.principal.clone(),

@@ -191,6 +191,64 @@ fn key_filters() {
     }
 }
 
+/// `grant=<kind>:<item>` lists exactly the keys the one Approve judgement says reach that item
+/// (`plane_grants::grant::Grants::permits`): a key with no list, an empty list, another kind only,
+/// a malformed list or an admin credential is not listed; `["*"]` alone is.
+#[test]
+fn the_grant_filter_lists_what_permits_reaches() {
+    use busbar_kernel::plane_grants::grant::Grants;
+    let scope = |kind: &str, value: &str| ScopeRef {
+        kind: kind.into(),
+        value: value.into(),
+    };
+    let with = |scopes: Option<Vec<ScopeRef>>| VirtualKey {
+        allowed_scopes: scopes,
+        ..key_1_5_5()
+    };
+    let mut admin = with(Some(vec![scope("yaks", "a")]));
+    admin.admin = Some(busbar_contract::records::AdminGrant {
+        scope: "full".into(),
+        verbs: Vec::new(),
+    });
+    let rows = [
+        ("no list at all", with(None), [false, false]),
+        (
+            "listed",
+            with(Some(vec![scope("yaks", "a")])),
+            [true, false],
+        ),
+        (
+            "wildcard",
+            with(Some(vec![scope("yaks", "*")])),
+            [true, true],
+        ),
+        ("empty", with(Some(Vec::new())), [false, false]),
+        (
+            "another kind only",
+            with(Some(vec![scope("zeds", "a"), scope("zeds", "*")])),
+            [false, false],
+        ),
+        (
+            "malformed",
+            with(Some(vec![scope("yaks", "*"), scope("yaks", "a")])),
+            [false, false],
+        ),
+        ("admin", admin, [false, false]),
+    ];
+    for (row, k, want) in rows {
+        for (item, want) in ["a", "b"].into_iter().zip(want) {
+            let permits = Grants::of(&k).permits("yaks", item);
+            assert_eq!(permits, want, "{row}: permits yaks:{item}");
+            let grant = format!("yaks:{item}");
+            assert_eq!(
+                admits(&[("grant", grant.as_str())], &k, "active"),
+                permits,
+                "{row}: grant=yaks:{item}"
+            );
+        }
+    }
+}
+
 #[test]
 fn credentials_never_carry_secret() {
     let meta = CredentialMeta {

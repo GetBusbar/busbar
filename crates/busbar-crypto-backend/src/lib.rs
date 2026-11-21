@@ -14,8 +14,6 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 mod aead;
-#[cfg(feature = "tls")]
-mod dtls;
 mod ecdh;
 mod hash;
 mod legacy_impl;
@@ -30,8 +28,6 @@ pub mod testing;
 mod tls;
 
 pub use aead::{aes_block_encrypt, aes_ctr, Aes128Gcm, Aes256Gcm};
-#[cfg(feature = "tls")]
-pub use dtls::{dtls_provider, dtls_self_signed, DtlsCert};
 pub use ecdh::ecdh_p256;
 pub use hash::{sha256_checked, sha256, sha384, sha512, Sha256State};
 pub use mac::{ct_eq, hmac_sha256, hmac_sha256_verify, hmac_sha384, hmac_sha512, HmacSha256Key};
@@ -44,10 +40,14 @@ pub use tls::{
 };
 
 /// The backend contract version `busbar-crypto` asserts. Raised on any breaking change to this API.
-/// 3 (the 1.6.0 contract): the checked operations bound to a verification authority, and
-/// [`VALIDATION`]. 2 (MIN-3 H0b): `EXTERNAL_PLUGINS`, `hmac_sha384`, `aes_ctr::apply`, `ecdsa_p384`,
-/// the SPKI verification forms and `ed25519::SigningKey::from_pkcs8`.
-pub const API: u32 = 3;
+/// 4 (the 1.6.0 contract): API 3 without the DTLS provider and certificate (`dtls_provider`,
+/// `dtls_self_signed`, `DtlsCert`; core #288: the DTLS crate drew record nonces, its cookie secret
+/// and the handshake Random outside this backend), and the backend's own root config section
+/// ([`CONFIG_SECTION`], [`accept_section`]). 3: the checked operations bound to a
+/// verification authority, and [`VALIDATION`]. 2 (MIN-3 H0b): `EXTERNAL_PLUGINS`, `hmac_sha384`,
+/// `aes_ctr::apply`, `ecdsa_p384`, the SPKI verification forms and
+/// `ed25519::SigningKey::from_pkcs8`.
+pub const API: u32 = 4;
 
 /// Whether a plugin that brings its own crypto (stamp `crypto = "external"`) may load under this
 /// backend. Required, with no default (IF §5.2 round 13): a backend that never states it fails the
@@ -62,6 +62,26 @@ pub const VALIDATION: Option<&'static str> = None;
 
 /// This backend's name: `[a-z0-9-]`, 1..=8 bytes. Shown in `--version`, `/healthz` and the audit stamp.
 pub const NAME: &str = "software";
+
+/// The ONE root config section this backend owns, or `None`. Required, with no default: core
+/// admits that top-level key only when a backend names it here, hands its block to
+/// [`accept_section`] and never reads, logs or shows it. The software backend owns none, so the
+/// root schema is unchanged.
+pub const CONFIG_SECTION: Option<&'static str> = None;
+
+/// Judge this backend's [`CONFIG_SECTION`] block, as JSON text (`None`: the document has no such
+/// block). Core calls it after the configuration is read and before any listener binds, on
+/// `--validate` and on every reload candidate; `Err(Error::SelfTest(code))` refuses that boot,
+/// validation or reload and is printed verbatim. The software backend owns no section, so it is
+/// only ever handed `None`, and accepts.
+pub fn accept_section(block: Option<&str>) -> Result<(), Error> {
+    match block {
+        None => Ok(()),
+        Some(_) => Err(Error::Invalid(
+            "the software backend owns no config section",
+        )),
+    }
+}
 
 /// A backend failure, as a plain value. `busbar-crypto` maps it with an exhaustive match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -560,6 +560,7 @@ impl PlaneMoney {
                         child_incurred: false,
                     }),
                     completion: Arc::default(),
+                    grant: Arc::downgrade(grant),
                 });
                 let open = Open::new(
                     money.clone(),
