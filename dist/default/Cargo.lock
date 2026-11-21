@@ -453,7 +453,6 @@ dependencies = [
  "libc",
  "rustls",
  "rustls-pki-types",
- "serde_json",
  "smallvec",
  "socket2",
  "tokio",
@@ -790,7 +789,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=ad0ba13cb487c5cea122f85bfb592bf581726d5e#ad0ba13cb487c5cea122f85bfb592bf581726d5e"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=e2e9acc3f9b61b9541691b5a3fd53ed5f6b9c27a#e2e9acc3f9b61b9541691b5a3fd53ed5f6b9c27a"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
