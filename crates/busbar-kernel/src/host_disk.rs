@@ -109,8 +109,9 @@ struct Destination {
 
 #[derive(Default)]
 struct AppendState {
-    destinations: HashMap<String, Destination>,
-    ready: VecDeque<String>,
+    // Keyed by the destination's shared path: entering and leaving a key moves a reference.
+    destinations: HashMap<Arc<str>, Destination>,
+    ready: VecDeque<Arc<str>>,
     queued: usize,
     closing: bool,
 }
@@ -150,8 +151,8 @@ impl AppendExecutor {
         {
             return Err(refused(LANE_FULL));
         }
-        let path = job.dest.path.clone();
-        let lane = state.destinations.entry(path.clone()).or_default();
+        let path = Arc::clone(&job.dest.path);
+        let lane = state.destinations.entry(Arc::clone(&path)).or_default();
         let ready = !lane.busy && lane.queued.is_empty();
         lane.queued.push_back(job);
         state.queued += 1;
@@ -264,7 +265,7 @@ fn start_secrets() -> Option<SyncSender<SecretJob>> {
 pub fn append(dest: &DiskDest, bytes: &[u8]) -> DiskReport {
     let due = dest
         .rotate_at
-        .is_some_and(|limit| std::fs::metadata(&dest.path).is_ok_and(|m| m.len() >= limit));
+        .is_some_and(|limit| std::fs::metadata(&*dest.path).is_ok_and(|m| m.len() >= limit));
 
     let truncate = due && dest.rotate == DiskRotate::Truncate;
     let (renamed, faults) = match dest.rotate {
@@ -276,7 +277,7 @@ pub fn append(dest: &DiskDest, bytes: &[u8]) -> DiskReport {
         .write(true)
         .append(!truncate)
         .truncate(truncate)
-        .open(&dest.path);
+        .open(&*dest.path);
     let rotated = renamed;
     let report = |step, error| DiskReport {
         step,

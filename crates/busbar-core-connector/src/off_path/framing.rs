@@ -2,10 +2,49 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! What `framer` fixes once per process: the host clock's epoch, read by the process's first
-//! reading and never again.
+//! reading and never again. Beside it, the framed session's housekeeping-tick walk over the read
+//! blocks a listener's connections hold (once per tick, never per request).
 
-use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+
+use crate::conns::framed_stream::session::{keep_read_block, ReadHolders};
+
+impl ReadHolders {
+    /// THE HOUSEKEEPING TICK'S WALK: each holder is kept or asked to let its block go
+    /// ([`keep_read_block`]); entries of connections that are gone are dropped. No lock is held
+    /// while a connection is woken. Returns how many were asked.
+    pub fn walk(&self) -> usize {
+        let mut held = std::mem::take(
+            &mut *self
+                .held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let mut asked = 0;
+        held.retain(|keep| {
+            if Arc::strong_count(keep) == 1 {
+                return false;
+            }
+            if keep_read_block(keep.active.swap(false, Ordering::AcqRel)) {
+                return true;
+            }
+            keep.release.store(true, Ordering::Release);
+            keep.wake.wake();
+            asked += 1;
+            false
+        });
+        let mut now = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Whoever registered during the walk is kept after the walked list, in one array.
+        held.append(&mut *now);
+        *now = held;
+        asked
+    }
+}
 
 /// The one instant every host-clock reading (`framer::now_ns`) and every instant it names
 /// (`framer::instant_of`) counts from.
