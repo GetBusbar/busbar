@@ -42,6 +42,8 @@ fn candidate<'a>(
                 ..
             }
         ),
+        // Every trusted publisher (Busbar or configured) is floored; an allow_untrusted row is not.
+        trusted: matches!(row.trust, Trust::Trusted { .. }),
         linked: row.linked,
         rollback_pinned: pins.get(&row.name) == Some(&row.version),
     }

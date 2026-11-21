@@ -257,11 +257,15 @@ code-execution foothold. **Mitigation:**
   out-of-scope names and authenticated revocations are hard refusals regardless of that flag
   (`crates/plugin-loader/src/sign.rs`). Signature provenance grants no runtime egress privilege.
 - **Version floors.** `plugins.min_versions` requires trusted proof at or above an explicit floor.
-  The current code also retains Busbar-specific automatic high-water and rollback handling
-  (`crates/plugin-loader/src/sign.rs`, `crates/busbar/src/root/durability/plugin_floor.rs`).
-  Its persisted state inherits Store durability. This is not evidence of equal automatic
-  anti-rollback handling for every publisher. **Release gate:** publisher-neutral lifecycle and
-  runtime permissions must be qualified for configured publishers as well as Busbar packages.
+  Every trusted publisher, configured ones as well as Busbar, also gets an automatic per-name
+  high-water mark: an older validly signed release of a plugin this deployment has loaded is
+  refused, and only the audited `plugins/rollback` pin admits it, for that name only, without
+  lowering the persisted floor (`crates/busbar-artifact-verifier/src/sign.rs`,
+  `crates/plugin-loader/src/off_path/highwater.rs`,
+  `crates/busbar-kernel/src/persistence/plugin_floor.rs`). An `allow_untrusted` load proves no
+  version and carries no automatic floor. The persisted floor inherits Store durability.
+  **Release gate:** publisher-neutral runtime permissions must be qualified for configured
+  publishers as well as Busbar packages.
 - **Root lifecycle.** Multiple named roots are accepted through build-time `BUSBAR_RELEASE_PUBKEY`.
   A root-signed keys document can rotate or revoke delegated release signers; it cannot install
   or revoke an embedded engine root. Root replacement needs an authenticated engine update.
