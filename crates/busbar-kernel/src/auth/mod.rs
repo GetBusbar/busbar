@@ -881,11 +881,6 @@ impl AdminStrips {
             .map(|strip| (&*strip.name, strip.place))
             .chain(own)
     }
-
-    /// Whether nothing is named.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.lines().next().is_none()
-    }
 }
 
 #[derive(Debug, Default)]
