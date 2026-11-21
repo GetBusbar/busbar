@@ -127,7 +127,7 @@ struct RegistrationWindow {
 
 impl super::shared::Shared {
     /// Every schema the issuer's store scope holds: named once, when the scope is opened.
-    pub(crate) fn schemas() -> Vec<String> {
+    pub(crate) fn schemas() -> Vec<&'static str> {
         [
             "bucket", "family", "uc", "key", "ix.tok", "ix.rt", "ix.code", "ix.par", "ix.dev",
             "ix.cons", "ix.fam", "ix.subj", "session", "stake", "replay",
@@ -234,7 +234,7 @@ impl super::shared::Shared {
             .map_err(|_| super::cold::signing_key_undecodable())?;
         let sealed = seal_signing_key(custody, text.as_bytes())?;
         self.submit(Self::candidate(
-            &super::shared::atomic_schema("key"),
+            super::shared::atomic_schema("key"),
             "signing",
             Some(body),
             sealed.into_bytes(),
@@ -267,7 +267,7 @@ impl super::shared::Shared {
 
         match self
             .submit(Self::candidate(
-                &super::shared::atomic_schema("key"),
+                super::shared::atomic_schema("key"),
                 "signing",
                 None,
                 sealed.into_bytes(),
@@ -601,30 +601,71 @@ fn plain_metadata(server: &AsServer) -> bytes::Bytes {
     bytes::Bytes::from(document)
 }
 
-type BuildFuture = std::pin::Pin<Box<dyn std::future::Future<Output = IssuerHandle> + Send>>;
+type BuildFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<IssuerHandle, String>> + Send>>;
 
-/// The seam's `build`: one generation, never a failure. A generated signing key is sealed under
-/// the at-rest keys core hands over ([`IssuerBuild::custody`]); with none and no `signing_key`, the
-/// generation stays dormant (fail closed): no private key is kept in the clear.
+/// The seam's `build`: one generation, or why what the operator wrote cannot be served, naming the
+/// key ([`generation`]). A generated signing key is sealed under the at-rest keys core hands over
+/// ([`IssuerBuild::custody`]); with none and no `signing_key`, no private key is kept in the clear.
 pub(crate) fn seam_build<C: crate::Connections>(build: IssuerBuild) -> BuildFuture {
     let custody = build.custody.clone();
-    Box::pin(async move { Arc::new(generation::<C>(build, custody).await) as IssuerHandle })
+    Box::pin(async move {
+        generation::<C>(build, custody)
+            .await
+            .map(|generation| Arc::new(generation) as IssuerHandle)
+    })
 }
 
 /// Why a generation serves nothing. Named in its one boot line.
 enum Dormant {
     /// A precondition is not met: info, it is a deployment that does not issue.
     Unmet(&'static str),
-    /// The configuration cannot be served as written: warn, the operator asked for something.
+    /// The configuration cannot be served as it stands. With an `oauth_as:` block written this is
+    /// the operator's ask refused: the build fails, naming the key. With none it is a deployment
+    /// that never asked: warn, and serve nothing.
     Refused(String),
+}
+
+/// `oauth_as.signing_key` as written is a base64 PKCS#8 v1 DER P-256 private key, or why not.
+/// Judged before any precondition, so a deployment that does not issue yet learns it too.
+fn judge_key_material(b64: &str) -> Result<(), AsBuildError> {
+    use base64::Engine as _;
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| AsBuildError::SigningKeyMaterial(e.to_string()))?;
+    Es256Key::from_pkcs8_der(String::new(), &der).map_err(AsBuildError::SigningKey)?;
+    Ok(())
+}
+
+/// The refusal of an apply that moves the admin origin away from the one bound at boot.
+fn admin_moved(bound: &Result<String, String>, candidate: &Result<String, String>) -> String {
+    let named = |origin: &Result<String, String>| match origin {
+        Ok(origin) => format!("`{origin}`"),
+        Err(_) => "no address busbar can know (admin_listen is not loopback)".to_string(),
+    };
+    format!(
+        "admin_listen or admin_tls changed: the admin listener was bound once at boot at {} and \
+         the issuer of core credentials publishes its operator approval pages there; this \
+         configuration names {}. An apply cannot move a bound listener or what was published \
+         for it. Restart busbar to apply it.",
+        named(bound),
+        named(candidate)
+    )
 }
 
 /// Build one generation from `build`. `custody` seals a generated signing key; with none, only a
 /// configured `signing_key` (or a key a predecessor already holds) can sign.
+///
+/// A missing precondition (no `public_url`, no core store, no route that admits what it issues)
+/// is a dormant generation. What the operator wrote and this owner cannot serve is an `Err` naming
+/// the key, so boot and the apply are refused: an `oauth_as:` block that cannot be built (its
+/// settings, its `signing_key`, an `issuer` other than `public_url`, nothing to sign with), and a
+/// reload that moves the admin origin of an issuer that publishes approval pages (a block is
+/// written, or the running generation serves).
 pub(crate) async fn generation<C: crate::Connections>(
     build: IssuerBuild,
     custody: Option<Arc<KeyCustody>>,
-) -> Generation {
+) -> Result<Generation, String> {
     let IssuerBuild {
         block,
         secrets,
@@ -635,43 +676,64 @@ pub(crate) async fn generation<C: crate::Connections>(
         admin_origin,
         custody: _,
     } = build;
+    let written = block.is_some();
     let prior = prior.and_then(|p| p.downcast::<Generation>().ok());
+
+    let cfg = crate::config::settings_of(block.as_ref())?;
+    let key_material = match &cfg.signing_key {
+        None => None,
+        Some(_) => {
+            let value = secrets
+                .iter()
+                .find(|(path, _)| path == crate::config::SIGNING_KEY_PATH)
+                .map(|(_, value)| value)
+                .ok_or_else(|| {
+                    format!(
+                        "{}: the reference was not resolved",
+                        crate::config::SIGNING_KEY_PATH
+                    )
+                })?;
+            judge_key_material(value.as_str()).map_err(|why| why.to_string())?;
+            Some(value)
+        }
+    };
+
     // The admin listener is bound once, at boot, and every pending login was sent to the address
-    // it published: an apply cannot move it, a restart can.
+    // it published: an apply cannot move it, a restart can. An issuer that publishes approval
+    // pages refuses the apply; one that issues nothing keeps the boot address.
     let admin_origin = match &prior {
-        Some(prior) => {
-            if prior.admin_origin != admin_origin {
-                tracing::warn!(
-                    "core issuer: admin_listen or admin_tls changed; the admin listener is bound \
-                     once at boot and its operator approval pages keep the address published \
-                     then. Restart busbar to apply it."
-                );
+        Some(prior) if prior.admin_origin != admin_origin => {
+            if written || prior.serving.is_some() {
+                return Err(admin_moved(&prior.admin_origin, &admin_origin));
             }
+            tracing::warn!(
+                "core issuer: admin_listen or admin_tls changed; the admin listener is bound \
+                 once at boot and its operator approval pages keep the address published \
+                 then. Restart busbar to apply it."
+            );
             prior.admin_origin.clone()
         }
+        Some(prior) => prior.admin_origin.clone(),
         None => admin_origin,
     };
     let carried_before = prior.as_ref().and_then(|p| p.carried.clone());
-    let dormant = |why: Dormant| {
+    let dormant = |why: Dormant| -> Result<Generation, String> {
         match why {
             Dormant::Unmet(what) => {
                 tracing::info!("core issuer: serving nothing: {what}");
             }
+            Dormant::Refused(why) if written => return Err(why),
             Dormant::Refused(why) => {
                 tracing::warn!("core issuer: serving nothing: {why}");
             }
         }
-        Generation {
+        Ok(Generation {
             serving: None,
             carried: carried_before.clone(),
             admin_origin: admin_origin.clone(),
-        }
+        })
     };
 
-    let cfg = match crate::config::settings_of(block.as_ref()) {
-        Ok(cfg) => cfg,
-        Err(why) => return dormant(Dormant::Refused(why)),
-    };
     let Some(public_url) = public_url else {
         return dormant(match &cfg.issuer {
             Some(issuer) => Dormant::Refused(
@@ -679,6 +741,10 @@ pub(crate) async fn generation<C: crate::Connections>(
             ),
             None => Dormant::Unmet("public_url is not set, so it has no identity"),
         });
+    };
+    let identity = match AsIdentity::from_cfg(&cfg, &public_url) {
+        Ok(identity) => identity,
+        Err(why) => return dormant(Dormant::Refused(why.to_string())),
     };
     let Some(store) = store else {
         return dormant(Dormant::Unmet(
@@ -690,25 +756,6 @@ pub(crate) async fn generation<C: crate::Connections>(
             "no route admits core-issued credentials, so no token it issued would be admitted",
         ));
     }
-    let identity = match AsIdentity::from_cfg(&cfg, &public_url) {
-        Ok(identity) => identity,
-        Err(why) => return dormant(Dormant::Refused(why.to_string())),
-    };
-    let key_material = match identity.signing_key() {
-        None => None,
-        Some(_) => match secrets
-            .iter()
-            .find(|(path, _)| path == crate::config::SIGNING_KEY_PATH)
-        {
-            Some((_, value)) => Some(value),
-            None => {
-                return dormant(Dormant::Refused(format!(
-                    "{}: the reference was not resolved",
-                    crate::config::SIGNING_KEY_PATH
-                )))
-            }
-        },
-    };
     let carried = match carried_before.clone() {
         Some(carried) => carried,
         None if key_material.is_none() && custody.is_none() => {
@@ -742,10 +789,10 @@ pub(crate) async fn generation<C: crate::Connections>(
     let mut issuer = match built {
         Ok(issuer) => issuer,
         Err(why) => {
-            return Generation {
+            return dormant(Dormant::Refused(why.to_string())).map(|generation| Generation {
                 carried: Some(carried),
-                ..dormant(Dormant::Refused(why.to_string()))
-            }
+                ..generation
+            })
         }
     };
     if let Err(why) = &admin_origin {
@@ -758,11 +805,11 @@ pub(crate) async fn generation<C: crate::Connections>(
         issuer.server(),
         std::time::Duration::from_secs(60),
     ));
-    Generation {
+    Ok(Generation {
         serving: Some(issuer),
         carried: Some(carried),
         admin_origin,
-    }
+    })
 }
 
 /// Holds the sweep's work alive; the clock task ends when it drops.
