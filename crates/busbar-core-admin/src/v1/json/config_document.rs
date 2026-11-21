@@ -339,7 +339,11 @@ pub(super) async fn apply(
                 (Some(config_path), Some(loaded.providers_path)),
                 Some(&snapshot),
                 &snapshot.root_rules,
-            )).await.map_err(|_| AdminError::Validation("patched configuration failed runtime validation".into()))?;
+            )).await.map_err(|error| {
+                // The operator's log names why, as a boot refusal does; the public answer stays generic.
+                tracing::warn!(%error, "a configuration edit failed runtime validation; the running generation is unchanged");
+                AdminError::Validation("patched configuration failed runtime validation".into())
+            })?;
             busbar_kernel::config::readback::ConfiguredView::capture_documents(
                 &mut next, &loaded.deploy, &loaded.defs,
             );

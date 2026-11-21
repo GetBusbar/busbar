@@ -441,6 +441,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tikv-jemallocator",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -470,7 +471,6 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
- "serde_json",
  "smallvec",
  "socket2",
  "time",
@@ -509,6 +509,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "zeroize",
 ]
 
