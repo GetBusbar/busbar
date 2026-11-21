@@ -126,12 +126,25 @@ impl HeadFeed {
         }
     }
 
+    /// Bind to the Bootstrap key itself (`key_cert = 0` pages): the fixtures' signer layout.
+    #[cfg(test)]
     pub(super) fn bind_original(
         &self,
         journal: Arc<RuntimeJournal>,
         key: busbar_kernel_audit::AuditVerifyingKey,
     ) -> Result<(), &'static str> {
-        self.original.bind(journal, key, self.head())
+        self.original.bind(journal, key, self.head(), false)
+    }
+
+    /// Bind the original chain to the live key. `certified`: the key is this boot's delegated
+    /// key, so no page verifies until its Bootstrap certificate is confirmed and certified.
+    pub(super) fn bind_original_live(
+        &self,
+        journal: Arc<RuntimeJournal>,
+        key: busbar_kernel_audit::AuditVerifyingKey,
+        certified: bool,
+    ) -> Result<(), &'static str> {
+        self.original.bind(journal, key, self.head(), certified)
     }
 
     pub(crate) fn register_original_receiver(
