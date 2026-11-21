@@ -18,8 +18,14 @@ use busbar_contract::crypto::{self, PublicKey, SigAlg};
 
 use crate::{
     AuditVerifyingKey, BreakNotice, Fingerprint, NotaryKeyRecord, Stamp, StampKind, LINK_RECIPE,
-    NOTARY_KEY_RECORD_DOMAIN,
+    LINK_RECIPE_V2, NOTARY_KEY_RECORD_DOMAIN,
 };
+
+/// Whether `recipe` names a link line (`link.v1` or `link.v2`): one that carries no signature of
+/// its own and is vouched for only by a page stamp over its walk.
+fn is_link(recipe: &str) -> bool {
+    recipe == LINK_RECIPE || recipe == LINK_RECIPE_V2
+}
 
 /// One accessor's result: the value, or the refusal the verifier reports.
 pub type Read<T> = Result<T, &'static str>;
@@ -466,7 +472,7 @@ pub fn verify<R: LinkedRange, H: TrustedHead>(
             if !hex(hash, 32) || line.digest()? != hash {
                 return Err("a record does not hash to its published fields");
             }
-            if recipe != LINK_RECIPE {
+            if !is_link(recipe) {
                 signed(*line, keys)?;
                 if let Some(checked) = authenticated.get_mut(index) {
                     *checked = true;
@@ -601,7 +607,7 @@ pub fn verify<R: LinkedRange, H: TrustedHead>(
             let seq = line.seq()?;
             if page.from <= seq && seq <= page.to {
                 let recipe = line.recipe()?;
-                if recipe != LINK_RECIPE && recipe != NOTARY_KEY_RECORD_DOMAIN {
+                if !is_link(recipe) && recipe != NOTARY_KEY_RECORD_DOMAIN {
                     return Err("a page covers a legacy line");
                 }
                 if let Some(checked) = authenticated.get_mut(index) {
