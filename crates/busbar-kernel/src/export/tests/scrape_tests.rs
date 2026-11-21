@@ -222,7 +222,7 @@ fn hook_families_serve_what_the_generations_native_hooks_reported() {
     let mut app = (*base).clone();
     app.hook_registry.insert(
         "hns-ranker".to_owned(),
-        serde_json::from_value(serde_json::json!({"kind": "gate", "module": "test-hook"}))
+        busbar_contract::json::parse_str(r#"{"kind": "gate", "module": "test-hook"}"#)
             .expect("hook"),
     );
     let families = hook_families(&app);
