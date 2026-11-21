@@ -907,6 +907,9 @@ async fn answer(
                 Ok(allocation) => allocation.with_downgrades(billing.governance()),
                 Err(_) => return failed(StatusCode::SERVICE_UNAVAILABLE),
             };
+            // BUDGET-FLEET-CAP: on a shared store, top up this node's fleet credit before
+            // admission.
+            allocation.prepare_fleet_caps().await;
             let Some(original_route) = seat.retain_route(&invocation.context, route.route) else {
                 return failed(StatusCode::SERVICE_UNAVAILABLE);
             };
