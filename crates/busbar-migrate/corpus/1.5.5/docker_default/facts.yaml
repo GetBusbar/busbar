@@ -1,0 +1,5 @@
+# v1.5.5 shipped this file as docker/config.yaml, with its providers.yaml.
+operator_modules: [admin-tokens]
+env:
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
