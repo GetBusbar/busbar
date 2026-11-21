@@ -133,6 +133,31 @@ pub struct PlaneDescribe {
     /// D_HEAD_SPAN*: the head-field rules of the entry-span choice, in describe order, at most 64.
     /// Empty: the plane states none, and its routes open their D_ROUTE_SPAN alone.
     pub head_spans: Vec<HeadSpan>,
+    /// D_ROUTE_CHARGES*: (route, the money units it may charge), at most one per route, each on a
+    /// declared route whose admission moves money and naming only declared usage classes
+    /// (`vocab::route1::charges`). A route without one charges every declared class; one with no
+    /// name is a counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS).
+    pub route_charges: Vec<(u32, Arc<[Box<str>]>)>,
+    /// D_MOUNT, at most once: the path below core's `public_url` at which the instance is one protected
+    /// resource ([`mount_ok`]). `None`: the plane states none (a describe written before the item).
+    pub mount: Option<Box<str>>,
+}
+
+/// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
+/// (`[A-Za-z0-9._~-]`), none empty, `.` or `..` (so the resource `<public_url><mount>` is a path no
+/// normalisation moves), no trailing `/`, at most 128 bytes.
+fn mount_ok(mount: &str) -> bool {
+    mount.len() <= 128
+        && mount.strip_prefix('/').is_some_and(|path| {
+            path.split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment != "."
+                    && segment != ".."
+                    && segment
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+            })
+        })
 }
 
 /// The spans core opens itself: a plane may not state either as a route's entry span.
@@ -255,6 +280,8 @@ pub fn decode_describe(
     let mut attempt_classes: Vec<Box<str>> = Vec::new();
     let mut headers: Vec<(u32, &str)> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
+    // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
+    let mut charges: Vec<&[u8]> = Vec::new();
     let (mut public_url_path, mut caller_upstreams_path) = (false, false);
     for rec in describe {
         let rec = rec.map_err(|_| DescribeInvalid("describe"))?;
@@ -572,6 +599,14 @@ pub fn decode_describe(
                 }
                 d.route_spans.push((h.route, name.into()));
             }
+            t::D_ROUTE_CHARGES => charges.push(rec.body),
+            t::D_MOUNT => {
+                let bad = DescribeInvalid("describe.mount");
+                let mount = rec.text().map_err(|_| bad)?;
+                if !mount_ok(mount) || d.mount.replace(mount.into()).is_some() {
+                    return Err(bad);
+                }
+            }
             t::D_HEAD_SPAN => {
                 let rule = head_span(rec.body)?;
                 if d.head_spans.len() == 64 {
@@ -742,6 +777,7 @@ pub fn decode_describe(
     {
         return Err(DescribeInvalid("describe.legacy_class"));
     }
+    route_charges(&mut d, &charges)?;
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
@@ -752,6 +788,44 @@ pub fn decode_describe(
     decode_provider_schema(describe).map_err(|_| DescribeInvalid("describe.provider_schema"))?;
     route_admission_rules(&d, methods)?;
     Ok(d)
+}
+
+/// DESIGN-REFINE MONEY-DECLARED-UNITS: each D_ROUTE_CHARGES item names a declared route whose
+/// admission moves money, at most once, and only classes this describe declares (the contract's one
+/// function, `vocab::route1::charges`). Judged after the walk, so the items may stand in any order.
+fn route_charges(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), DescribeInvalid> {
+    let bad = DescribeInvalid("describe.route_charges");
+    for body in bodies {
+        let route = body
+            .get(..4)
+            .map(|id| u32::from_le_bytes([id[0], id[1], id[2], id[3]]))
+            .ok_or(bad)?;
+        let money = d
+            .route_admissions
+            .iter()
+            .find(|a| a.route == route)
+            .map(|a| a.money);
+        let declared = |class: &str| d.usage_classes.iter().any(|u| &*u.class == class);
+        let (route, names) = route1::charges(body, money, &declared).map_err(|fault| {
+            tracing::error!(
+                route,
+                ?fault,
+                "a plane route's money units break a load rule: the image is refused"
+            );
+            bad
+        })?;
+        if !d.routes.iter().any(|r| r.route == route)
+            || d.route_charges.iter().any(|(r, _)| *r == route)
+        {
+            return Err(bad);
+        }
+        let names = names
+            .map(|name| name.map(Box::<str>::from))
+            .collect::<Result<Arc<[Box<str>]>, _>>()
+            .map_err(|_| bad)?;
+        d.route_charges.push((route, names));
+    }
+    Ok(())
 }
 
 /// Plane 2.0: a route is one D_ROUTE and exactly one D_ROUTE_ADMISSION, every field stated, no default.
@@ -2209,6 +2283,14 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             .map(|(_, class)| *class)
     }
 
+    fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
+        self.describe
+            .route_charges
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, names)| &names[..])
+    }
+
     fn dialects(&self) -> &[Box<str>] {
         &self.describe.dialects
     }
@@ -2250,6 +2332,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn checked_kinds(&self) -> &[Box<str>] {
         &self.describe.checked_kinds
+    }
+
+    fn mount(&self) -> Option<&str> {
+        self.describe.mount.as_deref()
     }
 
     fn refusal_envelope(&self, route: u32) -> bool {
