@@ -23,9 +23,13 @@ use super::{
     probe_wait, Attempted, Candidate, Failure, Members, Need, ProbeOutcome, SendFailed, UpReply,
     UpSend, Wants, Whole,
 };
+use busbar_plugin_abi::host_side::caller::BoxFut;
+
+use crate::plane_driver::port_intents::{IntentHost, Looked, Resolver};
 use crate::plane_driver::port_session::{
     finish, Calls, Effects, Origin, SessionError, Task, ToClient, UpExchange, Violation,
 };
+use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 
 /// The attempt walk, driven to its end on a test runtime.
 fn run_attempts<K: Calls + ?Sized, M: Members, S: UpSend>(
@@ -38,7 +42,14 @@ fn run_attempts<K: Calls + ?Sized, M: Members, S: UpSend>(
     effects: &dyn Effects,
 ) -> Result<Attempted, SessionError> {
     finish(super::run_attempts(
-        task, wants, dialect, model, members, send, effects,
+        task,
+        wants,
+        dialect,
+        model,
+        members,
+        send,
+        &Resolver::new(&NoIntents, None),
+        effects,
     ))
 }
 
@@ -56,6 +67,46 @@ fn probe_member<K: Calls + ?Sized, S: UpSend>(
     ))
 }
 use crate::retry::{Retry, RetryPolicy, RetrySite};
+
+/// A records host with nothing behind it: the walk's own resolver where a test's plane states no intent. Shared
+/// with the duplex walk's tests.
+pub(crate) struct NoIntents;
+impl IntentHost for NoIntents {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        _: &'a [u8],
+        _: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+}
 
 #[derive(Clone)]
 enum It {
@@ -1672,6 +1723,7 @@ async fn request_once(
         "m",
         &mut walk.members(),
         &mut walk.sender(),
+        &Resolver::new(&NoIntents, None),
         &Quiet,
     )
     .await

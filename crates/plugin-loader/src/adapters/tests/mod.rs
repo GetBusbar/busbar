@@ -6,6 +6,7 @@
 mod growth_describe;
 mod head_span;
 mod pull_scopes;
+mod requires_section;
 mod retain_max;
 mod route_span;
 mod t_protocol;

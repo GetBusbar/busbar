@@ -134,6 +134,85 @@ fn a_decisions_section_with_no_owning_plane_is_refused_as_an_unknown_key() {
     );
 }
 
+/// The recognizer a read gets from admitted plane instances that each require sections
+/// (`D_REQUIRES_SECTION`, carried on the grammar).
+fn names_requiring(planes: &[(&str, &[&str])]) -> SectionNames {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    SectionNames::of(
+        &Grammar::new(Default::default(), Default::default(), Vec::new())
+            .with_items(
+                planes
+                    .iter()
+                    .map(|(name, _)| Item {
+                        kind: ItemKind::Section,
+                        name: (*name).to_owned(),
+                        module: "plane".to_owned(),
+                        image: "linked".to_owned(),
+                        standing: Standing::Counts,
+                    })
+                    .collect(),
+            )
+            .with_required_sections(planes.iter().map(|(name, required)| {
+                (
+                    (*name).to_owned(),
+                    required.iter().map(|s| (*s).to_owned()).collect(),
+                )
+            })),
+    )
+}
+
+#[test]
+fn a_section_a_described_plane_requires_is_refused_with_the_1_5_5_missing_field_text() {
+    const NO_CATALOG: &str = "listen: \"127.0.0.1:0\"\n";
+    let requiring = || names_requiring(&[("llm", &["providers"])]);
+    let read =
+        |text: &str| busbar_contract::yaml::with_deserializer(text, |d| read_named(d, requiring()));
+
+    let err = read(NO_CATALOG).expect_err("the llm plane requires `providers`");
+    assert_eq!(err.to_string(), "missing field `providers`");
+    let value: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(NO_CATALOG).unwrap();
+    let err = read_named(busbar_contract::yaml::deserializer(value), requiring())
+        .expect_err("the in-memory path agrees");
+    assert_eq!(err.to_string(), "missing field `providers`");
+
+    read("listen: \"127.0.0.1:0\"\nproviders: {}\n")
+        .expect("a document carrying the required section reads");
+    busbar_contract::yaml::with_deserializer(NO_CATALOG, |d| {
+        read_named(d, names_requiring(&[("llm", &[])]))
+    })
+    .expect("a plane requiring nothing leaves `providers` omissible");
+}
+
+#[test]
+fn every_section_any_admitted_plane_requires_is_required() {
+    let names = names_requiring(&[("llm", &["providers", "extra"]), ("mcp", &["providers"])]);
+    let err = busbar_contract::yaml::with_deserializer("providers: {}\n", |d| {
+        read_named(d, names.clone())
+    })
+    .expect_err("`extra` is required too");
+    assert_eq!(err.to_string(), "missing field `extra`");
+}
+
+#[test]
+fn the_document_reader_refuses_a_document_omitting_a_required_section() {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    let grammar = Grammar::empty()
+        .with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "llm".to_owned(),
+            module: "plane".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }])
+        .with_required_sections([("llm".to_owned(), vec!["providers".to_owned()])]);
+    let err = deploy_from_yaml_str("listen: \"127.0.0.1:0\"\n", &grammar)
+        .expect_err("the llm plane requires `providers`")
+        .to_string();
+    assert!(err.contains("missing field `providers`"), "{err}");
+    deploy_from_yaml_str("listen: \"127.0.0.1:0\"\nproviders: {}\n", &grammar)
+        .expect("a document carrying `providers` reads");
+}
+
 #[test]
 fn no_section_is_required_and_an_omitted_one_reads_empty() {
     let read = |text: &str| busbar_contract::yaml::with_deserializer(text, |d| read_with(d, &[]));
