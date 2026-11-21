@@ -440,7 +440,7 @@ async fn carried<P: Reply>(
     let tunnel = route.tunnel.map(
         |tunnel| match tunnel.target.parse::<std::net::SocketAddr>() {
             Ok(at) => Tunnel::to_address(tunnel.hop, at, None),
-            Err(_) => Tunnel::to_name(tunnel.hop, &tunnel.target, None),
+            Err(_) => Tunnel::to_name(tunnel.hop, tunnel.target, None),
         },
     );
     let tls = if to.https {
