@@ -104,13 +104,14 @@ struct Rig {
 impl Rig {
     /// One write of `path`, built as `KernelServices::record_write` builds it, and pushed.
     fn push(&self, path: Path, key: &[u8], value: RecordBytes) {
+        let key: Arc<[u8]> = Arc::from(key);
         let started = self.batcher.push_with(|| {
             let (seq, value, chain) = match path {
                 Path::Overlay => {
                     let shared = Arc::new(value);
                     let seq =
                         self.pending
-                            .enqueue(&self.instance, self.schema.as_str(), key, &shared);
+                            .enqueue(&self.instance, self.schema.as_str(), &key, &shared);
                     (seq, WriteBytes::Shared(shared), None)
                 }
                 Path::Chained => (0, WriteBytes::Own(value), Some(self.framing)),
@@ -119,7 +120,7 @@ impl Rig {
             Write {
                 instance: Arc::clone(&self.instance),
                 schema: self.schema,
-                key: busbar_kernel::host_records::WriteKey::Bytes(key.to_vec()),
+                key: busbar_kernel::host_records::WriteKey::Bytes(key),
                 value,
                 seq,
                 owed: Owed::new(Box::new(|_| {})),

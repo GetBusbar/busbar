@@ -2136,12 +2136,13 @@ impl KernelServices {
         &self.pending
     }
 
-    /// The write keeps `key` as its own: the caller hands it over, it is not copied.
+    /// The write keeps `key` as its own: the caller hands it over, it is not copied, and the
+    /// write's overlay row shares it.
     pub fn record_write(
         &self,
         caller: &Caller,
         kind: &str,
-        key: Vec<u8>,
+        key: Arc<[u8]>,
         value: RecordBytes,
         acked: Acked,
     ) -> Result<(), &'static str> {
