@@ -296,6 +296,12 @@ pub enum Violation {
     LateForward,
     /// FORWARD (or a WANT/EXPECT) in an answer that is not a `request` or `piece(FROM_CORE)` answer.
     ForwardOutOfPlace(Origin),
+    /// A deferred FORWARD (in a `piece(FROM_CORE)` answer) beside an intent: it may carry its wants, EXPECT*,
+    /// the accounting items and the writes (STORE, DELETE, COMMIT), never an intent core resolves (IF plane.rs
+    /// `piece`, round 18).
+    ForwardBesideIntent,
+    /// UP_NEW on a session with no current target: none is set before a FORWARD (IF plane.rs `UpNew`, round 18).
+    NoTarget,
     /// A to-client item after the response's END.
     AfterEnd,
     /// A USAGE the session may not keep (class, scale or source).
@@ -647,6 +653,16 @@ pub trait ClientSink: Send + Sync {
     /// the walk (refused at admission, or answered by its plane alone) tells nothing. Default: not
     /// kept.
     fn routed(&self, _member: Option<&str>) {}
+
+    /// THE CORE-DECIDED END of this client side, where it has one: fired when core ends the
+    /// request itself (its key revoked, disabled, rotated or expired, a drain, a deadline, its
+    /// connection gone). A session waiting on its far end lets the far end go when it fires, as
+    /// when the client went away, so the unit settles at the cut, billed the usage its plane
+    /// stated before it, and not when the far end next speaks. Default: none (the session learns
+    /// the client is gone only at its next item).
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        None
+    }
 }
 
 /// A running session goes on only while its unit is within budget: once the money cut the unit at its spend
@@ -683,10 +699,25 @@ pub async fn hand_out(effects: &dyn Effects, items: &mut Vec<ToClient>) -> bool 
     }
 }
 
+/// What a deferred FORWARD may carry from the answer's intents (IF plane.rs `piece`, round 18): the writes core
+/// applies before its next call (STORE, DELETE, COMMIT) and the HANDLE they run in. Every other intent is one
+/// core resolves and answers with a piece, which a forwarded answer has no place for.
+fn beside_forward(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Store { .. }
+            | Intent::Delete { .. }
+            | Intent::Commit { .. }
+            | Intent::Handle { .. }
+    )
+}
+
 /// The once rules of one session.
 #[derive(Debug, Default)]
 pub struct Once {
     forwarded: bool,
+    /// The session was opened on a target core named (`probe`): its exchanges have one without a FORWARD.
+    targeted: bool,
     responded: bool,
     ended: bool,
 }
@@ -950,6 +981,9 @@ impl Answer {
                 upstream_placed(origin)?;
                 if exchange == 0 {
                     return Err(Violation::BadExchange);
+                }
+                if !(once.forwarded || once.targeted) {
+                    return Err(Violation::NoTarget);
                 }
                 let at = self.begin_exchange(exchange);
                 self.exchanges[at].carrier = carrier;
@@ -1488,24 +1522,25 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if req.identity != data.identity().identity_records() {
                 return Err(not_driven("the plane input carries another identity"));
             }
-            if req.method != data.snapshot().method()
-                || req.path != data.snapshot().path()
-                || req.query != data.snapshot().query()
-            {
-                return Err(not_driven("the plane input names another method or target"));
-            }
-            if body != data.snapshot().body() {
-                return Err(not_driven("the plane input carries another body"));
-            }
-            // The plane is lent the snapshot's fields by the one rule that lends them (`HttpIn::each_header`):
-            // never a client credential field nor a declared carrier, whatever the route's chain read, and never
-            // the route's withheld carriers. No credential is ever lent to make the two heads equal.
+            // The plane is lent the snapshot's query and fields by the one rule that lends them (`HttpIn::query`,
+            // `HttpIn::each_header`): never a client credential field nor a declared carrier, whatever the
+            // route's chain read, and never the route's withheld carriers. No credential is ever lent to make
+            // the two heads equal.
             let mut admitted = super::port::HttpIn::new(
                 super::port::HttpHead::Snapshot(Arc::clone(data.snapshot())),
                 bytes::Bytes::new(),
                 req.request_id,
             );
             admitted.withhold(Arc::clone(data.withheld()));
+            if req.method != data.snapshot().method()
+                || req.path != data.snapshot().path()
+                || req.query != &*admitted.query()
+            {
+                return Err(not_driven("the plane input names another method or target"));
+            }
+            if body != data.snapshot().body() {
+                return Err(not_driven("the plane input carries another body"));
+            }
             let mut lent = req.headers.iter();
             let mut same = true;
             admitted.each_header(|name, value| {
@@ -1595,7 +1630,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let declaration = FrozenUsage::of(calls, None, None)?;
         let usage = SessionUsage::declared(Arc::clone(&declaration.classes));
         let invocation = effects.invocation().cloned();
-        let mut once = Once::default();
+        let mut once = Once {
+            targeted: true,
+            ..Once::default()
+        };
         let mut answer = Answer::default();
         let session = calls
             .probe(target, &mut |out| {
@@ -1789,6 +1827,11 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let called = calls.piece(session, from, exchange, flags, bytes, &mut |out| {
             answer.take(&out, origin, once, &buffered);
         });
+        if answer.forward.is_some() && answer.intents.iter().any(|intent| !beside_forward(intent)) {
+            answer
+                .violation
+                .get_or_insert(Violation::ForwardBesideIntent);
+        }
         let answer = self.settle(called, answer)?;
         buffered.release();
         Ok(answer)

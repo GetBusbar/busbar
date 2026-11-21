@@ -312,6 +312,22 @@ fn create_dir_all_propagates_a_genuine_non_already_exists_error() {
 }
 
 #[test]
+fn create_dir_all_refuses_an_existing_regular_file() {
+    let sc = Scratch::new("mkdir-onto-file");
+    let file = sc.path("regular-file");
+    std::fs::write(&file, b"keep this file").unwrap();
+
+    let err = create_dir_all(&file)
+        .expect_err("a regular file at the path is not the directory the caller asked for");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists, "{err:?}");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        b"keep this file",
+        "the existing file is left as it was"
+    );
+}
+
+#[test]
 fn create_dir_all_concurrent_racers_all_succeed_on_the_same_new_path() {
     let sc = Scratch::new("mkdir-race");
     let target = std::sync::Arc::new(sc.dir.join("race-a").join("race-b").join("race-c"));
