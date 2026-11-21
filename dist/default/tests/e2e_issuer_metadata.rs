@@ -27,11 +27,10 @@ const MCP_ROUTE: u32 = 2;
 /// bound where core reads it (`tools.routes.<id>.audience`; core never reads the plane's own
 /// `canonical_uri` word), and the issuer's settings block as written.
 fn issuing(block: &str) -> Deployment {
-    Deployment::new("issuer-metadata").section(&format!(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{{data_port}}/mcp\"\n  routes:\n    \
-         \"{MCP_ROUTE}\": {{ audience: \"http://127.0.0.1:{{data_port}}/mcp\" }}\n\
-         oauth_as: {block}\n"
-    ))
+    let audience = "http://127.0.0.1:{data_port}/mcp";
+    let tools = format!("tools:\n  canonical_uri: \"{audience}\"\n");
+    let route = format!("  routes:\n    \"{MCP_ROUTE}\": {{ audience: \"{audience}\" }}\n");
+    Deployment::new("issuer-metadata").section(&format!("{tools}{route}oauth_as: {block}\n"))
 }
 
 /// `busbar --validate` over `config`, as an operator runs it: `(succeeded, stdout + stderr)`.
