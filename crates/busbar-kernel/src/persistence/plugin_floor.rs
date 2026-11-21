@@ -21,9 +21,26 @@ pub struct Candidate<'a> {
     pub name: &'a str,
     pub version: &'a str,
     pub file: &'a str,
+    /// Signed by the embedded Busbar release key (wording only).
     pub first_party: bool,
+    /// Signed by a trusted key: Busbar's or a configured publisher's. Every trusted candidate
+    /// is held to, and raises, its persisted floor; an `allow_untrusted` one proves no version.
+    pub trusted: bool,
     pub linked: bool,
     pub rollback_pinned: bool,
+}
+impl Candidate<'_> {
+    /// Whether this candidate is held to (and raises) its plugin floor.
+    fn floored(&self) -> bool {
+        self.trusted && !self.linked
+    }
+    fn who(&self) -> &'static str {
+        if self.first_party {
+            "first-party"
+        } else {
+            "trusted-publisher"
+        }
+    }
 }
 pub struct PluginFloor {
     core: Arc<CoreStore>,
@@ -87,14 +104,16 @@ fn decode_keys(bytes: Option<&[u8]>) -> Result<u64, String> {
             .map_err(|_| "the release keys-document floor is malformed".into())
     })
 }
-/// A first-party candidate whose version does not read: refused with its remedy, never exempt from its
+/// A trusted candidate whose version does not read: refused with its remedy, never exempt from its
 /// floor (DES-359 r3 L11, B-R5).
 fn unreadable_version(candidate: &Candidate<'_>) -> String {
     format!(
-        "the first-party plugin `{}` declares version `{}`, which is not a MAJOR.MINOR.PATCH version, \
+        "the {} plugin `{}` declares version `{}`, which is not a MAJOR.MINOR.PATCH version, \
          so its anti-downgrade floor cannot be checked and it does not load; install a release whose \
          manifest version reads as MAJOR.MINOR.PATCH (for example 1.6.0 or 1.6.0-rc.1)",
-        candidate.name, candidate.version
+        candidate.who(),
+        candidate.name,
+        candidate.version
     )
 }
 impl PluginFloor {
@@ -148,7 +167,7 @@ impl PluginFloor {
             .map_err(error)?;
         let ReadResult::Values {
             observed_at,
-            values,
+            mut values,
         } = result
         else {
             return Err("plugin floor observation was not coherent".into());
@@ -167,13 +186,14 @@ impl PluginFloor {
                 Ok(generation)
             })
         };
-        if candidate.first_party && !candidate.linked && !valid_semver(candidate.version) {
+        if candidate.floored() && !valid_semver(candidate.version) {
             return Err(unreadable_version(&candidate));
         }
-        let plugin_floor = if candidate.first_party && !candidate.linked {
+        let plugin_floor = if candidate.floored() {
+            // The floor row MOVES out of its custody (the same allocation, never a copy).
             values[0]
-                .as_ref()
-                .map(|v| String::from_utf8(v.expose(&seal).clone()).map_err(error))
+                .take()
+                .map(|v| String::from_utf8(v.into_exposed(&seal)).map_err(error))
                 .transpose()?
         } else {
             None
@@ -185,6 +205,7 @@ impl PluginFloor {
             version: candidate.version.into(),
             file: candidate.file.into(),
             first_party: candidate.first_party,
+            trusted: candidate.trusted,
             linked: candidate.linked,
             rollback_pinned: candidate.rollback_pinned,
             release_keys_version,
@@ -377,7 +398,7 @@ impl PluginFloor {
         candidate: Candidate<'_>,
         raise: bool,
     ) -> Result<(), String> {
-        if !candidate.first_party || candidate.linked {
+        if !candidate.floored() {
             return Ok(());
         }
         if !valid_semver(candidate.version) {
@@ -400,13 +421,13 @@ impl PluginFloor {
                         .ok()
                         .filter(|v| valid_semver(v))
                         .ok_or_else(|| {
-                            format!("the stored first-party floor of `{}` does not read as a version; its anti-downgrade check cannot run, so the plugin does not load. Roll it back on purpose with the audited `POST /api/v1/admin/plugins/rollback`, which pins a readable floor in the overlay's `plugin_versions`", candidate.name)
+                            format!("the stored {} floor of `{}` does not read as a version; its anti-downgrade check cannot run, so the plugin does not load. Roll it back on purpose with the audited `POST /api/v1/admin/plugins/rollback`, which pins a readable floor in the overlay's `plugin_versions`", candidate.who(), candidate.name)
                         })
                 })
                 .transpose()?;
             if let Some(floor) = floor {
                 if !candidate.rollback_pinned && !version_at_least(candidate.version, floor) {
-                    return Err(format!("the first-party plugin `{}` {} is below {floor}, the highest version of it this host has loaded: an old signed release does not load in its place. To roll it back on purpose, call the audited `POST /api/v1/admin/plugins/rollback` with `{{\"file\": \"{}\"}}`; it pins `{}` in the overlay's `plugin_versions`", candidate.name, candidate.version, candidate.file, candidate.name));
+                    return Err(format!("the {} plugin `{}` {} is below {floor}, the highest version of it this host has loaded: an old signed release does not load in its place. To roll it back on purpose, call the audited `POST /api/v1/admin/plugins/rollback` with `{{\"file\": \"{}\"}}`; it pins `{}` in the overlay's `plugin_versions`", candidate.who(), candidate.name, candidate.version, candidate.file, candidate.name));
                 }
                 if version_at_least(floor, candidate.version) {
                     return Ok(());
@@ -451,6 +472,7 @@ pub struct AdmissionProof {
     version: String,
     file: String,
     first_party: bool,
+    trusted: bool,
     linked: bool,
     rollback_pinned: bool,
     release_keys_version: Option<u64>,
@@ -484,6 +506,7 @@ impl AdmissionProof {
             || self.version != candidate.version
             || self.file != candidate.file
             || self.first_party != candidate.first_party
+            || self.trusted != candidate.trusted
             || self.linked != candidate.linked
             || self.rollback_pinned != candidate.rollback_pinned
             || self.release_keys_version != release_keys_version

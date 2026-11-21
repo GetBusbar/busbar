@@ -1,17 +1,19 @@
 # Verifying a busbar release
 
-Every busbar release can be checked without trusting GitHub, Docker Hub or this website. Each check
+Every busbar release can be checked without trusting a registry or this website. Each check
 below names the key it relies on and what it proves.
 
 **What protects you, and what doesn't.** These signatures protect you only if you check them. If you
-pull `latest` or download a binary without verifying it, you are trusting the registries.
+pull `latest` or download a binary without verifying it, you are trusting the registries. The installer, [`install.sh`](../install.sh) (served byte-identical at
+`https://getbusbar.com/install.sh`), verifies the cosign signature on `SHA256SUMS` and then the
+checksum of the archive, and refuses to install on any mismatch.
 
 ## The keys
 
 | Key | Signs | Where it lives | Where you get it |
 |---|---|---|---|
-| **Engine artifacts key** (ECDSA P-256, cosign) | `SHA256SUMS` (bundle `SHA256SUMS.sigstore.json`), the build provenance over it (`busbar-v<V>.provenance.sigstore.json`), and the container images on Docker Hub and GHCR | A protected variable of the release pipeline's production environment. The release jobs refuse to sign unless the key's public half equals the committed public key | [`release/engine-artifacts.pub`](../release/engine-artifacts.pub), at the release tag |
-| **Plugin root keys** `busbar-plugins-root` and `busbar-plugins-2026a` (ECDSA P-256) | Plugin **keys documents** only: each names the current plugin release signer, with an expiry and a version that only rises, and carries signed revocations | `busbar-plugins-root`: Cloud KMS at the HSM protection level, non-exportable. `busbar-plugins-2026a`: PIV slot 9C of the founder's YubiKey (PIN and touch on every signature) | **Compiled into the busbar binary** at build time from the `BUSBAR_RELEASE_PUBKEY` build input (a CI variable, not a committed file; [`.cargo/config.toml`](../.cargo/config.toml) says so), embedded verbatim, so `strings busbar \| grep busbar-plugins-` shows it. Take the list to compare against from the release notes |
+| **Engine artifacts key** (ECDSA P-256, cosign) | `SHA256SUMS` (bundle `SHA256SUMS.sigstore.json`), the build provenance over it (`busbar-v<V>.provenance.sigstore.json`), and the container images on Docker Hub | A protected variable of the release pipeline's production environment. The release jobs refuse to sign unless the key's public half equals the committed public key | [`release/engine-artifacts.pub`](../release/engine-artifacts.pub), at the release tag |
+| **Plugin root keys** `busbar-plugins-root` and `busbar-plugins-2026a` (ECDSA P-256) | Plugin **keys documents** only: each names the current plugin release signer, with an expiry and a version that only rises, and carries signed revocations | Cosign keys, one per environment (dev, qa, prod), held as protected, environment-scoped variables of the release pipeline, with passphrases kept in the maintainer's Keychain. No KMS, HSM or hardware token holds them. Dev and qa signatures are not release signatures | **Compiled into the busbar binary** at build time from the `BUSBAR_RELEASE_PUBKEY` build input (a CI variable, not a committed file; [`.cargo/config.toml`](../.cargo/config.toml) says so), embedded verbatim, so `strings busbar \| grep busbar-plugins-` shows it. Take the list to compare against from the release notes |
 | **Plugin release signer** (named by the current keys document) | One **release manifest** per release, listing every first-party plugin artefact (name, version, target, SHA-256) | A P-256 key in our CI's secret store, vouched for by a keys document that expires after 90 days. Replacing it needs a new keys document, not a new busbar binary | Inside every plugin tarball, in the keys document a root signed ([design](design/release-trust.md)) |
 
 A stolen copy of the plugin release signer is bounded by its keys document's 90-day expiry and is
@@ -22,11 +24,13 @@ refuses a plugin signed by it. Upgrade rather than keep a 1.5.x binary that trus
 
 ## A binary
 
-Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), then:
+Releases are served from our own host, `https://getbusbar.com/download/<project>/<tag>/<file>` (for the
+engine, `https://getbusbar.com/download/busbar/v<V>/`), not from GitHub Releases; container images are
+on Docker Hub only. Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), then:
 
 ```sh
 V=1.6.0
-base=https://github.com/GetBusbar/busbar/releases/download/v$V
+base=https://getbusbar.com/download/busbar/v$V
 curl -fsSLO "$base/SHA256SUMS" -fsSLO "$base/SHA256SUMS.sigstore.json" -fsSLO "$base/busbar-x86_64-unknown-linux-gnu.tar.gz"
 curl -fsSLo engine-artifacts.pub "https://raw.githubusercontent.com/GetBusbar/busbar/v$V/release/engine-artifacts.pub"
 cosign verify-blob --key engine-artifacts.pub --bundle SHA256SUMS.sigstore.json SHA256SUMS
@@ -40,6 +44,9 @@ sha256sum -c SHA256SUMS --ignore-missing          # macOS: shasum -a 256 -c SHA2
 `SHA256SUMS` lists every asset of the release, including the CycloneDX SBOM `busbar-v<V>.cdx.json`,
 the admin API document `busbar-openapi-v<V>.json` and the per-crate unsafe-code counts
 `busbar-v<V>.unsafe-report.tsv`.
+
+The Windows zip is not code-signed (no Authenticode). Install it with Scoop (see
+[getting started](getting-started.md)), and check it against the same cosign-signed `SHA256SUMS`.
 
 ## Build provenance
 
@@ -57,7 +64,7 @@ It names the repository, the commit and the pipeline that built the release.
 ## A container image
 
 ```sh
-cosign verify --key engine-artifacts.pub getbusbar/busbar:$V      # or ghcr.io/getbusbar/busbar:$V
+cosign verify --key engine-artifacts.pub getbusbar/busbar:$V
 ```
 
 cosign prints the verified image digest. Deploy **by that digest**, in compose and in Helm
@@ -71,7 +78,7 @@ apiVersion: policy.sigstore.dev/v1beta1
 kind: ClusterImagePolicy
 metadata: { name: busbar-release }
 spec:
-  images: [{ glob: "ghcr.io/getbusbar/busbar**" }, { glob: "index.docker.io/getbusbar/busbar**" }]
+  images: [{ glob: "index.docker.io/getbusbar/busbar**" }]
   authorities:
     - key:
         data: |

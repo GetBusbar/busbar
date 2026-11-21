@@ -58,7 +58,7 @@ impl OriginalConfigPrecondition {
         if self.count == 0 {
             return Err(Box::new(refusal(
                 428,
-                "invalid_request",
+                "precondition_required",
                 "if_match_required",
                 "this write needs one strong If-Match config ETag",
             )));
@@ -170,6 +170,17 @@ fn refusal(status: u16, code: &str, reason: &str, message: &str) -> Response {
     )
 }
 
+/// A DELETE of a hook the base config file owns is refused with a terminal `conflict` whatever the
+/// `If-Match` says: no fresher ETag makes it deletable, so the retryable stale-ETag answer must not
+/// outrank it. The handler judges the ownership first and the version after.
+fn base_owned_hook_delete(method: &Method, rel: &str, app: &App) -> bool {
+    *method == Method::DELETE
+        && rel
+            .strip_prefix(crate::v1::contract::PATH_HOOKS)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .is_some_and(|name| app.base_hook_names.contains(name))
+}
+
 /// Compares `If-Match` to the config generation. A match is rewritten to the process-local
 /// `config_version` the handlers still compare, so their own check cannot fail on the same read.
 fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Response>> {
@@ -177,7 +188,7 @@ fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Res
         if app.require_if_match && guarded(req.method(), rel) {
             return Err(Box::new(refusal(
                 428,
-                "invalid_request",
+                "precondition_required",
                 "if_match_required",
                 "this write needs an `If-Match` header carrying the ETag of the resource it changes",
             )));
@@ -201,6 +212,9 @@ fn check_if_match(req: &mut Request, app: &App, rel: &str) -> Result<(), Box<Res
     }
     let current = config_etag(app);
     if bare != current {
+        if base_owned_hook_delete(req.method(), rel, app) {
+            return Ok(());
+        }
         return Err(Box::new(err_json_cond(
             &AdminError::VersionConflict(format!(
                 "If-Match {bare} is stale (current is {current})"
@@ -759,11 +773,16 @@ pub(crate) async fn get_operation(
         |Extension(p)| p.actor_id().to_string(),
     );
     if query.get("principal").is_some_and(|other| *other != actor) {
-        return refusal(
-            403,
-            "forbidden",
-            "scope_insufficient",
-            "reading another principal's operation needs the full admin scope",
+        let full = crate::v1::contract::Scope::Full.as_str();
+        return gate::with_insufficient_scope_challenge(
+            gate::admin_error_envelope_with(
+                403,
+                "forbidden",
+                Some(gate::REASON_INSUFFICIENT_SCOPE),
+                "reading another principal's operation needs the full admin scope",
+                &gate::scope_details(full),
+            ),
+            full,
         );
     }
     let missing = || err_json(&AdminError::not_found("operation"));

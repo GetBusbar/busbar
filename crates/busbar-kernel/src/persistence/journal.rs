@@ -46,6 +46,7 @@ pub(crate) use base::{count_walk_restart, WALK_RESTART_LIMIT};
 pub use base::{
     journal_walk_restarts, AuditTail, NodeRecords, Pin, CUT_BATCH, KEEP_MAX, RETAIN_TAIL,
 };
+pub(crate) mod audit_heads;
 pub mod head_cell;
 pub mod runtime;
 pub(crate) mod tail;
@@ -424,7 +425,7 @@ impl<'a> StoreJournal<'a> {
             .map_err(|_| Error::Budget)?;
         let mut total = 0usize;
         for ordinal in 1..=target.head.count {
-            let Some(bytes) = self
+            let Some(row) = self
                 .read(vec![self.address(b'R', ordinal)])
                 .await?
                 .pop()
@@ -435,13 +436,18 @@ impl<'a> StoreJournal<'a> {
                     other => other,
                 });
             };
-            let bytes = bytes.expose(&crate::seal::lend());
+            let bytes = row.expose(&crate::seal::lend());
             total = total.checked_add(bytes.len()).ok_or(Error::Overflow)?;
             if total > budget.bytes {
                 return Err(Error::Budget);
             }
             let decoded = JournalRecord::decode(bytes).map_err(|_| Error::Verification(()))?;
-            records.push(Record::new(decoded.node, decoded.node_seq, bytes.clone()));
+            // Moved out of custody (the same allocation), never copied.
+            records.push(Record::new(
+                decoded.node,
+                decoded.node_seq,
+                row.into_exposed(&crate::seal::lend()),
+            ));
         }
         let history = historical::HistoricalSnapshot::verify(self.node, records, budget)?;
         if history.tail() != (target.head.sequence, target.head.hash) {
@@ -492,13 +498,25 @@ impl<'a> StoreJournal<'a> {
         self.append_runs(previous, &[records]).await
     }
 
-    /// Append contiguous runs as ONE candidate. The claim digest and candidate
-    /// are byte-identical to `append` over the runs concatenated in order, so a
-    /// group commit need not copy every record into one joined slice.
+    #[cfg(test)]
     pub(crate) async fn append_runs(
         &self,
         previous: &VerifiedHead,
         runs: &[&[Record]],
+    ) -> Result<WriteResult> {
+        self.append_runs_with(previous, runs, None).await
+    }
+
+    /// Append contiguous runs as ONE candidate. The claim digest and candidate
+    /// are byte-identical to `append` over the runs concatenated in order, so a
+    /// group commit need not copy every record into one joined slice. `heads` is
+    /// the retained audit head change those records carry (audit_heads): it rides
+    /// in the same candidate, so the rows and their anchors commit together.
+    pub(crate) async fn append_runs_with(
+        &self,
+        previous: &VerifiedHead,
+        runs: &[&[Record]],
+        heads: Option<&audit_heads::Advance>,
     ) -> Result<WriteResult> {
         if previous.dataset != self.store.info().dataset || previous.node != self.node {
             return Err(Error::Authority);
@@ -544,7 +562,7 @@ impl<'a> StoreJournal<'a> {
             }
             LogicalClaim::Busy => return Ok(WriteResult::Busy),
         };
-        let candidate = self.prepare_append(previous, runs, None)?;
+        let candidate = self.prepare_append(previous, runs, None, heads)?;
         Ok(WriteResult::Submitted(permit.submit(candidate).await?))
     }
 
@@ -556,6 +574,7 @@ impl<'a> StoreJournal<'a> {
         previous: &VerifiedHead,
         runs: &[&[Record]],
         participant: Option<super::scoped::PreparedRows>,
+        heads: Option<&audit_heads::Advance>,
     ) -> Result<PreparedCandidate> {
         if previous.dataset != self.store.info().dataset || previous.node != self.node {
             return Err(Error::Authority);
@@ -617,6 +636,11 @@ impl<'a> StoreJournal<'a> {
             address: self.address(b'H', 0),
             value: head.encode(),
         });
+        if let Some(heads) = heads {
+            let (extra_predicates, extra_mutations) = heads.parts()?;
+            predicates.extend(extra_predicates);
+            mutations.extend(extra_mutations);
+        }
         if let Some(participant) = participant {
             let (extra_predicates, extra_mutations) =
                 participant
@@ -784,10 +808,10 @@ impl Replay<'_, '_> {
             };
             self.ahead.fill(rows);
         }
-        let Some(bytes) = self.ahead.rows.pop_front().flatten() else {
+        let Some(row) = self.ahead.rows.pop_front().flatten() else {
             return Err(self.journal.missing(ordinal).await);
         };
-        let bytes = bytes.expose(&crate::seal::lend());
+        let bytes = row.expose(&crate::seal::lend());
         if bytes.len() > self.journal.store.limits().scan_bytes {
             return Err(Error::Budget);
         }
@@ -811,10 +835,15 @@ impl Replay<'_, '_> {
         if next.count == self.target.head.count && next != self.target.head {
             return Err(Error::Corrupt);
         }
-        let record = Record::new(decoded.node, decoded.node_seq, bytes.clone());
         self.records_seal = extend_records_seal(self.records_seal, bytes);
         self.observed = next;
-        Ok(Some(record))
+        // The verified row MOVES out of its custody into the Record (the same allocation, never
+        // a copy): the walker owns it from here, as it owns a kept copy (Base::into_kept_records).
+        Ok(Some(Record::new(
+            decoded.node,
+            decoded.node_seq,
+            row.into_exposed(&crate::seal::lend()),
+        )))
     }
     /// Read every remaining original, then [`Self::finish`].
     pub(crate) async fn read_through(mut self) -> Result<VerifiedHead> {
