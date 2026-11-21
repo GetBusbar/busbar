@@ -546,16 +546,17 @@ const FINGERPRINT_RACY_WINDOW: std::time::Duration = std::time::Duration::from_s
 
 /// What identifies one archive's bytes without reading them: device, inode, length, mtime and
 /// ctime (both to the nanosecond). A rewrite changes ctime (userspace cannot set it) and a
-/// replace changes the inode, so equal keys mean equal bytes once the file is past the racy window.
+/// replace changes the inode, so equal keys mean equal bytes once the file is past the racy window
+/// at `as_of`.
 #[cfg(unix)]
-fn archive_stat_key(meta: &std::fs::Metadata) -> Option<String> {
+fn archive_stat_key(meta: &std::fs::Metadata, as_of: std::time::SystemTime) -> Option<String> {
     use std::os::unix::fs::MetadataExt as _;
     let changed = std::time::UNIX_EPOCH
         + std::time::Duration::new(
             u64::try_from(meta.ctime()).ok()?,
             u32::try_from(meta.ctime_nsec()).ok()?,
         );
-    let settled = std::time::SystemTime::now()
+    let settled = as_of
         .duration_since(changed)
         .is_ok_and(|age| age >= FINGERPRINT_RACY_WINDOW);
     settled.then(|| {
@@ -573,7 +574,7 @@ fn archive_stat_key(meta: &std::fs::Metadata) -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn archive_stat_key(_: &std::fs::Metadata) -> Option<String> {
+fn archive_stat_key(_: &std::fs::Metadata, _: std::time::SystemTime) -> Option<String> {
     static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         tracing::warn!(
@@ -608,11 +609,17 @@ fn consistent_scan<T>(
     ))
 }
 
-/// The fingerprint one catalog read compares before and after its scan.
+/// The fingerprint one catalog read compares before and after its scan. Every read of it judges
+/// the racy window against the one instant the catalog read began (GATE-R44): an unchanged
+/// archive keeps the same key (content or stat) for the whole read, however long the scan takes,
+/// so ageing past the window is never mistaken for a directory change (a spurious rescan or 409).
+/// This stays sound: an archive settled at that instant that is written later gets a new ctime,
+/// so its stat key changes; one inside the window then is hashed by content on every read.
 pub(crate) struct CatalogFingerprint<'a> {
     dir: &'a Path,
     is_tarball: &'a dyn Fn(&str) -> bool,
     max_bytes: u64,
+    as_of: std::time::SystemTime,
 }
 
 impl<'a> CatalogFingerprint<'a> {
@@ -621,11 +628,12 @@ impl<'a> CatalogFingerprint<'a> {
             dir,
             is_tarball,
             max_bytes,
+            as_of: std::time::SystemTime::now(),
         }
     }
 
     pub(crate) fn read(&self) -> std::io::Result<u64> {
-        plugins_dir_fingerprint(self.dir, self.is_tarball, self.max_bytes)
+        plugins_dir_fingerprint_as_of(self.dir, self.is_tarball, self.max_bytes, self.as_of)
     }
 }
 
@@ -634,10 +642,21 @@ impl<'a> CatalogFingerprint<'a> {
 // archive is keyed by its stat (no read); one changed within the racy window, or on a platform
 // without ctime, is hashed by content (WASTE-CORE-LIFECYCLE W7). This runs on the transaction's
 // blocking worker.
+#[cfg(test)]
 fn plugins_dir_fingerprint(
     dir: &Path,
     is_tarball: &dyn Fn(&str) -> bool,
     max_bytes: u64,
+) -> std::io::Result<u64> {
+    plugins_dir_fingerprint_as_of(dir, is_tarball, max_bytes, std::time::SystemTime::now())
+}
+
+/// The fingerprint with the racy window judged at `as_of` (see `CatalogFingerprint`).
+fn plugins_dir_fingerprint_as_of(
+    dir: &Path,
+    is_tarball: &dyn Fn(&str) -> bool,
+    max_bytes: u64,
+    as_of: std::time::SystemTime,
 ) -> std::io::Result<u64> {
     use busbar_contract::confined_path::{ConfinedPathError, ConfinedRoot, TrustedPath};
     let mut entries = Vec::new();
@@ -664,7 +683,7 @@ fn plugins_dir_fingerprint(
             if !meta.is_file() {
                 continue;
             }
-            let identity = match archive_stat_key(&meta) {
+            let identity = match archive_stat_key(&meta, as_of) {
                 Some(stat) => stat,
                 None => {
                     let archive = match root.open(file) {
