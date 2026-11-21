@@ -231,7 +231,8 @@ async fn a_sealed_audit_record_goes_on_the_journal_whole() {
     let book = Arc::new(Mutex::new(fixture.book().await));
     let sealed = seal(&book, 11).await;
     assert_eq!(sealed.what.incarnation, book.lock().unwrap().incarnation);
-    assert_eq!(sealed.recipe, Recipe::V7);
+    // Every unit seals a link line (docs/audit-link-v1.md: journal tag `audit.v8`).
+    assert_eq!(sealed.recipe, Recipe::V8);
     let records = fixture.journal.read_records(BUDGET).await.unwrap();
     let audits: Vec<_> = records
         .iter()
@@ -574,11 +575,17 @@ async fn unreadable_or_malformed_registry_cannot_report_complete_verification() 
 }
 
 /// A direct test commit: a slotted key minted with the test-only seal.
+///
+/// The fault injection commits under the journal's own writer, whose facade leases slot 0 first
+/// with one rising sequence (STORE-TRANSACTIONS §2.5): `(0, 1)` is a slot row that writer already
+/// moved past, so the store answers `Stale`. The injection takes the top slot, which no fixture
+/// leases, and a fresh sequence per call so two injections never meet as an op-id conflict.
 fn test_commit_key() -> busbar_contract::persistence::CommitKey {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     busbar_contract::persistence::CommitKey::slotted(
-        0,
-        1,
+        busbar_contract::persistence::MAX_SLOTS - 1,
+        SEQ.fetch_add(1, Ordering::Relaxed),
         &busbar_contract::caps::SlotSeal::acquire_for_tests(),
     )
-    .expect("slot 0, seq 1 is a valid key")
+    .expect("the top slot with a sequence from 1 is a valid key")
 }

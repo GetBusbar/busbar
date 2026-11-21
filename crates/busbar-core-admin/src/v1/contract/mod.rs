@@ -227,7 +227,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
 /// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 8;
+pub const ADMIN_API_REVISION: u32 = 11;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
@@ -287,6 +287,67 @@ pub struct InfoView {
     /// Whether this binary runs a validated crypto module, and the linked backend's validation
     /// statement (E-17). The backend's name and module version are `core/process` `state.crypto`.
     pub crypto: InfoCrypto,
+    /// Proof of the identity this engine holds across restarts (ENGINE-IDENTITY-PROOF), signed on
+    /// this read. `deployment_id` is a Store row: a memory Store draws a new one on every restart
+    /// and any engine may state any value, so a client pins `engine_identity.identity` and accepts
+    /// a changed `deployment_id` as the same engine only under the same proven identity. Absent
+    /// when no `auth.signing_key` is configured (the engine has no identity to prove) or when
+    /// `incarnation` is null (nothing binds the proof to this process).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine_identity: Option<EngineIdentityProof>,
+}
+
+/// `InfoView.engine_identity`: an Ed25519 proof under the engine identity key, derived from the
+/// configured `auth.signing_key` alone (seed = SHA-256 of `busbar/engine-identity/v1` followed by
+/// the 32-byte secret), so it is the same for every restart, every node sharing the key and a
+/// wiped Store, and rotating `auth.signing_key` changes it. A client verifies `signature` with
+/// `public_key` over the statement, checks `identity` is the SHA-256 of `public_key`, and that the
+/// statement's values are the ones this `/info` read carries.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct EngineIdentityProof {
+    /// The identity a client pins: lowercase hex SHA-256 of the raw 32-byte `public_key`.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub identity: String,
+    /// The engine identity key's raw 32-byte Ed25519 public key, lowercase hex.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub public_key: String,
+    /// Epoch milliseconds at which this proof was signed: one clock reading for this `/info` read.
+    /// A client refuses a proof not newer than the last one it accepted.
+    pub observed_at_ms: u64,
+    /// The 64-byte Ed25519 signature, lowercase hex, over the UTF-8 statement
+    /// `busbar-engine-identity/v1\n{deployment_id}\n{node_id}\n{incarnation}\n{observed_at_ms}`:
+    /// the values of this `/info` read, an absent `deployment_id` or `node_id` written empty,
+    /// `observed_at_ms` in decimal, no trailing newline.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{128}$"))
+    )]
+    pub signature: String,
+}
+
+/// The first line of the statement an [`EngineIdentityProof`] signs.
+pub const ENGINE_IDENTITY_STATEMENT_TAG: &str = "busbar-engine-identity/v1";
+
+/// The statement an [`EngineIdentityProof`] signs (see [`EngineIdentityProof::signature`]).
+#[must_use]
+pub fn engine_identity_statement(
+    deployment_id: Option<&str>,
+    node_id: Option<&str>,
+    incarnation: &str,
+    observed_at_ms: u64,
+) -> String {
+    format!(
+        "{ENGINE_IDENTITY_STATEMENT_TAG}\n{}\n{}\n{incarnation}\n{observed_at_ms}",
+        deployment_id.unwrap_or_default(),
+        node_id.unwrap_or_default(),
+    )
 }
 
 /// The compiled-in feature proof (`InfoView.build`): what this binary links, read from the binary,

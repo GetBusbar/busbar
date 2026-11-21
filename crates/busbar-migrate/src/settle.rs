@@ -258,9 +258,19 @@ fn settle_block(
         // are lifted off the section before the plane reads it, so the plane's bag never carries
         // them: they stay as the operator wrote them. A bag that states one otherwise is a plane
         // writing core's configuration: refused, nothing written. The one exception is a route
-        // audience the plane's migrate adds ([`settle_routes`]).
+        // audience the plane's migrate adds ([`settle_routes`]). The reserved section keys core
+        // consumes (the all-section `hooks:` attach list, `upstream_credentials`,
+        // `usage_observations`) are core's the same way: a plane's bag that leaves one out never
+        // drops the operator's (an all-pools gate would otherwise vanish on the upgrade).
         let mut settled = bag.clone();
-        for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS {
+        for key in busbar_kernel::config::prepass::PLANE_CORE_KEYS
+            .into_iter()
+            .chain(
+                busbar_contract::section::RESERVED_SECTION_KEYS
+                    .iter()
+                    .copied(),
+            )
+        {
             let written = block.get_key(key);
             if key == busbar_kernel::config::prepass::PLANE_ROUTES_KEY {
                 if let Some(routes) =

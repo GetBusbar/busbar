@@ -82,6 +82,18 @@ pub trait PluginRecords: Send + Sync + 'static {
         value: &[u8],
         ttl_s: u64,
     ) -> impl Future<Output = Result<(), RecordsDenied>> + Send;
+    /// A plane STORE with LK_RETAIN (IF §8.6, D_RETAIN_MAX): `put`, and the record is one of the namespace's
+    /// retained records. At most `max` of them are kept across every scope of the namespace: the put that would
+    /// pass the bound deletes the oldest-written ones in the same commit (retain.rs).
+    fn put_retained(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+        max: u64,
+    ) -> impl Future<Output = Result<(), RecordsDenied>> + Send;
     /// Put-if-absent. Ok(true) = this caller won.
     fn claim_until(
         &self,
@@ -168,6 +180,7 @@ mod chain;
 mod late;
 #[cfg(test)]
 mod late_tests;
+mod retain;
 pub(crate) mod store;
 
 pub use late::LateRecords;
@@ -205,6 +218,17 @@ impl<R: PluginRecords> PluginRecords for std::sync::Arc<R> {
         ttl_s: u64,
     ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
         (**self).put(who, scope, key, value, ttl_s)
+    }
+    fn put_retained(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+        max: u64,
+    ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
+        (**self).put_retained(who, scope, key, value, ttl_s, max)
     }
     fn claim(
         &self,

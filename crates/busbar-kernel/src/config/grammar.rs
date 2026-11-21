@@ -248,6 +248,10 @@ pub struct Grammar {
     /// (DESIGN-REFINE G2: a plane's key is its root term). A Section item no entry names answers
     /// to its instance name.
     section_keys: BTreeMap<String, String>,
+    /// Each plane instance's registration pointers, as its admitted describe states them
+    /// (`D_UPSTREAM_PATH` of a plane that states no dialect, RFC 6901, last token `*`): where the
+    /// read finds the registrations whose core-owned words it takes off the block.
+    registration_paths: BTreeMap<String, Vec<String>>,
 }
 
 impl Grammar {
@@ -324,6 +328,7 @@ impl Grammar {
             report: Vec::new(),
             http_instances: Default::default(),
             section_keys: BTreeMap::new(),
+            registration_paths: BTreeMap::new(),
         }
     }
 
@@ -339,6 +344,7 @@ impl Grammar {
             report,
             http_instances: Default::default(),
             section_keys: BTreeMap::new(),
+            registration_paths: BTreeMap::new(),
         }
     }
 
@@ -367,6 +373,24 @@ impl Grammar {
     pub fn with_section_keys(mut self, keys: impl IntoIterator<Item = (String, String)>) -> Self {
         self.section_keys = keys.into_iter().collect();
         self
+    }
+
+    /// This grammar with each plane instance's registration pointers: `(instance name, pointers)`.
+    #[must_use]
+    pub fn with_registration_paths(
+        mut self,
+        paths: impl IntoIterator<Item = (String, Vec<String>)>,
+    ) -> Self {
+        self.registration_paths = paths.into_iter().collect();
+        self
+    }
+
+    /// The registration pointers plane instance `instance` declares; none when it declares none.
+    #[must_use]
+    pub fn registration_paths_of(&self, instance: &str) -> &[String] {
+        self.registration_paths
+            .get(instance)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The top-level key of plane instance `instance`'s section: its recorded key, else the
