@@ -1343,7 +1343,8 @@ async fn run(
             die("fresh record bootstrap and a cold receipt file are mutually exclusive");
         }
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -1359,7 +1360,8 @@ async fn run(
     // Consumption is durable in the attached store and must finish before any plane admission.
     if let Some(path) = std::env::var_os(busbar_kernel::host_record_bootstrap::RECEIPT_ENV) {
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
