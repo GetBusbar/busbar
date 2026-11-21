@@ -102,6 +102,7 @@ pub(crate) fn caller(instance: u64) -> Caller<'static> {
         deadline: Instant::now() + Duration::from_secs(60),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }

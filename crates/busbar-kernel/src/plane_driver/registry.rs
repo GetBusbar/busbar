@@ -44,22 +44,7 @@ impl BootCtx {
     }
 }
 
-/// The published key of every plane in `decls` that declares a signing domain, by plane key:
-/// `publish(domain, kid_prefix)` is the deployment's public half for that domain (`None` = no
-/// signing key is configured, and no plane gets a row). A plane that declares none gets no row.
-pub fn published_keys_for(
-    decls: &[&'static PlaneDecl],
-    publish: impl Fn(&str, &str) -> Option<PublishedKey>,
-) -> std::collections::BTreeMap<&'static str, PublishedKey> {
-    decls
-        .iter()
-        .filter_map(|d| {
-            let domain = d.signing_domain?;
-            let prefix = d.signing_kid_prefix?;
-            Some((d.key, publish(domain, prefix)?))
-        })
-        .collect()
-}
+pub use crate::off_path::plane_registry::{described_plane, published_keys_for};
 
 impl PlaneBootCtx for BootCtx {
     fn has_store(&self) -> bool {
@@ -116,91 +101,16 @@ pub struct DescribedPlane<'a> {
     /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
     /// belongs to, so the fallback plane.
     pub legacy: bool,
+    /// The top-level config sections it requires a document to carry (`D_REQUIRES_SECTION`), in
+    /// declared order: its row's `required_config_sections`.
+    pub required_sections: &'a [&'a str],
+    /// Its record attributes: each fact key it declared for core to fill (`D_FACT_KEY` with
+    /// `FK_CORE_SERVED` or `FK_CORE_NAMED`), by its declared name, in declared order.
+    pub record_attributes: &'a [(&'a str, busbar_contract::plane::AttributeSource)],
 }
 
 /// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
 pub type BillableClassOf<'a> = (&'a str, &'a str);
-
-fn leaked(text: &str) -> &'static str {
-    Box::leak(Box::from(text))
-}
-
-/// [`DescribedPlane`]'s registry row, made once per admitted plane image at start. The row's hooks
-/// are inert: a described plane is served through its port seat, never through a registry hook.
-/// The noun one registration is called by (in a not-found answer, an audit action and resource)
-/// is the plane's first declared scope kind, else its section. Every declared usage class is a
-/// billable class of the row (its `rate_card` units are judged against them like any plane's), and
-/// of them the fee units core counts (`per_request`, `per_session`) are its fee units.
-#[must_use]
-pub fn described_plane(plane: &DescribedPlane<'_>) -> &'static PlaneDecl {
-    let noun = leaked(plane.kinds.first().copied().unwrap_or(plane.section));
-    let fee_units: &'static [&'static str] = [PER_REQUEST, PER_SESSION]
-        .into_iter()
-        .filter(|unit| plane.classes.iter().any(|(class, _)| class == unit))
-        .collect::<Vec<_>>()
-        .leak();
-    let billable_classes: &'static [BillableClass] = plane
-        .classes
-        .iter()
-        .map(|(class, family)| BillableClass {
-            class: leaked(class),
-            family: leaked(family),
-        })
-        .collect::<Vec<_>>()
-        .leak();
-    let scope_kinds: &'static [&'static str] = plane
-        .kinds
-        .iter()
-        .map(|kind| leaked(kind))
-        .collect::<Vec<_>>()
-        .leak();
-    let declaration = PlaneDeclaration {
-        key: leaked(plane.instance),
-        fallback: plane.legacy,
-        config_section: leaked(plane.section),
-        scope_kinds,
-        subject_noun: noun,
-        admin_noun: noun,
-        audit_kind: noun,
-        signing_domain: None,
-        signing_kid_prefix: None,
-        owned_config_sections: &[],
-        billable_classes,
-        class_parents: &[],
-        fee_units,
-        metric_families: &[],
-        record_kinds: &[],
-        required_config_sections: &[],
-        trust_keys: &[],
-        caller_credential_refusal: None,
-        served_op_classes: &[],
-    };
-    let hooks = PlaneHooks {
-        wire_format_names: |_| &[],
-        provider_dialects: |_| &[],
-        claims: |_| Vec::new(),
-        admission: |_| None,
-        build: |_, _| None,
-        routes: None,
-        openapi: None,
-        hydrate: None,
-        start: None,
-        config_validate: None,
-        named_def_list: None,
-        named_def_get: None,
-        registry_contains: None,
-        openapi_schemas: None,
-        on_swap: None,
-        parse_section: None,
-        parse_endpoint: None,
-        lower_endpoint: None,
-        build_runtime: None,
-        viewer: None,
-        retain_verify_gates: None,
-        default_section: None,
-    };
-    Box::leak(Box::new(PlaneDecl::assemble(declaration, hooks)))
-}
 
 /// The admitted plane images' rows ([`described_plane`]), installed once by the start stage.
 static DESCRIBED: std::sync::OnceLock<&'static [&'static PlaneDecl]> = std::sync::OnceLock::new();
@@ -215,11 +125,10 @@ fn described_plane_decls() -> &'static [&'static PlaneDecl] {
 /// changes nothing. Two planes declaring themselves the fallback are refused, never picked: the
 /// unqualified 1.5.5 lanes belong to exactly one plane.
 pub fn install_described_planes(decls: Vec<&'static PlaneDecl>) -> Result<(), String> {
-    let fallbacks: Vec<&str> = decls.iter().filter(|d| d.fallback).map(|d| d.key).collect();
-    if let [first, second, ..] = fallbacks.as_slice() {
-        return Err(format!(
-            "CONFIG: two admitted planes declare the 1.5.5 count columns (`{first}` and \
-             `{second}`); the unqualified 1.5.5 lanes can belong to only one"
+    let mut fallbacks = decls.iter().filter(|d| d.fallback).map(|d| d.key);
+    if let (Some(first), Some(second)) = (fallbacks.next(), fallbacks.next()) {
+        return Err(crate::cold::plane_driver::two_fallback_planes(
+            first, second,
         ));
     }
     if DESCRIBED.set(decls.leak()).is_err() {

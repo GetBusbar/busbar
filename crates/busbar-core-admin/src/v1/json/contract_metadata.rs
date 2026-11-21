@@ -112,13 +112,6 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
                     response["headers"]["Retry-After"] = json!({"description":"Delay in seconds when supplied by the listener's rate/backpressure refusal; absence makes no retry promise.","schema":{"type":"integer","minimum":0}});
                 }
             }
-            if path == &format!("{prefix}/groups") && method == "get" {
-                responses.entry("400").or_insert_with(|| json!({"description":"Malformed continuation cursor (invalid_request)","content":error}));
-                op["parameters"] = json!([
-                    {"name":"limit","in":"query","required":false,"schema":{"type":"integer","default":200,"minimum":1,"maximum":1000},"description":"Effective page size clamps numeric values to 1..1000; omitted or malformed legacy values use 200."},
-                    {"name":"cursor","in":"query","required":false,"schema":{"type":"string"},"description":"Opaque live-list offset continuation, ordered by group name. Collections may change between pages; this is not a snapshot or operation-bound token."}
-                ]);
-            }
             if method == "post"
                 && [
                     "/keys",
@@ -201,7 +194,18 @@ pub(super) fn complete(paths: &mut Map<String, Value>, schemas: &mut Map<String,
                 .get_mut(RESPONSES_KEY)
                 .and_then(Value::as_object_mut)
             {
-                for response in responses.values_mut() {
+                for (status, response) in responses.iter_mut() {
+                    // RFC 6750 §3: the Bearer challenge of a refused admin credential. A 403 is an
+                    // authenticated credential below the scope the operation needs (owner rule 42).
+                    match status.as_str() {
+                        "401" => {
+                            response["headers"]["WWW-Authenticate"] = json!({"description":"The Bearer challenge (RFC 6750 §3): `Bearer`.","schema":{"type":"string"}});
+                        }
+                        "403" => {
+                            response["headers"]["WWW-Authenticate"] = json!({"description":"Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.","schema":{"type":"string"}});
+                        }
+                        _ => {}
+                    }
                     response["headers"]["Cache-Control"] = json!({"description":"Administrative responses, including credential issuance and replay, must not be stored.","schema":{"type":"string","const":"no-store"}});
                     // ADMIN-API-1.6-ONE-MODEL section 7: the correlation every answer carries.
                     response["headers"]["X-Request-Id"] = json!({"description":"The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.","schema":{"type":"string"}});
@@ -474,7 +478,7 @@ mod tests {
                 .any(|p| p["name"] == "Idempotency-Key" && p["in"] == "header"));
         }
         let codes = &doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]
-            ["code"]["enum"];
+            ["code"]["x-busbar-known-values"];
         assert!(codes.as_array().unwrap().contains(&json!(
             busbar_contract::protocol::ERR_TYPE_REQUEST_TOO_LARGE
         )));
@@ -531,4 +535,167 @@ mod tests {
         let integer: u64 = serde_json::from_str("9007199254740993").unwrap();
         assert_eq!(serde_json::to_string(&integer).unwrap(), "9007199254740993");
     }
+}
+
+/// The plane grants a key body carries (ARCH-DECISIONS 8): `allowed_<root term>` of a loaded
+/// plane, a list of item names (`["*"]` every item, `[]` none). The mint lifts them before its
+/// closed body is read (`keys::lift_plane_grants`); every key view serves them back.
+pub(super) const PLANE_GRANT_PATTERN: &str = "^allowed_[a-z][a-z0-9_]*$";
+
+/// Declare the plane grants on the key mint and on every key view (CONSOLE-API-GAPS #2).
+pub(super) fn plane_grants(schemas: &mut Map<String, Value>) {
+    let grant = json!({
+        "type": ["array", "null"],
+        "items": {"type": "string"},
+        "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint."
+    });
+    for name in [
+        "CreateKeyReq",
+        "KeyView",
+        "CreatedKeyView",
+        "RotatedKeyView",
+    ] {
+        if let Some(schema) = schemas.get_mut(name) {
+            schema["patternProperties"] = json!({ PLANE_GRANT_PATTERN: grant.clone() });
+        }
+    }
+}
+
+/// The surfaces the admin listener answers beside `/api/v1/admin` (CONSOLE-API-GAPS #2): the
+/// liveness and readiness probes (no credential, text bodies) and the administrative metrics
+/// (admin credential, `read-only`; the representation `Accept` selects).
+pub(super) fn listener_surfaces(paths: &mut Map<String, Value>, schemas: &mut Map<String, Value>) {
+    let text = |description: &str, schema: Value| json!({"description": description, "content": {"text/plain": {"schema": schema}}});
+    let probe = |summary: &str, responses: Value| json!({"get": {"summary": summary, "security": [], RESPONSES_KEY: responses}});
+    paths.insert(
+        busbar_kernel::auth::HEALTHZ_PATH.to_owned(),
+        probe(
+            "Serving health: judged from the live seats of this generation, every plane alike. No credential",
+            json!({
+                "200": text("Serving: a member some seat walks is usable, or no seat walks a member and every configured plane is open", json!({"type": "string", "const": "ok"})),
+                "503": text("Not serving: `no usable lanes` (every member a seat walks is suppressed by its breaker), or `plane '<key>' configured but not open`", json!({"type": "string"})),
+            }),
+        ),
+    );
+    paths.insert(
+        busbar_kernel::auth::LIVEZ_PATH.to_owned(),
+        probe(
+            "Process liveness, independent of readiness and of shutdown deregistration. No credential",
+            json!({"200": text("The process is live", json!({"type": "string", "const": "ok"}))}),
+        ),
+    );
+    paths.insert(
+        busbar_kernel::auth::READYZ_PATH.to_owned(),
+        probe(
+            "Admission readiness: the process admits new work (not stopping, the money journal accepts, every configured plane opened, a walked member usable). No credential",
+            json!({
+                "200": text("Ready", json!({"type": "string", "const": "ok"})),
+                "503": text("Not ready", json!({"type": "string", "const": "not ready"})),
+            }),
+        ),
+    );
+    let error = |description: &str| json!({"description": description, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}});
+    for (path, summary) in [
+        (
+            "/metrics",
+            "Every metric family of the registry: core's and the plugins'",
+        ),
+        (
+            "/metrics/hooks",
+            "The metric families the hooks reported through their declared METRIC records",
+        ),
+    ] {
+        let scope = crate::v1::contract::required_scope(&axum::http::Method::GET, path);
+        let mut operation = json!({
+            "summary": format!("{summary}, in the representation `Accept` selects: Prometheus text (absent, `*/*`, `text/plain` or nothing recognised), OpenMetrics text, or JSON"),
+            "security": [{"bearerAuth": []}],
+            "x-busbar-required-scope": scope.as_str(),
+            RESPONSES_KEY: {
+                "200": {
+                    "description": "The families",
+                    "headers": {
+                        "Cache-Control": {"schema": {"type": "string", "const": "no-store"}},
+                        "Vary": {"schema": {"type": "string", "const": "Accept"}}
+                    },
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/MetricsDocument"}},
+                        "text/plain": {"schema": {"type": "string", "description": "Prometheus text exposition format 0.0.4"}},
+                        "application/openmetrics-text": {"schema": {"type": "string", "description": "OpenMetrics text format 1.0.0"}}
+                    }
+                },
+                "401": error("Missing/invalid admin credential (error code `unauthorized`)"),
+                "403": error(&format!("Authenticated but under-scoped: requires `{}` (error code `forbidden`)", scope.as_str())),
+                "500": error("Internal failure (error code `internal`); the detail is logged server-side, never returned"),
+                "503": error("The registry cannot be read: `telemetry_disabled` when `telemetry.enabled: false`, not ready, or its answer does not fit the request's output budget (error code `unavailable`)"),
+                "default": error("Other typed administrative refusal. Branch on known codes while preserving unknown strings; retry depends on operation semantics.")
+            }
+        });
+        if let Some(verb) = crate::admin_codec::verbs::name_at("GET", path) {
+            operation["x-busbar-verb"] = json!(verb);
+        }
+        paths.insert(path.to_owned(), json!({ "get": operation }));
+    }
+    let labels = json!({"type": "object", "additionalProperties": {"type": "string"}, "description": "The series' label pairs"});
+    let number = json!({"type": ["number", "null"], "description": "The recorded value; null when it is not a finite number"});
+    schemas.insert(
+        "MetricsDocument".to_owned(),
+        json!({
+            "type": "object",
+            "description": "`GET /metrics` and `GET /metrics/hooks` as JSON: every family in one answer.",
+            "required": ["families", "cursor"],
+            "properties": {
+                "families": {"type": "array", "items": {"$ref": "#/components/schemas/MetricFamily"}},
+                "cursor": {"type": ["string", "null"], "description": "Always null: every series is in the one answer"}
+            }
+        }),
+    );
+    schemas.insert(
+        "MetricFamily".to_owned(),
+        json!({
+            "type": "object",
+            "required": ["name", "type", "labels", "help", "owner", "series"],
+            "properties": {
+                "name": {"type": "string"},
+                "type": {"enum": ["counter", "gauge", "histogram", "summary", "untyped"]},
+                "labels": {"type": "array", "items": {"type": "string"}, "description": "The label names its series use, in first-seen order (`le` is a histogram bucket coordinate, not a label)"},
+                "help": {"type": "string"},
+                "owner": {"enum": ["core", "plugin"], "description": "`core` for core's own `busbar_*` families; `plugin` for what reached the registry from a plugin"},
+                "series": {"type": "array", "items": {"anyOf": [
+                    {"$ref": "#/components/schemas/MetricSample"},
+                    {"$ref": "#/components/schemas/MetricHistogram"}
+                ]}}
+            }
+        }),
+    );
+    schemas.insert(
+        "MetricSample".to_owned(),
+        json!({
+            "type": "object",
+            "description": "One series of a counter, gauge, summary or untyped family.",
+            "required": ["labels", "value"],
+            "properties": {
+                "name": {"type": "string", "description": "Present when the series' name is not its family's (a summary's `_sum` and `_count`)"},
+                "labels": labels,
+                "value": number
+            }
+        }),
+    );
+    schemas.insert(
+        "MetricHistogram".to_owned(),
+        json!({
+            "type": "object",
+            "description": "One series of a histogram family: its cumulative buckets, then sum and count.",
+            "required": ["labels", "buckets", "sum", "count"],
+            "properties": {
+                "labels": labels,
+                "buckets": {"type": "array", "items": {
+                    "type": "object",
+                    "required": ["le", "count"],
+                    "properties": {"le": {"type": "string"}, "count": number}
+                }},
+                "sum": number,
+                "count": number
+            }
+        }),
+    );
 }

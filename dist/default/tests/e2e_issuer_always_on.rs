@@ -655,31 +655,71 @@ fn without_public_url_every_issuer_path_answers_as_no_route_and_boot_succeeds() 
         ("POST", "/par"),
         ("POST", "/device_authorization"),
     ];
+    // A caller with a valid key is told the truth about an unknown path (404); anyone else gets
+    // the one 401. A dormant issuer path is an unknown path to both.
+    let (status, minted) =
+        node.gateway
+            .admin("POST", "/api/v1/admin/keys", Some(r#"{"name":"dormant"}"#));
+    assert!(status < 300, "mint a key: {status} {minted}");
+    let key = minted
+        .split("\"token\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("the admin API mints a key: {minted}"))
+        .to_owned();
+    let verified = bearer(&key);
     for (method, path) in data {
+        for (caller, headers) in [
+            (
+                "a caller that has not authenticated",
+                vec![("Content-Type", "application/x-www-form-urlencoded")],
+            ),
+            (
+                "a verified caller",
+                vec![
+                    ("Content-Type", "application/x-www-form-urlencoded"),
+                    ("Authorization", verified.as_str()),
+                ],
+            ),
+        ] {
+            let reply = send(node.data(), method, path, &headers, b"");
+            let unrouted = send(node.data(), method, "/no-such-issuer-path", &headers, b"");
+            assert_eq!(
+                (reply.status, reply.text()),
+                (unrouted.status, unrouted.text()),
+                "{method} {path} with no public_url answers {caller} exactly as no route"
+            );
+            assert_eq!(
+                (
+                    reply.status,
+                    reply
+                        .header("www-authenticate")
+                        .map(|value| value.to_owned())
+                ),
+                (
+                    unrouted.status,
+                    unrouted
+                        .header("www-authenticate")
+                        .map(|value| value.to_owned())
+                ),
+                "{method} {path} challenges {caller} as no route does"
+            );
+        }
         let reply = send(
             node.data(),
             method,
             path,
-            &[("Content-Type", "application/x-www-form-urlencoded")],
-            b"",
-        );
-        let unrouted = send(
-            node.data(),
-            method,
-            "/no-such-issuer-path",
-            &[("Content-Type", "application/x-www-form-urlencoded")],
+            &[
+                ("Content-Type", "application/x-www-form-urlencoded"),
+                ("Authorization", verified.as_str()),
+            ],
             b"",
         );
         assert_eq!(
             reply.status,
             404,
-            "{method} {path} with no public_url: {}",
+            "{method} {path} with no public_url, to a verified caller: {}",
             reply.text()
-        );
-        assert_eq!(
-            (reply.status, reply.text()),
-            (unrouted.status, unrouted.text()),
-            "{method} {path} answers exactly as no route"
         );
     }
     for (method, path) in [

@@ -157,8 +157,9 @@ impl std::fmt::Display for RouteRefused {
 
 impl std::error::Error for RouteRefused {}
 
-/// The record `r` states through its port: the admission and challenge its plane declared
-/// (`PlanePort::route_admission`, `PlanePort::route_challenge`), read once, here.
+/// The record `r` states through its port: the admission, money units and challenge its plane
+/// declared (`PlanePort::route_admission`, `PlanePort::route_charges`, `PlanePort::route_challenge`),
+/// read once, here.
 ///
 /// The loader already judged the admission by the contract's load rules against the image's own
 /// methods (`vocab::route1::check`); the mount table sees a port, not a method table, so the three
@@ -186,7 +187,8 @@ fn stated_record(port: &dyn PlanePort, r: &RouteInfo) -> Result<RouteRecord, Rou
         &item,
         port.route_challenge(r.route),
     )
-    .ok_or_else(|| refused(RecordRefused::Admission))?;
+    .ok_or_else(|| refused(RecordRefused::Admission))?
+    .with_charges(port.route_charges(r.route));
     record
         .validate(
             r.methods,
@@ -311,10 +313,11 @@ fn refuse_reserved<'a>(
 /// conflict; a parameter beside a catch-all, or two catch-alls, conflict. Two different patterns that
 /// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
 /// twice is a conflict only when the routes share a method (distinct methods merge on one path).
-fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<(), RouteRefused> {
-    let seen: Vec<&Mounted> = mounted.collect();
-    for (i, a) in seen.iter().enumerate() {
-        for b in &seen[i + 1..] {
+fn refuse_conflicts<'a>(
+    mounted: impl Iterator<Item = &'a Mounted> + Clone,
+) -> Result<(), RouteRefused> {
+    for (i, a) in mounted.clone().enumerate() {
+        for b in mounted.clone().skip(i + 1) {
             let clash = if a.pattern == b.pattern {
                 a.methods & b.methods != 0
             } else {
@@ -329,6 +332,19 @@ fn refuse_conflicts<'a>(mounted: impl Iterator<Item = &'a Mounted>) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The route method bit of an OpenAPI operation key, its case ignored: the key is upper-cased in a
+/// buffer of the longest method's length (`OPTIONS`, `CONNECT`); a longer key names no method.
+fn method_bit_of(op: &str) -> u32 {
+    const LONGEST_METHOD: usize = "OPTIONS".len();
+    let mut upper = [0u8; LONGEST_METHOD];
+    let Some(held) = upper.get_mut(..op.len()) else {
+        return 0;
+    };
+    held.copy_from_slice(op.as_bytes());
+    held.make_ascii_uppercase();
+    std::str::from_utf8(held).map_or(0, busbar_contract::route::method_bit)
 }
 
 /// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
@@ -421,7 +437,7 @@ fn declared_rates(
             let refused = || RouteRefused::AdminRate {
                 pattern: pattern.into(),
             };
-            let bit = method_bit(&op.to_ascii_uppercase());
+            let bit = method_bit_of(op);
             if bit & mutating == 0 || declared.as_str() != Some(MutationClass::Config.label()) {
                 return Err(refused());
             }

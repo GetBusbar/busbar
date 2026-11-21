@@ -14,7 +14,10 @@ use busbar_ports::hook::HookPort;
 use crate::config::{PolicyOnError, PromptAccess, UserAccess};
 use crate::cost::CostModel;
 use crate::hooks::RequestedSignals;
-use crate::snapshot::ROUTE_POLICY_REJECTIONS_TOTAL;
+use crate::snapshot::{
+    HOOK_CALLS_TOTAL, HOOK_CALL_DURATION_SECONDS, HOOK_CALL_FAILURES_TOTAL,
+    ROUTE_POLICY_REJECTIONS_TOTAL,
+};
 
 use super::hooks::{CallerKey, HookRead};
 
@@ -137,6 +140,29 @@ fn wipe_text(text: &mut Box<str>) {
     busbar_contract::secure::wipe_string(&mut owned);
 }
 
+/// Takes the one entry `held` picks out of `list`, the others keeping their order. Every key of a
+/// projection is held at most once (each statement replaces the one before it), so the first
+/// entry the key picks is its only one.
+fn take_one<T>(list: &mut Vec<T>, held: impl FnMut(&T) -> bool) -> Option<T> {
+    let at = list.iter().position(held)?;
+    list[at..].rotate_left(1);
+    list.pop()
+}
+
+/// A projected fact taken out of its projection: its text is wiped.
+fn wipe_fact(fact: Option<(u32, FactVal)>) {
+    if let Some((_, FactVal::Text(mut text))) = fact {
+        wipe_text(&mut text);
+    }
+}
+
+/// A projected field taken out of its projection: its value is wiped.
+fn wipe_field(field: Option<(Box<str>, Box<str>)>) {
+    if let Some((_, mut value)) = field {
+        wipe_text(&mut value);
+    }
+}
+
 impl Projection {
     fn absorb(&mut self, answer: &Answer) {
         for (key, value) in &answer.facts {
@@ -144,26 +170,12 @@ impl Projection {
                 ..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE)
                 .contains(key)
             {
-                self.facts.retain_mut(|(held, value)| {
-                    if held != key {
-                        return true;
-                    }
-                    if let FactVal::Text(text) = value {
-                        wipe_text(text);
-                    }
-                    false
-                });
+                wipe_fact(take_one(&mut self.facts, |(held, _)| held == key));
                 self.facts.push((*key, value.clone()));
             }
         }
         for (name, value) in &answer.fields {
-            self.fields.retain_mut(|(held, old)| {
-                if held != name {
-                    return true;
-                }
-                wipe_text(old);
-                false
-            });
+            wipe_field(take_one(&mut self.fields, |(held, _)| held == name));
             self.fields.push((name.clone(), value.clone()));
         }
         if let Some(conversation) = &answer.conversation {
@@ -175,7 +187,7 @@ impl Projection {
             self.content_type = Some(content_type.clone());
         }
         for expected in &answer.expects {
-            self.expects.retain(|held| held.class != expected.class);
+            let _ = take_one(&mut self.expects, |held| held.class == expected.class);
             self.expects.push(expected.clone());
         }
     }
@@ -183,36 +195,26 @@ impl Projection {
     fn rewritten(&mut self, bytes: SecureVec, answer: &Answer) {
         use busbar_plugin_abi::fail::fact::*;
         self.conversation = Some(Arc::new(bytes));
-        self.facts.retain(|(key, _)| {
-            !matches!(
-                *key,
-                PJ_TOTAL_CHARS
-                    | PJ_MESSAGE_COUNT
-                    | PJ_TOOL_COUNT
-                    | PJ_SYSTEM_CHARS
-                    | PJ_TEXT_COMPLETE
-            )
-        });
+        // The counts of the content the rewrite replaced: each held at most once.
+        for stale in [
+            PJ_TOTAL_CHARS,
+            PJ_MESSAGE_COUNT,
+            PJ_TOOL_COUNT,
+            PJ_SYSTEM_CHARS,
+            PJ_TEXT_COMPLETE,
+        ] {
+            let _ = take_one(&mut self.facts, |(key, _)| *key == stale);
+        }
         self.absorb(answer);
     }
 
     fn shape(&mut self) {
-        self.facts.retain_mut(|(key, value)| {
-            if *key != busbar_plugin_abi::fail::fact::PJ_END_USER {
-                return true;
-            }
-            if let FactVal::Text(text) = value {
-                wipe_text(text);
-            }
-            false
-        });
-        self.fields.retain_mut(|(name, value)| {
-            if &**name != FIELD_END_USER {
-                return true;
-            }
-            wipe_text(value);
-            false
-        });
+        wipe_fact(take_one(&mut self.facts, |(key, _)| {
+            *key == busbar_plugin_abi::fail::fact::PJ_END_USER
+        }));
+        wipe_field(take_one(&mut self.fields, |(name, _)| {
+            &**name == FIELD_END_USER
+        }));
         self.conversation = None;
         self.content_type = None;
         self.expects.clear();
@@ -319,6 +321,82 @@ pub struct Call {
     /// The hook definition's `child_dispatch` grant (DESIGN-REFINE section 23): a call made for a
     /// unit is bound to that unit as its child's parent. `None` = the hook's CHILD step is DENIED.
     pub child_dispatch: Option<Arc<crate::hook_child::Grant>>,
+    /// The call's `busbar_hook_call*` series, resolved the first time each call point is made.
+    pub meter: CallMeter,
+}
+
+/// The call points a hook is made at, by `POINT_*` number minus one (route, rewrite, notify).
+const POINT_NAMES: [&str; 3] = ["route", "rewrite", "notify"];
+
+/// Why a call produced no answer: the `reason` label of `busbar_hook_call_failures_total`.
+pub(crate) const FAILURE_REASONS: [&str; 3] = ["unconfirmed", "unprojected", "port"];
+
+/// One call point's series for one hook, resolved once so a call hashes and allocates nothing.
+pub(crate) struct PointMeter {
+    point: &'static str,
+    calls: metrics::Counter,
+    duration: metrics::Histogram,
+    /// By [`FAILURE_REASONS`]. A reason registers its series on its first failure, so a reason
+    /// that never happened never shows as a zero series.
+    failures: [OnceLock<metrics::Counter>; 3],
+}
+
+/// `busbar_hook_calls_total`, `busbar_hook_call_failures_total` and
+/// `busbar_hook_call_duration_seconds` for one configured call: a slot per call point, resolved
+/// when that point is first called. Every later call is a load and an increment.
+#[derive(Default)]
+pub struct CallMeter([OnceLock<PointMeter>; 3]);
+
+impl CallMeter {
+    /// The series of `hook` at `point`; `None` for a point the meter does not name.
+    pub(crate) fn at(&self, hook: &Arc<str>, point: u32) -> Option<&PointMeter> {
+        let at = usize::try_from(point.checked_sub(1)?).ok()?;
+        let slot = self.0.get(at)?;
+        Some(slot.get_or_init(|| {
+            let point = POINT_NAMES[at];
+            PointMeter {
+                point,
+                calls: metrics::counter!(
+                    HOOK_CALLS_TOTAL,
+                    "hook" => Arc::clone(hook),
+                    "point" => point,
+                ),
+                duration: metrics::histogram!(
+                    HOOK_CALL_DURATION_SECONDS,
+                    "hook" => Arc::clone(hook),
+                    "point" => point,
+                ),
+                failures: Default::default(),
+            }
+        }))
+    }
+}
+
+impl PointMeter {
+    /// One call began.
+    pub(crate) fn began(&self) {
+        self.calls.increment(1);
+    }
+
+    /// One call ended after `elapsed`; `failed` indexes [`FAILURE_REASONS`] when it produced no
+    /// answer.
+    pub(crate) fn ended(&self, hook: &Arc<str>, elapsed: Duration, failed: Option<usize>) {
+        self.duration.record(elapsed.as_secs_f64());
+        let Some(slot) = failed.and_then(|reason| Some((reason, self.failures.get(reason)?)))
+        else {
+            return;
+        };
+        let (reason, slot) = slot;
+        slot.get_or_init(|| {
+            metrics::counter!(
+                HOOK_CALL_FAILURES_TOTAL,
+                "hook" => Arc::clone(hook),
+                "point" => self.point,
+                "reason" => FAILURE_REASONS[reason],
+            )
+        })
+        .increment(1);
+    }
 }
 
 impl Call {

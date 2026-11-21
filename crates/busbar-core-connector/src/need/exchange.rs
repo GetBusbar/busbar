@@ -440,7 +440,7 @@ async fn carried<P: Reply>(
     let tunnel = route.tunnel.map(
         |tunnel| match tunnel.target.parse::<std::net::SocketAddr>() {
             Ok(at) => Tunnel::to_address(tunnel.hop, at, None),
-            Err(_) => Tunnel::to_name(tunnel.hop, &tunnel.target, None),
+            Err(_) => Tunnel::to_name(tunnel.hop, tunnel.target, None),
         },
     );
     let tls = if to.https {
@@ -462,8 +462,8 @@ async fn carried<P: Reply>(
         None
     };
     let located = Located {
-        authority: authority.clone(),
-        name: to.https.then(|| to.host.to_owned()),
+        // The SNI name (`to.host`) is read back from the authority (`Located::name`).
+        authority: crate::native_dial::Authority::of_text(&authority).ok_or(NeedErr::Invalid)?,
         secure: to.https,
         carrier: carrier.carrier,
         scheme: to.scheme,

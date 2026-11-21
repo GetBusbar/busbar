@@ -29,6 +29,7 @@ const MAX_DURATION_MS: u64 = MAX_DURATION_SECS * 1_000;
 /// plane's (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
 pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
@@ -126,7 +127,7 @@ pub(crate) fn make_provider(
 
 fn shipped_protocol(nth: usize) -> &'static str {
     crate::dist_root_install::install();
-    crate::dist_root_install::provider_dialects()
+    crate::dist_root_install::llm_dialects()
         .into_iter()
         .nth(nth)
         .unwrap_or_else(|| {
@@ -278,6 +279,7 @@ pub(crate) fn linked_provider_planes(
 /// catalogs its plane blocks resolve to (the llm plane's models and pools are served from them).
 pub(crate) fn boot_read(document: serde_json::Value) -> Result<config::DeployCfg, Vec<String>> {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let process = crate::root::boot::images::process().expect("the process plugin resources");
     let plugins = config::PluginsCfg {
         enabled: false,
@@ -316,6 +318,7 @@ impl Doc {
     /// acceptance (#359 SEC-L1), the explicit open auth posture (#358) and the linked store.
     pub(crate) fn new() -> Self {
         crate::dist_root_install::install();
+        crate::root::test_plugins::bind_operator();
         let plaintext = serde_json::json!({
             "accept": ["plaintext"], "reason": "test fixture listener"
         });
@@ -326,7 +329,7 @@ impl Doc {
         let serde_json::Value::Object(root) = serde_json::json!({
             "listen_insecure_transport": plaintext,
             "admin_listen_insecure_transport": plaintext,
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": store },
         }) else {
             unreachable!("a JSON object literal")
@@ -2372,7 +2375,7 @@ fn gate_hook(plugin: &str, timeout_ms: u64) -> config::HookCfg {
         kind: config::HookKind::Gate,
         plugin: plugin.to_string(),
         timeout_ms,
-        on_error: "weighted".to_string(),
+        on_error: Some("weighted".to_string()),
         prompt: config::PromptAccess::No,
         user: config::UserAccess::No,
         priority: 0,
@@ -2412,7 +2415,7 @@ fn test_pool_and_all_pools_undefined_hook_ref_rejected() {
 fn test_hook_on_error_unknown_name_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut h = gate_hook("test-hook", 150);
-    h.on_error = "nonexistent".to_string();
+    h.on_error = Some("nonexistent".to_string());
     cfg.hooks.insert("a".to_string(), h);
     let errs = validate(&cfg).expect_err("an unknown on_error name must be rejected");
     assert!(
@@ -2426,7 +2429,7 @@ fn test_hook_on_error_unknown_name_rejected() {
 fn test_hook_on_error_tap_fallback_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut gate = gate_hook("test-hook", 150);
-    gate.on_error = "watcher".to_string();
+    gate.on_error = Some("watcher".to_string());
     let mut tap = gate_hook("test-hook", 150);
     tap.kind = config::HookKind::Tap;
     cfg.hooks.insert("a".to_string(), gate);
@@ -2443,9 +2446,9 @@ fn test_hook_on_error_tap_fallback_rejected() {
 fn test_hook_on_error_cycle_rejected() {
     let mut cfg = hooks_test_cfg();
     let mut a = gate_hook("test-hook", 150);
-    a.on_error = "b".to_string();
+    a.on_error = Some("b".to_string());
     let mut b = gate_hook("test-hook", 150);
-    b.on_error = "a".to_string();
+    b.on_error = Some("a".to_string());
     cfg.hooks.insert("a".to_string(), a);
     cfg.hooks.insert("b".to_string(), b);
     let errs = validate(&cfg).expect_err("an on_error cycle must be rejected");
@@ -2456,7 +2459,7 @@ fn test_hook_on_error_cycle_rejected() {
 
     let mut cfg = hooks_test_cfg();
     let mut selfy = gate_hook("test-hook", 150);
-    selfy.on_error = "s".to_string();
+    selfy.on_error = Some("s".to_string());
     cfg.hooks.insert("s".to_string(), selfy);
     let errs = validate(&cfg).expect_err("a self-referencing on_error must be rejected");
     assert!(
@@ -2469,7 +2472,7 @@ fn test_hook_on_error_cycle_rejected() {
 fn test_hook_on_error_terminating_chain_ok() {
     let mut cfg = hooks_test_cfg();
     let mut a = gate_hook("test-hook", 150);
-    a.on_error = "b".to_string();
+    a.on_error = Some("b".to_string());
     let b = gate_hook("test-hook", 150);
     cfg.hooks.insert("a".to_string(), a);
     cfg.hooks.insert("b".to_string(), b);
@@ -2482,7 +2485,7 @@ fn test_hook_on_error_terminating_chain_ok() {
 
     let mut cfg = hooks_test_cfg();
     let mut c = gate_hook("test-hook", 150);
-    c.on_error = "cheapest".to_string();
+    c.on_error = Some("cheapest".to_string());
     cfg.hooks.insert("c".to_string(), c);
     if let Err(errs) = validate(&cfg) {
         assert!(
@@ -2495,6 +2498,7 @@ fn test_hook_on_error_terminating_chain_ok() {
 #[test]
 fn test_hook_reserved_name_rejected() {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     for reserved in [
         "weighted",
         "cheapest",
@@ -2866,6 +2870,9 @@ fn cost_cfg(model_names: &[&str]) -> RootCfg {
 
 /// The llm plane as the registry declares it: the classes its card prices.
 fn llm_plane() -> &'static busbar_kernel::plane_driver::registry::PlaneDecl {
+    // The registry holds the admitted plane images' rows only once the start stage has published
+    // them: a test whose first read is this one installs the distribution first.
+    crate::dist_root_install::install();
     busbar_kernel::plane_driver::registry::plane_decl_for(
         busbar_kernel::plane_driver::dispatch::fallback_key(),
     )
@@ -3660,6 +3667,7 @@ fn test_validate_role_binding_reserved_role_name_rejected() {
 /// `yaml` read as boot reads config.yaml (the linked grammar).
 fn read_yaml(yaml: &str) -> Result<config::DeployCfg, Vec<String>> {
     crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     config::deploy_from_yaml_str(yaml, &crate::root::boot::axis_test_grammar())
         .map_err(|e| vec![e.to_string()])
 }
@@ -4354,8 +4362,8 @@ fn listener_refusals(tail: &str) -> Vec<String> {
 const LISTENER_TLS: &str = "{ cert: { module: source, settings: { id: cert } }, key: { module: source, settings: { id: key } } }";
 
 /// #359 SEC-L1 (owner ruling L1 "Refuse, give remedy"): a root listener without TLS refuses to boot unless its
-/// explicit, audited acceptance is written beside it. No address is exempt (the default loopback admin
-/// listener included), the refusal is coded and carries the one-line remedy, and only `plaintext` with a real
+/// explicit, audited acceptance is written beside it. Only a listener bound solely to loopback is exempt (UD-22: the default admin
+/// listener), the refusal is coded and carries the one-line remedy, and only `plaintext` with a real
 /// reason is an acceptance.
 #[test]
 fn a_root_listener_without_tls_refuses_unless_its_plaintext_acceptance_is_written() {
@@ -4368,15 +4376,15 @@ fn a_root_listener_without_tls_refuses_unless_its_plaintext_acceptance_is_writte
         })
     };
 
-    // Neither TLS nor an acceptance: both listeners refuse, loopback admin included, each with its remedy.
+    // Neither TLS nor an acceptance: the default data listener (0.0.0.0) refuses with its remedy; the default admin listener is bound to loopback only, which needs no acceptance (UD-22, docs BUSBAR-3172).
     let errors = listener_refusals("");
     assert!(
         refused(&errors, "listen_insecure_transport"),
         "a plaintext data listener refuses with its remedy: {errors:?}"
     );
     assert!(
-        refused(&errors, "admin_listen_insecure_transport"),
-        "the default loopback admin listener has no exemption: {errors:?}"
+        !refused(&errors, "admin_listen_insecure_transport"),
+        "the default loopback admin listener needs no acceptance: {errors:?}"
     );
     let errors = listener_refusals("admin_listen: 0.0.0.0:9090\nadmin_require_mtls: false\n");
     assert!(
