@@ -322,6 +322,8 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     }
     crate::dist_root_install::install();
     busbar_core_admin::install();
+    // main stamps the process start once, before the admin surface can answer /info.
+    busbar_core_admin::mark_start();
     // The start stage over the staged plugins and the operator credential's binding, as the
     // production boot runs them before any configuration is read.
     bind_operator(&plugins);
