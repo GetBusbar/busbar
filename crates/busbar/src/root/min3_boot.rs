@@ -1729,14 +1729,15 @@ impl Steps<'_> {
             ),
             services.standing(),
         ));
-        // The audience the seat is bound to: the one the operator wrote, else the one the plane's own
-        // routes declare ([`declared_audience`]). A plane that declares a protected resource is never
-        // served unbound to it.
-        let audience = match self.audiences.get(spec.name) {
-            Some(written) => Some(written.clone()),
-            None => declared_audience(driver.routes(), spec.public_url)
-                .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?,
-        };
+        // The audience the seat is bound to ([`seat_audience`]). A plane that states a protected
+        // resource is never served unbound to it.
+        let audience = seat_audience(
+            self.audiences.get(spec.name).map(String::as_str),
+            driver.port().mount(),
+            driver.routes(),
+            spec.public_url,
+        )
+        .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?;
         self.seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1849,6 +1850,42 @@ fn with_route_audiences(
         }
     }
     Ok(audiences)
+}
+
+/// The audience a plane instance's seat is bound to (D6): the one the operator wrote; else the
+/// resource the plane states it is (D_MOUNT `mount`): `<public_url><mount>`, an RFC 8707 resource
+/// indicator; else the one its routes' challenge declares ([`declared_audience`]). A route
+/// challenge naming a resource other than the mount's refuses the instance: its seat has one
+/// audience. `Ok(None)` with a stated mount: no public URL is configured, so no resource can be
+/// named, and no route of the instance that reads a credential is mounted
+/// (`NativeDataRoute::admits`).
+pub(crate) fn seat_audience(
+    written: Option<&str>,
+    mount: Option<&str>,
+    routes: &busbar_kernel::plane_driver::port_routes::PortRoutes,
+    public_url: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(written) = written {
+        return Ok(Some(written.to_owned()));
+    }
+    let declared = declared_audience(routes, public_url)?;
+    let (Some(mount), Some(public_url)) = (mount, public_url) else {
+        return Ok(declared);
+    };
+    let resource = format!("{}{mount}", public_url.trim_end_matches('/'));
+    if !resource_indicator(&resource) {
+        return Err(format!(
+            "its mount `{mount}` under `public_url` names `{resource}`, which is not an absolute \
+             http(s) URI naming a host with no fragment (RFC 8707 section 2)"
+        ));
+    }
+    match declared {
+        Some(challenged) if challenged != resource => Err(format!(
+            "it states the mount `{mount}`, the protected resource `{resource}`, and a route \
+             challenge naming `{challenged}`: one plane instance is bound to one audience"
+        )),
+        _ => Ok(Some(resource)),
+    }
 }
 
 /// RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
@@ -3646,6 +3683,10 @@ mod refusal_text_tests;
 #[cfg(test)]
 #[path = "tests/plane_instances_tests.rs"]
 mod plane_instances_tests;
+
+#[cfg(test)]
+#[path = "tests/seat_mount.rs"]
+mod seat_mount;
 
 /// The transport arm (W2-SW-TRANSPORT): every admitted MIN-3 transport image opened through
 /// `Registry::open_transport` and published for the connector.

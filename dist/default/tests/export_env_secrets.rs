@@ -100,13 +100,14 @@ fn stage(dir: &Path, kind: &str, variable: &str) {
 /// `plugins:` admits the staged images (1.6.0 ships the former built-in exporters and hooks as
 /// installed plugins).
 fn write_1_5_5(dir: &Path, data: u16, providers: &str, extra: &str) {
+    let admin = common::boot::free_port();
     std::fs::write(dir.join("providers.yaml"), providers).expect("write providers.yaml");
     std::fs::write(
         dir.join("config.yaml"),
         format!(
             "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
              providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
-             provider: mock\nauth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [\"*\"] }}\n{extra}",
+             provider: mock\nadmin_listen: \"127.0.0.1:{admin}\"\nadmin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\nadmin_require_mtls: false\nidentity-providers:\n  admin-tokens:\n    module: admin-tokens\n    token: {{ env: BUSBAR_ADMIN_TOKEN }}\nauth:\n  chain: [anonymous]\n  admin_auth: [admin-tokens]\n  role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [\"*\"] }}\n{extra}",
             common::plugins::trusted_config_document(&dir.join("plugins"))
         ),
     )
@@ -119,6 +120,7 @@ fn busbar(dir: &Path) -> Command {
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
         .env("MOCK_KEY", "x")
+        .env("BUSBAR_ADMIN_TOKEN", "export-secrets-test-admin-token")
         .env("RUST_LOG", "info")
         .stdin(Stdio::null());
     command
