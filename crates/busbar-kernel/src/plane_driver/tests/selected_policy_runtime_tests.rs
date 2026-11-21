@@ -577,7 +577,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     let prepared = match admission.reserve(prepared) {
         Err(SelectedRateRejected::Policy { reason, prepared }) => {
             assert_eq!(reason, SelectedPolicyRefusal::StalePolicyTarget);
-            prepared
+            *prepared
         }
         _ => panic!("same instance name cannot authorize a changed admitted image"),
     };
@@ -593,7 +593,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
                 reason,
                 SelectedPolicyRefusal::CurrentAuthority(CurrentCredentialRefusal::Revoked)
             );
-            prepared
+            *prepared
         }
         _ => panic!("handoff must preserve the actual current credential refusal"),
     };

@@ -57,8 +57,24 @@ const GRANT_KEY: &[u8] = b"grant/";
 /// The opened auth instances a caller connection can run its login through, by configured instance name. The
 /// boot's auth instances answer it; an instance that is not open answers `None` (BEGIN refuses, STATUS answers
 /// CONN_NONE).
-pub trait ConnectLogins: Send + Sync + 'static {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>>;
+#[derive(Default)]
+pub struct ConnectLogins(std::collections::BTreeMap<Box<str>, Arc<dyn AuthPort>>);
+
+impl ConnectLogins {
+    /// The opened instances' ports, by configured instance name.
+    pub fn new<N: Into<Box<str>>>(ports: impl IntoIterator<Item = (N, Arc<dyn AuthPort>)>) -> Self {
+        Self(
+            ports
+                .into_iter()
+                .map(|(name, port)| (name.into(), port))
+                .collect(),
+        )
+    }
+
+    /// The port of the opened instance named `instance`; `None` when it is not open.
+    pub fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
+        self.0.get(instance).cloned()
+    }
 }
 
 /// AES-256-CTR + HMAC-SHA256 under keys derived from core's at-rest key.
@@ -182,6 +198,7 @@ fn named_caller<'a>(plugin: &'a str, name: &'a str, deadline: Instant) -> Caller
         deadline,
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -235,7 +252,7 @@ pub struct StoreConnections<R> {
     records: R,
     seal: Seal,
     upstreams: Arc<dyn Upstreams>,
-    logins: Arc<dyn ConnectLogins>,
+    logins: Arc<ConnectLogins>,
     /// `server.public_url`, without a trailing `/`: the origin BEGIN's `redirect_uri` and `return_to` are judged on.
     public_url: Box<str>,
 }
@@ -248,7 +265,7 @@ impl<R: PluginRecords> StoreConnections<R> {
         records: R,
         at_rest_key: &[u8],
         upstreams: Arc<dyn Upstreams>,
-        logins: Arc<dyn ConnectLogins>,
+        logins: Arc<ConnectLogins>,
         public_url: &str,
     ) -> Option<Self> {
         Some(Self {
@@ -541,13 +558,13 @@ impl<R: PluginRecords> StoreConnections<R> {
             let state_key =
                 pkce::random_b64url(pkce::STATE_BYTES).ok_or(RecordsDenied::Unavailable)?;
             let nonce = pkce::random_b64url(pkce::STATE_BYTES).ok_or(RecordsDenied::Unavailable)?;
-            // The node's monotonic clock, read once for this BEGIN and handed to the auth plugin;
-            // the deadline stays the caller's own.
+            // The caller's one clock reading for this operation (the node's monotonic clock), handed to
+            // the auth plugin; the deadline stays the caller's own.
             let cx = CallCx {
                 deadline: who.deadline,
                 request_id: 0,
                 stack: who.stack,
-                mono_ns: crate::store::monotonic_ns(),
+                mono_ns: who.reading(crate::store::monotonic_ns),
             };
             let answer = port
                 .login(

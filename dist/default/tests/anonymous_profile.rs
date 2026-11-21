@@ -30,10 +30,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
 };
-use serde_json::{json, Value};
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the
 /// pair `mcp_open_front_door.rs` boots with).
@@ -102,11 +102,11 @@ fn ping_schema() -> Value {
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&String, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()
-            .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
+            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
             .collect();
         format!("{{{}}}", body.join(","))
     } else if let Some(items) = value.as_array() {
@@ -117,7 +117,7 @@ fn canonical(value: &Value) -> String {
     }
 }
 
-/// The approval digest of a tool (`tools.<server>.tools_allow.<tool>.schema_hash`), pinned by
+/// The approval digest of a tool (`trust.tools.<server>.items.<tool>`), pinned by
 /// qa_mcp_integrity's cross-language fixture.
 fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
     let mut h = busbar_contract::crypto::Sha256::new();
@@ -212,15 +212,14 @@ fn serve_tool(
     if conn.read_exact(&mut body).is_err() {
         return;
     }
-    let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let req: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
     let id = req.get("id").cloned().unwrap_or_default();
     let answer = match req.get("method").and_then(Value::as_str) {
         Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{
             "name": TOOL, "description": TOOL_DESCRIPTION, "inputSchema": ping_schema(),
         }] } }),
         Some("tools/call") => {
-            let label = req
-                .pointer("/params/arguments/label")
+            let label = busbar_contract::json::pointer(&req, "/params/arguments/label")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
@@ -248,7 +247,8 @@ fn serve_tool(
 /// and two registrations of the one upstream, `probe` (granted) and `other` (not granted).
 fn mcp_sections(data: u16, upstream: &Upstream) -> String {
     let digest = tool_digest(TOOL, TOOL_DESCRIPTION, &ping_schema());
-    let ca = serde_json::to_string(&upstream.ca_pem).expect("a YAML-compatible PEM string");
+    let ca =
+        busbar_contract::json::to_string(&upstream.ca_pem).expect("a YAML-compatible PEM string");
     let registration = |name: &str| {
         format!(
             r#"  {name}:
@@ -261,17 +261,20 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
       ca_cert_pem: {ca}
     tools_allow:
       {TOOL}:
-        schema_hash: "{digest}"
         description: "{TOOL_DESCRIPTION}"
 "#,
             port = upstream.port,
             pin = upstream.pin,
         )
     };
+    let approval =
+        |name: &str| format!("    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n");
     format!(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{}{}",
+        "tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{}{}trust:\n  tools:\n{}{}",
         registration("probe"),
-        registration("other")
+        registration("other"),
+        approval("probe"),
+        approval("other")
     )
 }
 
@@ -324,18 +327,17 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models:
-  test-model:
-    provider: mock
 pools:
+  models:
+    test-model:
+      provider: mock
   e2e:
     members:
       - {{ model: test-model }}
   other:
     members:
       - {{ model: test-model }}
-# The upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
-llm:
+  # The upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{extra}"#,
             streams = streams_section(""),
@@ -359,6 +361,17 @@ fn busbar(config: &Path, args: &[&str]) -> Command {
 
 /// Boots the anonymous profile with every plane, the MCP plane's two registrations approved.
 fn boot(tag: &str, upstream: &Scripted, tools: &Upstream, public_url: bool) -> Node {
+    boot_with(tag, upstream, tools, public_url, BINDING)
+}
+
+/// [`boot`] with `binding` as the anonymous caller's grant.
+fn boot_with(
+    tag: &str,
+    upstream: &Scripted,
+    tools: &Upstream,
+    public_url: bool,
+    binding: &str,
+) -> Node {
     let dir = fixture_dir(tag);
     let data = common::boot::free_port();
     let admin = common::boot::free_port();
@@ -367,7 +380,7 @@ fn boot(tag: &str, upstream: &Scripted, tools: &Upstream, public_url: bool) -> N
         data,
         admin,
         upstream,
-        BINDING,
+        binding,
         &mcp_sections(data, tools),
         public_url,
     );
@@ -628,6 +641,96 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
         "the operator reads keys: {}",
         admin.text()
     );
+}
+
+/// The same anonymous deployment with a binding that grants no kind the matrix requests: the pool
+/// `other` only and the tool server `other` (no pool `e2e`, no agent, no `probe` tool server). The
+/// tools plane mounts only when some binding grants a tool server, and its trust approval of
+/// `other` is refused (BUSBAR-9007) on a node where it does not.
+const UNGRANTED: &str = "{ allowed_pools: [other], allowed_tools: [other] }";
+
+/// ANON-MATRIX: one request per linked plane (llm, mcp, a2a, decisions, streaming) from a caller
+/// that presents no credential, on the node whose `role_bindings.anonymous` grants it and on the
+/// node whose binding grants nothing the request names. Every plane answers the granted caller
+/// exactly 200 (served by its own plane, not merely "not refused": a 5xx is a failure) and the
+/// ungranted caller exactly 403 (refusal row 10, one core path), and nothing the ungranted caller
+/// sent reaches an upstream. Every plane is judged before the test fails, so one run names every
+/// plane that departs.
+#[test]
+fn anonymous_matrix_every_plane_serves_the_granted_caller_and_refuses_the_ungranted_one() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let tools = Upstream::start();
+    let granted = boot_with("matrix-granted", &upstream, &tools, true, BINDING);
+    let ungranted = boot_with("matrix-ungranted", &upstream, &tools, true, UNGRANTED);
+    let a2a = json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
+        "message": { "role": "user", "parts": [{ "kind": "text", "text": "hi" }], "messageId": "m1" },
+    } })
+    .to_string();
+    let planes: [(&str, &str, String); 4] = [
+        (
+            "llm",
+            "/v1/chat/completions",
+            json!({ "model": "e2e", "messages": [{ "role": "user", "content": "hi" }] })
+                .to_string(),
+        ),
+        (
+            "decisions",
+            "/v1/systemone",
+            json!({ "model": "e2e", "state": { "amount": 7 } }).to_string(),
+        ),
+        (
+            "streaming",
+            "/v1/realtime/client_secrets",
+            json!({ "session": { "type": "realtime", "model": "e2e" } }).to_string(),
+        ),
+        ("a2a", "/a2a/agents/conformance-agent", a2a),
+    ];
+    let mut failures = Vec::new();
+    for (plane, path, body) in &planes {
+        let served = post(granted.data, path, &[], body);
+        if served.status != 200 {
+            failures.push(format!(
+                "{plane}: the granted anonymous caller is answered {} (want 200): {}",
+                served.status,
+                served.text()
+            ));
+        }
+        let denied = post(ungranted.data, path, &[], body);
+        if denied.status != 403 {
+            failures.push(format!(
+                "{plane}: the ungranted anonymous caller is answered {} (want 403): {}",
+                denied.status,
+                denied.text()
+            ));
+        }
+    }
+    // MCP: a session opens for either caller; the tool call is served under the grant and refused
+    // without it, and only the served one reaches the upstream.
+    let session = mcp_open(granted.data);
+    let served = call(granted.data, &session, "probe_ping", "granted");
+    if served.status != 200 || !served.text().contains("ping: granted") {
+        failures.push(format!(
+            "mcp: the granted anonymous caller's tools/call is answered {} (want 200 and its result): {}",
+            served.status,
+            served.text()
+        ));
+    }
+    let session = mcp_open(ungranted.data);
+    let denied = call(ungranted.data, &session, "probe_ping", "ungranted");
+    if denied.text().contains("ping: ungranted") {
+        failures.push(format!(
+            "mcp: the ungranted anonymous caller's tools/call was served: {} {}",
+            denied.status,
+            denied.text()
+        ));
+    }
+    if tools.calls() != ["granted"] {
+        failures.push(format!(
+            "mcp: only the granted call reached the upstream: {:?}",
+            tools.calls()
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Two anonymous MCP sessions are two capabilities: each is served under its own id, a guessed or
