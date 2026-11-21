@@ -1705,7 +1705,7 @@ impl NativeConnection {
     /// Write what the socket takes now; wake on writability while bytes remain.
     fn write_ready(&mut self, cx: &mut Context<'_>) -> Result<(), NativeFailure> {
         let before = self.flushed;
-        while !self.out.is_empty() && !self.socket_connecting() {
+        while !self.out.is_empty() && !self.socket_connecting() && !self.head_open() {
             let want = self.out.len();
             let out = &self.out;
             match self
