@@ -21,7 +21,7 @@ pub struct SessionInput {
 }
 
 /// The operator's name of a member: the part of its lane key after the plane's separator.
-pub(super) fn operator_name(key: &[u8]) -> &[u8] {
+pub(crate) fn operator_name(key: &[u8]) -> &[u8] {
     let sep = crate::governance::PLANE_LANE_SEP as u8;
     key.iter()
         .position(|b| *b == sep)

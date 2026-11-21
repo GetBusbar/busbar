@@ -5,7 +5,7 @@
 //! spawn environments and the child job build off the request path: a program's spawn arrays, the
 //! handle table's segments and an owner's reap, the pools' shards, idle sweep and owner release,
 //! the boot proxy posture, the node's own ports, a member's lease tail and spawn dial, a program's
-//! resolved environment and the Windows system directory.
+//! resolved environment, the Windows system directory and a helper's private directory.
 
 /// A held environment's references as a debug line names them: each name and its reference's
 /// source, never a value. Rendered only into a debug line.
@@ -143,12 +143,39 @@ pub fn own_ports(listens: &[&str]) -> Vec<u16> {
         .collect()
 }
 
-/// The native system directory GetSystemDirectoryW wrote as `wide` UTF-16: read once per process
-/// (the child job's trusted Windows system directory).
+/// The native system directory, read once per process (the child job's trusted Windows system
+/// directory, held in its `OnceLock`), never per request: `read` writes it into the buffer made
+/// here and answers its length. `None` when Windows answered no absolute directory.
 #[cfg(windows)]
-pub(crate) fn system_directory_path(wide: &[u16]) -> std::path::PathBuf {
+pub(crate) fn read_system_directory(
+    read: impl FnOnce(&mut [u16]) -> usize,
+) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    std::path::PathBuf::from(std::ffi::OsString::from_wide(wide))
+    let mut buffer = vec![0u16; 32_768];
+    let length = read(&mut buffer);
+    if length == 0 || length >= buffer.len() {
+        return None;
+    }
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
+    path.is_absolute().then_some(path)
+}
+
+/// One helper's private directory at `path` (`child_job::private_directory`, Windows), made once
+/// as the helper is set up, never per request: the path and its security descriptor as the
+/// NUL-ended wide texts the OS takes, handed to `create`, which makes the directory.
+#[cfg(windows)]
+pub(crate) fn private_directory(
+    path: &std::path::Path,
+    create: impl FnOnce(&[u16], &[u16]) -> Result<(), crate::child_job::Error>,
+) -> Result<(), crate::child_job::Error> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    if path[..path.len() - 1].contains(&0) {
+        return Err(crate::child_job::Error::PrivateDirectory);
+    }
+    // Protected DACL: only owner rights; children inherit that restriction.
+    let sddl: Vec<u16> = "D:P(A;OICI;FA;;;OW)".encode_utf16().chain([0]).collect();
+    create(&path, &sddl)
 }
 
 // A held environment is loaded when its program is declared, at a config commit, and a debug line is no
