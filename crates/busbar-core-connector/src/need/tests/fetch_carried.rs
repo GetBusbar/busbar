@@ -128,7 +128,7 @@ fn framer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
         Call::Emit {
             stream: 0,
             piece,
-            bytes,
+            parts,
             ..
         } if piece & wire::E_HEAD != 0 => {
             sink(TransportOut::StreamOpened(1));
@@ -140,7 +140,7 @@ fn framer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
             sink(TransportOut::WirePart {
                 stream: 1,
                 payload: false,
-                bytes,
+                bytes: parts.head.unwrap_or_default(),
             });
         }
         Call::Emit { stream, piece, .. } if piece & wire::E_END != 0 => {
