@@ -72,7 +72,8 @@ impl<'de> DeserializeSeed<'de> for LiftedSeed<'_> {
     fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
         let (key, instance, lifted) = (self.key, self.instance, self.lifted);
         // The legacy plane registry is not consulted.
-        let mut section = plane_remainder_in(key, instance, "entry", de, lifted)?;
+        let noun = crate::config_validate::deal::entry_noun(key);
+        let mut section = plane_remainder_in(key, instance, noun, de, lifted)?;
         // A registration's own `hooks:` is core's (DESIGN-REVIEW M4): taken off at the pointers the
         // plane declares, so the plane never reads the word; `resolve` judges each reference.
         let paths = self.names.registration_paths(instance);
