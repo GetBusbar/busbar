@@ -107,7 +107,14 @@ pub(crate) async fn open(
         images.images.clone(),
     )?;
     let configured = configured(cfg, &[])?;
-    let specs = specifications(&configured, cfg.public_url.as_deref(), false);
+    // No plane opens here with route auth facts written.
+    let no_route_auth = std::collections::BTreeMap::new();
+    let specs = specifications(
+        &configured,
+        cfg.public_url.as_deref(),
+        &no_route_auth,
+        false,
+    );
     let mut core_modules = busbar_kernel::appbuild::core_secret_modules(cfg);
     core_modules.extend(
         configured
@@ -132,6 +139,7 @@ pub(crate) async fn open(
         secrets: Mutex::new(Arc::clone(&built.secrets)),
         built: &built,
         at_rest: cfg.auth.as_ref().and_then(|auth| auth.signing_key.clone()),
+        storeless: None,
     };
     for (index, phase) in &plan.steps {
         if *phase == busbar_plugin_loader::instance::BootPhase::StoreSecrets {

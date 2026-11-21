@@ -17,6 +17,8 @@ pub(crate) mod claims;
 pub mod commit;
 pub mod facade;
 pub mod fences;
+// The fleet's hard-cap credit ledger (BUDGET-FLEET-CAP).
+pub mod fleet_caps;
 // Staged history owner; removed with its asynchronous caller port.
 pub(crate) mod history;
 // Staged owner; removed with the asynchronous host-service caller port.
@@ -40,6 +42,7 @@ mod slot_seal;
 pub mod startup;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_backend;
+pub mod unpersisted;
 // The store kit: kernel-level Startup conformance run against a store (DES-STOREKIT r2: the
 // harness build's `--store-kit` runner, through the `store-kit` feature).
 #[cfg(any(test, feature = "test-support", feature = "store-kit"))]

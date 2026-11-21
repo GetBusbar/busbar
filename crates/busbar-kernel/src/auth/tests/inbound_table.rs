@@ -132,8 +132,9 @@ fn the_sequences_are_the_designs() {
     use VerifyBy as V;
     #[rustfmt::skip]
     let rows = [
-        (Admission::Walk, Paid, V::Chain, true, AfterVerify, InWalk, InWalk, A::Walk),
-        (Admission::Walk, Free, V::Chain, true, AfterVerify, InWalk, Nowhere, A::Unbilled),
+        // A walk's grant of its kind is judged before the plane is called; the item at FORWARD.
+        (Admission::Walk, Paid, V::Chain, true, AfterVerify, BeforeServe, InWalk, A::Walk),
+        (Admission::Walk, Free, V::Chain, true, AfterVerify, BeforeServe, Nowhere, A::Unbilled),
         (Admission::Selected, Paid, V::Chain, true, AfterVerify, BeforeServe, BeforeServe, A::Billed),
         (Admission::PrincipalOnly, Paid, V::Chain, true, AfterVerify, Nowhere, BeforeServe, A::Billed),
         (Admission::PrincipalOnly, Free, V::Chain, true, AfterVerify, Nowhere, Nowhere, A::Unbilled),
@@ -299,15 +300,18 @@ fn refusals_follow_the_sequence() {
     };
     #[rustfmt::skip]
     let cases = [
-        // Walk: body, then the unit's record; scope and limits belong to FORWARD.
+        // Walk: a denied grant of its kind first, then body, the kind, the unit's record; the
+        // item's scope and the limits belong to FORWARD.
         Case { admission: Ad::Walk, set: |f| f.body = None, expected: run(Step::Body) },
         Case { admission: Ad::Walk, set: |f| f.body = Some(BodyRead::OverCap), expected: refused(Refusal::BodyTooLarge, true) },
         Case { admission: Ad::Walk, set: |f| f.body = Some(BodyRead::Trailers), expected: refused(Refusal::Trailers, true) },
         Case { admission: Ad::Walk, set: |f| f.body = Some(BodyRead::DigestMismatch), expected: refused(Refusal::DigestMismatch, false) },
         Case { admission: Ad::Walk, set: |f| f.unit = None, expected: run(Step::Unit) },
         Case { admission: Ad::Walk, set: |f| f.unit = Some(Unit::Unwritable), expected: refused(Refusal::MoneyUnavailable, true) },
-        Case { admission: Ad::Walk, set: |f| { f.scope = Some(ScopeJudged::Denied); f.limits = Some(Limits::InFlight); }, expected: Decision::Serve(Authority::Walk) },
-        Case { admission: Ad::Walk, set: |f| { f.scope = None; f.limits = None; }, expected: Decision::Serve(Authority::Walk) },
+        Case { admission: Ad::Walk, set: |f| { f.scope = Some(ScopeJudged::Denied); f.limits = Some(Limits::InFlight); }, expected: refused(Refusal::ScopeDenied, true) },
+        Case { admission: Ad::Walk, set: |f| { f.scope = Some(ScopeJudged::Denied); f.body = Some(BodyRead::Trailers); }, expected: refused(Refusal::ScopeDenied, true) },
+        Case { admission: Ad::Walk, set: |f| { f.scope = None; f.limits = None; }, expected: run(Step::Scope) },
+        Case { admission: Ad::Walk, set: |f| f.limits = None, expected: Decision::Serve(Authority::Walk) },
         // Principal only, with a unit: body, limits, unit.
         Case { admission: Ad::PrincipalOnly, set: |f| f.body = None, expected: run(Step::Body) },
         Case { admission: Ad::PrincipalOnly, set: |f| { f.scope = None; f.limits = None; }, expected: run(Step::Limits) },
@@ -321,8 +325,9 @@ fn refusals_follow_the_sequence() {
         Case { admission: Ad::PrincipalOnly, set: |f| f.unit = Some(Unit::Unwritable), expected: refused(Refusal::MoneyUnavailable, true) },
         Case { admission: Ad::PrincipalOnly, set: |f| f.unit = Some(Unit::BudgetSpent { retry_after_s: Some(60) }), expected: refused(Refusal::BudgetSpent { retry_after_s: Some(60) }, true) },
         Case { admission: Ad::PrincipalOnly, set: |f| f.scope = Some(ScopeJudged::Denied), expected: Decision::Serve(Authority::Billed) },
-        // Selected: body, scope, limits, unit.
-        Case { admission: Ad::Selected, set: |f| { f.body = None; f.scope = Some(ScopeJudged::Denied); }, expected: run(Step::Body) },
+        // Selected: body, scope, limits, unit; a grant already judged denied is answered first.
+        Case { admission: Ad::Selected, set: |f| { f.body = None; f.scope = Some(ScopeJudged::Denied); }, expected: refused(Refusal::ScopeDenied, true) },
+        Case { admission: Ad::Selected, set: |f| { f.body = None; f.scope = None; }, expected: run(Step::Body) },
         Case { admission: Ad::Selected, set: |f| f.scope = None, expected: run(Step::Scope) },
         Case { admission: Ad::Selected, set: |f| { f.scope = Some(ScopeJudged::Denied); f.limits = Some(Limits::InFlight); }, expected: refused(Refusal::ScopeDenied, true) },
         Case { admission: Ad::Selected, set: |f| { f.limits = Some(Limits::InFlight); f.unit = Some(Unit::Unpriced); }, expected: refused(Refusal::InFlight, true) },
@@ -337,8 +342,10 @@ fn refusals_follow_the_sequence() {
         Case { admission: Ad::Ticket, set: |f| f.scope = Some(ScopeJudged::Denied), expected: Decision::Serve(Authority::Billed) },
         Case { admission: Ad::Ticket, set: |f| f.limits = Some(Limits::InFlight), expected: refused(Refusal::InFlight, true) },
         Case { admission: Ad::Ticket, set: |f| f.unit = Some(Unit::Unwritable), expected: refused(Refusal::MoneyUnavailable, true) },
-        // Upgrade: the upgrade request, then scope, limits, unit; the body is never taken.
-        Case { admission: Ad::Upgrade, set: |f| { f.upgrade = None; f.scope = Some(ScopeJudged::Denied); }, expected: run(Step::Upgrade) },
+        // Upgrade: the grant, then the upgrade request, limits, unit; the body is never taken.
+        Case { admission: Ad::Upgrade, set: |f| { f.upgrade = None; f.scope = Some(ScopeJudged::Denied); }, expected: refused(Refusal::ScopeDenied, true) },
+        Case { admission: Ad::Upgrade, set: |f| { f.upgrade = None; f.scope = None; }, expected: run(Step::Scope) },
+        Case { admission: Ad::Upgrade, set: |f| f.upgrade = None, expected: run(Step::Upgrade) },
         Case { admission: Ad::Upgrade, set: |f| f.upgrade = Some(UpgradeAsked::NotAnUpgrade), expected: refused(Refusal::NotAnUpgrade, true) },
         Case { admission: Ad::Upgrade, set: |f| f.upgrade = Some(UpgradeAsked::NoTransport), expected: refused(Refusal::NoUpgradeTransport, true) },
         Case { admission: Ad::Upgrade, set: |f| f.body = Some(BodyRead::OverCap), expected: Decision::Serve(Authority::Upgrade) },
@@ -553,7 +560,7 @@ fn forward_order() {
         limits: Limits::Within,
         unit: Unit::Admitted,
     };
-    assert_eq!(decide_forward(Money::Unit, &ok), Ok(()));
+    assert_eq!(decide_forward(Money::Unit, true, &ok), Ok(()));
     let everything_wrong = ForwardFacts {
         scope: ScopeJudged::Denied,
         priced: false,
@@ -563,11 +570,11 @@ fn forward_order() {
         },
     };
     assert_eq!(
-        decide_forward(Money::Unit, &everything_wrong),
+        decide_forward(Money::Unit, true, &everything_wrong),
         Err(Refusal::ScopeDenied)
     );
     assert_eq!(
-        decide_forward(Money::None, &everything_wrong),
+        decide_forward(Money::None, true, &everything_wrong),
         Err(Refusal::ScopeDenied)
     );
     let unpriced = ForwardFacts {
@@ -575,11 +582,11 @@ fn forward_order() {
         ..everything_wrong
     };
     assert_eq!(
-        decide_forward(Money::Unit, &unpriced),
+        decide_forward(Money::Unit, true, &unpriced),
         Err(Refusal::Unpriced)
     );
     assert_eq!(
-        decide_forward(Money::None, &unpriced),
+        decide_forward(Money::None, true, &unpriced),
         Ok(()),
         "no money, nothing counted"
     );
@@ -588,7 +595,7 @@ fn forward_order() {
         ..unpriced
     };
     assert_eq!(
-        decide_forward(Money::Unit, &limited),
+        decide_forward(Money::Unit, true, &limited),
         Err(Refusal::InFlight)
     );
     let spent = ForwardFacts {
@@ -596,7 +603,7 @@ fn forward_order() {
         ..limited
     };
     assert_eq!(
-        decide_forward(Money::Unit, &spent),
+        decide_forward(Money::Unit, true, &spent),
         Err(Refusal::BudgetSpent {
             retry_after_s: None
         })
@@ -610,13 +617,14 @@ fn forward_order() {
         ),
     ] {
         assert_eq!(
-            decide_forward(Money::Unit, &ForwardFacts { limits, ..ok }),
+            decide_forward(Money::Unit, true, &ForwardFacts { limits, ..ok }),
             Err(refusal)
         );
     }
     assert_eq!(
         decide_forward(
             Money::Unit,
+            true,
             &ForwardFacts {
                 unit: Unit::Unwritable,
                 ..ok
@@ -640,7 +648,7 @@ fn the_refusal_rows() {
         (Refusal::BodyTooLarge, "6", 413, false, None),
         (Refusal::DigestMismatch, "7", 401, true, None),
         (Refusal::Trailers, "8", 400, false, None),
-        (Refusal::ScopeDenied, "10", 403, false, None),
+        (Refusal::ScopeDenied, "10", 403, true, None),
         (Refusal::Unpriced, "12", 400, false, None),
         (Refusal::GroupFrozen, "13", 403, false, None),
         (Refusal::GroupUnknown, "14", 403, false, None),
@@ -754,6 +762,72 @@ fn the_one_401() {
     );
 }
 
+/// Owner rule 42 (RFC 6750 §3.1, MCP authorization): a verified key that holds no grant for what
+/// the request names is answered `403` with `error="insufficient_scope"` in the Bearer challenge
+/// and as the body's `error.code`, with a readable message. A declared Bearer challenge keeps its
+/// parameters (`resource_metadata`); a challenge in another scheme is not sent on the 403.
+#[test]
+fn a_key_without_the_grant_is_answered_insufficient_scope() {
+    let denied = Refusal::ScopeDenied;
+    let answer = core_answer::answer(denied, &denied.row(true), "", None);
+    assert_eq!(answer.status, 403);
+    assert_eq!(
+        answer.fields,
+        vec![
+            (b"content-type".to_vec(), b"application/json".to_vec()),
+            (
+                b"www-authenticate".to_vec(),
+                b"Bearer error=\"insufficient_scope\"".to_vec()
+            ),
+        ]
+    );
+    assert_eq!(
+        answer.body,
+        br#"{"error":{"code":"insufficient_scope","message":"Your API key does not have permission to access this resource."}}"#
+    );
+    let metadata =
+        "Bearer resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"";
+    let declared = core_answer::answer(denied, &denied.row(true), "", Some(metadata));
+    assert_eq!(declared.body, answer.body);
+    assert_eq!(
+        declared.fields[1],
+        (
+            b"www-authenticate".to_vec(),
+            b"Bearer error=\"insufficient_scope\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"".to_vec()
+        )
+    );
+    assert_eq!(
+        core_answer::challenge_field(denied, Some(metadata)),
+        Some(declared.fields[1].1.clone()),
+        "the challenge a plane-rendered 403 carries is core's, the same bytes"
+    );
+    let other = core_answer::answer(denied, &denied.row(true), "", Some("Basic realm=\"gw\""));
+    assert!(
+        other
+            .fields
+            .iter()
+            .all(|(name, _)| name.as_slice() != b"www-authenticate"),
+        "insufficient_scope is the Bearer scheme's alone: {:?}",
+        other.fields
+    );
+    assert_eq!(
+        core_answer::challenge_field(denied, Some("Basic realm=\"gw\"")),
+        None
+    );
+    // The 403s that are not a missing grant carry no challenge.
+    for refusal in [
+        Refusal::KeyDisabled,
+        Refusal::GroupFrozen,
+        Refusal::GroupUnknown,
+    ] {
+        assert_eq!(
+            core_answer::challenge_field(refusal, None),
+            None,
+            "{refusal:?}"
+        );
+    }
+}
+
 #[test]
 fn core_answers_carry_their_headers_and_escape_their_text() {
     let full = Refusal::GatewayFull;
@@ -794,6 +868,7 @@ fn stated(class: RouteClass, who: Who, scope: Scope, money: Money) -> RouteRecor
         scope,
         scope_stated: true,
         money,
+        charges: crate::auth::route_record::Charges::Every,
         caller_state: CallerState::Shared,
     }
 }

@@ -366,8 +366,9 @@ pub struct NativeHead {
     pub fields: Vec<(String, Vec<u8>)>,
     /// The body's whole length when core holds it before the head goes (`H_BODY_LEN`); `None` = streamed.
     pub body_len: Option<u64>,
-    /// The request's remaining deadline when the head goes (`H_BUDGET_NS`); `None` = none.
-    pub budget: Option<Duration>,
+    /// The instant the request's deadline ends; the head states what remains of it when it goes
+    /// (`H_BUDGET_NS`, IF §8.7 `emit`). `None` = no deadline.
+    pub budget: Option<Instant>,
     /// The operator accepted plaintext for this destination (the route's own judged acceptance or an
     /// exact per-destination entry, never the app-wide acceptance): only then may a sealed value of this
     /// head cross a connection that is not secured.
@@ -1218,6 +1219,12 @@ impl NativeConnection {
         self.drain_target()?;
         self.write_ready(cx)?;
         let handed = self.read_ready(cx)?;
+        // What the reads queued goes out in this same drive: the proxy's answer that opens a tunnel
+        // queues the target's ClientHello, and a handshake record queues the answer to it. Nothing the
+        // far end sends can wake the drive before those bytes reach it, so they are written now.
+        if !self.out.is_empty() {
+            self.write_ready(cx)?;
+        }
         if self.phase == Phase::Handshaking {
             self.finish_handshake()?;
         }
@@ -1486,7 +1493,10 @@ impl NativeConnection {
         if !plain.is_empty() {
             self.ingest(plain.as_slice())?;
         }
-        if ended {
+        // After the framer's CLOSE the session takes no further call: an end met in the same feed as
+        // the answer that closed it (a TLS answer and its close_notify in one read) is not handed to
+        // it, and the answers it came with stand.
+        if ended && self.session.as_ref().is_some_and(TransportConn::is_live) {
             self.ingest(&[])?;
         }
         Ok(self.inbox_pieces() > before)
@@ -1755,9 +1765,15 @@ impl NativeConnection {
     }
 
     /// The request head as the framer's records: H_METHOD, H_PATH, H_AUTHORITY, H_SCHEME, PAIR* (the head's
-    /// fields, then each default line it lacks), then H_BODY_LEN and H_BUDGET_NS where known. Sized once; the
-    /// buffer is wiped when dropped.
-    fn head_records(&self, head: &NativeHead) -> Result<SecureVec, NativeFailure> {
+    /// fields, then each default line it lacks), then H_BUDGET_NS and H_BODY_LEN where known, in that order
+    /// (IF §8.7: a ROLE_CLIENT head ends in core-written H_BUDGET_NS? then H_BODY_LEN?). `budget` is what
+    /// remains of the head's deadline now, `Some` exactly when `head.budget` is. Sized once; the buffer is
+    /// wiped when dropped.
+    fn head_records(
+        &self,
+        head: &NativeHead,
+        budget: Option<Duration>,
+    ) -> Result<SecureVec, NativeFailure> {
         let method = std::str::from_utf8(&head.method)
             .map_err(|_| NativeFailure::outbound("the request method is not text"))?;
         let path = std::str::from_utf8(&head.target)
@@ -1790,7 +1806,7 @@ impl NativeConnection {
                 .and_then(|sum| pair(name, value.as_bytes()).and_then(|n| sum.checked_add(n)));
         }
         let pod = record_size(std::mem::size_of::<U64Rec>());
-        for wanted in [head.body_len.is_some(), head.budget.is_some()] {
+        for wanted in [budget.is_some(), head.body_len.is_some()] {
             if wanted {
                 extent = extent.and_then(|sum| pod.and_then(|n| sum.checked_add(n)));
             }
@@ -1810,12 +1826,12 @@ impl NativeConnection {
             for (name, value) in defaults.iter().filter(|(name, _)| lacking(name)) {
                 writer.put_pair(tag::PAIR, name, value.as_bytes())?;
             }
-            if let Some(len) = head.body_len {
-                writer.put_pod(tag::H_BODY_LEN, &U64Rec { value: len })?;
-            }
-            if let Some(budget) = head.budget {
+            if let Some(budget) = budget {
                 let ns = u64::try_from(budget.as_nanos()).unwrap_or(u64::MAX).max(1);
                 writer.put_pod(tag::H_BUDGET_NS, &U64Rec { value: ns })?;
+            }
+            if let Some(len) = head.body_len {
+                writer.put_pod(tag::H_BODY_LEN, &U64Rec { value: len })?;
             }
             Ok::<usize, busbar_plugin_abi::records::Full>(writer.len())
         })()

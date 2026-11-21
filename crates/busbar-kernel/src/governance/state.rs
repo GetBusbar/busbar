@@ -208,6 +208,7 @@ impl GovState {
             caches,
             concurrent: RwLock::default(),
             budget: Sharded::new(),
+            fleet: Default::default(),
             selected_rates: Arc::new(super::selected_resource::SelectedRates::new()),
             recovery_book: recovery::RecoveryBook::default(),
             correction_claims: claims::AsyncClaimSet::new(),
@@ -216,6 +217,7 @@ impl GovState {
             budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             budget_flush_runner: BudgetFlushRunner::default(),
             fee_debt: super::fee_debt::FeeDebtProducer::default(),
+            storeless: false,
             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             pending_metering: PendingMetering::new(),
             unit_checkpoints,
@@ -1279,7 +1281,7 @@ impl GovState {
         pool: &str,
         now: u64,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, pool, now, None, None)
+        self.admit_checked(cost, key, pool, now, None, None, true)
     }
 
     /// Admit a unit on the budget chain its admission already resolved (SINGLE-PATH SP-AD1): it is
@@ -1292,7 +1294,23 @@ impl GovState {
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, pool, now, chain, None)
+        self.admit_checked(cost, key, pool, now, chain, None, true)
+    }
+
+    /// A counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its route charges no money unit, so
+    /// it is admitted as [`Self::try_admit_planned`] admits a unit (frozen groups, concurrency, the
+    /// request and token windows, the one request it counts) with no budget judged. The flat fee is
+    /// charged and handed back exactly as any unit's: the unit's fee decider refunds it at its end
+    /// (its route charges no fee unit), so the unit settles at nothing.
+    pub(crate) fn try_admit_counted(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        pool: &str,
+        now: u64,
+        chain: Option<&crate::cost::ChainPlan>,
+    ) -> Result<AdmitGrant, LimitBlocked> {
+        self.admit_checked(cost, key, pool, now, chain, None, false)
     }
 
     /// FEE-DEBT r1: the native ordinary admission. The funded observer reserves one target per
@@ -1306,6 +1324,21 @@ impl GovState {
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
         observer: &super::fee_debt::FeeDebtObserver,
+    ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
+        self.try_admit_observed_as(cost, key, pool, now, chain, observer, true)
+    }
+
+    /// [`Self::try_admit_observed`]; `money` false admits a counted unit
+    /// ([`Self::try_admit_counted`]): no budget is judged.
+    pub(crate) fn try_admit_observed_as(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        pool: &str,
+        now: u64,
+        chain: Option<&crate::cost::ChainPlan>,
+        observer: &super::fee_debt::FeeDebtObserver,
+        money: bool,
     ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
         let (_, lane_pool) = split_plane_lane(pool);
         let resolved = cost
@@ -1323,10 +1356,12 @@ impl GovState {
         observer
             .prepare(self, applicable.iter().copied())
             .map_err(super::fee_debt::ObservedAdmission::Observer)?;
-        self.admit_checked(cost, key, pool, now, chain, Some(observer))
+        self.admit_checked(cost, key, pool, now, chain, Some(observer), money)
             .map_err(super::fee_debt::ObservedAdmission::Blocked)
     }
 
+    /// `money`: the unit's route charges a money unit, so its budget is judged; a counted unit's
+    /// is not (DESIGN-REFINE MONEY-DECLARED-UNITS). Everything else is judged and charged alike.
     fn admit_checked(
         &self,
         cost: &crate::cost::CostModel,
@@ -1335,6 +1370,7 @@ impl GovState {
         now: u64,
         carried: Option<&crate::cost::ChainPlan>,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
+        money: bool,
     ) -> Result<AdmitGrant, LimitBlocked> {
         let (plane, pool) = split_plane_lane(pool);
 
@@ -1441,7 +1477,7 @@ impl GovState {
             let map = guards[gi].as_deref().expect("guard held");
 
             if let Some((metric, refused)) =
-                bucket_blocked(bucket, map.get(bucket.bucket_id), window, cost, fee)
+                bucket_blocked(bucket, map.get(bucket.bucket_id), window, cost, fee, money)
             {
                 drop(guards);
                 drop(grant);
@@ -1454,6 +1490,31 @@ impl GovState {
                         .downgrade_to
                         .filter(|_| metric == "budget" && !refused),
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
+                ));
+            }
+            // FLEET-EXACT (BUDGET-FLEET-CAP): on a shared store this node also spends only the
+            // credit the fleet granted it. A lease short of fleet credit waits out the window; a
+            // lease this node could not top up (the store failed) carries no retry time.
+            if let Err(short) =
+                self.fleet
+                    .check(bucket, map.get(bucket.bucket_id), window, cost, fee)
+            {
+                drop(guards);
+                drop(grant);
+                return Err(crate::cold::governance::state::state_limit_blocked(
+                    bucket.group_name.expect("only group buckets carry caps"),
+                    short.metric,
+                    Some(bucket.window),
+                    bucket.scope,
+                    bucket
+                        .downgrade_to
+                        .filter(|_| short.metric == "budget" && short.exhausted),
+                    if short.exhausted {
+                        super::window_end(bucket.window, now)
+                            .map(|end| end.saturating_sub(now).max(1))
+                    } else {
+                        None
+                    },
                 ));
             }
         }
@@ -1552,7 +1613,7 @@ impl GovState {
             let window = budget_window(bucket.window, now);
             let cells = self.budget.read(bucket.bucket_id);
             if let Some((metric, refused)) =
-                bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee)
+                bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee, true)
             {
                 return bucket
                     .downgrade_to
@@ -1589,6 +1650,21 @@ impl GovState {
             };
             let window = budget_window(bucket.window, now);
             let cells = self.budget.read(bucket.bucket_id);
+            // FLEET-EXACT (BUDGET-FLEET-CAP): a child is refused once this node's fleet credit
+            // on the budget is spent, as one node refuses it once its own spend reaches the cap.
+            if self
+                .fleet
+                .budget_spent(bucket, cells.get(bucket.bucket_id), window, cost)
+            {
+                return Some(crate::cold::governance::state::state_limit_blocked(
+                    bucket.group_name.expect("only group buckets carry caps"),
+                    "budget",
+                    Some(bucket.window),
+                    bucket.scope,
+                    None,
+                    super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
+                ));
+            }
             let Some(cell) = cells
                 .get(bucket.bucket_id)
                 .filter(|cell| cell.window_start >= window)
@@ -1773,6 +1849,17 @@ impl GovState {
     /// weakly. Given by value while the state is built, before it is shared, so every capture
     /// it ever offers has the owner; there is no later bind.
     #[must_use]
+    /// Marks this state as running on the process table of a config that names no `store:` (UD-09).
+    pub fn names_no_store(mut self) -> Self {
+        self.storeless = true;
+        self
+    }
+
+    /// Whether the config names no `store:`, so nothing kept here outlives this process (UD-09).
+    pub fn is_storeless(&self) -> bool {
+        self.storeless
+    }
+
     pub fn with_fee_debt_owner(
         mut self,
         owner: std::sync::Weak<dyn super::fee_debt::FeeDebtAssociate>,
@@ -2125,13 +2212,16 @@ impl GovState {
 /// bucket's cell, read in `window`; a cell of an older window counts nothing), and whether its
 /// spend could not be derived (`true` refuses on budget and never downgrades). Read under the
 /// write guards by [`GovState::admit_checked`] and under a read guard by
-/// [`GovState::budget_downgrade`], so both judge a bucket alike.
+/// [`GovState::budget_downgrade`], so both judge a bucket alike. `money` false (a counted unit,
+/// whose route charges no money unit) judges no budget: its spend is not derived and its cap refuses
+/// nothing.
 fn bucket_blocked(
     bucket: &crate::cost::ChainBucket<'_>,
     cell: Option<&BudgetCell>,
     window: u64,
     cost: &crate::cost::CostModel,
     fee: i64,
+    money: bool,
 ) -> Option<(&'static str, bool)> {
     let (requests, tokens, derived) = match cell {
         Some(cell) if cell.window_start >= window => (
@@ -2144,7 +2234,7 @@ fn bucket_blocked(
                     |branch| cell.total_tokens().max(branch.accepted.total_tokens()),
                 )
             }),
-            bucket.budget_cap.map_or(Ok(0), |_| {
+            bucket.budget_cap.filter(|_| money).map_or(Ok(0), |_| {
                 let before = cell.spend(cost, true).and_then(Money::minor_i64)?;
                 match &cell.correction {
                     Some(branch) => branch
@@ -2175,9 +2265,10 @@ fn bucket_blocked(
         .is_some_and(|cap| tokens >= whole_count(cap))
     {
         "tokens"
-    } else if bucket
-        .budget_cap
-        .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
+    } else if money
+        && bucket
+            .budget_cap
+            .is_some_and(|cap| refused || derived >= cap || derived.saturating_add(fee) > cap)
     {
         "budget"
     } else {

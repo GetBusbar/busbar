@@ -169,10 +169,12 @@ the upgrade; review the report and retained original before accepting the fold.
 from the base configuration alone and leaves the **Store** overlay untouched; boot without it
 to apply the stored configuration again.
 
-### Every configuration names its Store
+### A store-less 1.5.5 configuration gets the Store it ran on
 
-A current configuration requires `store.module`; an omitted Store is not a default selection.
-When upgrading a store-less 1.5.5 config, migration names the build's single linked ephemeral
+Configuration is literal: a 1.6.0 configuration with no `store:` block has no Store, boots, and
+refuses by name each feature that keeps records past the process (see
+[`store`](configuration.md#store)). A 1.5.5 configuration with no block ran on the Store built
+into 1.5.5, so the upgrade writes that Store into it, with its report line. When upgrading a store-less 1.5.5 config, migration names the build's single linked ephemeral
 Store. A standard build with that implementation produces `store: { module: memory }`.
 A build with no such implementation, or several, refuses and asks you to name one.
 An ephemeral Store loses its state on restart; the migration does not make it durable.
@@ -243,6 +245,14 @@ role binding's `allowed_pools` exactly as written, and writes `allowed_pools: ["
 `allowed_pools`; one with none still reaches every pool. Nothing else is granted: a plane installed
 later is reachable by no migrated key or binding until you grant it. See the grant rule in
 [configuration](configuration.md#authrole_bindings-provider-scoped-role-policy).
+
+A 1.5.5 pool named like a key the model plane now reads in its `pools:` block (for example
+`discovery` or `webhooks`) is renamed by the upgrade (`discovery_pool`; `discovery_pool_2` when that is
+taken), never refused. The same upgrade rewrites every stored key and role binding that granted the
+old name to grant the new one, so each reaches exactly the pool it reached in 1.5.5. A grant that
+already named the new name, which was no 1.5.5 pool and reached nothing, is removed rather than handed
+the renamed pool. Callers, hooks and `fallback_pool` entries that name the old pool must be updated by
+hand; the upgrade report names each renamed pool.
 
 Hook definitions use `module:` and `phase: [...]`. Old overlay hooks are converted from
 `plugin:` and `at:` during folding. For authored configuration or API requests, use the current
@@ -325,7 +335,7 @@ plaintext dial of that plane: serve the provider over `https://` and remove it w
 is written for an `https://` provider, into a providers catalog, or where you already wrote the
 plane's `insecure_transport`. A provider sent a credential (an `api_key` other than `none`) at a
 host that is not loopback is not carried: 1.6.0 never sends a credential in clear off loopback
-(BUSBAR-3146), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
+(such a dial is refused, BUSBAR-5051), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
 `api_key: none`. A plaintext provider that no installed plane declares it dials is also reported
 (BUSBAR-3160) with nothing written. A provider whose token endpoint (`token_url`) is `http://` on loopback gets
 the same carried acceptance on its own outbound binding (one BUSBAR-3162 line); a plaintext
