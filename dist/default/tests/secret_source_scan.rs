@@ -413,7 +413,7 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
 /// A CA certificate (PEM) and the hex SHA-256 SPKI pin of a leaf key it would sign: the trust a
 /// tool server's https registration states.
 fn tool_server_trust() -> (String, String) {
-    use busbar_contract::crypto::testing::rcgen;
+    use busbar_contract::crypto::testing::rcgen::{self, PublicKeyData as _};
     let ca_key = rcgen::KeyPair::generate().expect("a CA key");
     let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
