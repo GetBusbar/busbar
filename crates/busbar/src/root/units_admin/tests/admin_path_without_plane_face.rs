@@ -1122,6 +1122,7 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         required_config_sections: &[],
         trust_keys: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         caller_credential_refusal: None,
     };
 
