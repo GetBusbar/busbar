@@ -644,7 +644,12 @@ impl busbar_kernel::persistence::recovery_api::Store for AnApplyingStore {
 
 async fn the_operators_rows_for(router: &axum::Router, resource: &str) -> Vec<(String, String)> {
     let (status, body) = audit_rows_for(router, resource).await;
-    assert_eq!(status, 200, "the audit page answers");
+    assert_eq!(
+        status,
+        200,
+        "the audit page answers: {}",
+        String::from_utf8_lossy(&body)
+    );
     let page: serde_json::Value = serde_json::from_slice(&body).expect("the audit page is JSON");
     page["items"]
         .as_array()
@@ -1984,7 +1989,12 @@ fn json_of(bytes: &[u8]) -> busbar_contract::json::Value {
 async fn rows_of(router: &axum::Router, resource: &str, principal: &str) -> Vec<(String, String)> {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     let (status, body) = audit_rows_for(router, resource).await;
-    assert_eq!(status, 200, "the audit page answers");
+    assert_eq!(
+        status,
+        200,
+        "the audit page answers: {}",
+        String::from_utf8_lossy(&body)
+    );
     json_of(&body)["items"]
         .as_array()
         .expect("the page carries items")
