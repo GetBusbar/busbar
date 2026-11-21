@@ -19,11 +19,17 @@ impl ServingFixture {
     /// Open every auth instance `cfg` configures, through the images this fixture's bootstrap
     /// admitted, under the serving Needs over the same native CoreStore and secret prefix, and
     /// hold them in the auth set with `app`'s credential and replay owners, as serving does.
+    ///
+    /// Serving opens them after boot installed the process's one reactor
+    /// (`connector::boot`); so does this. An instance's outbound I/O (an OIDC key-set fetch at
+    /// open and on `KEYS_STALE`) registers its sockets there, and without it every fetch fails:
+    /// a genuine credential would never verify.
     pub(crate) async fn auth(
         &self,
         cfg: &RootCfg,
         app: &busbar_kernel::state::App,
     ) -> Result<AuthFixture, String> {
+        crate::root::connector::install_io_reactor();
         self.owners.instances.check(cfg)?;
         let built = &self.owners.built;
         let configured: Vec<Configured> = configured_after_store(cfg, &[], Vec::new())?
