@@ -54,11 +54,23 @@ pub struct DoorSlot {
     /// successful slot; without one, this is `false` and `facing` is the empty default.
     /// `/healthz` on a deployment with no model lanes reads it ([`opened`]).
     pub opened: bool,
+    /// Unix ms this slot's facing was judged refused (one reading, when the slot was built);
+    /// 0 when `opened`. Readiness states it as the time its plane stopped serving
+    /// ([`refused_since_ms`]).
+    pub refused_ms: u64,
 }
 
 #[must_use]
 pub fn opened(slot: &dyn std::any::Any) -> bool {
     slot.downcast_ref::<DoorSlot>().is_none_or(|s| s.opened)
+}
+
+/// Unix ms a door slot that did not open was refused; `None` for an opened or non-door slot.
+#[must_use]
+pub fn refused_since_ms(slot: &dyn std::any::Any) -> Option<u64> {
+    slot.downcast_ref::<DoorSlot>()
+        .filter(|s| !s.opened)
+        .map(|s| s.refused_ms)
 }
 
 pub(crate) fn admission(
