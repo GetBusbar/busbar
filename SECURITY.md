@@ -65,9 +65,9 @@ against systems operated by our users or other parties.
 
 Busbar holds provider credentials centrally and acts as the front door to upstream
 services through configured plane plugins. The [threat model](THREAT_MODEL.md) documents the trust
-boundaries, assets, implementation limits and requirements still awaiting release qualification.
-1.6.0 is in active development; source and tests are not evidence that a final deployment or
-published artifact has passed qualification. The [security posture](docs/security/1.6.0-security-posture.md)
+boundaries, assets, implementation limits and requirements that remain to be met.
+Source and tests are not evidence that a final deployment or
+published artifact has passed release verification. The [security posture](docs/security/1.6.0-security-posture.md)
 records the source baseline for its implementation claims.
 Issues of particular interest include:
 

@@ -311,9 +311,9 @@ impl AdminNode {
                     );
                 }
             }
-            // Neither an execution nor a refusal this unit expected (a verifier that gave no
-            // verdict ends `Refused(Authenticate, Internal)`; a refusal after the claim; a pending
-            // owner or carrier already gone): the answer below has no output authority.
+            // Neither an execution nor a refusal this unit expected (a failure of the claim
+            // itself; a refusal after the claim; a pending owner or carrier already gone): the
+            // answer below has no output authority.
             tracing::warn!(
                 unit = key.get(),
                 status = answer.status,
@@ -489,17 +489,35 @@ pub(crate) fn rate_limited_answer() -> AdminAnswer {
     }
 }
 
+/// The 403 of a credential that authenticated and does not reach the operation (owner rule 42):
+/// code `forbidden`, reason `insufficient_scope` with the scope (and verb) that would have
+/// sufficed in `details`, and the RFC 6750 §3.1 challenge naming that scope.
 pub(crate) fn scope_answer(request: &AdminRequest) -> AdminAnswer {
+    use busbar_kernel::admin::gate;
     let needed =
         busbar_kernel::admin::scope::admin_required_scope(request.method(), request.path());
-    error_answer_with_message(
-        403,
-        "forbidden",
-        &format!(
-            "insufficient scope: this endpoint requires `{}`",
-            needed.as_str()
-        ),
-    )
+    let path = request.path().split('?').next().unwrap_or("");
+    let verb = busbar_core_admin::admin_codec::verbs::name_at(request.method(), path);
+    AdminAnswer {
+        status: 403,
+        headers: vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            (
+                "www-authenticate".to_string(),
+                gate::insufficient_scope_challenge(needed.as_str()),
+            ),
+        ],
+        body: gate::admin_envelope_body_details(
+            "forbidden",
+            Some(gate::REASON_INSUFFICIENT_SCOPE),
+            &format!(
+                "insufficient scope: this endpoint requires `{}`",
+                needed.as_str()
+            ),
+            &gate::scope_details_for(needed.as_str(), verb),
+        )
+        .into_bytes(),
+    }
 }
 
 pub(crate) const DOOR_STATUS: u16 = 401;
@@ -1302,6 +1320,12 @@ pub(crate) fn mount_node(
 ) -> Result<axum::Router, busbar_kernel::persistence::scoped::Error> {
     let _ = (retired_operator_key, retired_breaker);
     let replay_store = live_replay_store(Arc::clone(&core))?;
+    // `GET /audit/stream` and `GET /records/stream` read this node's own chains; the router that
+    // judges their caller reaches them through this extension.
+    let admin_router = admin_router.layer(axum::Extension(super::live::node_live(
+        Arc::new(NodeAudit::new(Arc::clone(&book.durability))),
+        live_planes(Arc::clone(app)),
+    )));
     Ok(mount(
         admin_router,
         crate::root::kernel::new_kernel(),
