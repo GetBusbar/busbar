@@ -58,12 +58,15 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
+        // The data chain reads a credential from `x-api-key` as well as `authorization`: its
+        // `keys` member's configured carriers, the product's one way to name a secondary field.
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) },
+            "keys": { "module": "keys", "settings": { "carriers": ["authorization", "x-api-key"] } },
             (operator): { "module": operator, "settings": { "sha256": plugins::operator_sha256_of(&operator_token) } }
         },
         "auth": {
-            "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
+            "chain": ["corp", "keys"], "admin_auth": [operator], "signing_key": { "file": signing },
             "key_ttl": "1h",
             "role_bindings": { "corp": { "eng": { "group": "team" } } }
         },
@@ -128,7 +131,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
         .load(std::sync::atomic::Ordering::Acquire);
     app.native_data = Some(Arc::new(
         auth.set
-            .data_chain(epoch, &[Box::from("corp")])
+            .data_chain(epoch, &[Box::from("corp"), Box::from("keys")])
             .expect("the configured data chain builds"),
     ));
     let app = Arc::new(app);
