@@ -70,8 +70,15 @@ pub fn upstream_head<'a>(
 #[must_use]
 pub fn authority(url: &url::Url) -> Option<std::borrow::Cow<'_, str>> {
     let host = url.host_str()?;
-    Some(match url.port() {
-        Some(port) => std::borrow::Cow::Owned(format!("{host}:{port}")),
-        None => std::borrow::Cow::Borrowed(host),
-    })
+    let Some(port) = url.port() else {
+        return Some(std::borrow::Cow::Borrowed(host));
+    };
+    // The host, then `:` and at most five port digits, written into the one buffer returned.
+    let mut out = String::with_capacity(host.len() + 6);
+    out.push_str(host);
+    {
+        use std::fmt::Write as _;
+        let _ = write!(out, ":{port}");
+    }
+    Some(std::borrow::Cow::Owned(out))
 }
