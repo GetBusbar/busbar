@@ -1756,11 +1756,8 @@ fn hook_cfg_from_def(def: &HookDefCfg) -> Result<HookCfg, String> {
         kind: def.kind.unwrap_or(HookKind::Gate),
         plugin,
         timeout_ms: def.timeout_ms.unwrap_or(DEFAULT_POLICY_TIMEOUT_MS),
-        on_error: def
-            .on_error
-            .as_ref()
-            .map(|o| o.as_name().to_string())
-            .unwrap_or_else(default_on_error),
+        // Absent stays absent: `HookCfg::on_error` gives the default for the hook's prompt grant.
+        on_error: def.on_error.as_ref().map(|o| o.as_name().to_string()),
         prompt: def.prompt.unwrap_or_default(),
         user: def.user.unwrap_or_default(),
         priority: def.priority.unwrap_or(0),
