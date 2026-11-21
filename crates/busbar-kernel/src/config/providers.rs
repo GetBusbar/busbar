@@ -596,6 +596,12 @@ pub fn catalog_grammar_keys() -> &'static [&'static str] {
     super::grammar_fields::struct_keys(ProviderDefCore::deserialize)
 }
 
+/// The second spellings the catalog reads, as written (`url`): keys of an entry the catalog accepts that are not
+/// typed keys of its grammar ([`catalog_grammar_keys`]). A reader of the catalog's keys needs both.
+pub fn catalog_written_aliases() -> impl Iterator<Item = &'static str> {
+    CATALOG_ALIASES.iter().map(|(written, _)| *written)
+}
+
 #[cfg(test)]
 pub(super) fn deploy_grammar_keys() -> &'static [&'static str] {
     super::grammar_fields::struct_keys(ProviderDeployCore::deserialize)
