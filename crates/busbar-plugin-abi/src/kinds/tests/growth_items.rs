@@ -260,6 +260,24 @@ fn plane_retain_max() {
     );
 }
 
+/// OBS-HEADER-ENTRY: the head-field rules of the entry-span choice, the next free numbers after
+/// D_RETAIN_MAX.
+#[test]
+fn plane_head_span() {
+    use plane::tag as p;
+    for (name, got, frozen) in [
+        ("D_HEAD_SPAN", p::D_HEAD_SPAN, 0x01AD),
+        ("HS_FIELD", p::HS_FIELD, 0x01AE),
+        ("HS_PREFIX", p::HS_PREFIX, 0x01AF),
+        ("HS_SPAN", p::HS_SPAN, 0x01B0),
+        ("HS_ROUTE", p::HS_ROUTE, 0x01B1),
+    ] {
+        assert_eq!(got, frozen, "plane::{name}");
+        assert!(is_describe(got) && p::LIST.contains(&got), "plane::{name}");
+        assert!(!plane::RETIRED_TAGS.contains(&got), "plane::{name}");
+    }
+}
+
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
 #[test]
 fn group_path() {
