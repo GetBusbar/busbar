@@ -165,7 +165,7 @@ fn segments(path: &str) -> Vec<String> {
 }
 
 fn vocab() -> Vocab {
-    let codes = crate::root::linked::register_diagnostics(&crate::LINKED)
+    let codes = crate::root::linked::register_diagnostics()
         .all()
         .into_iter()
         .map(|d| d.code)
