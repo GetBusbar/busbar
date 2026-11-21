@@ -528,8 +528,19 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.fact_key");
                 let (k, tail) = rec.pod_tail::<p::KeyDeclRec>().map_err(|_| bad)?;
                 let name = core::str::from_utf8(tail).map_err(|_| bad)?;
+                // A record attribute (FK_CORE_SERVED or FK_CORE_NAMED) is text core fills, never a
+                // label the plane states: exactly one of the two, with FK_TEXT and without FK_LABEL,
+                // and each source named by at most one key.
+                let core_fill = k.flags & (p::FK_CORE_SERVED | p::FK_CORE_NAMED);
+                let fill_bad = core_fill != 0
+                    && (core_fill == p::FK_CORE_SERVED | p::FK_CORE_NAMED
+                        || k.flags & p::FK_TEXT == 0
+                        || k.flags & p::FK_LABEL != 0
+                        || d.fact_keys.iter().any(|(_, f, _)| f & core_fill != 0));
                 if !(p::FACT_KEY_FIRST..=p::FACT_KEY_LAST).contains(&k.key)
-                    || k.flags & !(p::FK_TEXT | p::FK_LABEL) != 0
+                    || k.flags & !(p::FK_TEXT | p::FK_LABEL | p::FK_CORE_SERVED | p::FK_CORE_NAMED)
+                        != 0
+                    || fill_bad
                     || !name_ok(name, 64, b"_.")
                     || d.fact_keys.len() == 64
                     || d.fact_keys
