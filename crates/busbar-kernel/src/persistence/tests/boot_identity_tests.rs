@@ -548,3 +548,45 @@ async fn started(
     }
     core
 }
+
+/// Issue #331, the claim half on its own: a replay key spent after the backup point is not won
+/// again on the restored Store.
+#[tokio::test]
+async fn a_replay_key_spent_after_the_backup_is_not_won_again_after_the_restore() {
+    use crate::real_store::memory_backend::MemoryBackend;
+    let witness = std::env::temp_dir().join(format!(
+        "busbar-restore-witness-{}",
+        hex::encode(random::<8>().unwrap())
+    ));
+    std::env::set_var("BUSBAR_RESTORE_WITNESS", &witness);
+    let memory = Arc::new(MemoryBackend::default());
+    let backend: Arc<dyn busbar_contract::persistence::PersistenceBackend> = memory.clone();
+    let replay = busbar_contract::auth_calls::Replay {
+        key: "spent-after-the-backup".into(),
+        ttl_secs: 300,
+    };
+    let now = crate::store::now();
+    let core = started(backend.clone()).await;
+    let gov = crate::governance::GovState::new_with_core(core.clone(), None, None)
+        .await
+        .unwrap();
+    let owner = Arc::new(BootIdentity::new(core.clone()).unwrap());
+    let lease = owner.take_node("claim-host").await.unwrap().lease.unwrap();
+    let backup = memory.backup();
+    assert!(lease.refresh().await.unwrap());
+    assert!(crate::auth::replay_claimed(Some(&gov), "provider", &replay, now).await);
+    lease.release().await.unwrap();
+
+    memory.restore(&backup);
+    let core = started(backend.clone()).await;
+    let gov = crate::governance::GovState::new_with_core(core.clone(), None, None)
+        .await
+        .unwrap();
+    let owner = Arc::new(BootIdentity::new(core.clone()).unwrap());
+    let _taken = owner.take_node("claim-host").await.unwrap();
+    assert!(
+        !crate::auth::replay_claimed(Some(&gov), "provider", &replay, now).await,
+        "a replay key spent after the backup point is won again after the restore"
+    );
+    let _ = std::fs::remove_file(&witness);
+}
