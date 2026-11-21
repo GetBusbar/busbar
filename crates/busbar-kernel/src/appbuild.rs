@@ -2046,18 +2046,15 @@ async fn build_app_native(
 
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
-    // The protected resources are the audiences of the recognized plane instances whose admitted
-    // images serve HTTP routes (r3 section 2.3), each section's `canonical_uri` and each route
-    // audience (`<term>.routes.<id>.audience`, D6) alike: the same audiences the seats are bound
-    // to. The grammar carries the HTTP judgement. Taken here, while `cfg` is whole.
-    let protected_resources: Vec<String> = config::recognizer::plane_audiences(
-        &cfg.instance_sections(),
-        &cfg.min3.route_audiences,
-        |instance| {
+    // The protected resources are the settled route audiences of the plane instances whose admitted
+    // images serve HTTP routes (r3 section 2.3; `<term>.routes.<id>.audience`, D6, CC-53): the same
+    // audiences the seats are bound to. The grammar carries the HTTP judgement. Taken here, while
+    // `cfg` is whole.
+    let protected_resources: Vec<String> =
+        config::recognizer::plane_audiences(&cfg.min3.route_audiences, |instance| {
             cfg.grammar()
                 .is_ok_and(|grammar| grammar.serves_http(instance))
-        },
-    );
+        });
 
     let transition_requirements =
         governance::principal_transition::requirements(&cfg, plugin_registry.as_ref())?;
