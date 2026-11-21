@@ -1075,24 +1075,9 @@ async fn through_inner(
     }
 }
 
+/// Mounts the admin surface over `inner`, answering key mints and rotations from `replays`, the
+/// cache its caller owns for as long as the surface serves.
 pub(crate) fn mount(
-    inner: axum::Router,
-    kernel: busbar_kernel::teller::Kernel,
-    request_body_max_bytes: usize,
-    build_units: impl FnOnce(Arc<dyn AdminDispatch>) -> crate::root::kernel::ProductionUnits,
-) -> axum::Router {
-    mount_over(
-        inner,
-        kernel,
-        request_body_max_bytes,
-        Arc::new(KeyReplayCache::new()),
-        build_units,
-    )
-}
-
-/// [`mount`] answering key mints and rotations from `replays`, the cache its caller owns for as
-/// long as the surface serves.
-fn mount_over(
     inner: axum::Router,
     kernel: busbar_kernel::teller::Kernel,
     request_body_max_bytes: usize,
@@ -1320,7 +1305,7 @@ pub(crate) fn mount_node(
 ) -> Result<axum::Router, busbar_kernel::persistence::scoped::Error> {
     let _ = (retired_operator_key, retired_breaker);
     let replay_store = live_replay_store(Arc::clone(&core))?;
-    Ok(mount_over(
+    Ok(mount(
         admin_router,
         crate::root::kernel::new_kernel(),
         request_body_max_bytes,
