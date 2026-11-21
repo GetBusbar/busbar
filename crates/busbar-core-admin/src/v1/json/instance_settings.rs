@@ -388,9 +388,13 @@ mod tests {
             "kind":"hook","id":"h","target_revision":"r","edit":{"settings":{}}
         }})));
         // The generator's response post-pass marks every unmarked response enum extensible
-        // (52583cf032, #308): the served `reason` enum is the source schema plus that mark.
+        // (52583cf032, #308) and serves it open (CONSOLE-API-GAPS #3): the served `reason` is the
+        // source schema plus that mark, as an open string listing its known values.
         let mut management = management_schema();
         management["properties"]["reason"]["x-busbar-extensible-enum"] = json!(true);
+        if let Some(reason) = management["properties"]["reason"].as_object_mut() {
+            super::super::evolution::open(reason);
+        }
         assert_eq!(
             doc["components"]["schemas"]["Describe"]["properties"]["management"],
             management
