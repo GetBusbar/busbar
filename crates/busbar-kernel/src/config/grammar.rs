@@ -252,6 +252,9 @@ pub struct Grammar {
     /// (`D_UPSTREAM_PATH` of a plane that states no dialect, RFC 6901, last token `*`): where the
     /// read finds the registrations whose core-owned words it takes off the block.
     registration_paths: BTreeMap<String, Vec<String>>,
+    /// Each plane instance's required top-level sections, as its admitted describe states them
+    /// (`D_REQUIRES_SECTION`): the read refuses a document omitting one with the missing-field text.
+    required_sections: BTreeMap<String, Vec<String>>,
 }
 
 impl Grammar {
@@ -329,6 +332,7 @@ impl Grammar {
             http_instances: Default::default(),
             section_keys: BTreeMap::new(),
             registration_paths: BTreeMap::new(),
+            required_sections: BTreeMap::new(),
         }
     }
 
@@ -345,6 +349,7 @@ impl Grammar {
             http_instances: Default::default(),
             section_keys: BTreeMap::new(),
             registration_paths: BTreeMap::new(),
+            required_sections: BTreeMap::new(),
         }
     }
 
@@ -383,6 +388,24 @@ impl Grammar {
     ) -> Self {
         self.registration_paths = paths.into_iter().collect();
         self
+    }
+
+    /// Record each plane instance's required top-level sections (its describe's `D_REQUIRES_SECTION`).
+    #[must_use]
+    pub fn with_required_sections(
+        mut self,
+        sections: impl IntoIterator<Item = (String, Vec<String>)>,
+    ) -> Self {
+        self.required_sections = sections.into_iter().collect();
+        self
+    }
+
+    /// The top-level sections plane instance `instance` requires; none when it requires none.
+    #[must_use]
+    pub fn required_sections_of(&self, instance: &str) -> &[String] {
+        self.required_sections
+            .get(instance)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The registration pointers plane instance `instance` declares; none when it declares none.
