@@ -298,7 +298,7 @@ struct Answer {
 impl Answer {
     async fn of(response: axum::response::Response) -> Self {
         let status = response.status().as_u16();
-        let headers = response
+        let mut headers: Vec<(String, Vec<u8>)> = response
             .headers()
             .iter()
             .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
@@ -307,6 +307,20 @@ impl Answer {
             .await
             .expect("the refusal body reads")
             .to_vec();
+        // A framed answer carries `content-length`; when present it must be exactly the body's
+        // length (RFC 9110 §8.6). It is framing, not part of the answer's identity, so it is
+        // checked here and removed from the compared headers.
+        if let Some(at) = headers
+            .iter()
+            .position(|(name, _)| name == "content-length")
+        {
+            let (_, value) = headers.remove(at);
+            assert_eq!(
+                value,
+                body.len().to_string().into_bytes(),
+                "content-length must equal the body length"
+            );
+        }
         Self {
             status,
             headers,
