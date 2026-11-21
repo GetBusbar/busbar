@@ -8,11 +8,6 @@ use std::sync::Arc;
 use busbar_contract::auth::{AuthVerdict, Principal};
 use busbar_contract::auth_calls::{AuthCalls, Replay, Strip, Verified, VerifyAnswer};
 
-/// A linked auth row: the key configuration names it by (and the auth catalog, `/info` and every
-pub type LinkedAuth = (&'static str, &'static str, AuthDoor);
-/// The door a linked auth row is opened through (`abi::auth`, one dispatcher).
-pub type AuthDoor = busbar_contract::abi::mechanism::door::DoorFn;
-
 /// THE OPERATOR CREDENTIAL'S FROZEN WORDS, as the composition root's migration table spells them: the
 /// provider configuration names it by (the `auth.admin_auth:` default, the one `module:` whose
 /// definition may carry `token:`, and a reserved hook name) and the principal id it identifies the
@@ -29,12 +24,6 @@ pub struct OperatorWords {
     pub first_party: bool,
 }
 
-/// The auth rows this build LINKS (the composition root's, or a test binary's), with the rows'
-/// names listed once at install so a reader borrows them. Linking a row never makes it the
-/// operator: the operator is judged from the admitted rows' claims ([`install_operator`]).
-pub(crate) static LINKED: std::sync::OnceLock<(&[LinkedAuth], Vec<&'static str>)> =
-    std::sync::OnceLock::new();
-
 /// What process start bound: the judged operator credential, or `Deferred` to the startup upgrade.
 pub(crate) static OPERATOR: std::sync::OnceLock<OperatorBinding> = std::sync::OnceLock::new();
 
@@ -49,11 +38,11 @@ static NO_OPERATOR: Judged = Judged {
 
 // Installed once, when the build starts: off the request path.
 pub use crate::off_path::operator::{
-    bind_deferred, choose, compare, deferred_refusal, inert_operator, install_linked,
-    install_operator, misplaced_definition_token, misplaced_token, no_default_admin_chain,
-    no_mint_path, open_admin_posture_removed, operator_admission_path, operator_changed,
-    operator_file_policy, operator_install_remedy, operator_token, third_party_operator,
-    two_operators, unreadable_statement, Judged, OperatorBinding,
+    bind_deferred, choose, compare, deferred_refusal, inert_operator, install_operator,
+    misplaced_definition_token, misplaced_token, no_default_admin_chain, no_mint_path,
+    open_admin_posture_removed, operator_admission_path, operator_changed, operator_file_policy,
+    operator_install_remedy, operator_token, third_party_operator, two_operators,
+    unreadable_statement, Judged, OperatorBinding,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -64,11 +53,6 @@ static TEST_WORDS: std::sync::OnceLock<OperatorWords> = std::sync::OnceLock::new
 #[cfg(any(test, feature = "test-support"))]
 pub fn install_test_words(words: OperatorWords) {
     let _ = TEST_WORDS.set(words);
-}
-
-/// This build's linked auth rows, in registration order.
-pub fn linked() -> &'static [LinkedAuth] {
-    LINKED.get().map(|l| l.0).unwrap_or_default()
 }
 
 /// The operator credential bound for this process: the judgement of the rows the start scan
@@ -118,11 +102,6 @@ pub fn words() -> OperatorWords {
         return *words;
     }
     OperatorWords::default()
-}
-
-/// The names of this build's linked auth rows, in registration order.
-pub fn linked_names() -> &'static [&'static str] {
-    LINKED.get().map_or(&[], |l| l.1.as_slice())
 }
 
 /// Whether the bound operator row answers `op`: by its key or its canonical name. The empty word is
