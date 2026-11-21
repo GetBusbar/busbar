@@ -206,46 +206,29 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     })
     .await
     .is_ok();
-    // The recovery operations the money book still holds in RAM (the list caps at 1,001), by
-    // kind and state.
-    let recovery = governance.recovery().list(None, 1001).await.map(|items| {
-        let mut by = std::collections::BTreeMap::<String, usize>::new();
-        for item in &items {
-            *by.entry(format!("{:?}/{:?}", item.kind, item.state))
-                .or_default() += 1;
-        }
-        by
-    });
-    let held =
-        format!(
-        "settled: {settled} in {:?}, installed {}, lacking [terminal, line, journal, checkpoint, \
-         fee, notary, physical] {:?}, terminal {}, open {}, journal {}, unsettled {}, last flush \
-         error {flushed:?}, live tasks {}, upstream connections {} accepted, {} open, recovery held {recovery:?}, heap left by the checkpoint pass {by_flush} B, by the retirement pulse {by_drive} B, held {:?}, journal records {}, ordinary slots alive {}",
+    let pool = busbar_plugin_abi::host_side::Pool::global();
+    let held = format!(
+        "settled: {settled} in {:?}, installed {}, terminal {}, open {}, journal {}, \
+         unsettled {}, last flush error {flushed:?}, live tasks {}, upstream {} accepted {} \
+         open\n    heap left by the checkpoint pass {by_flush} B, by the retirement pulse \
+         {by_drive} B, by flush phase {:?}\n    pool misses {} drops {} queued {:?}, journal \
+         next seq {}",
         started.elapsed(),
         fixture.node.native_pending(),
-        fixture.node.native_join_census(),
         fixture.node.terminal_pending(),
         fixture.node.native_open_unit_count(),
         fixture.book.runtime_journal.pending_records(),
         governance.has_unsettled_persistence(),
-        tokio::runtime::Handle::current().metrics().num_alive_tasks(),
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks(),
         UPSTREAM_ACCEPTED.load(std::sync::atomic::Ordering::Relaxed),
         UPSTREAM_OPEN.load(std::sync::atomic::Ordering::Relaxed),
-        {
-            let mut held = governance.retained_census();
-            held.extend(fixture.book.runtime_journal.census());
-            held.extend(
-                fixture
-                    .book
-                    .durability
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .census(),
-            );
-            held
-        },
+        busbar_kernel::heap_probe::take(),
+        pool.misses(),
+        pool.drops(),
+        pool.queued(),
         fixture.book.runtime_journal.next_seq(),
-        root::plane_node::Node::ordinary_slots_alive(),
     );
     // The node's own pulses after the last settlement (audit queue, notary) run once more.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -254,12 +237,8 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_served_priced_call_leaves_no_memory_behind() {
-    // DIAGNOSTIC (RSS-PER-CALL, removed before landing): the fixture child's jemalloc prints its
-    // merged statistics (bins and large size classes, live regions) at exit.
-    std::env::set_var(
-        "_RJEM_MALLOC_CONF",
-        "stats_print:true,stats_print_opts:adxeh",
-    );
+    // DIAGNOSTIC (RSS-PER-CALL, removed before landing): the flush phases read the live heap.
+    let _ = busbar_kernel::heap_probe::READ.set(live_heap);
     let upstream = kept_alive_upstream().await;
     let card = RateCard {
         lanes: serde_json::json!({ MODEL: { "units": {
@@ -277,15 +256,19 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
 
         serve(&client, addr, POOL, true, WARM).await;
         let (warm, warm_held) = settled_heap(&fixture).await;
+        let warm_sizes = busbar_contract::size_census::snapshot();
         // Bisection: refused calls (no route serves the model: sealed and audited, no upstream,
         // no money) before the priced ones.
         serve(&client, addr, "no-such-model", false, CALLS).await;
         let (refused, refused_held) = settled_heap(&fixture).await;
+        let refused_sizes = busbar_contract::size_census::snapshot();
         let per_refused = (refused - warm) / CALLS as i128;
         let warm = refused;
         serve(&client, addr, POOL, true, CALLS).await;
         let served_unsettled = live_heap();
+        let unsettled_sizes = busbar_contract::size_census::snapshot();
         let (last, last_held) = settled_heap(&fixture).await;
+        let last_sizes = busbar_contract::size_census::snapshot();
         // Idle: nothing served, nothing to settle; whatever grows now grows with time.
         tokio::time::sleep(Duration::from_secs(5)).await;
         let idle = live_heap();
@@ -294,28 +277,29 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
             idle - last,
             fixture.book.runtime_journal.next_seq()
         );
-        println!("native_retained_memory: {per_refused} B a refused call ({refused_held})");
+        println!("native_retained_memory: after {WARM} warm calls: {warm} B, {warm_held}");
+        println!("native_retained_memory: {per_refused} B a refused call: {refused_held}");
+        for line in busbar_contract::size_census::grown(&warm_sizes, &refused_sizes, 12) {
+            println!("native_retained_memory: refused grew {line}");
+        }
         println!(
             "native_retained_memory: {} B a served call before settling, {} B a call by settling",
             (served_unsettled - warm) / CALLS as i128,
             (last - served_unsettled) / CALLS as i128
         );
+        for line in busbar_contract::size_census::grown(&refused_sizes, &unsettled_sizes, 12) {
+            println!("native_retained_memory: serving grew {line}");
+        }
+        for line in busbar_contract::size_census::grown(&unsettled_sizes, &last_sizes, 12) {
+            println!("native_retained_memory: settling grew {line}");
+        }
+        for line in busbar_contract::size_census::grown(&refused_sizes, &last_sizes, 16) {
+            println!("native_retained_memory: served and settled grew {line}");
+        }
 
         let per_call = (last - warm) / CALLS as i128;
-        println!(
-            "native_retained_memory: live heap {warm} B after {WARM} calls (settled: \
-             {warm_held}), {last} B after {CALLS} more ({last_held}): {per_call} \
-             B a call"
-        );
-        // DIAGNOSTIC (RSS-PER-CALL, removed before landing): over the bound, the child ends here
-        // without unwinding, so jemalloc's exit statistics (`_RJEM_MALLOC_CONF`, set at the test's start) show the
-        // heap as it stands, by size class.
-        if per_call >= PER_CALL_BOUND {
-            use std::io::Write as _;
-            println!("native_retained_memory: over the bound: {per_call} B a call");
-            let _ = std::io::stdout().flush();
-            std::process::exit(1);
-        }
+        println!("native_retained_memory: after {CALLS} served calls: {last} B, {last_held}");
+        println!("native_retained_memory: {per_call} B a served call");
         assert!(
             per_call < PER_CALL_BOUND,
             "each served call left {per_call} B of live heap behind (bound {PER_CALL_BOUND} B; a \

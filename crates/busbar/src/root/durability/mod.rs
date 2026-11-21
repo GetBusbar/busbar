@@ -70,7 +70,7 @@ mod ring;
 pub(crate) use ring::AuditRing;
 
 mod recovery;
-pub(crate) use recovery::{node_verb_store, report_operator_breaks};
+pub(crate) use recovery::{node_verb_store, record_store_restore, report_operator_breaks};
 
 mod plugin_floor;
 pub(crate) use plugin_floor::{
@@ -131,18 +131,6 @@ pub struct Durability {
 }
 
 impl Durability {
-    /// Test probe (RSS-PER-CALL): what the book keeps in RAM.
-    #[cfg(test)]
-    pub(crate) fn census(&self) -> Vec<(&'static str, usize)> {
-        vec![
-            ("book.audit_ring", self.audit_ring.as_slice().len()),
-            ("book.audit_findings", self.audit_findings.len()),
-            ("book.restart_findings", self.restart_findings.len()),
-            ("book.voided_claims", self.voided_claims.len()),
-            ("book.boot_records", self.boot_records.len()),
-        ]
-    }
-
     /// The retained audit ring: the newest <= `AUDIT_RING` sealed records, oldest first.
     #[must_use]
     pub(crate) fn audit_records(&self) -> &[AuditRecord] {

@@ -150,7 +150,7 @@ async fn state_carries_exactly_the_closed_members() {
 }
 
 #[tokio::test]
-async fn an_unbound_kernel_serves_subjects_but_not_decisions() {
+async fn an_unbound_kernel_serves_subjects_but_not_rulings() {
     let readout = readout().await;
     assert_eq!(custody(Some(&readout)).0, "failed");
     assert!(matches!(
@@ -158,7 +158,7 @@ async fn an_unbound_kernel_serves_subjects_but_not_decisions() {
         Some(Ok(_))
     ));
     assert!(matches!(
-        rows(Some(&readout), "decisions").await,
+        rows(Some(&readout), "rulings").await,
         Some(Err(_))
     ));
     assert!(matches!(

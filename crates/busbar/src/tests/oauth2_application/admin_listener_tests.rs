@@ -45,7 +45,7 @@ fn header(headers: &reqwest::header::HeaderMap, name: &str) -> String {
 #[tokio::test]
 async fn the_data_listener_declares_no_operator_route() {
     let (_origin, _admin, app) = serve_at(&[SCOPE], false).await;
-    assert!(app.oauth_as_any().is_some(), "the AS is configured");
+    assert!(app.issuer().is_some(), "the AS is configured");
     let admin_lines: Vec<_> = busbar_kernel::base_data_core_lines(&app)
         .into_iter()
         .filter(|(_, _, auth)| *auth == RouteAuth::Admin)

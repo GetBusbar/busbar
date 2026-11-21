@@ -400,7 +400,7 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
         (Post, "/agents/{name}/connect") => {
             de![Validation / PluginRejected, NotFound / UnknownResource,]
         }
-        (Post, "/agents/{name}/approve") => de![
+        (Post, "/{term}/{name}/approve") => de![
             Validation / MalformedBody,
             Validation / InvalidConfig,
             Validation / PluginRejected,

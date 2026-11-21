@@ -39,7 +39,8 @@ fn recorder_protocol_requires_an_explicit_supported_version() {
 #[test]
 fn a_marked_public_setting_states_the_recorder_field() {
     use crate::export_calls::{recorder_marks, RecorderRequirements, RECORDER_SETTING};
-    let schema = serde_json::json!({"properties": {
+    use crate::json::JsonContainerTrait as _;
+    let schema = crate::json::json!({"properties": {
         "buffer_seconds": {"type": "integer", "x-busbar-public": true, RECORDER_SETTING: "retention_seconds"},
         "key_gauge_limit": {"type": "integer", "x-busbar-public": true, RECORDER_SETTING: "key_gauge_limit"},
         "other": {"type": "integer", "x-busbar-public": true}
@@ -57,9 +58,12 @@ fn a_marked_public_setting_states_the_recorder_field() {
         retention_seconds: 0,
         key_gauge_limit: 2000,
     };
-    let settings = |value: serde_json::Value| value.as_object().cloned().expect("object");
+    let settings = |value: crate::json::Value| value.as_object().cloned().expect("object");
     assert_eq!(
-        declared.with_settings(&marks, &settings(serde_json::json!({"buffer_seconds": 60}))),
+        declared.with_settings(
+            &marks,
+            &settings(crate::json::json!({"buffer_seconds": 60}))
+        ),
         Ok(RecorderRequirements {
             retention_seconds: 60,
             key_gauge_limit: 2000,
@@ -68,7 +72,7 @@ fn a_marked_public_setting_states_the_recorder_field() {
     assert_eq!(
         declared.with_settings(
             &marks,
-            &settings(serde_json::json!({"buffer_seconds": 30, "key_gauge_limit": 5}))
+            &settings(crate::json::json!({"buffer_seconds": 30, "key_gauge_limit": 5}))
         ),
         Ok(RecorderRequirements {
             retention_seconds: 30,
@@ -78,20 +82,20 @@ fn a_marked_public_setting_states_the_recorder_field() {
     assert!(declared
         .with_settings(
             &marks,
-            &settings(serde_json::json!({"buffer_seconds": "60"}))
+            &settings(crate::json::json!({"buffer_seconds": "60"}))
         )
         .is_err());
     assert!(declared
         .with_settings(
             &[("x".to_owned(), "nothing".to_owned())],
-            &settings(serde_json::json!({"x": 1}))
+            &settings(crate::json::json!({"x": 1}))
         )
         .is_err());
-    assert!(recorder_marks(&serde_json::json!({"properties": {
+    assert!(recorder_marks(&crate::json::json!({"properties": {
         "buffer_seconds": {"type": "integer", RECORDER_SETTING: "retention_seconds"}
     }}))
     .is_err());
-    assert!(recorder_marks(&serde_json::json!({"properties": {
+    assert!(recorder_marks(&crate::json::json!({"properties": {
         "buffer_seconds": {"type": "integer", "x-busbar-public": true, RECORDER_SETTING: 1}
     }}))
     .is_err());

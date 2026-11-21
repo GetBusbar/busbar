@@ -26,6 +26,7 @@ async fn test_admin_v1_config_settings_boot_scoped_limits_flagged_reload_to_appl
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -112,6 +113,7 @@ async fn test_admin_v1_config_settings_max_inbound_concurrent_flagged_reload_to_
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -196,6 +198,7 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -314,6 +317,7 @@ async fn test_admin_v1_config_settings_stale_if_match_conflicts() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -395,6 +399,7 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
     );
     let mut document = json::json!({
         "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -440,7 +445,8 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
     assert_eq!(body["error"]["code"], "invalid_request");
 
     // The root card and fee are no root settings: the LLM plane's block owns them
-    // (`pools.rate_card`, `pools.fees`), so a settings PUT naming either is an unknown field.
+    // (`pools.rate_card`, `pools.fees`), so a settings PUT naming either is refused, the remedy
+    // naming where they are edited now; nothing reaches the overlay.
     for retired in [
         json::json!({ "per_request_fee": 1 }),
         json::json!({ "rate_card": { "m0": { "units": { "input": 1 } } } }),
@@ -460,6 +466,10 @@ async fn test_admin_v1_config_settings_unknown_field_400() {
         assert_eq!(
             body["error"]["code"], "invalid_request",
             "{retired}: {body}"
+        );
+        assert!(
+            body.to_string().contains("pools.rate_card"),
+            "the refusal names where the card is edited now: {body}"
         );
     }
 

@@ -8,7 +8,7 @@
 //! [`TrustReadout`], which cannot decide; pin material (`DeclaredPin.key`) never reaches here.
 
 use busbar_contract::json::{self, Value};
-use busbar_kernel::trust::readout::{Custody, Kept, KeptDecision, PinFacts, SubjectFacts};
+use busbar_kernel::trust::readout::{Custody, Kept, KeptRuling, PinFacts, SubjectFacts};
 use busbar_kernel::trust::TrustReadout;
 use serde::Serialize;
 
@@ -17,7 +17,7 @@ use serde::Serialize;
 pub const KEY_STATES: [&str; 5] = ["new", "approved", "same", "drifted", "quarantined"];
 
 /// The four `core/trust` views (r5 §15.1), in descriptor order.
-pub const VIEWS: [&str; 4] = ["subjects", "items", "decisions", "documents"];
+pub const VIEWS: [&str; 4] = ["subjects", "items", "rulings", "documents"];
 
 /// One trust key, as `GET /trust` lists it and as the `subjects`/`items` views begin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -105,10 +105,10 @@ pub struct ItemRow {
     pub demoted: bool,
 }
 
-/// One `decisions` row: a kept ruling, a kernel demotion, or a kept quarantine.
+/// One `rulings` row: a kept ruling, a kernel demotion, or a kept quarantine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct DecisionRow {
+pub struct RulingViewRow {
     pub key: String,
     /// `ruling`, `demotion` or `quarantine`.
     pub row_kind: String,
@@ -199,8 +199,8 @@ pub fn state(readout: Option<&TrustReadout>) -> Value {
 pub fn custody(readout: Option<&TrustReadout>) -> (&'static str, &'static str) {
     match readout.map(TrustReadout::custody) {
         None => ("failed", NOT_INSTALLED),
-        Some(Custody::Unbound) => ("failed", "trust decisions cannot be kept"),
-        Some(Custody::Bound) => ("ok", "trust decisions are kept durably"),
+        Some(Custody::Unbound) => ("failed", "trust rulings cannot be kept"),
+        Some(Custody::Bound) => ("ok", "trust rulings are kept durably"),
     }
 }
 
@@ -268,7 +268,7 @@ fn table(view: &str, title: &str, fields: Vec<Value>) -> Value {
 }
 
 /// The four `core/trust` view descriptors (r3 §3.4), whose `fields` name exactly the members of
-/// [`SubjectRow`], [`ItemRow`], [`DecisionRow`] and the documents row.
+/// [`SubjectRow`], [`ItemRow`], [`RulingViewRow`] and the documents row.
 #[must_use]
 pub fn descriptors() -> Vec<Value> {
     let mut subjects = key_fields();
@@ -305,7 +305,7 @@ pub fn descriptors() -> Vec<Value> {
     ]);
     let mut items = key_fields();
     items.push(field("demoted", "Demoted", "bool", None, "status"));
-    let mut decisions = vec![
+    let mut rulings = vec![
         field("key", "Key", "string", None, "id"),
         field("row_kind", "Kind", "string", None, "dimension"),
         field("instance", "Instance", "string", None, "dimension"),
@@ -314,8 +314,8 @@ pub fn descriptors() -> Vec<Value> {
         field("decision", "Decision", "string", None, "dimension"),
         field("approved", "Approved at", "string", None, "dimension"),
     ];
-    decisions.extend(pin_fields());
-    decisions.extend([
+    rulings.extend(pin_fields());
+    rulings.extend([
         field(
             "decided_by_kind",
             "Decided by kind",
@@ -341,7 +341,7 @@ pub fn descriptors() -> Vec<Value> {
     vec![
         table("subjects", "Counterparties", subjects),
         table("items", "Items at counterparties", items),
-        table("decisions", "Trust decisions", decisions),
+        table("rulings", "Trust rulings", rulings),
         table("documents", "Item documents", documents),
     ]
 }
@@ -380,7 +380,7 @@ fn subject_row(s: &SubjectFacts) -> SubjectRow {
     }
 }
 
-fn decision_row(d: &KeptDecision) -> DecisionRow {
+fn ruling_row(d: &KeptRuling) -> RulingViewRow {
     use busbar_kernel::trust::book::DecidedBy;
     let (pin_mechanism, pin_root, pin_peer_key, pin_fingerprint) = pin_members(d.pin.as_ref());
     let (decided_by_kind, decided_by, via_instance) = match &d.decided_by {
@@ -400,7 +400,7 @@ fn decision_row(d: &KeptDecision) -> DecisionRow {
         Some(item) => format!("{}/{}/{item}", d.instance, d.counterparty),
         None => format!("{}/{}", d.instance, d.counterparty),
     };
-    DecisionRow {
+    RulingViewRow {
         key,
         row_kind: if d.demoted { "demotion" } else { "ruling" }.to_string(),
         instance: Some(d.instance.clone()),
@@ -428,7 +428,7 @@ fn decision_row(d: &KeptDecision) -> DecisionRow {
 
 /// A kept quarantine row. `upstream` is `instance␟counterparty`, or a bare counterparty of the
 /// configured default demotion instance (host_services `demotion_key`).
-fn quarantine_row(q: &busbar_kernel::trust::DemotionRow) -> DecisionRow {
+fn quarantine_row(q: &busbar_kernel::trust::DemotionRow) -> RulingViewRow {
     let (instance, counterparty) = match q
         .upstream
         .split_once(busbar_kernel::host_services::DEMOTION_SEP)
@@ -440,7 +440,7 @@ fn quarantine_row(q: &busbar_kernel::trust::DemotionRow) -> DecisionRow {
         Some(instance) => format!("{instance}/{counterparty}"),
         None => counterparty.clone(),
     };
-    DecisionRow {
+    RulingViewRow {
         key,
         row_kind: "quarantine".to_string(),
         instance,
@@ -520,14 +520,14 @@ pub async fn rows(
                     .collect::<Vec<_>>(),
             )
         }
-        "decisions" => match readout.kept_rulings().await {
+        "rulings" => match readout.kept_rulings().await {
             Ok(Kept {
                 rulings,
                 quarantines,
             }) => values(
                 &rulings
                     .iter()
-                    .map(decision_row)
+                    .map(ruling_row)
                     .chain(quarantines.iter().map(quarantine_row))
                     .collect::<Vec<_>>(),
             ),

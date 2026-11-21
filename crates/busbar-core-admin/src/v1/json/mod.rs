@@ -667,7 +667,6 @@ pub(crate) mod generation;
 mod hook_attachments;
 mod instance_settings;
 pub(crate) mod kinds;
-mod plane_input_schemas;
 pub mod trust_inventory;
 mod views;
 pub(crate) use hook_attachments::attachments_of;

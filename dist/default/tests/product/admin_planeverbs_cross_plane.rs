@@ -8,12 +8,16 @@ fn register_planes() {
 /// THE ADMIN TRUST VERBS (method, path under the admin prefix, the scope they are admitted at),
 /// frozen. The planes declare them natively (`ROUTE_ADMIN`, answered by `port_admin` through
 /// core-admin's fallback); the door-era `PlaneDecl::admin_routes` hook that listed them is gone
-/// (695b0f9cb6), so the frozen table itself is what the admission gate is held to.
-const ADMIN_VERBS: [(&str, &str, &str); 6] = [
+/// (695b0f9cb6), so the frozen table itself is what the admission gate is held to. The read-only
+/// admin views a plane declares (plane-llm's `GET /models` and `GET /pools`) are rows too: every
+/// mounted admin route carries a frozen scope.
+const ADMIN_VERBS: [(&str, &str, &str); 8] = [
     ("GET", "/health", "ReadOnly"),
+    ("GET", "/models", "ReadOnly"),
+    ("GET", "/pools", "ReadOnly"),
     ("GET", "/tools/{name}/changes", "ReadOnly"),
     ("GET", "/tools/{name}/health", "ReadOnly"),
-    ("POST", "/agents/{name}/approve", "Full"),
+    ("POST", "/{term}/{name}/approve", "Full"),
     ("POST", "/agents/{name}/connect", "Full"),
     ("POST", "/tools/{name}/connect", "Full"),
 ];
