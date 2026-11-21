@@ -183,9 +183,11 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             key_id: "rewrap-owner".into(),
             kind: app
                 .auth
-                .issued_credential()
+                .issued_shapes()
+                .kinds()
+                .next()
                 .expect("the actual linked credential reader declares the recoverable kind")
-                .0,
+                .to_owned(),
             slot: 0,
             public_id: "rewrap-public".into(),
             secret_form: SecretForm::Recoverable,

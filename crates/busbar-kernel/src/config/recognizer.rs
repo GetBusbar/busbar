@@ -239,6 +239,34 @@ mod tests {
     }
 
     #[test]
+    fn the_issuer_resources_include_each_route_audience_of_an_http_instance() {
+        let routes = super::super::min3::RouteAudiences::from([
+            (("llm".into(), 2), "https://gw.example/llm".into()),
+            (("mcp".into(), 1), "https://tools.example".into()),
+            (("quiet".into(), 1), "https://quiet.example".into()),
+        ]);
+        assert_eq!(
+            plane_audiences(&routes, |instance| instance != "quiet"),
+            vec![
+                "https://gw.example/llm".to_owned(),
+                "https://tools.example".to_owned()
+            ]
+        );
+        assert_eq!(
+            plane_audiences(&routes, |instance| instance == "mcp"),
+            vec!["https://tools.example".to_owned()]
+        );
+        assert!(plane_audiences(&routes, |_| false).is_empty());
+    }
+
+    #[test]
+    fn the_issuer_resources_ignore_a_planes_own_canonical_uri() {
+        // CC-53: a plane's `canonical_uri` is the plane's word; core protects only settled route audiences.
+        let routes = super::super::min3::RouteAudiences::new();
+        assert!(plane_audiences(&routes, |_| true).is_empty());
+    }
+
+    #[test]
     fn the_grammar_carries_which_instances_serve_http() {
         let grammar = Grammar::empty().with_http_instances(["mcp".to_owned()]);
         assert!(grammar.serves_http("mcp"));
