@@ -312,7 +312,7 @@ fn rec(index: u32, flags: u32) -> Candidate {
         } else {
             0
         },
-        _r: 0,
+        latency_p95_ms: 0,
         weight: 1 + index,
         available_concurrency: 4,
     }
