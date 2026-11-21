@@ -213,7 +213,7 @@ pub fn identity_keys_match(
 
 /// How long before its `notBefore` a trust anchor is already held in force: five minutes of clock skew, the trust
 /// store's tolerance (BUSBAR-3137: "not yet valid (more than five minutes before `notBefore`)").
-pub const ANCHOR_NOT_BEFORE_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const ANCHOR_NOT_BEFORE_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// THE TRUST-ANCHOR RULE: whether the DER certificate `der`, configured by an operator as a root, can serve as one
 /// at `now`. It must be an X.509 v3 certificate in force (`notBefore`, with [`ANCHOR_NOT_BEFORE_TOLERANCE`], to

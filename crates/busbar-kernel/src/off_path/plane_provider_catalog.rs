@@ -69,14 +69,27 @@ fn name_ok(name: &str) -> bool {
     !name.is_empty() && !name.chars().any(char::is_control)
 }
 
+/// The dialect a member speaks: its entry's `protocol`, one fact in one place (DESIGN-REFINE PROVIDERS
+/// question 1). A member naming `provider:` states none; one that restates a different word is refused
+/// ([`restated_protocol`]), so the entry's binding is never presented a second way.
 fn dialect<'a>(model: &'a ModelCfg, providers: &'a ResolvedProviders) -> Option<&'a str> {
-    let provider = providers.get(&model.provider)?;
-    Some(
-        model
-            .protocol
-            .as_deref()
-            .unwrap_or_else(|| provider.dialect()),
-    )
+    providers.get(&model.provider).map(|p| p.dialect())
+}
+
+/// The refusal of a member at `at` that restates a protocol other than its entry's. An equal word is the
+/// entry's own and is left to the plane's migration to drop; a different one would rebind the entry's
+/// credential to another dialect. Names the member, the entry, both words and the fix, never a value.
+fn restated_protocol(at: &str, model: &ModelCfg, entry: &str) -> Option<String> {
+    let word = model.protocol.as_deref()?;
+    (word != entry).then(|| {
+        format!(
+            "{at}.protocol is `{word}`, but `providers.{}` speaks `{entry}`: a member naming `provider:` \
+             states no protocol, the dialect is the entry's. To serve it as `{word}`, add a second \
+             `providers:` entry with `protocol: {word}` (the same destination and credential) and name \
+             it in {at}.provider; otherwise remove {at}.protocol",
+            model.provider
+        )
+    })
 }
 
 fn qualify(instance: &str, model: &str) -> String {
@@ -414,6 +427,9 @@ pub fn resolve(
                 );
                 continue;
             };
+            if let Some(refusal) = restated_protocol(&at, model, dialect) {
+                errors.push(refusal);
+            }
             if dialect.is_empty() || !plane.dialects.contains(dialect) {
                 let spoken: Vec<&str> = plane.dialects.iter().map(String::as_str).collect();
                 errors.push(format!(
@@ -489,44 +505,69 @@ pub fn resolve(
     let sugars = deploy.grammar.get().map_or(&empty_sugars, |g| &g.sugars);
     let mut projections = BTreeMap::<(String, String), Arc<str>>::new();
     for (name, provider) in providers {
-        let reached: Vec<_> = schemas
+        // An entry belongs to the admitted plane declaring its protocol (D_DIALECT), and that plane's provider
+        // schema judges every plane-owned key of it, referenced or not (DESIGN-REFINE PROVIDERS). Until a word is
+        // unique across admitted planes (refused at admission), each plane declaring it is a judge.
+        let protocol = provider.dialect();
+        let owners: Vec<&PlaneSchema<'_>> = schemas
             .iter()
-            .filter(|s| {
-                owned
-                    .get(s.plane.instance.as_str())
-                    .into_iter()
-                    .flat_map(|own| own.models.values())
-                    // A plane reaches a provider through a member it serves (its dialect).
-                    .any(|model| {
-                        model.provider == *name
-                            && dialect(model, providers)
-                                .is_some_and(|d| s.plane.dialects.contains(d))
-                    })
-            })
+            .filter(|s| s.plane.dialects.contains(protocol))
             .collect();
-        let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);
-        if reached.is_empty() {
-            for key in deploy.providers[name]
-                .authored
-                .keys
-                .iter()
-                .filter(|k| unknown(k))
-            {
+        let mut referenced = false;
+        for schema in &schemas {
+            let Some(own) = owned.get(schema.plane.instance.as_str()) else {
+                continue;
+            };
+            for (member, model) in own.models.iter().filter(|(_, m)| m.provider == *name) {
+                referenced = true;
+                // A member whose word its plane does not speak was refused above; one that names its own
+                // plane's word beside `provider:` still reaches only an entry its plane owns.
+                let spoken =
+                    dialect(model, providers).is_some_and(|d| schema.plane.dialects.contains(d));
+                if !spoken || schema.plane.dialects.contains(protocol) {
+                    continue;
+                }
+                let at =
+                    own.written_at.get(member).cloned().unwrap_or_else(|| {
+                        format!("{}.{member}", section_key(deploy, schema.plane))
+                    });
+                let owner = owners.first().map_or_else(
+                    || "which no admitted plane declares".to_owned(),
+                    |o| {
+                        format!(
+                            "which the plane of `{}` declares",
+                            section_key(deploy, o.plane)
+                        )
+                    },
+                );
                 errors.push(format!(
-                    "config.yaml providers.{name}.{key}: provider is not reached"
+                    "{at}.provider names `providers.{name}`, which speaks protocol `{protocol}`, {owner}: \
+                     a member of `{}` references only an entry its own plane speaks",
+                    section_key(deploy, schema.plane)
                 ));
+            }
+        }
+        if owners.is_empty() {
+            // Inert: no admitted plane speaks it, and no member reaches it (a reference is refused above).
+            if !referenced && !protocol.is_empty() {
+                tracing::warn!(
+                    "providers.{name} speaks protocol `{protocol}`, which no admitted plane declares; it is \
+                     inert until a plane speaking it is installed"
+                );
             }
             continue;
         }
+        let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);
         for key in provider.table.keys().filter(|k| unknown(k)) {
-            if !reached.iter().any(|s| s.owns(key)) {
+            if !owners.iter().any(|s| s.owns(key)) {
                 errors.push(format!(
-                    "{} providers.{name}.{key}: no reached image owns this property",
+                    "{} providers.{name}.{key}: the plane declaring protocol `{protocol}` owns no such \
+                     provider key",
                     source(deploy, name, key)
                 ));
             }
         }
-        for schema in reached {
+        for schema in owners {
             let mut projection = serde_json::Map::new();
             for (key, value) in provider
                 .table
@@ -583,6 +624,15 @@ pub fn resolve(
     let mut catalogs = BTreeMap::new();
     for schema in &schemas {
         let plane = schema.plane;
+        // LAW 7 (ONE-PATH.md:26-28): a plane whose section the document does not write is not
+        // opened, so it has no catalog for a request to select.
+        if !deploy
+            .instance_sections
+            .get(plane.instance.as_str())
+            .is_some_and(|section| !section.is_null())
+        {
+            continue;
+        }
         let mut plan = CatalogPlan {
             instance: plane.instance.clone(),
             image: plane.image.clone(),
@@ -703,10 +753,8 @@ fn add_pool(
                 model: member.model.clone(),
                 provider: model.provider.clone(),
                 auth_selection,
-                dialect: model
-                    .protocol
-                    .clone()
-                    .unwrap_or_else(|| provider.dialect().to_owned()),
+                // The entry's word: a member restating another was refused in `resolve`.
+                dialect: provider.dialect().to_owned(),
                 wire_model: model
                     .upstream_model
                     .clone()

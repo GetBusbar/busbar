@@ -10,13 +10,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use busbar_contract::abi::auth::{NO_MEMBER_AUTH_FIELD, SCOPE_REQUEST_FIELD};
+use busbar_contract::abi::transport::FAULT_CALLER;
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::transport::codes::{
     FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
 };
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, ATT_RETRY, CARRIER_GRPC, CARRIER_HTTP, FC_RATE_LIMIT, FC_SERVER, OUTBOUND_NONE,
+    ATT_HARD, ATT_RETRY, CARRIER_GRPC, CARRIER_HTTP, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN,
+    FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
 };
 
 use super::{is_request_of, request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
@@ -358,6 +360,36 @@ fn the_plane_s_verdicts_are_the_breaker_s_inputs() {
     assert_eq!(
         told,
         vec![FAULT_HARD, FAULT_RATE_LIMIT, FAULT_TRANSIENT, FAULT_NONE]
+    );
+}
+
+/// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE, FC_MEMBER_DOWN), by their documented meaning: MEMBER_DOWN = the
+/// member is unusable for every request until its breaker recovers (the breaker's hard input, whatever the
+/// verdict); RETRY_ELSEWHERE = this member cannot serve this request and another may (nothing counts against
+/// the member's health). The older classes read as before.
+#[test]
+fn member_down_takes_the_member_down_and_retry_elsewhere_counts_nothing_against_it() {
+    let failure = |verdict, class| Failure {
+        verdict,
+        class,
+        retry_after_s: 0,
+    };
+    let told = judged_of(Fake::default(), |m| {
+        m.failed(&candidate(), &failure(ATT_RETRY, FC_MEMBER_DOWN));
+        m.failed(&candidate(), &failure(ATT_HARD, FC_MEMBER_DOWN));
+        m.failed(&candidate(), &failure(ATT_RETRY, FC_RETRY_ELSEWHERE));
+        m.failed(&candidate(), &failure(ATT_RETRY, FC_CONTEXT_LENGTH));
+        m.failed(&candidate(), &failure(ATT_HARD, FC_BILLING));
+    });
+    assert_eq!(
+        told,
+        vec![
+            FAULT_HARD,
+            FAULT_HARD,
+            FAULT_CALLER,
+            FAULT_TRANSIENT,
+            FAULT_HARD
+        ]
     );
 }
 
