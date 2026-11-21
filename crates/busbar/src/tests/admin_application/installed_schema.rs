@@ -52,9 +52,13 @@ async fn application() -> (
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::distribution::rig::native_admin::bind_operator(
-        &crate::root::test_plugins::trusted_config(&directory),
-    );
+    // The target plugin arrives through the admin install under test, so the configured
+    // publisher must name it; the staged-archive scan cannot know it.
+    let mut trust = crate::root::test_plugins::trusted_config(&directory);
+    trust.trust.publishers[0]
+        .plugins
+        .push("installed-schema-target".into());
+    let operator = crate::distribution::rig::native_admin::bind_operator(&trust);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -66,10 +70,7 @@ async fn application() -> (
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let served = crate::distribution::rig::native_admin::serve(
-        crate::distribution::rig::native_admin::AdminServing::new(
-            document,
-            crate::root::test_plugins::trusted_config(&directory),
-        ),
+        crate::distribution::rig::native_admin::AdminServing::new(document, trust),
     )
     .await;
     let (addr, server, kept) = served.into_parts();
