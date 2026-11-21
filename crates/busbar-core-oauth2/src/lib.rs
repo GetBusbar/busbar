@@ -22,6 +22,9 @@ mod challenge;
 mod cold;
 mod confusables;
 mod hosted_login;
+/// The hosted-login cookie decoder for the engine fuzz harness (feature `fuzz`, off by default).
+#[cfg(feature = "fuzz")]
+pub use hosted_login::fuzz_entry as hosted_login_fuzz;
 // Core's issuer of OAuth grants: its build, generation hand-over and sweep; its request path is
 // the marked `issuer::serve`.
 pub mod issuer;
