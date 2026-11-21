@@ -146,6 +146,7 @@ fn the_reader_hands_every_tag_through_for_the_decoder_to_judge() {
         tag::D_TRUST_PATH,
         tag::D_REF_PATH,
         tag::D_ERRORS,
+        tag::D_FORMATS,
         tag::D_METRIC,
         tag::METRIC,
         tag::REC_PRED,
