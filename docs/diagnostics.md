@@ -695,15 +695,15 @@ Inside a section that registers named entries (`<kind>s:` — the root term each
 **What to do:** Rename the registration; any name not on the list works. Then run `busbar --validate`. The reserved names and what each is for are tabled in docs/configuration.md (Reserved names).
 
 <a id="config-model-invalid"></a>
-### BUSBAR-3102 — A model definition is invalid
+### BUSBAR-3102 — A model definition is invalid — RETIRED *(retired)*
 
 - **Severity:** fatal
 - **Since:** 1.6.0
 - **Slug:** `config-model-invalid`
 
-An entry under `models:` names a provider that is not defined, or sets a per-model value outside its range: `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` that two pools declare differently. The message names the model and the field.
+RETIRED. Core no longer emits this code: it does not judge a model's values. The llm plane refuses its own block (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.
 
-**What to do:** Fix the named field under `models.<name>:`: point `provider:` at a provider defined in providers.yaml or `providers:`, use a positive value, or omit the field to take its default. Then run `busbar --validate`.
+**What to do:** Fix the model field the llm plane's message names, then run `busbar --validate`.
 
 <a id="config-name-reserved-route"></a>
 ### BUSBAR-3103 — A model, pool or provider is named after a reserved route prefix
@@ -1339,7 +1339,7 @@ RETIRED. Nothing emits this code. Key access is deny by default: a key or role b
 - **Since:** 1.6.0
 - **Slug:** `migrate-ungoverned-binding-added`
 
-1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (401). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `"*": { allowed_pools: ["*"] }`: every pool, no group, no budget.
+1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (403 `insufficient_scope`). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `"*": { allowed_pools: ["*"] }`: every pool, no group, no budget.
 
 **What to do:** Tighten the named binding (allowed_pools, a group with limits) or remove it to refuse those principals.
 
