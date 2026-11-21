@@ -557,6 +557,8 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
         .iter()
         .map(|key| (*key).to_owned())
         .collect();
+    catalog_keys
+        .extend(busbar_kernel::config::providers::catalog_written_aliases().map(str::to_owned));
     if let Some(declared) = busbar_kernel::plane_driver::door::provider_keys(planes) {
         catalog_keys.extend(declared.catalog.keys.iter().map(|key| key.name.clone()));
     }
