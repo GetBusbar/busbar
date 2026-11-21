@@ -1,10 +1,12 @@
-# Adding a provider
+# Adding a connection: providers for every plane
+
+This guide is about connections for every plane: the `providers:` library holds a model API, an MCP server, an A2A agent and a decisions system alike, each as one entry (see [the connection library](configuration.md#the-connection-library-providers)). The sections below are the llm material first, then decisions and MCP.
 
 Busbar's thesis is **protocols, not providers**. It implements its wire protocols natively on both sides, as words the loaded planes declare; a *provider* is just a catalog entry that says which protocol it speaks and where it lives. Adding one is a config entry you write yourself; no code changes hands. Any provider that speaks one of those protocols (for LLMs `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`; for decisions `jev` and `openai-decisions`; for MCP servers `mcp`) is a few lines of YAML. No new code, no pull request to Busbar, no waiting on an "integration."
 
 ## What a provider entry is
 
-Providers live in `providers.yaml` as a map of name → definition. The shipped catalog is a verified starting set; you add your own entries exactly the same way. A `config.yaml` provider entry does not *define* a provider. It references an existing `providers.yaml` catalog entry by name (supplying its key) and may override that entry's fields; a name with no catalog entry fails to resolve.
+Providers live in `providers.yaml` as a map of name → definition. The shipped catalog is a verified starting set; you add your own entries exactly the same way. A `config.yaml` provider entry supplies the credential and the operator's consent for an entry (and may override that entry's fields). A shipped entry does nothing until your `providers:` names it.
 
 | Field | Required | What it is |
 |---|---|---|
@@ -138,7 +140,7 @@ refused for every host, loopback included, unless the block of the plane that di
 explicit, audited `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3141), as in the
 `pools:` block above. A credential is never sent in clear to a host that is not loopback
 (BUSBAR-3146): serve such a provider over `https://`, or give it `api_key: none`. The first boot of a
-1.5.5 configuration that names an `http://` provider writes the acceptance for you (BUSBAR-3162).
+1.5.5 configuration that names an `http://` provider writes the acceptance for you (BUSBAR-3162). Consent is the operator's and lives in `config.yaml` only (see [consent](configuration.md#consent-allow_private-and-insecure_transport)): the catalog entry above states the endpoint and nothing else.
 
 ### A provider behind a private certificate authority
 
