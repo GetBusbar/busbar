@@ -3745,6 +3745,7 @@ fn test_validate_runs_on_resolved_root_cfg_clean_config() {
     let yaml = operator
         + r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 auth:
   chain:
     - keys
@@ -3848,6 +3849,7 @@ store:
 fn test_validate_accepts_plugin_backed_secret_module_config() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 providers:
   acme:
     api_key: { module: acme-vault, settings: { path: "secret/data/acme#key" } }
@@ -3878,6 +3880,7 @@ store:
 fn test_validate_runs_on_resolved_root_cfg_collects_new_surface_faults() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
 auth:
   chain:
     - keys
