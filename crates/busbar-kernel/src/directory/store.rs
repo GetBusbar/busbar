@@ -249,7 +249,6 @@ impl<'s> Tx<'s> {
         match self.get(DIR, &[T_EPOCH]) {
             None => Ok(0),
             Some(raw) => raw
-                .as_slice()
                 .try_into()
                 .map(u64::from_be_bytes)
                 .map_err(|_| NeedErr::Unavailable),
@@ -285,19 +284,20 @@ impl<'s> Tx<'s> {
     }
 
     /// The value at an address as this attempt sees it: its own write first, else what it read.
-    pub fn get(&self, schema: &str, key: &[u8]) -> Option<Vec<u8>> {
+    /// Borrowed from the attempt's own custody, never copied out of it.
+    pub fn get(&self, schema: &str, key: &[u8]) -> Option<&[u8]> {
         let seal = crate::seal::lend();
         if let Some((_, _, v)) = self
             .writes
             .iter()
             .find(|(s, k, _)| *s == schema && k == key)
         {
-            return v.as_ref().map(|v| v.expose(&seal).clone());
+            return v.as_ref().map(|v| v.expose(&seal).as_slice());
         }
         self.seen
             .iter()
             .find(|(s, k, _)| *s == schema && k == key)
-            .and_then(|(_, _, v)| v.as_ref().map(|v| v.expose(&seal).clone()))
+            .and_then(|(_, _, v)| v.as_ref().map(|v| v.expose(&seal).as_slice()))
     }
 
     pub fn put(&mut self, schema: &'static str, key: Vec<u8>, value: Secret<Vec<u8>>) {

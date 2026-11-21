@@ -25,6 +25,8 @@ use crate::persistence::scoped::ScopedStore;
 mod cancellation;
 #[path = "retain_tests.rs"]
 mod retain;
+#[path = "store_clock_tests.rs"]
+mod store_clock;
 
 const START: u64 = 1_800_000_000;
 
