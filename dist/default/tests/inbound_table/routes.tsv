@@ -99,7 +99,7 @@ V47	PATCH /api/v1/admin/keys/{id}	admin	PATCH /api/v1/admin/keys/x	json-empty	an
 V48	POST /api/v1/admin/keys/{id}/revoke	admin	POST /api/v1/admin/keys/x/revoke	json-empty	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V49	POST /api/v1/admin/keys/{id}/rotate	admin	POST /api/v1/admin/keys/x/rotate	json-empty	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V50	GET /api/v1/admin/keys/{id}/usage	admin	GET /api/v1/admin/keys/x/usage	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
-V51	GET /api/v1/admin/models	admin	GET /api/v1/admin/models	-	answers	served by the llm plane's admin view of its block (plane-llm describe.rs id::ADMIN_MODELS)
+V51	GET /api/v1/admin/models	admin	GET /api/v1/admin/models	-	refused	`/models`, `/providers`
 V52	GET /api/v1/admin/openapi.json	admin	GET /api/v1/admin/openapi.json	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V53	DELETE /api/v1/admin/overlay/{section}	admin	DELETE /api/v1/admin/overlay/groups	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V54	GET /api/v1/admin/plugins	admin	GET /api/v1/admin/plugins	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
@@ -109,7 +109,7 @@ V57	POST /api/v1/admin/plugins/reload	admin	POST /api/v1/admin/plugins/reload	js
 V58	POST /api/v1/admin/plugins/rollback	admin	POST /api/v1/admin/plugins/rollback	json-empty	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V59	DELETE /api/v1/admin/plugins/{file}	admin	DELETE /api/v1/admin/plugins/x.so	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
 V60	GET /api/v1/admin/plugins/{file}/schema	admin	GET /api/v1/admin/plugins/x.so/schema	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
-V61	GET /api/v1/admin/pools	admin	GET /api/v1/admin/pools	-	answers	served by the llm plane's admin view of its block (plane-llm describe.rs id::ADMIN_POOLS)
+V61	GET /api/v1/admin/pools	admin	GET /api/v1/admin/pools	-	refused	`/pools`, `/pools/{name}`
 V62	GET /api/v1/admin/pools/{name}	admin	GET /api/v1/admin/pools/x	-	refused	`/pools`, `/pools/{name}`
 V63	GET /api/v1/admin/providers	admin	GET /api/v1/admin/providers	-	refused	`/models`, `/providers`
 V64	POST /api/v1/admin/restart	admin	POST /api/v1/admin/restart	json-empty	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)
