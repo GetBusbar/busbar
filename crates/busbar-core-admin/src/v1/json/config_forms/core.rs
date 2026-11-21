@@ -96,7 +96,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     let phase = json!({"type":"array","items":{"enum":["request","candidate","routing","response"]},"default":[]});
     let mut runtime = object(json!({
         "kind":{"enum":["tap","gate"]},"module":{"type":"string"},
-        "timeout_ms":unsigned(),"on_error":{"type":"string","default":"nothing"},
+        "timeout_ms":unsigned(),"on_error":{"type":"string","description":"Gate failure posture. Absent: reject for a prompt: rw hook (a rewrite must not fail open), nothing for every other grant."},
         "prompt":{"enum":["no","ro","rw"],"default":"no"},"user":{"enum":["no","ro"],"default":"no"},
         "priority":{"type":"integer","minimum":0,"maximum":65535,"x-busbar-integer-token":"unsigned","default":0},
         "on_empty":nullable(json!({"enum":["reject","weighted","first"]})),
