@@ -323,3 +323,10 @@ async fn a_correct_store_serializes_record_format_migration() {
     f2_racing_openings_have_one_owner(&store).await;
     f3_pages_and_final_publication(&store).await;
 }
+
+/// F4 alone, over the memory product store and the correct mock store.
+#[tokio::test]
+async fn a_newer_record_format_is_refused_by_every_kit_store() {
+    f4_a_newer_record_format_is_refused_and_nothing_written(&memory()).await;
+    f4_a_newer_record_format_is_refused_and_nothing_written(&mocks(false, false).0).await;
+}
