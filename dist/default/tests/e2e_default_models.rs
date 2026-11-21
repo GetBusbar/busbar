@@ -47,96 +47,44 @@ const IMAGE_RATE: u128 = 5000;
 /// How many images the scripted far end answers with.
 const IMAGES: u128 = 2;
 
-/// The open classes the llm plane declares beside its token classes (a present rate card is
-/// complete: BUSBAR-3118); every one is priced explicitly, `images` at `images` and the rest at 0.
-const OPEN_CLASSES: &[&str] = &[
-    "search_units",
-    "classifications",
-    "web_fetch_requests",
-    "unitemized_tokens",
-    "images",
-    "audio_ms",
-    "guardrail_automated_reasoning_policies",
-    "guardrail_automated_reasoning_policy_units",
-    "guardrail_content_policy_image_units",
-    "guardrail_content_policy_units",
-    "guardrail_contextual_grounding_policy_units",
-    "guardrail_sensitive_information_policy_free_units",
-    "guardrail_sensitive_information_policy_units",
-    "guardrail_topic_policy_units",
-    "guardrail_word_policy_units",
-    "cache_write_30m",
-    "cache_write_12h",
-    "code_execution_requests",
-    "image_tool_uncached_text_input_tokens",
-    "image_tool_cached_text_input_tokens",
-    "image_tool_text_input_cache_unknown_tokens",
-    "image_tool_uncached_image_input_tokens",
-    "image_tool_cached_image_input_tokens",
-    "image_tool_image_input_cache_unknown_tokens",
-    "image_tool_uncached_input_tokens",
-    "image_tool_cached_input_tokens",
-    "image_tool_input_cache_unknown_tokens",
-    "image_tool_text_output_tokens",
-    "image_tool_image_output_tokens",
-    "image_tool_output_tokens",
-    "image_generation_completed_calls",
-    "code_interpreter_completed_calls",
-    "hosted_shell_completed_calls",
-    "characters",
-    "interactions_flex_input_tokens",
-    "interactions_flex_output_tokens",
-    "interactions_flex_cache_read_tokens",
-    "interactions_priority_input_tokens",
-    "interactions_priority_output_tokens",
-    "interactions_priority_cache_read_tokens",
-];
-
-/// One `rate_card:` entry: no token price, `images` at `images`, every other open class 0.
+/// One `pools.rate_card` entry: no token price, `images` at `images`, every other declared class 0.
 fn rate_entry(model: &str, images: u128) -> String {
-    let units: Vec<String> = OPEN_CLASSES
+    let classes: String = common::llm_card::OPEN_CLASSES
         .iter()
         .map(|class| {
             if *class == "images" {
-                format!("{class}: {images}")
+                format!(", {class}: {images}")
             } else {
-                format!("{class}: 0")
+                format!(", {class}: 0")
             }
         })
         .collect();
-    format!(
-        "  {model}: {{ input_utok: 0, output_utok: 0, units: {{ {} }} }}\n",
-        units.join(", ")
-    )
+    format!("    {model}: {{ units: {{ input: 0, output: 0, cache_read: 0, cache_write: 0{classes} }} }}\n")
 }
 
 /// The deployment: one keyless OpenAI provider at `upstream`, the three models each in its own pool,
 /// every model priced, and `defaults` (the lines under `default_models:`, or none).
 fn deployment(tag: &str, upstream: &Scripted, defaults: Option<&str>) -> Node {
     let mut pools = format!(
-        "pools:\n  {MOD_POOL}:\n    members:\n      - {{ model: {MOD_MODEL} }}\n  \
+        "pools:\n  models:\n    {MOD_MODEL}:\n      provider: mock\n    {IMG_MODEL}:\n      provider: mock\n    \
+         {OTHER_MODEL}:\n      provider: mock\n  \
+         {MOD_POOL}:\n    members:\n      - {{ model: {MOD_MODEL} }}\n  \
          {IMG_POOL}:\n    members:\n      - {{ model: {IMG_MODEL} }}\n  \
          {OTHER_POOL}:\n    members:\n      - {{ model: {OTHER_MODEL} }}\n"
     );
     if let Some(defaults) = defaults {
         pools.push_str(&format!("  default_models:\n{defaults}"));
     }
+    pools.push_str(&format!(
+        "  insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+         rate_card:\n{}{}{}  fees: {{ per_request: 0 }}\n",
+        rate_entry(MOD_MODEL, 0),
+        rate_entry(IMG_MODEL, IMAGE_RATE),
+        rate_entry(OTHER_MODEL, 0)
+    ));
     Deployment::new(tag)
         .keyless_provider("mock", "openai", &upstream.url(""))
-        .section(&format!(
-            "models:\n  {MOD_MODEL}:\n    provider: mock\n  {IMG_MODEL}:\n    provider: mock\n  \
-             {OTHER_MODEL}:\n    provider: mock\n"
-        ))
         .section(&pools)
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n{}{}{}per_request_fee: 0\n",
-            rate_entry(MOD_MODEL, 0),
-            rate_entry(IMG_MODEL, IMAGE_RATE),
-            rate_entry(OTHER_MODEL, 0)
-        ))
         .boot()
 }
 
