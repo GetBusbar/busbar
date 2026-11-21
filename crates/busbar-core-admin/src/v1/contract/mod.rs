@@ -412,25 +412,6 @@ pub struct InfoWarning {
     pub since_ms: u64,
 }
 
-/// A pool in the topology read (`GET /api/v1/admin/pools`). Summary shape today: name + the member
-/// models and their weights. LIVE per-member status (breaker state, available concurrency, latency
-/// EWMA, budget/rate headroom) is an additive follow-up; the field set
-/// only grows.
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct PoolView {
-    pub name: String,
-    pub members: Vec<PoolMemberView>,
-}
-
-/// One member of a pool: the model it targets and its SWRR weight.
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct PoolMemberView {
-    pub model: String,
-    pub weight: u32,
-}
-
 /// The LIVE per-pool detail (the `core/routing` view `pools`), the reliability/capacity dashboard
 /// data: each member's breaker state, concurrency headroom, in-flight
 /// count, latency EWMA, and success/error tallies, read from the SAME store signals the routing seam
@@ -477,17 +458,6 @@ pub struct PoolMemberStatusView {
     /// Epoch seconds of the most recent trip; `None` = never tripped. The `core/routing` view
     /// `pools` serves it multiplied by 1000, as epoch milliseconds.
     pub last_trip_at: Option<u64>,
-}
-
-/// A model lane in the topology read (`GET /api/v1/admin/models`): the config key + its upstream
-/// provider. No credentials, ever.
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub struct ModelView {
-    pub model: String,
-
-    #[serde(rename = "provider")]
-    pub upstream: String,
 }
 
 /// A provider in the topology read (`GET /api/v1/admin/providers`): the provider name + how many model
@@ -1058,10 +1028,12 @@ impl<T> Page<T> {
 
 /// The EFFECTIVE config snapshot (`GET /api/v1/admin/config`): the running configuration as busbar
 /// resolved it, for drift detection (compare against your desired config) and one-shot inspection.
-/// Composed from the same REDACTED reads as the individual endpoints (auth chain names, pool/model/
-/// provider topology, hook definitions, global-hook wiring), so it carries NO secret: no client
-/// tokens, no provider keys, no hook payloads. Additive-only; the source-layer annotation (base vs
-/// overlay) lands with the config overlay substrate.
+/// Composed from the same REDACTED reads as the individual endpoints (auth chain names, provider
+/// library, hook definitions, global-hook wiring, each plane's own section), so it carries NO
+/// secret: no client tokens, no provider keys, no hook payloads. Core speaks the seven kinds only:
+/// what a plane configures (an LLM plane's pools and models, say) rides opaque under `planes`.
+/// Additive-only; the source-layer annotation (base vs overlay) lands with the config overlay
+/// substrate.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct EffectiveConfigView {
@@ -1074,8 +1046,10 @@ pub struct EffectiveConfigView {
     /// the number inside the config-plane ETag, and the one to compare across reads and restarts.
     pub config_generation: u64,
     pub auth: AuthView,
-    pub pools: Vec<PoolView>,
-    pub models: Vec<ModelView>,
+    /// Each configured plane's own configuration, keyed by its instance id: exactly the `config`
+    /// `GET /kinds/{kind}/instances/{id}` serves for that plane (its declared root section and the
+    /// sections it owns, under the secret rule). Core does not read inside it.
+    pub planes: std::collections::BTreeMap<String, serde_json::Value>,
     pub providers: Vec<ProviderView>,
     pub hooks: Vec<HookView>,
     /// Names fired on EVERY request: the hooks attached at the reserved all-pools key `pools.hooks:`
