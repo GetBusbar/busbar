@@ -139,6 +139,8 @@ async fn healthz_with_no_model_lane_is_ready_when_a_configured_plane_opened() {
 
 #[tokio::test]
 async fn healthz_with_no_model_lane_is_unready_when_the_planes_open_refused() {
+    // The plane list is the admitted images' rows, published by the start stage: install first.
+    crate::dist_root_install::install();
     let key = kernel::plane_driver::registry::plane_decl_for_config_section("decisions")
         .expect("the actual decisions plane is installed")
         .key;

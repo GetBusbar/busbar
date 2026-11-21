@@ -809,8 +809,11 @@ fn parse_planned(text: &str) -> Result<Vec<String>, String> {
         Some(grammar) => grammar,
         None => crate::root::boot::start_grammar()?,
     };
+    // A refused section or word names the start scan's skipped secret, plane and auth files, as the
+    // stamped read's refusal does (`appbuild`'s `typed`): a skipped plane's section is otherwise
+    // only an unknown field.
     let deploy = busbar_kernel::config::deploy_from_yaml_str(text, grammar)
-        .map_err(|error| format!("config.yaml: {error}"))?;
+        .map_err(|error| grammar.with_report(format!("config.yaml: {error}")))?;
     Ok(vec![deploy.listen, deploy.admin_listen])
 }
 

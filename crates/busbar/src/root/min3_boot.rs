@@ -634,16 +634,22 @@ fn instance_name(image: &PlaneImage) -> &str {
     }
 }
 
-/// The one plane instance `--stdio` binds: the single admitted plane declaring a ROUTE_LINE route,
-/// read off its describe before any instance opens (WP1-GAP r3 §1.3, A-C4). None or several refuse
-/// the boot (exit 1), naming the instances.
+/// The one plane instance `--stdio` binds: the single CONFIGURED plane instance (LAW 7: an admitted
+/// image whose section the document does not write makes no instance, [`plane_instances`]) whose
+/// image declares a ROUTE_LINE route, read off its describe before any instance opens (WP1-GAP r3
+/// §1.3, A-C4). The serve step chooses over the opened instances alike
+/// (`off_path::serve_lines::one_line_plane`), so an admitted but unconfigured line plane never
+/// passes boot only to be refused at serve. None or several refuse the boot (exit 1), naming the
+/// instances.
 pub(crate) fn stdio_line_plane(
     images: &busbar_plugin_loader::instance::Images,
     planes: &[PlaneImage],
+    sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
 ) -> Result<String, String> {
     busbar_plugin_loader::instance::plane_sections::stdio_instance(
         planes
             .iter()
+            .filter(|image| sections.contains_key(instance_name(image)))
             .map(|image| (instance_name(image), images.serves_lines(&image.identity))),
     )
     .map(str::to_owned)
@@ -2033,7 +2039,7 @@ pub(crate) async fn prepare_bootstrap(
     // WP1-GAP r3 §1.3, A-C4, B1: `--stdio` is judged over the admitted planes' describe here, before
     // `build` and the boot plan open any instance, so a refusal leaves the Store untouched.
     if stdio {
-        stdio_line_plane(&images, &planes)?;
+        stdio_line_plane(&images, &planes, &cfg.instance_sections())?;
     }
     let built = build(process, guard, cfg, images)?;
     let store_module = cfg
