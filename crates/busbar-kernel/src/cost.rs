@@ -160,7 +160,7 @@ pub(crate) struct Chain<'a> {
 }
 
 impl<'a> Chain<'a> {
-    pub fn iter(&self) -> impl Iterator<Item = &ChainBucket<'a>> {
+    pub fn iter(&self) -> std::slice::Iter<'_, ChainBucket<'a>> {
         self.buckets.iter()
     }
 
