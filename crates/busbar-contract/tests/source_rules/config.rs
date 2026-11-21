@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A 1.5.x CONFIG STILL READS (the config grammar is additive-only). Two rules over core's source:
+//! THE CONFIG BASELINE (1.6.0, core grammar only; a 1.5.x config reads through the 1.6 migrator). Two rules over core's source:
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,16 +12,6 @@ use syn::visit::Visit;
 use crate::walk;
 
 const SNAPSHOT: &str = "crates/busbar-kernel/src/config/config-schema.snapshot.json";
-
-/// The 1.5.x top-level sections whose grammar a plane owns: each is accepted at boot by the linked
-const PLANE_SECTIONS: &[(&str, &str)] = &[
-    ("DeployCfg", "agent_push"),
-    ("DeployCfg", "agents"),
-    ("DeployCfg", "decisions"),
-    ("DeployCfg", "mcp"),
-    ("DeployCfg", "streams"),
-    ("DeployCfg", "tools"),
-];
 
 /// Core's crates: a config type a plugin owns is that plugin's to keep.
 const CORE_SRC: &[&str] = &[
@@ -349,7 +339,6 @@ fn removed_config_keys(
         };
         for (field, _) in ty["fields"].as_object().unwrap() {
             if !keys.contains(field)
-                && !PLANE_SECTIONS.contains(&(name, field))
                 && !delegated.get(name).is_some_and(|keys| keys.contains(field))
             {
                 removed.push(format!("{name}.{field}"));
@@ -427,24 +416,32 @@ fn historical_config_key_changes_match_the_explicit_migration_contract() {
         checked > 0,
         "no snapshot struct is declared in core: the walk is wrong"
     );
-    // Current parsing refuses this retired selector. The one-shot 1.6 migrator removes it
-    // while preserving config.locked; see migrate_1_6::drop_overlay_selector and migration-1.6.md.
-    // ROOT-TERM-CUT (ARCH-PLAN D1, D1b): root `models`, `pools`, `rate_card` and `per_request_fee`
-    // and the token limits `limits.default_max_tokens` and `limits.reasoning_effort_budgets` are the
-    // llm plane's own, inside its `pools:` block. The upgrade moves each there from the plane's
-    // declared adopted roots (D_ADOPTS_ROOT; busbar-migrate `arch_1_6_moves`), so a 1.5.x config
-    // still reads.
+    // The snapshot is the 1.6.0 core grammar: the retired overlay selector and the llm plane's
+    // root terms (`models`, `pools`, `rate_card`, `per_request_fee`, the token limits) moved out of
+    // core, and the one-shot 1.6 migrator (migration-1.6.md) moves a 1.5.x config, so the snapshot
+    // records none of them. A key the snapshot records that core stops accepting must be removed
+    // from the snapshot in the same change, with its migration.
+    // PROVIDER-KEY-DELEGATION (d3dc7a93fd): `max_output_key`, `anthropic_adaptive_thinking`,
+    // `native_structured_output` and `model_capabilities` were typed core fields of ProviderCfg,
+    // ProviderDef and ProviderDeploy in 1.5.5. 1.6.0 core keeps them verbatim in the entry options and
+    // projects them to the plane whose schema owns them; the migrator needs no rewrite (the config
+    // is unchanged) and migration-1.6.md says so. The snapshot still records them for the provider census.
     // An additional removal or accidental reintroduction must change this explicit contract.
     assert_eq!(
         removed,
         [
-            "ConfigMgmtCfg.overlay",
-            "DeployCfg.models",
-            "DeployCfg.per_request_fee",
-            "DeployCfg.pools",
-            "DeployCfg.rate_card",
-            "LimitsCfg.default_max_tokens",
-            "LimitsCfg.reasoning_effort_budgets",
+            "ProviderCfg.anthropic_adaptive_thinking",
+            "ProviderCfg.max_output_key",
+            "ProviderCfg.model_capabilities",
+            "ProviderCfg.native_structured_output",
+            "ProviderDef.anthropic_adaptive_thinking",
+            "ProviderDef.max_output_key",
+            "ProviderDef.model_capabilities",
+            "ProviderDef.native_structured_output",
+            "ProviderDeploy.anthropic_adaptive_thinking",
+            "ProviderDeploy.max_output_key",
+            "ProviderDeploy.model_capabilities",
+            "ProviderDeploy.native_structured_output",
         ],
         "config key changes must match documented migration, not blanket historical parity"
     );

@@ -1498,24 +1498,25 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if req.identity != data.identity().identity_records() {
                 return Err(not_driven("the plane input carries another identity"));
             }
-            if req.method != data.snapshot().method()
-                || req.path != data.snapshot().path()
-                || req.query != data.snapshot().query()
-            {
-                return Err(not_driven("the plane input names another method or target"));
-            }
-            if body != data.snapshot().body() {
-                return Err(not_driven("the plane input carries another body"));
-            }
-            // The plane is lent the snapshot's fields by the one rule that lends them (`HttpIn::each_header`):
-            // never a client credential field nor a declared carrier, whatever the route's chain read, and never
-            // the route's withheld carriers. No credential is ever lent to make the two heads equal.
+            // The plane is lent the snapshot's query and fields by the one rule that lends them (`HttpIn::query`,
+            // `HttpIn::each_header`): never a client credential field nor a declared carrier, whatever the
+            // route's chain read, and never the route's withheld carriers. No credential is ever lent to make
+            // the two heads equal.
             let mut admitted = super::port::HttpIn::new(
                 super::port::HttpHead::Snapshot(Arc::clone(data.snapshot())),
                 bytes::Bytes::new(),
                 req.request_id,
             );
             admitted.withhold(Arc::clone(data.withheld()));
+            if req.method != data.snapshot().method()
+                || req.path != data.snapshot().path()
+                || req.query != &*admitted.query()
+            {
+                return Err(not_driven("the plane input names another method or target"));
+            }
+            if body != data.snapshot().body() {
+                return Err(not_driven("the plane input carries another body"));
+            }
             let mut lent = req.headers.iter();
             let mut same = true;
             admitted.each_header(|name, value| {
