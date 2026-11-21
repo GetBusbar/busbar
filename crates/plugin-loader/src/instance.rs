@@ -1024,17 +1024,13 @@ impl Registry {
                         .ok()
                 })
                 .map_or(0, |p| p.mask);
-            let metrics = metric_sink(KindCode::Hook, spec.name, &opened.described.metrics)?;
             self.remember(&spec, KindCode::Hook, &needs, &refs, None);
-            let port: Arc<dyn HookPort> = Arc::new(
-                crate::adapters::hook::HookAdapter::new(
-                    proxy,
-                    Arc::clone(&needs),
-                    points,
-                    opened.errors,
-                )
-                .recording(metrics),
-            );
+            let port: Arc<dyn HookPort> = Arc::new(crate::adapters::hook::HookAdapter::new(
+                proxy,
+                Arc::clone(&needs),
+                points,
+                opened.errors,
+            ));
             Ok((port, limits))
         })
     }
@@ -2628,40 +2624,6 @@ fn not_this_kind() -> OpenError {
     OpenError::Call(CallError::Fault(
         busbar_plugin_abi::fail::FaultReason::BadInstance,
     ))
-}
-
-/// The sink an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
-/// process recorder core installed, asked with the instance's admitted D_METRIC declarations under its configured
-/// name. `None` when core installed no recorder or the image declared no metric, so such an instance pays nothing
-/// per call. A recorder that refuses declarations admission accepted fails the open.
-fn metric_sink(
-    kind: KindCode,
-    name: &str,
-    metrics: &[MetricInfo],
-) -> Result<Option<Arc<dyn busbar_ports::metric::MetricSink>>, OpenError> {
-    let Some(sinks) = busbar_ports::metric::sinks() else {
-        return Ok(None);
-    };
-    if metrics.is_empty() {
-        return Ok(None);
-    }
-    let keys: Vec<Vec<&str>> = metrics
-        .iter()
-        .map(|m| m.label_keys.iter().map(|k| &**k).collect())
-        .collect();
-    let decls: Vec<busbar_ports::metric::MetricDecl<'_>> = metrics
-        .iter()
-        .zip(&keys)
-        .map(|(m, keys)| busbar_ports::metric::MetricDecl {
-            id: m.id,
-            kind: m.kind,
-            name: &m.name,
-            label_keys: keys,
-        })
-        .collect();
-    sinks
-        .sink(kind, name, &decls)
-        .map_err(|refused| OpenError::Unknown(refused.0))
 }
 
 /// Every `{"$secret": n}` handle in a bound config.

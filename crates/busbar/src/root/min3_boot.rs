@@ -1007,9 +1007,6 @@ fn build(
     // The process's one secret kind, built over the binder and kept for the life of the process.
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()));
-    // The process's one plugin metrics recorder: every instance opened from here on records its declared
-    // METRIC observations into it, and `/metrics/hooks` serves its hooks scope (#456). Installed once.
-    busbar_ports::metric::install(Arc::new(busbar_kernel::recorder::ProcessSinks));
 
     let network = NetworkOwner::Bootstrap(BootstrapConnector::new(network_inputs(cfg, &guard)?));
     let registry = Arc::new(registry);
