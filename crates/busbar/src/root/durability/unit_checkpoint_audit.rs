@@ -312,7 +312,7 @@ pub(super) async fn recover(
             unit_key: UnitKey::new(snapshot.unit),
             incarnation: facts.incarnation,
             op_class: OpClassId::new(facts.op_class),
-            destination: facts.destination,
+            destination: facts.destination.map(std::borrow::Cow::Owned),
             parent,
             pre_hook_head: None,
             post_hook_head: None,

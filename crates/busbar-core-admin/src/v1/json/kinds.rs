@@ -274,6 +274,28 @@ fn plane_config(sections: &Map, decl: &PlaneDecl) -> Value {
     Value::from(config)
 }
 
+/// Each configured plane's own configuration keyed by its instance id, as `GET /config` carries
+/// it: the same `config` the plane's instance serves here, under the same secret rule, opaque to
+/// core (RULES D.1: a plane's block is handed over whole; core has no pools or models section).
+pub(crate) fn plane_configs(
+    app: &App,
+) -> Result<std::collections::BTreeMap<String, serde_json::Value>, AdminError> {
+    let sections = super::config_tree::under_rule(app, |rule| {
+        super::config_tree::projected_sections(app, rule)
+    });
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .copied()
+        .filter(|decl| app.plane_configured(decl))
+        .map(|decl| {
+            let bytes = busbar_contract::json::to_vec(&plane_config(&sections, decl))
+                .map_err(|_| AdminError::Internal)?;
+            let config = serde_json::from_slice(&bytes).map_err(|_| AdminError::Internal)?;
+            Ok((decl.key.to_owned(), config))
+        })
+        .collect()
+}
+
 fn sha(bytes: &[u8]) -> String {
     busbar_contract::redacted::sha256_hex(bytes)
 }
@@ -724,9 +746,12 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
 }
 
 /// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry and the
-/// refresh report: its declaration (`facts`) and its last provider refresh. Nothing is served that
-/// core never fills (the door-era `routes`, `collisions`, `claims` and `egress` lists are gone).
+/// refresh report: its declaration (`facts`), the ROUTE_ADMIN routes the plane's seats mount
+/// (`routes`, [`plane_routes`], the same table `GET /openapi.json` reads their fragments off) and
+/// its last provider refresh. Nothing is served that core never fills (the door-era `collisions`,
+/// `claims` and `egress` lists are gone).
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
+    let routes = plane_routes(&app.port_seats, decl.key);
     let refresh = app
         .plane_refresh
         .snapshot()
@@ -737,8 +762,39 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
         .map_or_else(Value::new_null, |p| super::config_tree::foreign(&p));
     let mut plane = Map::new();
     plane.insert("facts", plane_facts(decl));
+    plane.insert("routes", Value::from(routes));
     plane.insert("last_refresh", refresh);
     Value::from(plane)
+}
+
+/// The request methods a route's method mask can name, in the order a route row lists them.
+const ROUTE_METHODS: [&str; 9] = [
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
+];
+
+/// One row per admin route of plane instance `key`'s seats: `{route, path, methods}`, the path
+/// under the admin mount and the methods its mask admits.
+pub(crate) fn plane_routes(
+    seats: &[busbar_kernel::plane_driver::port::PortSeat],
+    key: &str,
+) -> Vec<Value> {
+    seats
+        .iter()
+        .filter(|seat| seat.instance == key)
+        .flat_map(|seat| seat.driver.routes().admin.iter())
+        .map(|mounted| {
+            let methods = ROUTE_METHODS
+                .iter()
+                .filter(|name| mounted.methods & busbar_contract::route::method_bit(name) != 0)
+                .map(|name| Value::from(*name))
+                .collect::<Vec<_>>();
+            let mut row = Map::new();
+            row.insert("route", Value::from(mounted.route));
+            row.insert("path", Value::from(super::ap(&mounted.pattern).as_str()));
+            row.insert("methods", Value::from(methods));
+            Value::from(row)
+        })
+        .collect()
 }
 
 /// A plane's declaration (what `/plane-facts` served before 1.6.0).
@@ -1117,7 +1173,7 @@ pub(crate) async fn list(
     let rows: Vec<Value> = kinds_of(&instances)
         .into_iter()
         .filter(|(_, c)| category.is_none_or(|wanted| wanted == *c))
-        .map(|(kind, category)| kind_row(&kind, category, &instances))
+        .map(|(kind, category)| kind_row(&app, &kind, category, &instances))
         .collect();
     let paged = super::cursor::keyset(
         rows,
@@ -1143,8 +1199,31 @@ pub(crate) async fn list(
     send(&page(paged.items, paged.next_cursor), Some(&revision))
 }
 
+/// What a plane kind's `/kinds` row says of its plane: the root term the image declared, the key
+/// member that grants it (`grant_field`) and whether the document writes that section (`served`).
+/// A linked plane whose section is absent is not opened (LAW 7); discovery still lists it,
+/// `served: false`.
+pub(crate) fn plane_row_members(
+    row: &mut Map,
+    decl: &busbar_kernel::plane_driver::registry::PlaneDeclaration,
+    configured: bool,
+) {
+    row.insert("root_term", Value::from(decl.config_section));
+    // The key member that grants it (ARCH-DECISIONS 8), named where every grant field is named; a
+    // plane that declares no scope kind can be granted by none.
+    let field = decl
+        .scope_kinds
+        .first()
+        .and_then(|kind| busbar_kernel::plane_grants::grant::grant_field(kind));
+    row.insert(
+        "grant_field",
+        field.map_or_else(Value::new_null, |field| Value::from(field.as_str())),
+    );
+    row.insert("served", Value::from(configured));
+}
+
 /// One `/kinds` row (§5.2).
-fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value {
+fn kind_row(app: &App, kind: &str, category: &'static str, instances: &[Instance]) -> Value {
     let mine: Vec<&Instance> = instances.iter().filter(|i| i.kind == kind).collect();
     let mut display = Map::new();
     display.insert("label", Value::from(kind));
@@ -1159,21 +1238,11 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
     row.insert("category", Value::from(category));
     // A plane kind names the one root config term its image declared (D4): read from the
     // registered declaration, never from a list core keeps.
-    if let Some(decl) = busbar_kernel::plane_driver::registry::plane_decls()
+    let decl = busbar_kernel::plane_driver::registry::plane_decls()
         .iter()
-        .find(|decl| plane_kind(decl.key) == kind)
-    {
-        row.insert("root_term", Value::from(decl.config_section));
-        // The key member that grants it (ARCH-DECISIONS 8), named where every grant field is
-        // named; a plane that declares no scope kind can be granted by none.
-        let field = decl
-            .scope_kinds
-            .first()
-            .and_then(|kind| busbar_kernel::plane_grants::grant::grant_field(kind));
-        row.insert(
-            "grant_field",
-            field.map_or_else(Value::new_null, |field| Value::from(field.as_str())),
-        );
+        .find(|decl| plane_kind(decl.key) == kind);
+    if let Some(decl) = decl {
+        plane_row_members(&mut row, decl, app.plane_configured(decl));
     }
     row.insert("display", Value::from(display));
     row.insert("instance_count", Value::from(mine.len()));
@@ -1184,13 +1253,31 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
             _ => Vec::new(),
         }),
     );
-    let mut attributes = Map::new();
-    attributes.insert("type", Value::from("object"));
-    row.insert("record_attributes", Value::from(attributes));
+    row.insert(
+        "record_attributes",
+        record_attributes(decl.map_or(&[][..], |decl| decl.record_attributes)),
+    );
     row.insert("descriptors_uniform", Value::from(uniform));
     let digest = digest_of(&Value::from(row.clone()));
     row.insert("etag", Value::from(quoted(&digest[..32]).as_str()));
     Value::from(row)
+}
+
+/// THE JSON SCHEMA OF A KIND'S RECORD ATTRIBUTES (§5.2 `record_attributes`): an object of the
+/// facts the plane declared its records carry, each the plane's text, by the plane's name and
+/// nothing else. Core names none of them: a kind that declares none is the empty object.
+pub(crate) fn record_attributes(declared: &[busbar_contract::plane::RecordAttribute]) -> Value {
+    let mut properties = Map::new();
+    for attribute in declared {
+        let mut text = Map::new();
+        text.insert("type", Value::from("string"));
+        properties.insert(attribute.name, Value::from(text));
+    }
+    let mut schema = Map::new();
+    schema.insert("type", Value::from("object"));
+    schema.insert("properties", Value::from(properties));
+    schema.insert("additionalProperties", Value::from(false));
+    Value::from(schema)
 }
 
 fn digest_views(views: &[Descriptor]) -> String {
@@ -1453,6 +1540,7 @@ pub(crate) mod doc {
                     "category": {"enum": super::CATEGORIES},
                     "root_term": {"type": "string", "description": "A plane kind only: the one root config term its image declared (its configuration section). Absent on any other kind"},
                     "grant_field": {"type": ["string", "null"], "description": "A plane kind only: the key member that grants it, `allowed_<root term>` (POST /keys, role bindings); null when the plane declares no kind a grant can name. Absent on any other kind"},
+                    "served": {"type": "boolean", "description": "A plane kind only: whether the document writes its root term's section; a linked plane whose section is absent is listed but not opened. Absent on any other kind"},
                     "display": {"type": "object", "required": ["label", "plural", "description"], "properties": {"label": {"type": "string"}, "plural": {"type": "string"}, "description": {"type": "string"}}},
                     "instance_count": {"type": "integer", "minimum": 0},
                     "views": {"type": "array", "items": {"type": "object", "description": "A view descriptor"}},
@@ -1508,11 +1596,29 @@ pub(crate) mod doc {
                 "plane": {
                     "type": ["object", "null"],
                     "description": "A plane instance: what core holds about it; null on any other instance",
-                    "required": ["facts", "last_refresh"],
+                    "required": ["facts", "routes", "last_refresh"],
                     "properties": {
                         "facts": plane_facts_schema(),
+                        "routes": plane_routes_schema(),
                         "last_refresh": {"type": ["object", "null"], "description": "Its last provider-catalog refresh report; null before one"}
                     }
+                }
+            }
+        })
+    }
+
+    /// `runtime.plane.routes`: one row per admin route, as [`super::plane_routes`] serves it.
+    fn plane_routes_schema() -> busbar_contract::json::Value {
+        busbar_contract::json::json!({
+            "type": "array",
+            "description": "The ROUTE_ADMIN routes its seats mount: the route id, the path under the admin mount and the methods its mask admits",
+            "items": {
+                "type": "object",
+                "required": ["route", "path", "methods"],
+                "properties": {
+                    "route": {"type": "integer", "minimum": 0},
+                    "path": {"type": "string"},
+                    "methods": {"type": "array", "items": {"type": "string"}}
                 }
             }
         })
