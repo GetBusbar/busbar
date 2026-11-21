@@ -5,16 +5,15 @@ use crate::root::durability::audit_entry;
 use crate::root::durability::tests::{audit_inputs, audit_pass, NativeFixture, BUDGET};
 use busbar_contract::persistence::Mutation;
 use busbar_kernel::persistence::journal::RuntimeJournal;
-use busbar_kernel_audit::{Audit, AuditChain, AuditSigningKey};
+use busbar_kernel_audit::{Audit, AuditChain};
 use std::sync::Arc;
 use std::time::Duration;
 
 #[tokio::test]
 async fn actual_lane_acknowledges_only_the_whole_published_prefix_and_restarts() {
     let fixture = NativeFixture::new(91).await;
-    let mut chain = AuditChain::new()
-        .sealing_as(91)
-        .signing_with(AuditSigningKey::from_seed(&[0x64; 32]));
+    // Production link lines: no per-line signature for the journal to carry (audit-link-v1.md).
+    let mut chain = AuditChain::new().sealing_as(91);
     let audits: Vec<_> = (1..=3)
         .map(|seq| chain.seal(audit_inputs(seq), &audit_pass()))
         .collect();

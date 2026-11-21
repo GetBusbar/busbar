@@ -28,6 +28,9 @@ const RANGE_DETAILS: &str = r#"{"type":"object","required":["max_buckets"],"prop
 const PLUGIN_REFUSED_DETAILS: &str = r#"{"type":"object","required":["refusal","field","have","want","link"],"properties":{"refusal":{"type":"string"},"field":{"type":"string"},"have":{"type":"string"},"want":{"type":"string"},"link":{"type":["string","null"]},"byte":{"type":"integer"},"rule":{"type":"string"}}}"#;
 /// `PluginTextDetails` (section 1.3): a plugin's own words and code, scrubbed, never in `message`.
 const PLUGIN_TEXT_DETAILS: &str = r#"{"type":"object","required":["text","plugin_diag"],"properties":{"text":{"type":["string","null"]},"plugin_diag":{"type":["string","null"]},"condition":{"type":["string","null"]}}}"#;
+/// The `details` of `config_candidate_refused` (DES-NATIVE-HOOKS-PARITY r3 B.2(2)): why the candidate was refused
+/// and core's scrubbed words naming what refused it.
+const CANDIDATE_REFUSED_DETAILS: &str = r#"{"type":"object","required":["cause","detail"],"properties":{"cause":{"type":"string"},"detail":{"type":"string"}}}"#;
 /// The `details` of an unknown trust decision outcome (TRUST-ADMIN-PRODUCER-DESIGN r3 §4.5): the
 /// attempt the replay of the same `Idempotency-Key` resolves. Absent on every other 503.
 const SERVICE_UNAVAILABLE_DETAILS: &str = r#"{"type":"object","properties":{"key":{"type":"string"},"ruling":{"enum":["approve","revoke"]},"decided_at":{"type":"integer","description":"Wall seconds the attempt was stamped at"},"decided_by":{"type":"object","required":["kind","id"],"properties":{"kind":{"const":"principal"},"id":{"type":"string"}}},"operation":{"type":["string","null"],"description":"The deciding request's Idempotency-Key"}}}"#;
@@ -137,6 +140,7 @@ pub const REASONS: &[ReasonRow] = &[
     row!("config_locked", "conflict", 409),
     row!("plugin_refused", "conflict", 409, details PLUGIN_REFUSED_DETAILS),
     row!("plugin_rejected", "invalid_request", 400, details PLUGIN_TEXT_DETAILS),
+    row!("config_candidate_refused", "invalid_request", 400, details CANDIDATE_REFUSED_DETAILS),
     // The frozen codes that no condition names.
     row!("method_not_allowed", "method_not_allowed", 405),
     row!("mutation_budget", "rate_limited", 429),
