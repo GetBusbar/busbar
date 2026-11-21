@@ -90,7 +90,7 @@ pub struct App {
     /// Operator opt-in (env `BUSBAR_INCREMENTAL_SCAN`) for the gate's incremental-scan tenant. `false`
     /// (the default) ⇒ every gate screens the full projection every turn, byte-identical to 1.5.4; the
     /// firing sites pass `incremental: None`. Env-driven, not config, so activating it does not touch
-    /// the frozen `config-schema.snapshot.json` / config-stability gate.
+    /// the `config-schema.snapshot.json` baseline.
     pub incremental_scan: bool,
     /// THE PER-PLANE FAILOVER POOL MAPS, keyed by the plane's stable
     /// decl key (the opaque registry key) — a registry-keyed map in place of the former plane-named

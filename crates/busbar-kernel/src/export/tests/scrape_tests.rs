@@ -167,3 +167,96 @@ fn recorder_admission_needs_a_declaration_and_rejects_competing_or_invalid_reque
         (false, None)
     );
 }
+
+/// HOOK-NATIVE-STATUS (#456, DES-NATIVE-HOOKS-PARITY §B.2(9)): `/metrics/hooks` serves what the generation's
+/// native hooks reported through their declared METRIC records, from the process recorder's hooks scope; a
+/// hook the generation does not configure (removed by a reload) is not served, and no other kind is. A
+/// summary is served as `_sum`/`_count` counters and `_min`/`_max` gauges.
+#[test]
+fn hook_families_serve_what_the_generations_native_hooks_reported() {
+    use busbar_contract::export_calls::codes::{SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE};
+    use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
+    use busbar_plugin_abi::types::KindCode;
+    use busbar_ports::metric::{MetricDecl, MetricSinks};
+    let decls = [
+        MetricDecl {
+            id: 1,
+            kind: MX_COUNTER,
+            name: "hns_ranked_total",
+            label_keys: &["tier"],
+        },
+        MetricDecl {
+            id: 2,
+            kind: MX_SUMMARY,
+            name: "hns_score",
+            label_keys: &[],
+        },
+    ];
+    let sinks = crate::recorder::ProcessSinks;
+    let live = sinks
+        .sink(KindCode::Hook, "hns-ranker", &decls)
+        .expect("declares")
+        .expect("a hook that declares metrics gets a sink");
+    live.observe(1, MX_ADD, 2.0, &["gold"]);
+    live.observe(2, MX_OBSERVE, 3.0, &[]);
+    live.observe(2, MX_OBSERVE, 5.0, &[]);
+    let gone = sinks
+        .sink(KindCode::Hook, "hns-removed", &decls)
+        .expect("declares")
+        .expect("sink");
+    gone.observe(1, MX_ADD, 7.0, &["gold"]);
+    let store = sinks
+        .sink(KindCode::Store, "hns-ranker", &decls)
+        .expect("declares")
+        .expect("sink");
+    store.observe(1, MX_ADD, 9.0, &["gold"]);
+    assert!(
+        sinks
+            .sink(KindCode::Hook, "hns-quiet", &[])
+            .expect("nothing to declare")
+            .is_none(),
+        "a hook that declares no metric gets no sink"
+    );
+
+    let base = crate::inbound::native::tests::app();
+    let mut app = (*base).clone();
+    app.hook_registry.insert(
+        "hns-ranker".to_owned(),
+        busbar_contract::json::parse_str(r#"{"kind": "gate", "module": "test-hook"}"#)
+            .expect("hook"),
+    );
+    let families = hook_families(&app);
+    let family = |name: &str| {
+        families
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("{name} served: {families:?}"))
+    };
+    let ranked = family("hns_ranked_total");
+    assert_eq!(ranked.kind, SCRAPE_KIND_COUNTER);
+    assert_eq!(
+        ranked.samples.len(),
+        1,
+        "only the configured hook: {ranked:?}"
+    );
+    assert_eq!(ranked.samples[0].value, "2");
+    assert_eq!(
+        ranked.samples[0].labels,
+        vec![
+            ("kind".to_owned(), "hook".to_owned()),
+            ("instance".to_owned(), "hns-ranker".to_owned()),
+            ("tier".to_owned(), "gold".to_owned()),
+        ]
+    );
+    assert_eq!(family("hns_score_sum").samples[0].value, "8");
+    assert_eq!(family("hns_score_count").samples[0].value, "2");
+    assert_eq!(family("hns_score_min").kind, SCRAPE_KIND_GAUGE);
+    assert_eq!(family("hns_score_min").samples[0].value, "3");
+    assert_eq!(family("hns_score_max").samples[0].value, "5");
+    assert!(
+        families.iter().flat_map(|f| &f.samples).all(|s| !s
+            .labels
+            .contains(&("instance".to_owned(), "hns-removed".to_owned()))),
+        "a hook the generation does not configure is not served"
+    );
+}
