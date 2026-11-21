@@ -270,6 +270,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         table,
         section_pools: BTreeMap::new(),
         trust: None,
+        registration_auth: BTreeMap::new(),
     }
 }
 
@@ -1751,7 +1752,7 @@ fn a_plane_pool_refuses_each_field_its_plane_does_not_honour() {
 // 265-268, 474). ----
 
 /// What the plane named `alias` is handed at open: its section as `plane_instances` serialises it.
-fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
+fn handed_to_plane(alias: &'static str, section: &str) -> busbar_contract::json::Value {
     let value: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(section).expect("the section parses");
     let configured = super::super::min3_boot::plane_instances(
@@ -1761,9 +1762,10 @@ fn handed_to_plane(alias: &'static str, section: &str) -> serde_json::Value {
         }],
         &BTreeMap::from([(alias, value)]),
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
     )
     .expect("the plane instance");
-    serde_json::from_slice(&configured[0].config).expect("the plane's section is JSON")
+    busbar_contract::json::parse_value(&configured[0].config).expect("the plane's section is JSON")
 }
 
 /// Each walked member of section pool `pool` on the `mcp` seat (registrations `alpha`, `beta`, the
@@ -1909,7 +1911,7 @@ fn a_member_with_a_bad_tier_is_refused_at_the_section_build() {
 }
 
 #[test]
-fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_names() {
+fn named_definition_pools_are_tiered_in_declared_order_and_never_reach_the_plane() {
     let section = "pools:\n  twins:\n    members: [{name: beta}, alpha]\n";
     let read = read_pools("mcp", section).expect("the pool reads");
     assert_eq!(read["mcp"]["twins"].tiers, [0, 1]);
@@ -1920,9 +1922,9 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     );
     let handed = handed_to_plane("mcp", section);
     assert_eq!(
-        handed["pools"]["twins"]["members"],
-        serde_json::json!(["beta", "alpha"]),
-        "the plane is handed bare names: {handed}"
+        handed["pools"],
+        json!(null),
+        "the section's `pools` are core's words, never the plane's: {handed}"
     );
     let tiered = handed_to_plane(
         "mcp",
@@ -1930,11 +1932,8 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     );
     assert_eq!(
         tiered,
-        serde_json::json!({
-            "canonical_uri": "https://tools.example",
-            "pools": {"t": {"members": ["beta", "alpha"]}},
-        }),
-        "a member's tier is the walk's, never the plane's; every other key as written"
+        json!({"canonical_uri": "https://tools.example"}),
+        "a pool and its member's tier are the walk's, never the plane's; every other key as written"
     );
 }
 
@@ -1970,6 +1969,29 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
     assert!(
         !handed.to_string().contains("breaker"),
         "the block is lifted off before the plane sees its section: {handed}"
+    );
+}
+
+#[test]
+fn a_sections_core_hooks_and_usage_observations_never_reach_the_plane() {
+    // G1: a plane's bag is its root block with core's words lifted. The all-section `hooks:` attach
+    // list and `usage_observations:` are core's alone (a plane with a closed grammar, such as
+    // plane-streaming's `deny_unknown_fields`, refused the boot on them: BUSBAR-9007). Core still
+    // reads both from its own view of the section; the plane's own keys reach it as written. The
+    // section's `upstream_credentials` default, `pools` and `work` bounds are core's words too
+    // (ARCH-PLAN D1, `docs/configuration.md` reserved tables): core applies or refuses them.
+    let section = "session:\n  model: test-model\nhooks: [gate]\nusage_observations:\n  m1: \
+                   { accounting_namespace: ns, classes: [calls], reserve_nanos: 1 }\n\
+                   upstream_credentials: own\nwork: { max_live: 4 }\n\
+                   context_window_tokens: 16384\n";
+    let handed = handed_to_plane("streaming", section);
+    assert_eq!(
+        handed,
+        json!({
+            "session": {"model": "test-model"},
+            "context_window_tokens": 16384,
+        }),
+        "core's section words are lifted; every plane key as written: {handed}"
     );
 }
 
@@ -2378,6 +2400,527 @@ mod breaker_across_applies {
         assert!(
             live.cooldown_remaining("mcp", alpha, at, &token) > 0 && live.suppressing(alpha, at),
             "the next generation reads the trip: its breaker is the instance's, not its own"
+        );
+    }
+}
+
+/// MCP-UPSTREAM-AUTH: a registration's `auth:` is resolved before its seat composes, and only an
+/// opened binding carries it. A `bearer` form is answered with the implicit auth instance core opens
+/// for it, holding the form's secret REFERENCE (never a value); its route selects that instance on
+/// every pool that walks it. An operator instance is selected by name. A per-caller binding
+/// (`oauth-connection`, STYLE_CALLER) selects nothing shared: its route requires the caller's own
+/// connection. A registration that binds `auth:` with no opened binding does not compose.
+#[tokio::test]
+async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled_bare() {
+    use super::super::min3_outbound_auth::Selection;
+    use busbar_kernel::auth_bindings::OperatorAuth;
+    let mut split = busbar_kernel::upstreams::declared(
+        "mcp",
+        &json!({"servers": {
+            "keyed": {"url": "https://keyed.internal/mcp",
+                      "auth": {"bearer": {"module": "env", "settings": {"key": "KEYED_TOKEN"}}}},
+            "named": {"url": "https://named.internal/mcp", "auth": "named-auth"},
+            "mine": {"url": "https://mine.internal/mcp", "auth": "caller-auth"},
+            "open": {"url": "https://open.internal/mcp"}
+        }}),
+        &["/servers/*"],
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .expect("the registrations split");
+    let operator = [
+        OperatorAuth {
+            name: "named-auth",
+            module: "auth-header",
+            style: Some("bearer"),
+            settings_keys: Vec::new(),
+        },
+        OperatorAuth {
+            name: "caller-auth",
+            module: "auth-oauth",
+            style: Some("oauth-connection"),
+            settings_keys: Vec::new(),
+        },
+    ];
+    let implicit = split
+        .resolve_bindings(
+            &[
+                ("auth-header", vec!["bearer"]),
+                ("auth-oauth", vec!["oauth-connection"]),
+            ],
+            &operator,
+            &|_, style| {
+                if style == "oauth-connection" {
+                    busbar_plugin_abi::auth::STYLE_CALLER
+                } else {
+                    0
+                }
+            },
+        )
+        .expect("the bindings resolve");
+    let [keyed] = implicit.as_slice() else {
+        panic!("one implicit instance, for the `bearer` form alone");
+    };
+    assert_eq!(&*keyed.upstream, "keyed");
+    assert_eq!(&*keyed.spec.module, "auth-header");
+    assert_eq!(&*keyed.spec.style, "bearer");
+    assert_eq!(
+        keyed
+            .credential
+            .as_ref()
+            .and_then(|reference| reference.source_module()),
+        Some("env"),
+        "the implicit instance holds the form's reference, resolved by custody when it opens"
+    );
+    let pool = SeatPool::of("mcp", &split.definitions).expect("the seat's pool");
+    let sections = BTreeMap::from([(
+        "both".to_owned(),
+        ConfiguredSectionPool {
+            pool: SectionPool {
+                members: vec!["keyed".to_owned(), "open".to_owned()],
+                ..SectionPool::default()
+            },
+            ..ConfiguredSectionPool::default()
+        },
+    )]);
+    let rows = registration_rows("mcp", &split, &pool, Some(&sections));
+    let selected: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|row| {
+            let Selection::Instance(instance) = &row.selection else {
+                panic!("a registration row selects its bound instance by name");
+            };
+            (
+                row.key.pool.to_string(),
+                row.upstream.to_string(),
+                instance.to_string(),
+            )
+        })
+        .collect();
+    let lane = |member: &str| format!("mcp{}{member}", busbar_kernel::governance::PLANE_LANE_SEP);
+    assert!(rows.iter().all(|row| *row.key.plane == *"mcp"
+        && *row.key.member == *lane(&row.upstream)
+        && row.mode == busbar_contract::config::UpstreamCreds::Own));
+    assert_eq!(
+        selected,
+        [
+            ("mcp".to_owned(), "keyed".to_owned(), keyed.spec.name.to_string()),
+            ("both".to_owned(), "keyed".to_owned(), keyed.spec.name.to_string()),
+            ("mcp".to_owned(), "named".to_owned(), "named-auth".to_owned()),
+        ],
+        "each shared binding on every pool that walks it; no row for a per-caller or unbound registration"
+    );
+    for member in &pool.members {
+        assert_eq!(
+            pool.routes[&member.destination].connection_required,
+            &*member.upstream == "mine",
+            "{}: only the per-caller registration requires the caller's own connection",
+            member.upstream
+        );
+    }
+
+    // No opened binding for a registration that binds `auth:`: the seat refuses to compose.
+    let mut shared = shared(None);
+    shared
+        .upstreams
+        .insert("mcp".to_owned(), Arc::new(split.definitions.clone()));
+    let refused = compose(
+        &shared,
+        "mcp",
+        Accept::default(),
+        &who(7),
+        caller(),
+        Arc::new(Quiet),
+        &PortRoutes::default(),
+    )
+    .err()
+    .expect("a registration that binds `auth:` with no binding does not compose");
+    assert!(
+        refused.contains("binds `auth:`"),
+        "the refusal names the unbound registration: {refused}"
+    );
+}
+
+/// UPSTREAM-HTTP-CRED: the held requests of an HTTP channel.
+mod held_http_credential {
+    use super::*;
+    use busbar_contract::conn::SEALED_FIELDS_FIELD;
+    use busbar_contract::secure::SecureVec;
+    use busbar_kernel::auth_bindings::native::{
+        NativeBinding, NativeBindingSpec, NativeRouteBindings, SelectedCredential, SelectedRouteKey,
+    };
+    use busbar_kernel::auth_bindings::OperatorAuth;
+    use busbar_kernel::plane_driver::AuthBinding;
+    use busbar_ports::auth::{
+        AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn,
+        Verify,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The head each held open was given, and whether it required a secured connection.
+    type Opened = (Vec<(String, Vec<u8>)>, bool);
+
+    /// A connection table that records each open's head and required security, and refuses it.
+    #[derive(Default)]
+    struct HeldTable {
+        opened: Mutex<Vec<Opened>>,
+    }
+
+    impl Conns for HeldTable {
+        fn open(
+            &self,
+            caller: InstanceId,
+            need: NeedId,
+            desc: &OpenDesc<'_>,
+        ) -> Result<ConnId, ConnError> {
+            self.open_with_security(caller, need, desc, false)
+        }
+        fn open_with_security(
+            &self,
+            _: InstanceId,
+            _: NeedId,
+            desc: &OpenDesc<'_>,
+            require_secure: bool,
+        ) -> Result<ConnId, ConnError> {
+            let fields = desc
+                .fields
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
+                .collect();
+            self.opened.lock().unwrap().push((fields, require_secure));
+            Err(ConnError::Refused)
+        }
+        fn write(
+            &self,
+            _: InstanceId,
+            _: ConnId,
+            _: &[u8],
+            _: bool,
+            _: bool,
+        ) -> Result<usize, ConnError> {
+            Err(ConnError::Refused)
+        }
+        fn read(
+            &self,
+            _: InstanceId,
+            _: ConnId,
+            _: Ticket,
+            _: &mut [u8],
+        ) -> Result<Piece, ConnError> {
+            Err(ConnError::Refused)
+        }
+        fn wait(&self, _: InstanceId, _: &[ConnId], _: Ticket) -> Result<usize, ConnError> {
+            Err(ConnError::Refused)
+        }
+        fn facts(&self, _: InstanceId, _: ConnId) -> Result<ConnFacts, ConnError> {
+            Ok(ConnFacts::default())
+        }
+        fn close(&self, _: InstanceId, _: ConnId) -> Result<(), ConnError> {
+            Ok(())
+        }
+    }
+
+    impl PollConns for HeldTable {
+        fn poll_read(
+            &self,
+            _: InstanceId,
+            _: ConnId,
+            _: &mut Context<'_>,
+            _: &mut [u8],
+        ) -> Poll<Result<Piece, ConnError>> {
+            Poll::Ready(Err(ConnError::Refused))
+        }
+    }
+
+    /// An auth instance that mints one bearer per call, or refuses every call.
+    #[derive(Default)]
+    struct Minting {
+        calls: AtomicUsize,
+        refuses: bool,
+    }
+
+    fn undeclared<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
+        Box::pin(async {
+            Err(PortError::Call(
+                busbar_plugin_abi::fail::CallError::NotDeclared,
+            ))
+        })
+    }
+
+    impl AuthPort for Minting {
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn cred_headers(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn issued_kind(&self) -> Option<&str> {
+            None
+        }
+        fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+            Verify::Done(Err(PortError::Call(
+                busbar_plugin_abi::fail::CallError::NotDeclared,
+            )))
+        }
+        fn login<'a>(
+            &'a self,
+            _: CallCx,
+            _: LoginIn<'a>,
+        ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+            undeclared()
+        }
+        fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+            undeclared()
+        }
+        fn serve<'a>(
+            &'a self,
+            _: CallCx,
+            _: &'a ServeIn<'a>,
+        ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+            undeclared()
+        }
+        fn outbound<'a>(
+            &'a self,
+            _: CallCx,
+            req: &'a UpstreamIn<'a>,
+        ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                assert!(
+                    req.url.starts_with("https://named.internal/mcp/"),
+                    "the binding is asked for the held request's own target: {}",
+                    req.url
+                );
+                if self.refuses {
+                    return Err(refused());
+                }
+                Ok(OutboundAnswer {
+                    headers: vec![(
+                        "authorization".into(),
+                        SecureVec::from(&b"Bearer held-canary"[..]),
+                    )],
+                    query: Vec::new(),
+                    cache_s: 600,
+                    grant_update: None,
+                })
+            })
+        }
+    }
+
+    fn lane(member: &str) -> String {
+        format!("mcp{}{member}", busbar_kernel::governance::PLANE_LANE_SEP)
+    }
+
+    fn split() -> busbar_kernel::upstreams::Declared {
+        let mut split = busbar_kernel::upstreams::declared(
+            "mcp",
+            &json!({"servers": {
+                "named": {"url": "https://named.internal/mcp", "auth": "named-auth"},
+                "mine": {"url": "https://mine.internal/mcp", "auth": "caller-auth"},
+                "open": {"url": "https://open.internal/mcp"}
+            }}),
+            &["/servers/*"],
+            &busbar_kernel::plugin_config::upstream_anchor,
+        )
+        .expect("the registrations split");
+        let operator = [
+            OperatorAuth {
+                name: "named-auth",
+                module: "auth-header",
+                style: Some("bearer"),
+                settings_keys: Vec::new(),
+            },
+            OperatorAuth {
+                name: "caller-auth",
+                module: "auth-oauth",
+                style: Some("oauth-connection"),
+                settings_keys: Vec::new(),
+            },
+        ];
+        let implicit = split
+            .resolve_bindings(
+                &[
+                    ("auth-header", vec!["bearer"]),
+                    ("auth-oauth", vec!["oauth-connection"]),
+                ],
+                &operator,
+                &|_, style| {
+                    if style == "oauth-connection" {
+                        busbar_plugin_abi::auth::STYLE_CALLER
+                    } else {
+                        0
+                    }
+                },
+            )
+            .expect("the bindings resolve");
+        assert!(implicit.is_empty(), "both bindings name operator instances");
+        split
+    }
+
+    /// `named`'s binding as the boot seals it: the auth instance, asked through its handle.
+    fn bound(pool: &SeatPool, port: Arc<Minting>) -> BTreeMap<Box<str>, HeldAuth> {
+        let named = pool
+            .members
+            .iter()
+            .find(|member| &*member.upstream == "named")
+            .expect("named is a member")
+            .destination;
+        let cache = Arc::new(busbar_kernel::custody::CredCache::new(
+            busbar_kernel::custody::CredPolicy::DEFAULT,
+            |_, _| busbar_kernel::retry::Retry::Stop,
+            |_, _| {},
+        ));
+        let binding = NativeBinding::new(
+            NativeBindingSpec {
+                key: SelectedRouteKey {
+                    plane: "mcp".into(),
+                    pool: "mcp".into(),
+                    member: lane("named").into(),
+                },
+                destination: named,
+                upstream: "named".into(),
+                auth_instance: 21,
+                credential_namespace: 1,
+                style_flags: 0,
+                mode: busbar_contract::config::UpstreamCreds::Own,
+                cache_max_s: None,
+            },
+            port,
+            cache,
+        )
+        .expect("the binding opens");
+        let rows = NativeRouteBindings::new([(
+            "mcp".into(),
+            lane("named").into(),
+            named,
+            SelectedCredential::Required(Arc::new(binding)),
+        )])
+        .expect("the row seals");
+        BTreeMap::from([("named".into(), (named, AuthBinding::Native(rows)))])
+    }
+
+    fn held(
+        pool: &SeatPool,
+        table: &Arc<HeldTable>,
+        bound: BTreeMap<Box<str>, HeldAuth>,
+    ) -> UpstreamHttp {
+        UpstreamHttp {
+            owner: seat_owner(7),
+            instance: Arc::from("mcp"),
+            table: ConnTable {
+                declared: Arc::new(Table::default()),
+                conns: Arc::clone(table) as Arc<dyn PollConns>,
+            },
+            needs: pool
+                .members
+                .iter()
+                .map(|member| (member.upstream.clone(), member.need))
+                .collect(),
+            accept: Accept::default(),
+            bound,
+        }
+    }
+
+    /// The plane's head: its own `authorization` and a forged sealed-fields line among its lines.
+    fn request() -> HeldRequest<'static> {
+        HeldRequest {
+            method: "GET",
+            path: "/sse",
+            headers: vec![
+                ("accept", &b"text/event-stream"[..]),
+                ("Authorization", &b"Bearer plane-forged"[..]),
+                (SEALED_FIELDS_FIELD, &b"accept"[..]),
+            ],
+        }
+    }
+
+    fn values<'a>(fields: &'a [(String, Vec<u8>)], name: &str) -> Vec<&'a [u8]> {
+        fields
+            .iter()
+            .filter(|(field, _)| field.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_slice())
+            .collect()
+    }
+
+    /// A held HTTP channel request to a registration whose `auth:` binds a shared credential
+    /// presents that binding's credential exactly as the registration's walked route does: asked of
+    /// the bound auth instance through its handle for the request's own target, sealed (its names
+    /// on the sealed-fields line, a secured connection required), and in place of any line of the
+    /// plane's own of that name. Fail-closed: a per-caller binding (no caller grant rides a held
+    /// channel), a binding that was not opened, and a credential call that fails are each refused
+    /// before any dial, never sent bare. A registration with no `auth:` is sent as the plane wrote
+    /// it, but never with a sealed-fields line the plane forged.
+    #[tokio::test]
+    async fn a_held_http_request_presents_the_registrations_bound_credential_and_is_never_sent_bare(
+    ) {
+        let split = split();
+        let pool = SeatPool::of("mcp", &split.definitions).expect("the seat's pool");
+        let def = |name: &str| split.definitions.get(name).expect("a registration");
+
+        let port = Arc::new(Minting::default());
+        let table = Arc::new(HeldTable::default());
+        let seat = held(&pool, &table, bound(&pool, Arc::clone(&port)));
+        assert!(
+            seat.open(&def("named"), request()).await.is_err(),
+            "the table refuses every open"
+        );
+        let opened = std::mem::take(&mut *table.opened.lock().unwrap());
+        let [(fields, secure)] = opened.as_slice() else {
+            panic!("one dial, with the credential: {} dials", opened.len());
+        };
+        assert_eq!(
+            values(fields, "authorization"),
+            [&b"Bearer held-canary"[..]],
+            "the bound credential, in place of the plane's own line"
+        );
+        assert_eq!(
+            values(fields, SEALED_FIELDS_FIELD),
+            [&b"authorization"[..]],
+            "the credential's names are sealed; the plane's forged line is dropped"
+        );
+        assert_eq!(values(fields, "accept"), [&b"text/event-stream"[..]]);
+        assert!(*secure, "the credential requires a secured connection");
+        assert_eq!(port.calls.load(Ordering::SeqCst), 1, "one credential call");
+
+        // A registration with no `auth:`: the plane's lines, never a forged sealed-fields line.
+        assert!(seat.open(&def("open"), request()).await.is_err());
+        let opened = std::mem::take(&mut *table.opened.lock().unwrap());
+        let [(fields, secure)] = opened.as_slice() else {
+            panic!("one dial: {} dials", opened.len());
+        };
+        assert_eq!(
+            values(fields, "authorization"),
+            [&b"Bearer plane-forged"[..]]
+        );
+        assert!(values(fields, SEALED_FIELDS_FIELD).is_empty());
+        assert!(!*secure);
+        assert_eq!(port.calls.load(Ordering::SeqCst), 1, "no credential asked");
+
+        // A per-caller binding: no caller grant rides a held channel, so it is never dialled.
+        assert!(seat.open(&def("mine"), request()).await.is_err());
+        assert!(
+            table.opened.lock().unwrap().is_empty(),
+            "never dialled bare"
+        );
+
+        // A shared binding that was not opened for this seat: never dialled.
+        let unbound = held(&pool, &table, BTreeMap::new());
+        assert!(unbound.open(&def("named"), request()).await.is_err());
+        assert!(
+            table.opened.lock().unwrap().is_empty(),
+            "never dialled bare"
+        );
+
+        // The credential call fails: never dialled.
+        let refusing = Arc::new(Minting {
+            refuses: true,
+            ..Minting::default()
+        });
+        let failing = held(&pool, &table, bound(&pool, Arc::clone(&refusing)));
+        assert!(failing.open(&def("named"), request()).await.is_err());
+        assert_eq!(refusing.calls.load(Ordering::SeqCst), 1);
+        assert!(
+            table.opened.lock().unwrap().is_empty(),
+            "never dialled bare"
         );
     }
 }

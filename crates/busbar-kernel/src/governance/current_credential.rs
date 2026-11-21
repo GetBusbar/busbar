@@ -63,6 +63,11 @@ impl VerifiedKeyAuthority {
         &self.original
     }
 
+    /// The verified token's expiry (`exp`, Unix seconds).
+    pub(crate) fn expires_at(&self) -> u64 {
+        self.token.claims().exp
+    }
+
     pub(super) fn into_original_key(self) -> Arc<VirtualKey> {
         self.original
     }

@@ -5,8 +5,15 @@
 //! recovery, configuration or operator-issued control-plane operation, never per request.
 
 pub(crate) mod ledger;
+pub(crate) mod ledger_correction;
 pub(crate) mod persistence;
 pub(crate) mod principal_transition;
+pub(crate) mod raw_recovery;
+pub(crate) mod recovery;
 pub(crate) mod runtime;
+pub(crate) mod self_serve;
 pub(crate) mod state;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_recorders;
+pub(crate) mod unit_checkpoint;
 pub mod unit_checkpoint_store;
