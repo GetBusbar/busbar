@@ -3,8 +3,9 @@
 `busbar-audit-verify` verifies captured audit API responses without starting the busbar server,
 loading plugins, contacting a node, or reading any signing secret. It uses the published
 [v2](audit-chain-digest-v2.md), [v4](audit-chain-digest-v4.md), [v5](audit-chain-digest-v5.md),
-[v6](audit-chain-digest-v6.md), [v7](audit-chain-digest-v7.md), and
-[link-v1](audit-link-v1.md) digest contracts, SHA-256 and strict Ed25519 verification.
+[v6](audit-chain-digest-v6.md), [v7](audit-chain-digest-v7.md),
+[link-v1](audit-link-v1.md) and [link-v2](audit-link-v2.md) digest contracts, SHA-256 and strict
+Ed25519 verification.
 The recipe pages are embedded in the executable. Linked windows support page stamps signed by
 the Bootstrap key, `live` and `final` pages signed by a per-boot notary key the Bootstrap key
 certified, break notices, and the node's seal row.
@@ -107,6 +108,16 @@ their recipe from a v2 envelope, as in the original published API. V4 to V7 and 
 each record's recipe. Recipe numbers must be canonical decimal strings, preserving full u64
 precision; group counts must match array lengths. A linked fingerprint includes the optional v7
 records tail when present. Unsigned linked records cannot pass authentication without a checked page.
+A line with its own `recipe:"busbar.audit.link.v2"` (journal tag `audit.v9`, the line a unit seals
+when it carries selected billing evidence) travels in the same link.v1 envelope, has no per-line
+signature, and is authenticated only by a checked page and the walk through its endpoint, like a
+link.v1 line. Its fingerprint is recomputed from the link-v2 page's field table: the framed
+`link_recipe`, the mandatory records fields, every billing partition and class row, then the
+optional delivery tail and the link. Before that, the line must meet the page's billing grammar
+and bounds (presence flags, frozen spellings, canonical nonnegative counts, ordinals, class order
+and names, the 256-attempt, 64-class, 4096-byte identity and 4 MiB extension bounds); any breach
+refuses the whole range. A link.v2 line in a legacy envelope, and an envelope that names
+`busbar.audit.link.v2`, are refused.
 Only the fields defined by the published recipe are digested; unrelated JSON additions are not
 authenticated by an audit signature.
 
