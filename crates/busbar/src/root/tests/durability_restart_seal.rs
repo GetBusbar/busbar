@@ -252,11 +252,16 @@ async fn failed_own_seal_confirmation_preserves_original_before_certificate() {
             1,
             "retry must not append another terminal record"
         );
-        // The staged original holds wal `Record`s, the journal reads back `JournalRecord`s: the one
-        // terminal is the original by its identity and its bytes.
+        // The staged original holds wal `Record`s, whose body is the whole encoded journal record;
+        // the journal reads back `JournalRecord`s: the one terminal is the original, decoded from
+        // exactly those bytes, at the original's identity.
         assert_eq!(
-            (terminals[0].node, terminals[0].node_seq, &terminals[0].body),
-            (original_row.node, original_row.node_seq, &original_row.body)
+            (terminals[0].node, terminals[0].node_seq),
+            (original_row.node, original_row.node_seq)
+        );
+        assert_eq!(
+            *terminals[0],
+            busbar_kernel_wal::JournalRecord::decode(&original_row.body).unwrap()
         );
         assert!(original_row.node_seq < certificate_at);
         assert_eq!(
