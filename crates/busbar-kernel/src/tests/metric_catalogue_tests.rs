@@ -59,6 +59,9 @@ busbar_export_held_lines gauge [instance,reason] - -\n\
 busbar_failovers_total counter [pool,reason] - plane_carried\n\
 busbar_file_logs_dropped_total counter [] - plane_carried\n\
 busbar_governed_admissions_live gauge [] count -\n\
+busbar_hook_call_duration_seconds histogram [hook,point] seconds -\n\
+busbar_hook_call_failures_total counter [hook,point,reason] - -\n\
+busbar_hook_calls_total counter [hook,point] - -\n\
 busbar_hook_project_over_cap_total counter [part] - -\n\
 busbar_insecure_transport_admitted_total counter [accept,instance,kind] - -\n\
 busbar_journal_quarantined_total counter [] - -\n\
@@ -154,6 +157,7 @@ fn plane(key: &'static str, families: &'static [MetricFamily]) -> PlaneDeclarati
         trust_keys: &[],
         caller_credential_refusal: None,
         served_op_classes: &[],
+        record_attributes: &[],
     }
 }
 
