@@ -124,21 +124,6 @@ pub fn build_server_config(
     crate::off_path::tls::build_server_config(tls, resolver)
 }
 
-/// The plaintext connection-security wrap: a byte-for-byte no-op.
-///
-/// Every accepted/dialled stream a plaintext binding hands to `wrap` comes back completely
-/// unchanged — no allocation beyond the `Box` already required to cross the opaque seam, no bytes
-/// read or written. This is what makes a plaintext binding's wire byte-identical to a binding that
-/// never went through this crate at all.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Identity;
-
-impl ConnectionSecurity for Identity {
-    fn wrap<'a>(&'a self, io: busbar_contract::transport::ConnectionIo) -> SecuredIoFut<'a> {
-        Box::pin(async move { Ok(SecuredIo::anonymous(io)) })
-    }
-}
-
 /// The TLS connection-security wrap: runs the rustls server handshake built by
 pub struct Tls {
     config: Arc<ServerConfig>,
@@ -210,6 +195,14 @@ impl ConnectionSecurity for Tls {
 /// Why [`prepare`] refused to bring a binding up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FailClosed {
+    /// The binding has no `tls:` config. TLS is the default of this seam: it never hands out a
+    /// plaintext wrap. A root listener serves in the clear only through its own gate's explicit,
+    /// audited acceptance (`listen_insecure_transport` / `admin_listen_insecure_transport`,
+    /// `busbar_kernel::config::listener_acceptance`), which never reaches this seam.
+    NoTls {
+        /// The label the caller passed to [`prepare`].
+        label: String,
+    },
     /// The binding's `tls:` config demands TLS but the transport it would be served over has not
     /// declared a wrappable byte stream. Serving it in
     /// plaintext instead would be exactly the silent downgrade this seam exists to rule out.
@@ -231,6 +224,12 @@ pub enum FailClosed {
 impl std::fmt::Display for FailClosed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            FailClosed::NoTls { label } => write!(
+                f,
+                "'{label}' has no TLS config: connection security defaults to TLS, so it is not \
+                 served in plaintext; add `tls:` (cert and key), or accept plaintext explicitly on \
+                 the listener with its `insecure_transport` acceptance and a reason"
+            ),
             FailClosed::IncapableTransport { label } => write!(
                 f,
                 "TLS is configured for '{label}' but its transport cannot terminate TLS \
@@ -246,7 +245,8 @@ impl std::fmt::Display for FailClosed {
 impl std::error::Error for FailClosed {}
 
 /// Reconcile one binding's operator config against its transport's capability and build the opaque
-/// connection-security wrap.
+/// connection-security wrap. A binding with no `tls:` config is refused ([`FailClosed::NoTls`]):
+/// the seam only ever builds a TLS wrap.
 pub fn prepare(
     label: &str,
     tls_cfg: Option<&TlsCfg>,
