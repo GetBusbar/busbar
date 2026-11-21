@@ -109,15 +109,15 @@ deny = [
     { crate = "num-rational", wrappers = ["num"], reason = "jsonschema's number type only" },
     { crate = "fraction", wrappers = ["jsonschema", "jsonschema-value"], reason = "jsonschema's number type only" },
     { crate = "sha1", wrappers = ["tungstenite"], reason = "SHA-1 is the facade's legacy::sha1" },
-    { crate = "md-5", wrappers = ["busbar-crypto-backend", "postgres-protocol"], reason = "backend MD5 is the Q9a legacy exception; postgres-protocol also carries MD5 outside the facade (core #289), tracked: busbar-store-postgres#11" },
-    { crate = "hmac", wrappers = ["postgres-protocol"], reason = "postgres-protocol still carries its own HMAC dependency (core #289), tracked: busbar-store-postgres#11" },
-    { crate = "sha2", wrappers = ["postgres-protocol"], reason = "postgres-protocol SCRAM digests on its own SHA-2 (core #289), tracked: busbar-store-postgres#11" },
+    { crate = "md-5", wrappers = ["busbar-crypto-backend"], reason = "backend MD5 is the Q9a legacy exception; nothing else carries MD5 (busbar-store-postgres#11 closed: the store owns its codec)" },
+    { crate = "hmac", reason = "HMAC goes through busbar-crypto (core #289)" },
+    { crate = "sha2", reason = "SHA-2 goes through busbar-crypto (core #289)" },
     { crate = "aes", wrappers = ["busbar-transport-webrtc"], reason = "DTLS-SRTP AES outside the facade (core #173), tracked: busbar-transport-webrtc#13" },
     { crate = "cipher", wrappers = ["aes"], reason = "only aes carries it (core #173), tracked: busbar-transport-webrtc#13" },
     { crate = "ring", wrappers = ["busbar-transport-webrtc"], reason = "busbar-transport-webrtc still names ring (core #173), tracked: busbar-transport-webrtc#13" },
     { crate = "digest", wrappers = ["curve25519-dalek", "hmac", "md-5", "sha1", "sha2"], reason = "any new RustCrypto hash/MAC depends on it" },
     { crate = "signature", wrappers = ["ed25519"], reason = "any new RustCrypto signature crate depends on it" },
-    { crate = "rand", wrappers = ["busbar-crypto-backend", "dimpl", "metrics-util", "opentelemetry_sdk", "postgres-protocol", "quinn-proto", "sctp-proto", "tungstenite"], reason = "third-party RNG dependencies are not evidence of facade routing; dimpl security randomness bypass tracked by core #288" },
+    { crate = "rand", wrappers = ["busbar-crypto-backend", "dimpl", "metrics-util", "opentelemetry_sdk", "quinn-proto", "sctp-proto", "tungstenite"], reason = "third-party RNG dependencies are not evidence of facade routing; dimpl security randomness bypass tracked by core #288" },
     { crate = "rand_chacha", wrappers = ["busbar-crypto-backend", "rand"], reason = "third-party RNG dependencies are not evidence of facade routing; dimpl security randomness bypass tracked by core #288" },
     { crate = "rand_xoshiro", wrappers = ["metrics-util"], reason = "third-party RNG dependencies are not evidence of facade routing; dimpl security randomness bypass tracked by core #288" },
     { crate = "rand_pcg", wrappers = ["quinn-proto"], reason = "third-party RNG dependencies are not evidence of facade routing; dimpl security randomness bypass tracked by core #288" },
@@ -171,15 +171,14 @@ skip = [
     { crate = "hashbrown@0.15", reason = "petgraph (prost-build), build time only" },
     { crate = "hashbrown@0.16", reason = "metrics-util (the kernel's recency metrics registry)" },
     { crate = "foldhash@0.1", reason = "follows hashbrown 0.15 (petgraph, build time only)" },
-    { crate = "rand_core@0.10", reason = "rand 0.10 via chacha20, forced by busbar-store-postgres's postgres-protocol; dist/default only" },
-    # The RustCrypto 0.11 hash line. ed25519-dalek 3 (and, in dist/default, postgres-types) hash on
+    # The RustCrypto 0.11 hash line. ed25519-dalek 3 hashes on
     # sha2 0.11, while oauth-as 1.0.1, the busbar-auth-oauth plugin and the workspace's own sha2
     # rows are still on 0.10, so neither line can collapse until those move.
-    { crate = "sha2@0.11", reason = "ed25519-dalek 3 (and postgres-types, dist/default) on sha2 0.11; oauth-as 1.0.1 and busbar-auth-oauth pin 0.10" },
-    { crate = "digest@0.11", reason = "follows sha2 0.11 (ed25519-dalek 3, postgres-types)" },
-    { crate = "block-buffer@0.12", reason = "follows digest 0.11 (ed25519-dalek 3, postgres-types)" },
-    { crate = "crypto-common@0.2", reason = "follows digest 0.11 (ed25519-dalek 3, postgres-types)" },
-    { crate = "cpufeatures@0.3", reason = "sha2 0.11 and curve25519-dalek 5 (ed25519-dalek 3), chacha20 0.10 in dist/default" },
+    { crate = "sha2@0.11", reason = "ed25519-dalek 3 on sha2 0.11; oauth-as 1.0.1 and busbar-auth-oauth pin 0.10" },
+    { crate = "digest@0.11", reason = "follows sha2 0.11 (ed25519-dalek 3)" },
+    { crate = "block-buffer@0.12", reason = "follows digest 0.11 (ed25519-dalek 3)" },
+    { crate = "crypto-common@0.2", reason = "follows digest 0.11 (ed25519-dalek 3)" },
+    { crate = "cpufeatures@0.3", reason = "sha2 0.11 and curve25519-dalek 5 (ed25519-dalek 3)" },
     { crate = "base64@0.23", reason = "pem 4 via rcgen's `pem` feature, which only the tests enable" },
 ]
 
@@ -276,6 +275,4 @@ allow-git = [
     "https://git.getbusbar.dev/GetBusbar/busbar-transport-http",
     "https://git.getbusbar.dev/GetBusbar/busbar-transport-webrtc",
     "https://git.getbusbar.dev/GetBusbar/busbar-transport-ws",
-    # postgres-protocol fork at its exact rev, via busbar-store-postgres in dist/default (busbar#429).
-    "https://github.com/MattJackson/rust-postgres",
 ]
