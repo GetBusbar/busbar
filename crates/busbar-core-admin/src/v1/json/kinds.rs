@@ -724,10 +724,10 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
 }
 
 /// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry and the
-/// refresh report. `routes` stays in the shape and is empty: the table of door-era admin routes it
-/// listed is gone, and no native seat ever published into it.
+/// refresh report. `routes` lists the ROUTE_ADMIN routes the plane's seats mount ([`plane_routes`]),
+/// the same table `GET /openapi.json` reads their fragments off.
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
-    let routes: Vec<Value> = Vec::new();
+    let routes = plane_routes(&app.port_seats, decl.key);
     let refresh = app
         .plane_refresh
         .snapshot()
@@ -744,6 +744,36 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
     plane.insert("last_refresh", refresh);
     plane.insert("egress", Value::from(Vec::<Value>::new()));
     Value::from(plane)
+}
+
+/// The request methods a route's method mask can name, in the order a route row lists them.
+const ROUTE_METHODS: [&str; 9] = [
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
+];
+
+/// One row per admin route of plane instance `key`'s seats: `{route, path, methods}`, the path
+/// under the admin mount and the methods its mask admits.
+pub(crate) fn plane_routes(
+    seats: &[busbar_kernel::plane_driver::port::PortSeat],
+    key: &str,
+) -> Vec<Value> {
+    seats
+        .iter()
+        .filter(|seat| seat.instance == key)
+        .flat_map(|seat| seat.driver.routes().admin.iter())
+        .map(|mounted| {
+            let methods = ROUTE_METHODS
+                .iter()
+                .filter(|name| mounted.methods & busbar_contract::route::method_bit(name) != 0)
+                .map(|name| Value::from(*name))
+                .collect::<Vec<_>>();
+            let mut row = Map::new();
+            row.insert("route", Value::from(mounted.route));
+            row.insert("path", Value::from(super::ap(&mounted.pattern).as_str()));
+            row.insert("methods", Value::from(methods));
+            Value::from(row)
+        })
+        .collect()
 }
 
 /// A plane's declaration (what `/plane-facts` served before 1.6.0).
@@ -835,6 +865,50 @@ fn runtime_of(app: &App, instance: &Instance) -> Value {
             .map_or_else(Value::new_null, |decl| plane_runtime(app, decl)),
     );
     Value::from(runtime)
+}
+
+/// `provider_protocols` (DD-5): for a plane instance, the words a provider entry's `protocol` names
+/// it by, as the plane itself stated them, so a client can group the provider library by plane
+/// with no type field. Core names no word and reads none: it serves the `D_DIALECT` items of the
+/// image the instance's seat runs, in describe order, then any word its door row flags for
+/// providers, each once. A word two planes state is served on both. An image that states none
+/// serves `[]`; an instance that is not a plane carries no member (`None`).
+fn provider_protocols(
+    seats: &[busbar_kernel::plane_driver::port::PortSeat],
+    instance: &Instance,
+) -> Option<Value> {
+    let decl = instance.plane?;
+    let ports: Vec<_> = seats
+        .iter()
+        .map(|seat| (seat.instance.as_str(), seat.driver.port()))
+        .collect();
+    let words = plane_protocols(
+        decl.key,
+        ports.iter().map(|(name, port)| (*name, port.dialects())),
+        (decl.provider_dialects)(decl),
+    );
+    Some(Value::from(
+        words.into_iter().map(Value::from).collect::<Vec<_>>(),
+    ))
+}
+
+/// The words of plane instance `key`: what every seat of `key` states, in its order, then `door`;
+/// each word once.
+fn plane_protocols<'a>(
+    key: &str,
+    seats: impl Iterator<Item = (&'a str, &'a [Box<str>])>,
+    door: &'a [&'a str],
+) -> Vec<&'a str> {
+    let stated = seats
+        .filter(|(instance, _)| *instance == key)
+        .flat_map(|(_, words)| words.iter().map(|word| &**word));
+    let mut out: Vec<&str> = Vec::new();
+    for word in stated.chain(door.iter().copied()) {
+        if !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
 }
 
 fn quoted(revision: &str) -> String {
@@ -976,6 +1050,9 @@ pub(crate) fn describe_of(app: &App, trust: Option<&TrustReadout>, instance: &In
         members.insert("state_schema", Value::new_null());
     }
     members.insert("runtime", runtime_of(app, instance));
+    if let Some(words) = provider_protocols(&app.port_seats, instance) {
+        members.insert("provider_protocols", words);
+    }
     members.insert("health", Value::from(health_of(app, trust, instance)));
     members.insert(
         "views",
@@ -1449,6 +1526,7 @@ pub(crate) mod doc {
             "state": {"description": "The instance's own state answer; null before it has one"},
             "state_schema": {"type": ["object", "null"]},
             "runtime": {"type": ["object", "null"], "description": "Closed and core-written for a plugin instance: settings, watchdog, crossings, dispatch, open, records, scrub, plane (each null where it does not apply); null for a core instance"},
+            "provider_protocols": {"type": "array", "items": {"type": "string"}, "description": "A plane instance only: the words a provider entry's `protocol` names this plane by, as the plane's image states them (its dialects, in describe order), each once; empty when it states none. A word two planes state is listed on both. Absent on any other instance"},
             "health": {"type": "array", "items": {"type": "object", "required": ["check", "status", "observed_at", "detail", "text", "plugin_diag"]}},
             "links": {"type": "array", "items": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}},
             "views": {"type": "array", "items": {"type": "object"}},

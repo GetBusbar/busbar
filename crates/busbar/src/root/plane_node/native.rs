@@ -108,55 +108,6 @@ impl NativeNodeHandle {
 }
 
 impl Node {
-    /// Bind one native serving generation's money seam for the exit walk. Called where the
-    /// generation is composed, before any of its units opens. Binding the same seam again is a
-    /// no-op; seams already destroyed are dropped here, so the list is as long as the generations
-    /// that still hold a unit.
-    pub(crate) fn bind_native_money(&self, money: &Arc<busbar_kernel::plane_driver::PlaneMoney>) {
-        let mut held = self
-            .native_money
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        held.retain(|_, seen| seen.strong_count() != 0);
-        held.entry(Arc::as_ptr(money).addr())
-            .or_insert_with(|| Arc::downgrade(money));
-    }
-
-    /// The bound seams that are still alive, read outside every money lock.
-    fn native_money_live(&self) -> Vec<Arc<busbar_kernel::plane_driver::PlaneMoney>> {
-        let bound = self
-            .native_money
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        bound
-            .into_values()
-            .filter_map(|seen| seen.upgrade())
-            .collect()
-    }
-
-    /// SHUTDOWN-HANG F4 on the native path: every unit still open in a native serving
-    /// generation's money seam, read once at exit, off the request path. Each seam is walked
-    /// once; the evidence shares the unit's money facts and holds a clone of its grant.
-    pub(crate) fn native_open_units(&self) -> Vec<busbar_kernel::plane_driver::OpenUnitEvidence> {
-        self.native_money_live()
-            .into_iter()
-            .fold(Vec::new(), |mut open, money| {
-                busbar_kernel::plane_driver::MoneySeam::open_units(money.as_ref(), &mut open);
-                open
-            })
-    }
-
-    /// How many native units are open, for the drain's progress line: a count, no evidence.
-    pub(crate) fn native_open_unit_count(&self) -> usize {
-        self.native_money_live()
-            .iter()
-            .map(|money| money.open_units())
-            .sum()
-    }
-}
-
-impl Node {
     pub(crate) fn native_pending(&self) -> usize {
         self.lost
             .lock()

@@ -44,7 +44,7 @@ pub const WINDOW_MINUTE: &str = "minute";
 
 pub const WINDOW_HOUR: &str = "hour";
 
-const VK_ID_PREFIX: &str = "vk_";
+pub(crate) const VK_ID_PREFIX: &str = "vk_";
 
 pub(crate) const BINDING_MARKER_PREFIX: &str = "binding:";
 
@@ -54,9 +54,8 @@ pub const SELF_KEY_BINDING_MODE: &str = "user-bound";
 
 pub const SELF_KEY_BINDING_MODE_APP: &str = "time-bound";
 
-pub fn binding_marker(id: &str, generation: &str) -> String {
-    crate::off_path::governance::state::mod_binding_marker(BINDING_MARKER_PREFIX, id, generation)
-}
+// Rendered only off the request path (key mints, rotation, revocation): see its doc there.
+pub use crate::off_path::governance::state::binding_marker;
 
 pub fn binding_generation(generation_hash: &str) -> Option<&str> {
     generation_hash
@@ -70,12 +69,6 @@ pub fn generation_matches(generation_hash: &str, presented: Option<&str>) -> boo
         (Some(held), Some(claimed)) => busbar_contract::redacted::constant_time_eq(held, claimed),
         (held, claimed) => held.is_none() && claimed.is_none(),
     }
-}
-
-pub(crate) fn generate_binding_generation() -> Result<String, busbar_contract::crypto::RngError> {
-    let mut raw = [0u8; 16];
-    busbar_contract::crypto::fill(&mut raw)?;
-    Ok(hex::encode(raw))
 }
 
 /// One model's in-cell token counters: the CURRENT tier tokens plus the last durably-ACKNOWLEDGED
@@ -212,9 +205,9 @@ pub(crate) struct BudgetCell {
 
 #[derive(Clone)]
 pub(crate) struct CorrectionBranch {
-    op_id: busbar_contract::records::OpId,
-    window: u64,
-    accepted: BudgetCell,
+    pub(crate) op_id: busbar_contract::records::OpId,
+    pub(crate) window: u64,
+    pub(crate) accepted: BudgetCell,
 }
 
 impl BudgetCell {
@@ -234,7 +227,7 @@ impl BudgetCell {
         }
     }
 
-    fn roll(&mut self, window: u64) {
+    pub(crate) fn roll(&mut self, window: u64) {
         self.mutate(|cell| {
             let (old, unacked, eras) = (
                 cell.window_start,
@@ -639,12 +632,9 @@ pub(crate) fn has_units(units: &std::collections::BTreeMap<String, Count>) -> bo
 pub(crate) fn whole_count(n: u64) -> Count {
     Count::from_integer(i128::from(n)).expect("u64 whole units fit Count")
 }
-#[cfg(any(test, feature = "test-support"))]
-fn whole_counts(
-    units: &std::collections::BTreeMap<String, u64>,
-) -> std::collections::BTreeMap<String, Count> {
-    crate::off_path::governance::state::mod_whole_counts(units)
-}
+// The whole-unit recorders live off the request path (`off_path::governance::test_recorders`).
+#[cfg(test)]
+use crate::off_path::governance::test_recorders::whole_counts;
 
 /// Why an admission was refused by the group limit chain - carried to ingress so the rejection
 /// NAMES the exact blocking bucket (group + metric + window). Built only on the rejection path
@@ -755,19 +745,19 @@ impl std::fmt::Debug for AdmitGrant {
 
 pub const REVOCATION_SYNC_TTL_SECS: u64 = 5;
 
-const GOV_SHARDS: usize = 64;
+pub(crate) const GOV_SHARDS: usize = 64;
 
-mod sharded;
+pub(crate) mod sharded;
 use sharded::Sharded;
 
 #[derive(Default)]
-struct GovCaches {
-    revision: u64,
-    key_revisions: HashMap<String, u64>,
-    credential_revisions: HashMap<String, u64>,
-    by_id: HashMap<String, Arc<VirtualKey>>,
+pub(crate) struct GovCaches {
+    pub(crate) revision: u64,
+    pub(crate) key_revisions: HashMap<String, u64>,
+    pub(crate) credential_revisions: HashMap<String, u64>,
+    pub(crate) by_id: HashMap<String, Arc<VirtualKey>>,
 
-    by_credential: CredentialIndex,
+    pub(crate) by_credential: CredentialIndex,
 }
 
 pub(crate) type CredentialIndex = HashMap<(String, String), (Arc<VirtualKey>, CredentialSecret)>;
@@ -776,7 +766,7 @@ pub struct GovState {
     /// The last authoritative observation total per bucket, per window.
     observation_view:
         RwLock<HashMap<String, HashMap<u64, crate::persistence::observations::BudgetTotal>>>,
-    core: Arc<crate::persistence::facade::CoreStore>,
+    pub(crate) core: Arc<crate::persistence::facade::CoreStore>,
     identity_claims: claims::AsyncClaimSet<IdentityClaimKey>,
 
     caches: Arc<RwLock<GovCaches>>,
@@ -785,43 +775,44 @@ pub struct GovState {
 
     /// The budget cells, keyed by the bucket's name as shared text: a charge, a flush flight and
     /// a fee capture name their bucket by sharing this key.
-    budget: Sharded<BudgetCell, Text>,
+    pub(crate) budget: Sharded<BudgetCell, Text>,
 
     selected_rates: Arc<selected_resource::SelectedRates>,
 
-    recovery_book: recovery::RecoveryBook,
+    pub(crate) recovery_book: recovery::RecoveryBook,
 
-    unit_checkpoints: unit_checkpoint::UnitCheckpointBook,
+    pub(crate) unit_checkpoints: unit_checkpoint::UnitCheckpointBook,
 
     /// The one governed admission gate (SHUTDOWN-HANG F4a).
     admissions: Arc<drain::AdmissionGate>,
 
-    correction_claims: claims::AsyncClaimSet<String>,
+    pub(crate) correction_claims: claims::AsyncClaimSet<String>,
 
-    corrections: std::sync::Mutex<HashMap<String, state::ledger_adjust::PendingCorrection>>,
+    pub(crate) corrections:
+        std::sync::Mutex<HashMap<String, state::ledger_adjust::PendingCorrection>>,
     ticket_operations: tickets::TicketOperations,
 
-    budget_flushes:
+    pub(crate) budget_flushes:
         std::sync::Mutex<std::collections::BTreeMap<(Text, u64), Arc<BudgetFlushFlight>>>,
 
-    budget_flush_runner: BudgetFlushRunner,
+    pub(crate) budget_flush_runner: BudgetFlushRunner,
 
     /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
     fee_debt: fee_debt::FeeDebtProducer,
 
-    deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    pub(crate) deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
 
-    pending_metering: PendingMetering,
+    pub(crate) pending_metering: PendingMetering,
 
-    money_view: state::money_view::MoneyView,
+    pub(crate) money_view: state::money_view::MoneyView,
 
     signing: RwLock<Option<Arc<SigningMaterial>>>,
 
     at_rest: RwLock<Option<Arc<at_rest::AtRestKeys>>>,
 
-    denylist: Arc<revocation::RevocationSync>,
+    pub(crate) denylist: Arc<revocation::RevocationSync>,
 
-    refresh_order: Arc<CacheOrder>,
+    pub(crate) refresh_order: Arc<CacheOrder>,
 
     #[cfg(test)]
     identity_wait_observer: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
@@ -908,7 +899,7 @@ impl CacheOrder {
 }
 
 pub struct SigningMaterial {
-    signer: crate::governance::signing::TokenSigner,
+    pub(crate) signer: crate::governance::signing::TokenSigner,
     verifier: crate::governance::signing::TokenVerifier,
 }
 
@@ -936,22 +927,25 @@ pub mod mint_policy;
 
 pub mod group_provision;
 
-mod state;
-#[cfg(any(test, feature = "test-support"))]
-mod test_recorders;
+pub(crate) mod state;
 pub use state::admitted_view::{AdmissionViewUnavailable, AdmittedView};
+pub(crate) use state::identity_runtime::{
+    admit_key_row, cache_snapshot, committed_key, install_live_key,
+};
 pub use state::identity_runtime::{IdentityClaimKey, IdentityMutationGuard};
 pub(crate) use state::key_row_expired;
+pub(crate) use state::native_runtime::{model_lanes, KeyScrape};
 pub use state::{
-    metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyMutationError, MintError,
-    PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
+    metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyEdit, KeyMutationError,
+    MintError, PricedBucket, UsageAdjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
+pub(crate) use state::{money_refusal, money_view};
 
 pub(crate) mod tickets;
-pub(crate) use tickets::{
-    legacy_ticket_authorizes, legacy_ticket_expiry, legacy_ticket_record, legacy_ticket_token,
-    VerifiedTicket,
+pub(crate) use crate::off_path::governance::state::{
+    legacy_ticket_authorizes, legacy_ticket_expiry,
 };
+pub(crate) use tickets::{legacy_ticket_record, legacy_ticket_token, VerifiedTicket};
 pub use tickets::{TicketRefusal, TICKET_RECORD_KIND, TICKET_SPENT_KIND};
 
 /// Which native asynchronous self-serve mint operation to perform.
@@ -1238,17 +1232,8 @@ pub fn grant_scopes(
     crate::off_path::governance::state::mod_grant_scopes(pools, plane)
 }
 
-/// The scope kinds a plane grant field grants: `allowed_<root term>` of a loaded plane grants every
-/// kind that plane declares ([`crate::plane_grants::grant::grant_kinds`]). `allowed_pools` is the
-/// named pool grant, never a plane grant here; any other spelling grants nothing (`None`).
-pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
-    let kinds: Vec<String> = crate::plane_grants::grant::grant_kinds(field)?
-        .iter()
-        .filter(|kind| **kind != "pool")
-        .map(|kind| (*kind).to_string())
-        .collect();
-    (!kinds.is_empty()).then_some(kinds)
-}
+// Read only off the request path, by configuration parse and validation and the admin mint.
+pub use crate::off_path::governance::state::plane_grant_kinds;
 
 /// Whether `field` has the shape of a plane grant: `allowed_` and a nonempty root term, other than
 /// the named `allowed_pools`. What a configuration parse holds before any plane is loaded; whether a
@@ -1264,13 +1249,6 @@ pub fn plane_declares_kind(kind: &str) -> bool {
     kind != "pool"
         && (crate::plane_driver::registry::scope_kind_index(kind).is_some()
             || crate::plane_driver::port_routes::kind_stated(kind))
-}
-
-pub(crate) fn pool_scopes(
-    allowed_pools: Option<Vec<String>>,
-) -> Option<Vec<busbar_contract::records::ScopeRef>> {
-    let list = allowed_pools?;
-    Some(crate::off_path::governance::state::mod_pool_scopes(list))
 }
 
 fn synthesize_key(
@@ -1682,14 +1660,14 @@ impl Coalesced {
 pub(crate) const COALESCE_WARN_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct PendingMetering {
-    shards: Box<[std::sync::Mutex<HashMap<MeterIdentity, MeterCounts>>; GOV_SHARDS]>,
+    pub(crate) shards: Box<[std::sync::Mutex<HashMap<MeterIdentity, MeterCounts>>; GOV_SHARDS]>,
     coalesced: Coalesced,
     /// The flusher's monotonic reading (nanoseconds) at its last coalesce report. Only the flush
     /// pass takes this lock; the accrual never does.
     coalesce_reported: std::sync::Mutex<Option<u64>>,
 
-    flight: std::sync::Mutex<std::collections::VecDeque<metering_flush::MeteringWrite>>,
-    flush_runner: BudgetFlushRunner,
+    pub(crate) flight: std::sync::Mutex<std::collections::VecDeque<metering_flush::MeteringWrite>>,
+    pub(crate) flush_runner: BudgetFlushRunner,
 }
 
 impl Default for PendingMetering {

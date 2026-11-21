@@ -488,7 +488,7 @@ pub trait Resolve: Send + Sync {
 }
 
 /// The most name lookups the host keeps in flight at once.
-pub const MAX_PENDING_LOOKUPS: usize = 64;
+const MAX_PENDING_LOOKUPS: usize = 64;
 
 /// The system resolver, one short-lived thread per resolution, so a slow name never holds a
 /// worker. Its threads are CAPPED: at most [`MAX_PENDING_LOOKUPS`] resolutions are

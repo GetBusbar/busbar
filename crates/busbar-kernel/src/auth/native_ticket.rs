@@ -27,8 +27,10 @@
 //! store that cannot answer is the 503. A presented ticket that is refused never falls through to
 //! the route's chain.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use foldhash::HashMap;
 
 use busbar_contract::records::VirtualKey;
 use busbar_contract::secure::SecureVec;
@@ -105,7 +107,7 @@ pub const TICKET_DOOR: &str = "ticket";
 
 /// The largest record a plane may store with a ticket (IF §12.11 `MAX_TICKET_RECORD`), less the
 /// room the issuer binding takes in the same row.
-pub const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
+const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
 
 /// The room kept for the issuer binding in a ticket's row.
 const BINDING_ROOM: usize = 16_384;
@@ -146,22 +148,10 @@ pub struct Issuers {
 /// The unredeemed tickets minted on this node: each issuer key's count by expiry, and the total,
 /// under the bounds they are held to.
 #[derive(Default)]
-struct Unredeemed {
-    by_key: HashMap<Box<str>, BTreeMap<u64, usize>>,
-    /// The same tickets across every key, by expiry: its first entry is the node's earliest.
-    by_expiry: BTreeMap<u64, usize>,
-    total: usize,
+pub(crate) struct Unredeemed {
+    pub(crate) by_key: HashMap<Box<str>, BTreeMap<u64, usize>>,
+    pub(crate) total: usize,
     caps: TicketCaps,
-}
-
-/// `count` tickets expiring at `at` are no longer held in `by_expiry`.
-fn forget_expiry(by_expiry: &mut BTreeMap<u64, usize>, at: u64, count: usize) {
-    if let Some(left) = by_expiry.get_mut(&at) {
-        *left = left.saturating_sub(count);
-        if *left == 0 {
-            by_expiry.remove(&at);
-        }
-    }
 }
 
 impl Unredeemed {
@@ -171,13 +161,8 @@ impl Unredeemed {
             return;
         };
         let live = held.split_off(&now_s.saturating_add(1));
-        let expired = std::mem::replace(held, live);
-        let mut gone = 0;
-        for (&at, &count) in &expired {
-            forget_expiry(&mut self.by_expiry, at, count);
-            gone += count;
-        }
-        self.total -= gone;
+        let expired: usize = std::mem::replace(held, live).values().sum();
+        self.total -= expired;
         if held.is_empty() {
             self.by_key.remove(key);
         }
@@ -195,25 +180,28 @@ impl Unredeemed {
             }
         }
         if self.total >= self.caps.per_node {
-            let keys: Vec<Box<str>> = self.by_key.keys().cloned().collect();
-            for each in &keys {
-                self.prune_key(each, now_s);
-            }
+            // The full node's sweep, out of line: it runs only when the node's book is full.
+            self.prune_all(now_s);
             if self.total >= self.caps.per_node {
-                let earliest = self.by_expiry.keys().next().copied().unwrap_or(now_s);
+                let earliest = self
+                    .by_key
+                    .values()
+                    .filter_map(|held| held.keys().next().copied())
+                    .min()
+                    .unwrap_or(now_s);
                 return Err(MintRefusal::NodeSaturated {
                     retry_after_secs: retry_after(earliest, now_s),
                 });
             }
         }
-        *self
-            .by_key
-            .entry(Box::from(key))
-            .or_default()
-            .entry(expires_at)
-            .or_insert(0) += 1;
-        *self.by_expiry.entry(expires_at).or_insert(0) += 1;
-        self.total += 1;
+        match self.by_key.get_mut(key) {
+            Some(held) => {
+                *held.entry(expires_at).or_insert(0) += 1;
+                self.total += 1;
+            }
+            // The key's first unredeemed ticket: its name is keyed once, out of line.
+            None => self.first_hold(key, expires_at),
+        }
         Ok(())
     }
 
@@ -229,7 +217,6 @@ impl Unredeemed {
         if *count == 0 {
             held.remove(&expires_at);
         }
-        forget_expiry(&mut self.by_expiry, expires_at, 1);
         self.total -= 1;
         if held.is_empty() {
             self.by_key.remove(key);
@@ -265,6 +252,46 @@ struct Held {
     key: Arc<VirtualKey>,
     count: usize,
     ambiguous: bool,
+}
+
+/// A served principal's seat (plane instance, subject) as the `held` map is asked for it: the
+/// owned key the map holds and a lent `(instance, &str)` hash and compare alike, so a lookup
+/// never boxes the subject.
+trait SeatKey {
+    fn seat(&self) -> (u64, &str);
+}
+
+impl SeatKey for (u64, Box<str>) {
+    fn seat(&self) -> (u64, &str) {
+        (self.0, &self.1)
+    }
+}
+
+impl SeatKey for (u64, &str) {
+    fn seat(&self) -> (u64, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn SeatKey + 'a> for (u64, Box<str>) {
+    fn borrow(&self) -> &(dyn SeatKey + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn SeatKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.seat() == other.seat()
+    }
+}
+
+impl Eq for dyn SeatKey + '_ {}
+
+/// The same hash as the owned `(u64, Box<str>)` key: the instance, then the subject as a `str`.
+impl std::hash::Hash for dyn SeatKey + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.seat(), state);
+    }
 }
 
 fn same_key(a: &VirtualKey, b: &VirtualKey) -> bool {
@@ -312,8 +339,8 @@ impl Issuers {
     /// being served there, or two are under different keys.
     fn issuer(&self, instance: u64, subject: &str) -> Option<Arc<VirtualKey>> {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        // The lookup key borrows nothing from the map: the subject is boxed once per mint.
-        held.get(&(instance, Box::<str>::from(subject)))
+        // The lookup key is lent: the subject is never boxed to ask.
+        held.get(&(instance, subject) as &dyn SeatKey)
             .filter(|entry| !entry.ambiguous)
             .map(|entry| Arc::clone(&entry.key))
     }
@@ -372,48 +399,52 @@ impl Drop for Serving {
 }
 
 /// What a ticket's row says of its issue, beside the plane's own record.
-struct Binding {
+struct Binding<'a> {
     /// The issuer's governed key, as it was judged when the ticket was minted.
     key: VirtualKey,
-    /// The audience the ticket was minted for: the door it opens.
-    door: String,
+    /// The audience the ticket was minted for: the door it opens. Lent by the mint, or by the row
+    /// it was read from.
+    door: &'a str,
     expires_at: u64,
 }
 
-impl Binding {
-    /// The row: the mark, the expiry, the door, the key record, then the plane's record.
+impl Binding<'_> {
+    /// The row: the mark, the expiry, the door, the key record, then the plane's record. The key
+    /// record is written into the row in place; its length word is filled in after it.
     fn seal(&self, plane_record: &[u8]) -> Option<Vec<u8>> {
-        let key = busbar_contract::json::to_vec(&self.key).ok()?;
         let door = self.door.as_bytes();
-        if key.len() + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM
-            || plane_record.len() > PLANE_RECORD_MAX
-        {
+        if plane_record.len() > PLANE_RECORD_MAX {
             return None;
         }
-        let expires_at = self.expires_at.to_be_bytes();
-        let door_len = u16::try_from(door.len()).ok()?.to_be_bytes();
-        let key_len = u32::try_from(key.len()).ok()?.to_be_bytes();
-        let parts: [&[u8]; 7] = [
-            BINDING_MARK,
-            &expires_at,
-            &door_len,
-            door,
-            &key_len,
-            &key,
-            plane_record,
-        ];
-        Some(parts.concat())
+        let mut row = Vec::with_capacity(BINDING_ROOM + plane_record.len());
+        row.extend_from_slice(BINDING_MARK);
+        row.extend_from_slice(&self.expires_at.to_be_bytes());
+        row.extend_from_slice(&u16::try_from(door.len()).ok()?.to_be_bytes());
+        row.extend_from_slice(door);
+        let len_at = row.len();
+        row.extend_from_slice(&[0; 4]);
+        busbar_contract::json::to_writer(&mut row, &self.key).ok()?;
+        let key_len = row.len() - len_at - 4;
+        if key_len + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM {
+            return None;
+        }
+        row.get_mut(len_at..len_at + 4)?
+            .copy_from_slice(&u32::try_from(key_len).ok()?.to_be_bytes());
+        row.extend_from_slice(plane_record);
+        Some(row)
     }
+}
 
+impl<'r> Binding<'r> {
     /// The binding of `row` and the plane's record after it; `None` for a row no bound mint wrote.
-    fn open(row: &[u8]) -> Option<(Self, &[u8])> {
+    fn open(row: &'r [u8]) -> Option<(Self, &'r [u8])> {
         let rest = row.strip_prefix(BINDING_MARK.as_slice())?;
         let (expires_at, rest) = rest.split_at_checked(8)?;
         let expires_at = u64::from_be_bytes(expires_at.try_into().ok()?);
         let (len, rest) = rest.split_at_checked(2)?;
         let (door, rest) =
             rest.split_at_checked(usize::from(u16::from_be_bytes([len[0], len[1]])))?;
-        let door = std::str::from_utf8(door).ok()?.to_owned();
+        let door = std::str::from_utf8(door).ok()?;
         let (len, rest) = rest.split_at_checked(4)?;
         let len = usize::try_from(u32::from_be_bytes(len.try_into().ok()?)).ok()?;
         let (key, plane_record) = rest.split_at_checked(len)?;
@@ -578,7 +609,7 @@ impl<T: Tickets> Tickets for IssuerBound<T> {
             }
             let binding = Binding {
                 key: (*key).clone(),
-                door: m.audience.to_owned(),
+                door: m.audience,
                 expires_at: now_s.saturating_add(ttl_s),
             };
             let row = SecureVec::from(binding.seal(m.record).ok_or(RecordsDenied::TooLarge)?);

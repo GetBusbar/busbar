@@ -86,21 +86,14 @@ fn a_session_that_wrote_no_head_is_a_gateway_failure_not_a_200() {
     assert_eq!((status, fields.len(), body), (502, 0, Vec::new()));
 }
 
-fn pipe() -> (
-    Pipe,
-    oneshot::Receiver<(u16, HeadFields)>,
-    mpsc::UnboundedReceiver<Bytes>,
-) {
-    let (head_tx, head_rx) = oneshot::channel();
-    let (body_tx, body_rx) = mpsc::unbounded_channel();
-    (
-        Pipe {
-            head: Mutex::new(Some(head_tx)),
-            body: body_tx,
-        },
-        head_rx,
-        body_rx,
-    )
+fn pipe() -> (Counted, oneshot::Receiver<(u16, HeadFields)>, PipeBody) {
+    streamed(Arc::new(AtomicU16::new(0)))
+}
+
+/// Hands `items` to `sink` as its body takes them; `false` = the client went away.
+async fn write(sink: &Counted, items: Vec<ToClient>) -> bool {
+    let mut items = items;
+    std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await
 }
 
 async fn frames(mut body: PipeBody) -> Vec<Vec<u8>> {
@@ -117,29 +110,40 @@ async fn frames(mut body: PipeBody) -> Vec<Vec<u8>> {
 #[tokio::test]
 async fn a_streamed_reply_decides_its_head_first_and_streams_the_body_in_the_order_written() {
     let (pipe, head, body) = pipe();
-    assert!(pipe.items(vec![ToClient::Head {
-        status: 201,
-        fields: vec![(b"content-type".to_vec(), b"text/event-stream".to_vec())],
-    }]));
+    assert!(
+        write(
+            &pipe,
+            vec![ToClient::Head {
+                status: 201,
+                fields: vec![(b"content-type".to_vec(), b"text/event-stream".to_vec())],
+            }]
+        )
+        .await
+    );
     // The head is available before any body was written: the response can begin.
     let (status, fields) = head.await.unwrap();
     assert_eq!(status, 201);
     assert_eq!(fields.len(), 1);
-    assert!(pipe.items(vec![
-        ToClient::Body(b"one".to_vec()),
-        ToClient::Msg {
-            flags: 0,
-            bytes: b"two".to_vec()
-        },
-        ToClient::Body(Vec::new()),
-        ToClient::Trailers(Vec::new()),
-        ToClient::End,
-    ]));
-    drop(pipe);
-    assert_eq!(
-        frames(PipeBody(body)).await,
-        vec![b"one".to_vec(), b"two".to_vec()]
-    );
+    let writer = async {
+        assert!(
+            write(
+                &pipe,
+                vec![
+                    ToClient::Body(b"one".to_vec()),
+                    ToClient::Msg {
+                        flags: 0,
+                        bytes: b"two".to_vec()
+                    },
+                    ToClient::Body(Vec::new()),
+                    ToClient::Trailers(Vec::new()),
+                    ToClient::End,
+                ]
+            )
+            .await
+        );
+    };
+    let ((), read) = tokio::join!(writer, frames(body));
+    assert_eq!(read, vec![b"one".to_vec(), b"two".to_vec()]);
 }
 
 #[tokio::test]
@@ -149,24 +153,128 @@ async fn a_second_head_changes_nothing_once_the_response_began() {
         status,
         fields: Vec::new(),
     };
-    assert!(pipe.items(vec![head_of(200), head_of(500)]));
+    assert!(write(&pipe, vec![head_of(200), head_of(500)]).await);
     assert_eq!(head.await.unwrap().0, 200);
 }
 
-#[test]
-fn a_client_that_went_away_tells_the_session_to_stop() {
+#[tokio::test]
+async fn a_client_that_went_away_tells_the_session_to_stop() {
+    let ok = || ToClient::Head {
+        status: 200,
+        fields: Vec::new(),
+    };
     let (gone_body, _head, body) = pipe();
     drop(body);
-    assert!(!gone_body.items(vec![ToClient::Body(b"x".to_vec())]));
+    assert!(!write(&gone_body, vec![ok(), ToClient::Body(b"x".to_vec())]).await);
     let (gone_head, head, _body) = pipe();
     drop(head);
     assert!(
-        !gone_head.items(vec![ToClient::Head {
-            status: 200,
-            fields: Vec::new()
-        }]),
+        !write(&gone_head, vec![ok()]).await,
         "the response was dropped before its head: nothing more is wanted"
     );
+    let (headless, _head, _body) = pipe();
+    assert!(
+        !write(&headless, vec![ToClient::Body(b"x".to_vec())]).await,
+        "a body before any head has no response to carry it"
+    );
+}
+
+/// STREAM-PIPE-BOUND (GetBusbar/busbar#392, P-05): a streamed reply's body is a window of one. Past the item the
+/// client has not read yet, the sink takes nothing more: the session's write waits (`Pending`) and the items it
+/// could not hand over stay the session's, so a client that stops reading cannot make core retain an upstream's
+/// whole stream. The client going away ends the waiting session.
+mod bounded_stream {
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use super::super::*;
+
+    fn head(status: u16) -> ToClient {
+        ToClient::Head {
+            status,
+            fields: Vec::new(),
+        }
+    }
+
+    async fn next_frame(body: &mut PipeBody) -> Option<Vec<u8>> {
+        std::future::poll_fn(|cx| http_body::Body::poll_frame(std::pin::Pin::new(&mut *body), cx))
+            .await
+            .map(|frame| frame.unwrap().into_data().unwrap().to_vec())
+    }
+
+    #[tokio::test]
+    async fn an_unread_body_holds_one_item_and_the_session_waits_for_the_client() {
+        let (sink, head_rx, mut body) = streamed(Arc::new(AtomicU16::new(0)));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut items = vec![
+            head(200),
+            ToClient::Body(b"a".to_vec()),
+            ToClient::Body(b"b".to_vec()),
+            ToClient::Body(b"c".to_vec()),
+        ];
+        assert_eq!(
+            sink.poll_items(&mut cx, &mut items),
+            Poll::Pending,
+            "the client read nothing: the session waits past the first body item"
+        );
+        assert_eq!(
+            items.len(),
+            2,
+            "the sink took the head and exactly one body item; the rest stay the session's"
+        );
+        assert_eq!(head_rx.await.unwrap().0, 200);
+        assert_eq!(next_frame(&mut body).await, Some(b"a".to_vec()));
+        assert_eq!(sink.poll_items(&mut cx, &mut items), Poll::Pending);
+        assert_eq!(items.len(), 1, "one read made room for exactly one item");
+        assert_eq!(next_frame(&mut body).await, Some(b"b".to_vec()));
+        drop(body);
+        assert_eq!(
+            sink.poll_items(&mut cx, &mut items),
+            Poll::Ready(false),
+            "the client went away: the session is told to stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_bounds_what_an_endless_upstream_retains() {
+        let (sink, head_rx, body) = streamed(Arc::new(AtomicU16::new(0)));
+        let sink = Arc::new(sink);
+        let writer = {
+            let sink = Arc::clone(&sink);
+            tokio::spawn(async move {
+                let mut items = vec![head(200)];
+                if !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await {
+                    return false;
+                }
+                for _ in 0..1000 {
+                    let mut items = vec![ToClient::Body(vec![0u8; 1024])];
+                    if !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await {
+                        return false;
+                    }
+                }
+                true
+            })
+        };
+        assert_eq!(head_rx.await.unwrap().0, 200);
+        let mut writer = writer;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut writer)
+                .await
+                .is_err(),
+            "the upstream's writes wait for a client that reads nothing"
+        );
+        assert!(
+            body.0.len() <= 1,
+            "an unread body retains at most one item, not {}",
+            body.0.len()
+        );
+        drop(body);
+        let ended = tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .expect("the waiting session ends once its client is gone")
+            .unwrap();
+        assert!(!ended, "the client went away: the session stops writing");
+    }
 }
 
 mod optional_principal {
@@ -301,20 +409,22 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
 
 #[tokio::test]
 async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
-    let (pipe, head, body) = pipe();
     let status = Arc::new(AtomicU16::new(0));
-    let sink = Counted {
-        inner: Mutex::new(Some(pipe)),
-        status: Arc::clone(&status),
-    };
-    assert!(sink.items(vec![
-        ToClient::Head {
-            status: 201,
-            fields: Vec::new(),
-        },
-        ToClient::Body(b"answer".to_vec()),
-        ToClient::End,
-    ]));
+    let (sink, head, body) = streamed(Arc::clone(&status));
+    assert!(
+        write(
+            &sink,
+            vec![
+                ToClient::Head {
+                    status: 201,
+                    fields: Vec::new(),
+                },
+                ToClient::Body(b"answer".to_vec()),
+                ToClient::End,
+            ]
+        )
+        .await
+    );
     assert_eq!(
         status.load(Ordering::Relaxed),
         201,
@@ -322,9 +432,9 @@ async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
     );
     assert_eq!(head.await.unwrap().0, 201);
     // The sink is still alive (a held channel or media bridge keeps the session going), yet the body is complete.
-    assert_eq!(frames(PipeBody(body)).await, vec![b"answer".to_vec()]);
+    assert_eq!(frames(body).await, vec![b"answer".to_vec()]);
     assert!(
-        sink.items(vec![ToClient::Body(b"late".to_vec())]),
+        write(&sink, vec![ToClient::Body(b"late".to_vec())]).await,
         "a write after the end has no client to reach, and the client is not gone"
     );
 }
@@ -905,6 +1015,84 @@ mod native_route_plan {
         assert_eq!(distinct.port_seats.len(), 2);
     }
 
+    /// A seated plane's ROUTE_ADMIN routes are in the served `GET /openapi.json` (its fragment's
+    /// paths under the admin mount, each operation marked `x-busbar-plane`, its schemas in
+    /// `components`) and in its `/kinds` row's `runtime.plane.routes`. With no plane admin
+    /// fragment seated the served document is the core document byte for byte.
+    #[tokio::test]
+    async fn a_seated_planes_admin_routes_are_in_the_served_openapi_and_its_kinds_row() {
+        let core = Arc::new(KernelServices::new());
+        let mut stats = Plane::admin(&[(3, METHOD_GET, "/stats")]);
+        Arc::get_mut(&mut stats).expect("unshared").openapi = Some(
+            r##"{"/stats":{"get":{"summary":"plane stats","responses":{"200":{"description":"ok","content":{"application/json":{"schema":{"$ref":"#/components/schemas/PlaneStats"}}}}}}},"components":{"schemas":{"PlaneStats":{"type":"object"}}}}"##
+                .to_owned(),
+        );
+        let published = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![seat(&core, "alpha", &stats)],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .expect("one plane's admin route is published");
+        let served: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::openapi_json_for(&published.port_seats),
+        )
+        .expect("the served document is JSON");
+        let path = busbar_kernel::api::ap("/stats");
+        assert_eq!(
+            served["paths"][path.as_str()]["get"]["x-busbar-plane"],
+            "alpha",
+            "the plane's admin path is served, marked with its plane: {}",
+            served["paths"][path.as_str()]
+        );
+        assert_eq!(
+            served["components"]["schemas"]["PlaneStats"]["type"], "object",
+            "the plane's schemas are served"
+        );
+        let core_doc: serde_json::Value =
+            serde_json::from_str(&busbar_core_admin::test_support::openapi_json()).unwrap();
+        for (core_path, item) in core_doc["paths"].as_object().unwrap() {
+            assert_eq!(
+                &served["paths"][core_path], item,
+                "{core_path} stays core's"
+            );
+        }
+
+        let routes: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "alpha"),
+        )
+        .unwrap();
+        assert_eq!(
+            routes,
+            serde_json::json!([{ "route": 3, "path": path, "methods": ["GET"] }]),
+            "the plane's kinds row lists its admin routes"
+        );
+        let none: serde_json::Value = serde_json::from_str(
+            &busbar_core_admin::test_support::plane_routes_json(&published.port_seats, "beta"),
+        )
+        .unwrap();
+        assert_eq!(none, serde_json::json!([]), "another instance has none");
+
+        let data_only = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![seat(
+                &core,
+                "alpha",
+                &Plane::data(&[(1, METHOD_POST, "/v1/chat")], ENVELOPE),
+            )],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .expect("a data plane is published");
+        for seats in [&data_only.port_seats[..], &[]] {
+            assert_eq!(
+                busbar_core_admin::test_support::openapi_json_for(seats),
+                busbar_core_admin::test_support::openapi_json(),
+                "with no plane admin fragment seated the served document is the core document"
+            );
+        }
+    }
+
     /// Two planes mounting one method and path on one listener refuse it, the refusal naming the
     /// listener, the method, the path, both planes and how to resolve it. Each plane on a listener of
     /// its own (its own guest list) is admitted, and one path under two methods is no conflict.
@@ -1123,6 +1311,7 @@ mod native_route_plan {
                 crate::root::plane_node::node(),
             )),
             guests: Default::default(),
+            listings: Default::default(),
             frames: Mutex::default(),
         })
         .expect("the selected generation's routes build");
@@ -1463,16 +1652,22 @@ async fn record_unit_is_request_id() {
 
     // Streamed: the head the plane wrote first, the body after it.
     let (sink, head, body) = pipe();
-    assert!(sink.items(vec![
-        ToClient::Head {
-            status: 200,
-            fields: forwarded(),
-        },
-        ToClient::Body(b"data: ok\n\n".to_vec()),
-    ]));
+    assert!(
+        write(
+            &sink,
+            vec![
+                ToClient::Head {
+                    status: 200,
+                    fields: forwarded(),
+                },
+                ToClient::Body(b"data: ok\n\n".to_vec()),
+            ]
+        )
+        .await
+    );
     drop(sink);
     let (status, fields) = head.await.unwrap();
-    let mut streamed = with_head(status, fields, Body::new(PipeBody(body)));
+    let mut streamed = with_head(status, fields, Body::new(body));
     stamp_request_id(streamed.headers_mut(), Some(id));
     assert_eq!(stamped(&streamed), vec![canonical.clone()], "streamed");
 

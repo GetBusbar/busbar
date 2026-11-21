@@ -50,6 +50,7 @@ pub fn err_kind_of(e: &AdminError) -> Option<ErrKind> {
         AdminError::RetryLater { .. } => None,
         AdminError::UnpricedClass { .. } => Some(ErrKind::UnpricedClass),
         AdminError::PluginText { .. } => Some(ErrKind::Validation),
+        AdminError::CandidateRefused { .. } => Some(ErrKind::Validation),
     }
 }
 
@@ -77,6 +78,21 @@ pub async fn apply_config(
 
 pub fn openapi_json() -> String {
     crate::v1::json::openapi_json()
+}
+
+/// The document `GET /openapi.json` serves over `seats`.
+pub fn openapi_json_for(seats: &[busbar_kernel::plane_driver::port::PortSeat]) -> String {
+    crate::v1::json::openapi_json_for(seats)
+}
+
+/// `runtime.plane.routes` of plane instance `key` over `seats`, as JSON.
+pub fn plane_routes_json(
+    seats: &[busbar_kernel::plane_driver::port::PortSeat],
+    key: &str,
+) -> String {
+    let routes =
+        busbar_contract::json::Value::from(crate::v1::json::kinds::plane_routes(seats, key));
+    busbar_contract::json::to_string(&routes).unwrap_or_default()
 }
 
 /// Exercise the production replay middleware around a controlled effect handler.

@@ -135,9 +135,9 @@ impl BreakerAdapter {
         destination: DestinationId,
         budget: Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
     ) -> Result<(), String> {
-        let at = self.at(destination).ok_or_else(|| {
-            format!("a lifetime budget names {destination:?}, no route of this generation")
-        })?;
+        let at = self
+            .at(destination)
+            .ok_or_else(|| crate::root::cold::budget_names_no_route(destination))?;
         self.unit.share_budget(at, budget);
         Ok(())
     }
@@ -189,6 +189,11 @@ struct RetainedRoutes {
 pub(crate) struct RetainedBreaker {
     unit: Arc<BreakerUnit>,
     routes: Mutex<RetainedRoutes>,
+    /// Each capped model's lifetime request budget, by model name, carried across applies: an
+    /// apply never refills a cap (1.5.5 carried `min(old remaining, new cap)`).
+    budgets: Mutex<
+        std::collections::BTreeMap<String, Arc<busbar_kernel_breaker::budget::LifetimeBudget>>,
+    >,
 }
 
 impl RetainedBreaker {
@@ -197,7 +202,38 @@ impl RetainedBreaker {
         RetainedBreaker {
             unit: Arc::new(BreakerUnit::new()),
             routes: Mutex::default(),
+            budgets: Mutex::default(),
         }
+    }
+
+    /// The lifetime budget of `model` under a cap of `max_requests`: the budget the model already
+    /// holds, its remaining count lowered to `min(remaining, max_requests)`, or a fresh one for a
+    /// model not capped before. Never refilled.
+    pub(crate) fn carried_budget(
+        &self,
+        model: &str,
+        max_requests: i64,
+    ) -> Arc<busbar_kernel_breaker::budget::LifetimeBudget> {
+        let mut budgets = self.budgets.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = budgets.get(model) {
+            if let Some(remaining) = held.remaining() {
+                held.restore(remaining.min(max_requests));
+                return Arc::clone(held);
+            }
+        }
+        let fresh = Arc::new(busbar_kernel_breaker::budget::LifetimeBudget::limited(
+            max_requests,
+        ));
+        budgets.insert(model.to_owned(), Arc::clone(&fresh));
+        fresh
+    }
+
+    /// A model no longer capped holds no budget: capped again later, it starts fresh.
+    pub(crate) fn keep_budgets_of(&self, models: &std::collections::BTreeSet<&str>) {
+        self.budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|model, _| models.contains(model.as_str()));
     }
 
     /// One generation's breaker over the retained unit: `routes` is each of the generation's
@@ -230,12 +266,10 @@ impl RetainedBreaker {
                 }
             };
             if !held.insert(at) {
-                return Err(format!(
-                    "two destinations of one route ({destination:?}): their breaker health would merge"
-                ));
+                return Err(crate::root::cold::route_stated_twice(destination));
             }
             if mapped.insert(destination, at).is_some() {
-                return Err(format!("destination {destination:?} names two routes"));
+                return Err(crate::root::cold::destination_names_two_routes(destination));
             }
         }
         Ok(BreakerAdapter {

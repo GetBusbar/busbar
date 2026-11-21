@@ -3,9 +3,20 @@
 
 //! The Node's terminal custody records, backed by class-isolated process storage.
 //! The pinned Rust 1.98 RawVec/Global cohort requests the exact array layout for
-//! a fresh `try_reserve_exact`. Revalidate that contract when changing toolchains.
+//! a fresh `try_reserve_exact` (a `VecDeque`'s buffer is the same RawVec). Revalidate that
+//! contract when changing toolchains.
+//!
+//! Each class's table is a ring of rooms ordered by unit key. A unit taken out leaves its room
+//! behind (its key kept, its custody gone) unless it was at either end, where the room is let go
+//! at once: units arrive in key order and mostly end in it, so the table runs as a ring, its
+//! arrivals pushed at the back and its endings popped at the front, and no removal moves another
+//! unit's custody. Rooms left inside the table are taken again by a key that falls beside them,
+//! closed up when they outnumber the units held (each closing paid for by the removals that left
+//! them), and closed up rather than grown when the account cannot pay for a larger table: a unit
+//! is never refused for lack of room the table already has.
 
 use std::alloc::Layout;
+use std::collections::VecDeque;
 
 use busbar_contract::storage::{StorageCredit, StorageSource};
 use busbar_contract::UnitKey;
@@ -17,14 +28,18 @@ use super::RetainedUnit;
 #[path = "terminal_book_tests.rs"]
 mod tests;
 
+/// One room of the table: a unit's custody under its key, or (`unit: None`) the key of a unit
+/// already taken out, kept so the table stays ordered without moving its neighbours.
 struct Entry {
     key: UnitKey,
-    unit: RetainedUnit,
+    unit: Option<RetainedUnit>,
 }
 
 struct Partition {
     // Storage must be destroyed before its credit, including ordinary Drop.
-    entries: Vec<Entry>,
+    entries: VecDeque<Entry>,
+    /// Rooms inside the table whose unit was taken out. Both ends always hold a unit.
+    removed: usize,
     credit: Option<StorageCredit>,
     source: StorageSource,
 }
@@ -32,7 +47,8 @@ struct Partition {
 impl Partition {
     fn new(source: StorageSource) -> Self {
         Self {
-            entries: Vec::new(),
+            entries: VecDeque::new(),
+            removed: 0,
             credit: None,
             source,
         }
@@ -43,10 +59,40 @@ impl Partition {
             .binary_search_by_key(&key.get(), |entry| entry.key.get())
     }
 
+    /// The units held (rooms left by removed units are not counted).
+    fn held(&self) -> usize {
+        self.entries.len() - self.removed
+    }
+
+    fn holds(&self, key: UnitKey) -> bool {
+        self.position(key)
+            .is_ok_and(|at| self.entries.get(at).is_some_and(|room| room.unit.is_some()))
+    }
+
+    /// Room for one more entry: the backing's spare room; else the removed units' rooms closed up
+    /// once they are half the table; else a doubled backing the account pays for; else, the
+    /// account refusing, whatever removed rooms there are, closed up.
     fn reserve_slot(&mut self) -> bool {
         if self.entries.len() < self.entries.capacity() {
             return true;
         }
+        if self.removed > 0 && self.removed * 2 >= self.entries.len() {
+            self.close_up();
+            return true;
+        }
+        if self.grow() {
+            return true;
+        }
+        if self.removed > 0 {
+            self.close_up();
+            return true;
+        }
+        false
+    }
+
+    /// A backing of twice the capacity (one, for the first), charged before it is made and while
+    /// the old one is still held; the units move into it in order, removed rooms left behind.
+    fn grow(&mut self) -> bool {
         let Some(capacity) = self
             .entries
             .capacity()
@@ -62,7 +108,7 @@ impl Partition {
             return false;
         };
         // Declare backing after credit: even unwinding destroys backing first.
-        let mut replacement = Vec::new();
+        let mut replacement = VecDeque::new();
         if replacement.try_reserve_exact(capacity).is_err() {
             return false;
         }
@@ -72,32 +118,149 @@ impl Partition {
             "pinned allocation cohort changed"
         );
         // The new allocation and old allocation remain charged during movement.
-        replacement.append(&mut self.entries);
+        for entry in self.entries.drain(..) {
+            if entry.unit.is_some() {
+                replacement.push_back(entry);
+            }
+        }
+        self.removed = 0;
         let old = std::mem::replace(&mut self.entries, replacement);
         drop(old);
         self.credit = Some(credit);
         true
     }
 
-    fn remove(&mut self, key: UnitKey) -> Option<RetainedUnit> {
-        let position = self.position(key).ok()?;
-        let entry = self.entries.remove(position);
-        if self.entries.is_empty() {
-            drop(std::mem::take(&mut self.entries));
-            drop(self.credit.take());
+    /// Close up the rooms removed units left, in place: the units keep their order, the backing
+    /// and its charge are unchanged.
+    fn close_up(&mut self) {
+        let rooms = self.entries.make_contiguous();
+        let mut kept = 0;
+        let mut at = 0;
+        while at < rooms.len() {
+            if rooms[at].unit.is_some() {
+                rooms.swap(kept, at);
+                kept += 1;
+            }
+            at += 1;
         }
-        Some(entry.unit)
+        self.entries.truncate(kept);
+        self.removed = 0;
+    }
+
+    /// Take `unit` under `key` (not held here; the caller checked both classes). The unit is handed
+    /// back when no room can be made for it.
+    fn take_in(&mut self, key: UnitKey, unit: RetainedUnit) -> Option<RetainedUnit> {
+        let len = self.entries.len();
+        // A room this key or a neighbour's removed unit left: taken again, nothing moves.
+        let vacant = match self.position(key) {
+            Ok(at) => Some(at),
+            Err(at) if at > 0 && at < len => [at - 1, at].into_iter().find(|&beside| {
+                self.entries
+                    .get(beside)
+                    .is_some_and(|room| room.unit.is_none())
+            }),
+            Err(_) => None,
+        };
+        if let Some(at) = vacant {
+            let Some(room) = self.entries.get_mut(at) else {
+                return Some(unit);
+            };
+            if room.unit.is_some() {
+                return Some(unit);
+            }
+            *room = Entry {
+                key,
+                unit: Some(unit),
+            };
+            self.removed -= 1;
+            return None;
+        }
+        if !self.reserve_slot() {
+            return Some(unit);
+        }
+        // Closing up may have moved the rooms: the place is read again.
+        let Err(at) = self.position(key) else {
+            return Some(unit);
+        };
+        let entry = Entry {
+            key,
+            unit: Some(unit),
+        };
+        if at == self.entries.len() {
+            // Keys are minted in order: an arrival is the newest, at the back.
+            self.entries.push_back(entry);
+        } else if at == 0 {
+            self.entries.push_front(entry);
+        } else {
+            // Out of order: the shorter side moves.
+            self.entries.insert(at, entry);
+        }
+        None
+    }
+
+    fn remove(&mut self, key: UnitKey) -> Option<RetainedUnit> {
+        let at = self.position(key).ok()?;
+        let unit = self.entries.get_mut(at)?.unit.take()?;
+        if self.held() == 1 {
+            // The last unit out: the backing and its whole charge go back.
+            drop(std::mem::take(&mut self.entries));
+            self.removed = 0;
+            drop(self.credit.take());
+            return Some(unit);
+        }
+        if at == 0 {
+            // The oldest: its room and the removed rooms behind it are let go; each room is let
+            // go once, so the walk is paid for by the removals that left them.
+            self.entries.pop_front();
+            while self.entries.front().is_some_and(|room| room.unit.is_none()) {
+                self.entries.pop_front();
+                self.removed -= 1;
+            }
+        } else if at + 1 == self.entries.len() {
+            self.entries.pop_back();
+            while self.entries.back().is_some_and(|room| room.unit.is_none()) {
+                self.entries.pop_back();
+                self.removed -= 1;
+            }
+        } else {
+            self.removed += 1;
+            // Removed rooms never outnumber the units: a page walk steps over at most as many.
+            if self.removed > self.held() {
+                self.close_up();
+            }
+        }
+        Some(unit)
     }
 
     fn next(&self, after: Option<u64>, upper: u64) -> Option<UnitKey> {
-        let position = after.map_or(0, |last| {
+        let mut at = after.map_or(0, |last| {
             self.entries
                 .partition_point(|entry| entry.key.get() <= last)
         });
-        self.entries
-            .get(position)
-            .filter(|entry| entry.key.get() <= upper)
-            .map(|entry| entry.key)
+        while let Some(entry) = self.entries.get(at) {
+            if entry.key.get() > upper {
+                return None;
+            }
+            if entry.unit.is_some() {
+                return Some(entry.key);
+            }
+            at += 1;
+        }
+        None
+    }
+
+    fn get(&self, key: UnitKey) -> Option<&RetainedUnit> {
+        self.entries.get(self.position(key).ok()?)?.unit.as_ref()
+    }
+
+    fn get_mut(&mut self, key: UnitKey) -> Option<&mut RetainedUnit> {
+        let at = self.position(key).ok()?;
+        self.entries.get_mut(at)?.unit.as_mut()
+    }
+
+    /// The newest key held (the back always holds a unit).
+    fn max_key(&self) -> u64 {
+        self.entries.back().map_or(0, |entry| entry.key.get())
     }
 }
 
@@ -144,21 +307,17 @@ impl TerminalBook {
         key: UnitKey,
         unit: RetainedUnit,
     ) -> Result<(), RetainedUnit> {
-        if self.data.position(key).is_ok() || self.operator.position(key).is_ok() {
+        if self.data.holds(key) || self.operator.holds(key) {
             return Err(unit);
         }
-        let partition = self.partition_mut(class);
-        let position = partition.position(key).unwrap_err();
-        if !partition.reserve_slot() {
-            return Err(unit);
+        match self.partition_mut(class).take_in(key, unit) {
+            None => Ok(()),
+            Some(refused) => Err(refused),
         }
-        partition.entries.insert(position, Entry { key, unit });
-        Ok(())
     }
 
     pub(super) fn get(&self, class: AdmissionClass, key: UnitKey) -> Option<&RetainedUnit> {
-        let partition = self.partition(class);
-        Some(&partition.entries[partition.position(key).ok()?].unit)
+        self.partition(class).get(key)
     }
 
     pub(super) fn get_mut(
@@ -166,9 +325,7 @@ impl TerminalBook {
         class: AdmissionClass,
         key: UnitKey,
     ) -> Option<&mut RetainedUnit> {
-        let partition = self.partition_mut(class);
-        let position = partition.position(key).ok()?;
-        Some(&mut partition.entries[position].unit)
+        self.partition_mut(class).get_mut(key)
     }
 
     /// The caller verifies the original call/slot/binding before taking custody.
@@ -177,20 +334,11 @@ impl TerminalBook {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.data.entries.len() + self.operator.entries.len()
+        self.data.held() + self.operator.held()
     }
 
     pub(super) fn max_key(&self) -> u64 {
-        self.data
-            .entries
-            .last()
-            .map_or(0, |entry| entry.key.get())
-            .max(
-                self.operator
-                    .entries
-                    .last()
-                    .map_or(0, |entry| entry.key.get()),
-            )
+        self.data.max_key().max(self.operator.max_key())
     }
 
     pub(super) fn next(&self, last: Option<u64>, upper: u64) -> Option<(AdmissionClass, UnitKey)> {
@@ -210,6 +358,6 @@ impl TerminalBook {
             .entries
             .iter()
             .chain(self.operator.entries.iter())
-            .map(|entry| &entry.unit)
+            .filter_map(|entry| entry.unit.as_ref())
     }
 }
