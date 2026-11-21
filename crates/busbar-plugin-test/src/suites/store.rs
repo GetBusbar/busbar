@@ -269,7 +269,7 @@ mod cases {
         values
             .pop()
             .flatten()
-            .map(|secret| secret.expose(&TestKernelSeal).clone())
+            .map(|secret| secret.into_exposed(&TestKernelSeal))
     }
 
     /// Initialize an empty dataset, registering [`WRITER`].
