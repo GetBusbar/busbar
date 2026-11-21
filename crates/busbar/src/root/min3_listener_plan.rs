@@ -447,8 +447,9 @@ pub(crate) fn signed_ungrouped_line(instance: &str, route: u32, pattern: &str) -
 /// The one line logged, at boot and on every apply, for a signed route no configuration binds.
 pub(crate) fn signed_unbound_line(instance: &str, route: u32, pattern: &str) -> String {
     format!(
-        "route '{instance}/{route}' ({pattern}) is not served: a signed route is served only once \
-         `routes.{route}.auth_instances` in its plane's section binds it to its auth instances"
+        "route '{instance}/{route}' ({pattern}) is not served: no signature verifier is configured \
+         for this route (a signed route is served only once `routes.{route}.auth_instances` in its \
+         plane's section binds it to its auth instances)"
     )
 }
 
