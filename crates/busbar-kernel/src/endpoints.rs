@@ -251,8 +251,22 @@ impl ProbeState {
                 });
             }
         }
-        // WIP R3: READINESS_JOURNAL_REFUSES_MONEY needs the journal's refusal start time
-        // (refuses_money() states only the reason); see notes/ADMIN-INFO-DIGEST-READY.md.
+        if let Some(since_ms) = self
+            .journal
+            .as_ref()
+            .and_then(|journal| journal.refuses_money_since_ms())
+        {
+            out.push(NotReady {
+                diagnostic: &crate::diagnostics::READINESS_JOURNAL_REFUSES_MONEY,
+                since_ms,
+            });
+        }
+        if let Some((_, since_ms)) = first_unopened_plane(app) {
+            out.push(NotReady {
+                diagnostic: &crate::diagnostics::READINESS_PLANE_NOT_OPEN,
+                since_ms,
+            });
+        }
         out
     }
 }
@@ -281,15 +295,9 @@ pub async fn readyz(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
 ) -> Response {
-    // WIP R3: journal refusal, unopened plane and no usable lanes move into `readiness` once
-    // each has its own start time; until then they are judged here as before.
-    let ready = probes.is_some_and(|axum::Extension(probes)| {
-        probes.readiness(&app).is_empty()
-            && probes
-                .journal
-                .as_ref()
-                .is_none_or(|journal| journal.refuses_money().is_none())
-    }) && first_unopened_plane(&app).is_none()
+    // WIP: no usable lanes moves into `readiness` once the breaker states when it began; until
+    // then it is judged here as before.
+    let ready = probes.is_some_and(|axum::Extension(probes)| probes.readiness(&app).is_empty())
         && seats_usable(&app, now()) != Some(false);
     if ready {
         (StatusCode::OK, "ok").into_response()
@@ -308,7 +316,7 @@ pub async fn healthz(crate::state::CurrentApp(app): crate::state::CurrentApp) ->
         Some(true) => (StatusCode::OK, "ok").into_response(),
         Some(false) => (StatusCode::SERVICE_UNAVAILABLE, "no usable lanes").into_response(),
         None => match first_unopened_plane(&app) {
-            Some(key) => (
+            Some((key, _)) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("plane '{key}' configured but not open"),
             )
@@ -335,15 +343,15 @@ fn seats_usable(app: &App, at: u64) -> Option<bool> {
     walked.then_some(false)
 }
 
-fn first_unopened_plane(app: &crate::state::App) -> Option<String> {
+/// The first configured plane whose door slot did not open, and the Unix ms its refusal began.
+fn first_unopened_plane(app: &crate::state::App) -> Option<(&'static str, u64)> {
     crate::plane_driver::registry::plane_decls()
         .iter()
         .filter(|d| !d.fallback && app.plane_configured(d))
-        .find(|d| {
-            app.plane_slot(d.key)
-                .is_some_and(|slot| !crate::plane_driver::door::opened(slot.as_ref()))
+        .find_map(|d| {
+            let slot = app.plane_slot(d.key)?;
+            crate::plane_driver::door::refused_since_ms(slot.as_ref()).map(|since| (d.key, since))
         })
-        .map(|d| d.key.to_string())
 }
 
 #[cfg(test)]
