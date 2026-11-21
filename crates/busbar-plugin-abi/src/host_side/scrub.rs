@@ -208,6 +208,17 @@ impl Scrub {
         scrubbed(&self.live.load(), text)
     }
 
+    /// Whether `text` holds a value registered here (or one of its encodings), the needles alone: no
+    /// URL-userinfo, query or header heuristic. A set whose automaton could not be built holds everything
+    /// (fail closed). The settled write-back's leak guard (#430).
+    pub fn holds(&self, text: &str) -> bool {
+        let snap = self.live.load();
+        if snap.needles.is_empty() {
+            return false;
+        }
+        snap.ac.as_ref().is_none_or(|ac| ac.is_match(text))
+    }
+
     /// A scrub set from explicit needles, not bound to an instance (config_validate's per-credential redaction).
     pub fn from_needles<'n>(needles: impl IntoIterator<Item = &'n [u8]>) -> Self {
         let scrub = Scrub::new();

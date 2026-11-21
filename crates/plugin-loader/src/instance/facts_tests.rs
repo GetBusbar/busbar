@@ -153,3 +153,32 @@ fn an_auth_image_declaring_inbound_verify_is_a_chain_module() {
     other_kind.methods = M_VERIFY;
     assert!(!declares_chain_module(&other_kind));
 }
+
+/// PV-1-WIRE: a plane stating dialect words without a provider schema (the MCP and A2A planes) walks its
+/// D_UPSTREAM_PATH as registrations, so each server reaches core's split and the providers library; only a plane
+/// stating both dialects and the provider schema the catalog judges its members by walks provider-backed members.
+#[test]
+fn a_plane_stating_dialects_without_a_provider_schema_walks_registrations() {
+    use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
+    let plane = |items: &[(u16, &str)]| Described {
+        kind: KindCode::Plane,
+        methods: 0,
+        facts: 0,
+        items: items
+            .iter()
+            .map(|(tag, body)| (*tag, body.as_bytes().to_vec()))
+            .collect(),
+        schema: None,
+        metrics: Vec::new(),
+    };
+    let mcp = plane(&[(D_UPSTREAM_PATH, "/servers/*"), (D_DIALECT, "mcp")]);
+    assert_eq!(mcp.registration_paths().collect::<Vec<_>>(), ["/servers/*"]);
+    assert_eq!(mcp.member_paths().count(), 0);
+    let llm = plane(&[
+        (D_UPSTREAM_PATH, "/models/*"),
+        (D_DIALECT, "anthropic"),
+        (D_PROVIDER_SCHEMA, "{}"),
+    ]);
+    assert_eq!(llm.registration_paths().count(), 0);
+    assert_eq!(llm.member_paths().collect::<Vec<_>>(), ["/models/*"]);
+}

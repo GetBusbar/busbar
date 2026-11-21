@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `governance::unit_checkpoint` off-path code (see `crate::off_path::governance`): the unit
-//! checkpoint sink's boot attach, the background flusher's batch (persist, terminal selection,
-//! raw recovery drive, recovered-target reload, removal) and the book's flush-order and exit
-//! walks. None of it runs per request: its callers are boot (`attach_unit_checkpoint_sink`, from
-//! the root's boot), `flush_unit_checkpoints_until` (the budget flusher's tick, drain, shutdown
-//! and the upgrade candidate) and the non-retired exit's custody classification.
-
-use std::collections::BTreeMap;
-use std::sync::Arc;
+//! `governance::unit_checkpoint` off-path code (see `crate::off_path::governance`): the background
+//! flusher's batch (persist, terminal selection, raw recovery drive, recovered-target reload,
+//! removal) and the book's flush-order and exit walks. None of it runs per request: its callers
+//! are `flush_unit_checkpoints_until` (the budget flusher's tick, drain, shutdown, boot attach and
+//! the upgrade candidate) and the non-retired exit's custody classification. The sink's boot
+//! attach stays beside the sink slot it fills (`governance::unit_checkpoint`), where the frozen
+//! late-binding seam (W3.11) is counted.
 
 use crate::governance::recovery::{RecoveryEvent, RecoveryState};
 use crate::governance::unit_checkpoint::book::{Pending, PendingGuard};
@@ -21,86 +19,6 @@ use crate::governance::{
 };
 
 impl GovState {
-    /// Bind after usage recovery is attached and before admitting any units. A recovered running
-    /// unit ends at its last confirmed report, without reconstructing an admission or a fee. Off the
-    /// request path: called once at boot (the root's `boot`), before any unit is admitted.
-    pub async fn attach_unit_checkpoint_sink(
-        &self,
-        sink: Arc<dyn UnitCheckpointSink>,
-    ) -> RecordStoreResult<()> {
-        if !self.recovery_enabled() {
-            return Err(error("running unit custody requires usage recovery"));
-        }
-        let mut recovered = sink.replay().await?;
-        let persisted_versions: BTreeMap<_, _> = recovered
-            .iter()
-            .map(|snapshot| (snapshot.id, snapshot.revision))
-            .collect();
-        for snapshot in &mut recovered {
-            snapshot.validate()?;
-            if let Some(partitions) = &mut snapshot.partitions {
-                if !snapshot.ended || partitions.fee.pending() {
-                    partitions.recover_running();
-                    snapshot.ended = true;
-                    snapshot.revision = snapshot
-                        .revision
-                        .checked_add(1)
-                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                }
-            }
-            if snapshot.partitions.is_some() && snapshot.terminal.is_none() {
-                snapshot.terminal = Some(self.unit_terminal_events(snapshot)?);
-                snapshot.revision = snapshot
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                snapshot.validate()?;
-            }
-            self.validate_selected_terminal(snapshot)?;
-            sink.recover_audit(snapshot).await?;
-        }
-        self.unit_checkpoints
-            .sink
-            .set(sink)
-            .map_err(|_| error("unit checkpoint sink already attached"))?;
-        {
-            let mut pending = self.unit_checkpoints.pending.lock();
-            for mut snapshot in recovered {
-                // A selected running recovery was advanced before audit reconstruction above;
-                // its recovered disposition must still be published, not treated as an ACK.
-                let persisted = persisted_versions.get(&snapshot.id).copied();
-                if !snapshot.ended {
-                    snapshot.ended = true;
-                    snapshot.revision = snapshot
-                        .revision
-                        .checked_add(1)
-                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                }
-                if pending
-                    .insert(snapshot.id, Pending::recovered(snapshot, persisted))
-                    .is_some()
-                {
-                    return Err(error("duplicate running unit checkpoint"));
-                }
-            }
-        }
-        if let Err(failed) = self.flush_unit_checkpoints().await {
-            let owned = self.unit_checkpoints.pending.lock().all(|entry| {
-                entry.persisted() == Some(entry.snapshot().revision)
-                    && entry.snapshot().terminal.as_ref().is_some_and(|events| {
-                        events
-                            .iter()
-                            .all(|event| self.recovery_event(event.operation_id).is_some())
-                    })
-            });
-            if !owned {
-                return Err(failed);
-            }
-            tracing::warn!(error = %failed, "recovered unit targets remain admission-blocked while durable usage custody awaits resolution");
-        }
-        Ok(())
-    }
-
     /// One batch through the phases (SHUTDOWN-HANG F3.3): P for every item that moved, then T
     /// (every terminal operation selected before any is driven), then V-K2 (each operation driven
     /// to Settled), then R (one removal per settled unit, carrying its audit hint). Per-item order
