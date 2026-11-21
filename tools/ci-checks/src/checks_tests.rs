@@ -657,6 +657,80 @@ fn the_c_header_scan_skips_plain_comments_and_reads_doc_comments_and_code() {
     assert_eq!(lines, [4, 5], "{lines:?}");
 }
 
+/// A fresh scratch tree for the tree-wide licence scan, removed first if a previous run left it.
+fn licence_scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("busbar-no-licence-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch tree");
+    dir
+}
+
+fn plant(root: &Path, path: &str, text: &str) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().expect("a parent")).expect("dirs");
+    std::fs::write(file, text).expect("planted");
+}
+
+/// LICENCE-DESIGN §4 (G0): the licence concept anywhere in the engine tree, tests included, is a
+/// finding; the named exemptions (SPDX manifest field, the guard's own name, the 1.5.5 migration) are
+/// not, and `entitlement` outside the plugin-facing scope is the plane grant word.
+#[test]
+fn the_tree_wide_scan_finds_a_planted_licence_word_and_passes_the_named_exemptions() {
+    let root = licence_scratch("tree");
+    plant(
+        &root,
+        "crates/busbar-kernel/src/gate.rs",
+        "fn licence_ok() -> bool { true }\n",
+    );
+    plant(
+        &root,
+        "dist/default/tests/boot.rs",
+        "const KEY: &str = \"license_key\";\n",
+    );
+    plant(
+        &root,
+        "crates/plugin-loader/src/manifest.rs",
+        "/// SPDX license id.\npub struct M { pub license: String }\nconst K: &str = \"license\";\nconst U: &str = \"[--license <spdx>]\";\n",
+    );
+    plant(
+        &root,
+        "crates/busbar-plugin-test/tests/cases.rs",
+        "//! C-NO-LICENCE (a) (core_src, no-licence)\n#[path = \"c_no_licence.rs\"]\nmod c_no_licence;\n",
+    );
+    plant(
+        &root,
+        "dist/default/tests/store_boots_through_min3.rs",
+        "const OBSOLETE: &str = \"license_key\";\n",
+    );
+    plant(
+        &root,
+        "crates/busbar-kernel/src/plane_grants.rs",
+        "fn entitlement() {}\n",
+    );
+    let found = super::core_src::no_licence(&root).expect("the tree reads");
+    let _ = std::fs::remove_dir_all(&root);
+    let files: Vec<&str> = found
+        .iter()
+        .map(|f| f.split(':').next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "crates/busbar-kernel/src/gate.rs",
+            "dist/default/tests/boot.rs"
+        ],
+        "{}",
+        found.join("\n")
+    );
+}
+
+/// The real engine tree names no licence (LICENCE-DESIGN §4, G0).
+#[test]
+fn the_real_tree_names_no_licence() {
+    let found = super::core_src::no_licence(&repo_root()).expect("the tree reads");
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 // ---- the LOC report ------------------------------------------------------------------------------------------------
 
 #[test]
