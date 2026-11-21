@@ -190,7 +190,10 @@ admin_listen: "127.0.0.1:{admin_port}"
 store: {{module: memory}}
 admin_require_mtls: false
 auth:
-  chain: []
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": {{ allowed_pools: ["*"] }}
 limits:
   max_inbound_concurrent: {CAP}
 providers:
