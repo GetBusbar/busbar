@@ -7,6 +7,7 @@
 //! sighted at a member, at the fingerprint the sighting reported, and nothing else; every request
 //! leaves exactly one audit row. The term, member and item words are planted: core names none.
 
+use busbar_contract::json::JsonValueTrait as _;
 use std::sync::Arc;
 
 /// The member the planted plane instance `xyz` (written under its root term `xyz`) registers, and
@@ -148,7 +149,7 @@ async fn send(
     path: &str,
     body: &str,
     credential: Option<&str>,
-) -> (u16, serde_json::Value) {
+) -> (u16, busbar_contract::json::Value) {
     use tower::ServiceExt;
     let mut request = axum::http::Request::builder().method(method).uri(path);
     if let Some(credential) = credential {
@@ -170,8 +171,8 @@ async fn send(
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the answer's body is readable");
-    let body = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| serde_json::Value::from(String::from_utf8_lossy(&bytes).into_owned()));
+    let body = busbar_contract::json::parse_value(&bytes)
+        .unwrap_or_else(|_| busbar_contract::json::Value::from(String::from_utf8_lossy(&bytes)));
     (status, body)
 }
 

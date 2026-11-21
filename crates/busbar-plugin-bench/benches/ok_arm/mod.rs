@@ -79,7 +79,7 @@ static HOST: Host = Host::new(
 );
 
 /// The connection every arm opens its session for (the fixture is a client framer).
-pub fn conn_in() -> ConnIn<'static> {
+fn conn_in() -> ConnIn<'static> {
     ConnIn {
         role: tp::ROLE_CLIENT,
         flags: 0,

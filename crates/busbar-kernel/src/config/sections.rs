@@ -374,7 +374,7 @@ pub struct ClientAddressCfg {
 
 /// The `advanced` keys that moved to their own section: the old key (under `advanced`) and its new
 /// home. The one place a move is worded ([`moved_advanced_line`]).
-pub const MOVED_ADVANCED: [(&str, &str); 9] = [
+const MOVED_ADVANCED: [(&str, &str); 9] = [
     ("shutdown.deregister_delay", "shutdown.deregister_delay"),
     ("trusted_proxies", "client_address.trusted_proxies"),
     ("forwarded_header", "client_address.header"),
@@ -617,7 +617,7 @@ impl<'de> serde::de::Visitor<'de> for WorkerThreadsCount {
 /// The `advanced` keys that are no longer settings, each with what the engine does instead: the
 /// one place that is worded. An old configuration carrying one still loads (the configuration
 /// file, a settings patch, a document edit), and `config::resolve` says this line once per key.
-pub const REMOVED_ADVANCED: [(&str, &str); 2] = [
+const REMOVED_ADVANCED: [(&str, &str); 2] = [
     (
         "allow_destinations",
         "a private address is reached only by a registration that sets its own allow_private, \
@@ -705,8 +705,8 @@ pub fn default_response_headers_server_timing() -> bool {
 
 /// `x-busbar-route-policy` / `x-busbar-route-target` are suppressed by default (the same
 /// fingerprinting concern as `server_timing`); operators opt in.
-pub const DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY: bool = false;
-pub fn default_response_headers_route_policy() -> bool {
+const DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY: bool = false;
+fn default_response_headers_route_policy() -> bool {
     DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY
 }
 
@@ -725,14 +725,8 @@ pub struct ConfigMgmtCfg {
 pub const RECORDS_LABELS_MAX: usize = 8;
 
 /// Request headers that carry a credential: never a label, since a label is sealed into the audit
-/// chain and published with it.
-const RECORDS_LABELS_REFUSED: &[&str] = &[
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-api-key",
-    "x-admin-token",
-];
+/// chain and published with it. The one list of core's client credential fields, never a copy.
+const RECORDS_LABELS_REFUSED: &[&str] = &crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS;
 
 /// `records.user` (ADMIN-API-1.6 §3.5): what a unit's record keeps of the end user the plane
 /// projected. `off` (the default) keeps nothing.

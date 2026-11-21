@@ -90,6 +90,13 @@ crate::kind! {
             /// the whole bag) that holds a file-sink destination (`{path, rotate_mb?, keep?}`). Core rewrites
             /// it to `{"$dest": n}` before `check` and `open`.
             D_DEST_PATH = 0x4000;
+            /// 1.6 growth: the config position (RFC 6901 pointer text) where core writes the pull scopes its
+            /// metric producers declare, before `check` and `open`: a JSON array of `{"scope": n, "path": "/.."}`,
+            /// one per scope, in scope order. An image stating it serves exactly those scopes at those paths and
+            /// `render` is handed their ids; it states no D_SCOPE and names no scope id or path of its own.
+            /// At most once, only with M_RENDER, never beside D_SCOPE; else DescribeInvalid. The operator may not
+            /// write that position.
+            D_SCOPES_PATH = 0x4001;
         }
         consts {
             REQUIRED: u64 = 0;
@@ -129,7 +136,8 @@ crate::kind! {
             SAMPLE_QUANTILE: u32 = 2;
             SAMPLE_SUM: u32 = 3;
             SAMPLE_COUNT: u32 = 4;
-        /// pull scopes: the general registry, and the per-hook families (today's /metrics/hooks).
+        /// pull scopes: the general registry, and the per-hook families (today's /metrics/hooks). 1.6 growth: an
+        /// exporter takes the scope ids and paths core hands it at D_SCOPES_PATH instead of naming these.
             SCOPE_METRICS: u32 = 1;
             SCOPE_HOOKS: u32 = 2;
         /// Round 29, describe fact bit (dev's EXT_SPAN_RECORDS): this sink wants full span records on TRACES.
