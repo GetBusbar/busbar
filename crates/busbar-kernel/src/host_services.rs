@@ -227,6 +227,44 @@ const DEST_JUDGE_OPERATOR_INFRASTRUCTURE: &str = "BUSBAR-6014: dest.judge refuse
      operator-infrastructure egress class: that class belongs to a target the operator configured, \
      never to a host a plugin names; judge it in the default or open-web class";
 
+/// BUSBAR-6014: `dest.judge` refuses an egress class outside the defined `EGRESS_*` set. The guard
+/// refuses private addresses only for the classes it knows, so an undefined class fails CLOSED here:
+/// refused before the guard is asked, no address returned.
+const DEST_JUDGE_UNDEFINED_CLASS: &str = "BUSBAR-6014: dest.judge refuses an undefined \
+     egress class: judge a destination in the default, provider, open-web or loopback-allowed class";
+
+/// Whether `class` is one of the defined `EGRESS_*` classes.
+const fn defined_egress_class(class: u32) -> bool {
+    use busbar_contract::conn::codes::{
+        EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
+        EGRESS_PROVIDER,
+    };
+    matches!(
+        class,
+        EGRESS_DEFAULT
+            | EGRESS_PROVIDER
+            | EGRESS_OPERATOR_INFRASTRUCTURE
+            | EGRESS_OPEN_WEB
+            | EGRESS_LOOPBACK_ALLOWED
+    )
+}
+
+/// Logs and audits a plugin's `dest.judge` ABI-rule refusal, once per process.
+fn flag_dest_judge_refusal(what: &str) {
+    if !DEST_JUDGE_CLASS_FLAGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
+            "a plugin asked dest.judge under {what}; refused (logged once per process)"
+        );
+        crate::audit::auditlog::record_plugin_refusal(
+            crate::audit::auditlog::PluginRefusal::Op,
+            "plugin",
+            "dest.judge",
+            "BUSBAR-6014",
+        );
+    }
+}
+
 /// Whether the refusal of a plugin's operator-infrastructure `dest.judge` was already logged and
 /// audited (once per process: the service carries no caller).
 static DEST_JUDGE_CLASS_FLAGGED: std::sync::atomic::AtomicBool =
@@ -2960,20 +2998,12 @@ impl KernelServices {
         let explain = flags & svc::DEST_EXPLAIN != 0;
 
         if class == busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE {
-            if !DEST_JUDGE_CLASS_FLAGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                crate::diagnostics::diag_warn!(
-                    crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
-                    "a plugin asked dest.judge under the operator-infrastructure egress class; \
-                     refused (logged once per process)"
-                );
-                crate::audit::auditlog::record_plugin_refusal(
-                    crate::audit::auditlog::PluginRefusal::Op,
-                    "plugin",
-                    "dest.judge",
-                    "BUSBAR-6014",
-                );
-            }
+            flag_dest_judge_refusal("the operator-infrastructure egress class");
             return Ran::Now(Stored::refused(DEST_JUDGE_OPERATOR_INFRASTRUCTURE));
+        }
+        if !defined_egress_class(class) {
+            flag_dest_judge_refusal("an undefined egress class");
+            return Ran::Now(Stored::refused(DEST_JUDGE_UNDEFINED_CLASS));
         }
         let Some(j) = &self.judge else {
             return Ran::Now(Stored::refused(NO_DEST_JUDGE));
@@ -4168,6 +4198,10 @@ impl KernelServices {
         target: Destination<'_>,
         done: Judged,
     ) -> Option<Result<SocketAddr, u64>> {
+        // Fail closed on a class outside the EGRESS_* set: the guard knows only the defined ones.
+        if !defined_egress_class(target.egress_class) {
+            return Some(Err(svc::DEST_NO_HOST));
+        }
         let pin = |v: Admitted| v.map(|(addr, _)| addr).map_err(|r| r.verdict);
         match &self.judge {
             Some(j) => j
@@ -4184,6 +4218,9 @@ impl KernelServices {
         class: u32,
         done: Judged,
     ) -> Option<Result<SocketAddr, u64>> {
+        if !defined_egress_class(class) {
+            return Some(Err(svc::DEST_NO_HOST));
+        }
         if !dest.contains("://") {
             return self.judge_destination(
                 Destination {
