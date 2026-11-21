@@ -522,25 +522,6 @@ fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The LLM deployment these tests serve: one keyless OpenAI provider at the loopback `upstream`
-/// (a credential is never presented over plaintext), its reasoned plaintext acceptance, the model
-/// `test-model` and the pool `e2e` over it, and `block` (more keys of `pools:`, indented two spaces).
-fn served(tag: &str, upstream: &Scripted, block: &str) -> Deployment {
-    Deployment::new(tag)
-        .keyless_provider("mock", "openai", &upstream.url(""))
-        .section(&format!(
-            "pools:\n  models:\n    test-model:\n      provider: mock\n  \
-             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
-             e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
-        ))
-}
-
-/// One minted key that reaches every pool.
-fn key(node: &Node, name: &str) -> String {
-    node.mint(&json!({ "name": name, "allowed_pools": ["*"] }))
-        .token
-}
-
 /// The prometheus sink as an operator configures it (operations.md: the data listener's `/metrics`
 /// exists only when a Prometheus export is configured).
 const SCRAPE_SINK: &str = "  metrics: { module: prometheus, settings: { buffer_seconds: 60 } }\n";
