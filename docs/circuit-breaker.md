@@ -290,6 +290,7 @@ Probe behavior:
 - A 2xx probe recovers a tripped lane to Closed and clears all per-pool breaker cells for that lane. It bumps the lane's `ok` stat counter exactly once.
 - A failed probe records a failure against the per-pool breaker configuration (using the same disposition pipeline as organic traffic). This can trip a healthy-but-sick lane in `active` mode.
 - A lane with no configured key is skipped (probing it would only produce 401s and thrash the breaker).
+- Each probing lane gets one background task, and its first tick is skipped, so no probe goes out before traffic has established health.
 
 Choosing a mode: `none` is fine for pools with multiple members, one member going down will be detected on the first organic hit and failed over. Use `dead` when you care about prompt recovery without paying for constant probes. Use `active` when you operate a pool with few members and need pre-emptive trip-out of a dark backend.
 
