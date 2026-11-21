@@ -238,9 +238,18 @@ fn isolated() -> bool {
             .args(["--exact", &name, "--nocapture"])
             .env(CHILD, "1")
             .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap(),
     );
+    // The child's panic is on its stderr: drained while it runs (a full pipe would stall it) and
+    // carried, location first, in the failure this test reports.
+    let mut errors = child.0.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut text = String::new();
+        errors.read_to_string(&mut text).map(|_| text)
+    });
     let until = std::time::Instant::now() + Duration::from_secs(120);
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
@@ -253,9 +262,13 @@ fn isolated() -> bool {
                 .unwrap()
                 .read_to_string(&mut output)
                 .unwrap();
+            let errors = errors.join().unwrap().unwrap();
+            let panic = errors
+                .split_once("panicked at ")
+                .map_or("", |(_, panic)| panic);
             assert!(
                 status.success(),
-                "actual custody child failed: {status}: {output}"
+                "actual custody child failed: {status}: {panic}\n--- stderr:\n{errors}\n--- stdout:\n{output}"
             );
             assert!(
                 output.contains("custody assertions completed"),
