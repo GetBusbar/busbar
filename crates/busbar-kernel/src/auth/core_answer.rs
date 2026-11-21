@@ -206,14 +206,7 @@ pub fn in_dialect(core: CoreAnswer, rendered: Vec<ToClient>) -> CoreAnswer {
     answer
 }
 
-/// The `ClientRefusal` a row records and hands a plane to render.
+/// The `ClientRefusal` a row records and hands a plane to render (`cold::auth::answer`).
 pub fn client_refusal(row: &Row, text: &str) -> crate::refusal::ClientRefusal {
-    crate::refusal::ClientRefusal {
-        status: row.status,
-        code: row.code,
-        text: match row.text {
-            Some(fixed) => fixed.into(),
-            None => text.to_owned().into(),
-        },
-    }
+    crate::cold::auth::answer::client_refusal(row, text)
 }
