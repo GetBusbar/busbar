@@ -101,6 +101,7 @@ fn chain_guard_is_send_for_a_needs_fake() {
         deadline: Instant::now() + Duration::from_secs(60),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     };
     let mut drv = Driver::new(&needs, caller);
