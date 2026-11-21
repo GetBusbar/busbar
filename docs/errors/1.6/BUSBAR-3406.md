@@ -1,38 +1,20 @@
 ---
-title: "BUSBAR-3406: Migration widened a retired delegated admin scope to full"
+title: "BUSBAR-3406: Migration widened a retired delegated admin scope to full — RETIRED"
 description: "What Busbar error BUSBAR-3406 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-3406
 ---
 
 **Area:** Config (3xxx) · **Severity:** actionable · **Since:** 1.6.0
 
-## Message
-
-```text
-BUSBAR-3406: <entry>: <old> -> full (the delegated <old> scope is retired in 1.5.2; tighten to read-only if full is too broad). See https://getbusbar.com/docs/1.6/errors/BUSBAR-3406
-```
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
 
 ## What it means
 
-1.5.2 retired the delegated admin scopes. An auth chain entry or role binding that granted one is migrated to `full`, the nearest scope that keeps every call it allowed working, which may be broader than intended.
+RETIRED. Nothing emits this code: the 1.6 migration does not widen a retired delegated admin scope to `full`. A `max_admin_scope` other than `read-only` or `full` is refused by the config parse, naming the identity source, so nothing is silently broadened.
 
 ## How to fix it
 
-Review the named entry and tighten it to `read-only` if `full` is too broad.
-
-## Example
-
-```text
-auth:
-  admin_auth:
-    - oidc: { max_admin_scope: keys }
-```
-
-Busbar reports:
-
-```text
-BUSBAR-3406: auth.admin_auth entry 'oidc' max_admin_scope: keys -> full (the delegated keys scope is retired in 1.5.2; tighten to read-only if full is too broad). See https://getbusbar.com/docs/1.6/errors/BUSBAR-3406
-```
+Nothing emits this code. Write `read-only` or `full` (or omit the key for the default) where the refusal names it.
 
 ---
 

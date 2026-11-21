@@ -6,7 +6,7 @@
 //! async.
 
 use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::entry::Pure;
 use busbar_plugin_abi::host_side::needs::Needs;
@@ -16,7 +16,6 @@ use busbar_plugin_abi::records::RecErr;
 use busbar_plugin_abi::types::{Bytes, Str};
 use zerocopy::{Immutable, IntoBytes};
 
-use super::Chained;
 use crate::call::frame::pairs;
 use crate::call::{self, Frame, Mono, Sess};
 
@@ -230,7 +229,7 @@ impl Proxy {
         at: Mono,
         arg: PooledOut,
         op: u32,
-    ) -> impl Chained<'a> {
+    ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
         call::chain(&self.to, drv, ADMIN, at, AdminHead { op }, arg, true)
     }
 
