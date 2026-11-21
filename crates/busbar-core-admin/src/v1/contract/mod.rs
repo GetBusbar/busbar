@@ -302,6 +302,16 @@ pub struct InfoView {
     /// counter that mutation responses carry; compare this one to learn whether the configuration
     /// changed.
     pub config_generation: u64,
+    /// The digest of the effective configuration this generation runs: lowercase hex SHA-256 of
+    /// the canonical (key-sorted) JSON of its sanitized configured view, where a secret is only
+    /// its reference, never its value. The same on a reload of the same configuration, changed by
+    /// a change to any section; equal to `GET /config` `config_digest` of the same generation.
+    /// Null when the generation captured no configured view.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub config_digest: Option<String>,
     /// Conditions an operator should know about this process, oldest first; empty normally.
     pub warnings: Vec<InfoWarning>,
     /// Whether this binary runs a validated crypto module, and the linked backend's validation
@@ -1045,6 +1055,14 @@ pub struct EffectiveConfigView {
     /// The durable config generation at the time of this read (see `InfoView.config_generation`):
     /// the number inside the config-plane ETag, and the one to compare across reads and restarts.
     pub config_generation: u64,
+    /// The digest of the effective configuration of this read's generation (see
+    /// `InfoView.config_digest`): compare it with a desired configuration's digest to detect
+    /// drift. Null when the generation captured no configured view.
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub config_digest: Option<String>,
     pub auth: AuthView,
     /// Each configured plane's own configuration, keyed by its instance id: exactly the `config`
     /// `GET /kinds/{kind}/instances/{id}` serves for that plane (its declared root section and the
