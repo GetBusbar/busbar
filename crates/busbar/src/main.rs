@@ -1570,6 +1570,7 @@ async fn run(
             None,
             admin_trust_decide,
             root::adapters::BreakerPolicy::new(),
+            Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         )
         .unwrap_or_else(|error| die(format!("admin persistence admission refused: {error:?}"))),
         None => admin_router,

@@ -3922,6 +3922,7 @@
         "properties": {
           "actions": {
             "items": {
+              "additionalProperties": false,
               "properties": {
                 "effect": {
                   "const": "mutation"
@@ -3957,6 +3958,7 @@
                   "const": "explicit_top_level_set_remove"
                 },
                 "source": {
+                  "additionalProperties": false,
                   "properties": {
                     "authority": {
                       "const": "kind_root"
@@ -4058,6 +4060,7 @@
             "type": "array"
           },
           "management": {
+            "additionalProperties": false,
             "description": "Availability describes a source mapping, not permission or guaranteed writability. Lifecycle schema is not the complete raw authoring grammar; source/precedence is revalidated at commit.",
             "properties": {
               "available": {
