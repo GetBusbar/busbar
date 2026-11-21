@@ -200,7 +200,7 @@ impl std::fmt::Display for HeldUnion<'_> {
                     }
                     first = false;
                     write!(f, "{kind} [")?;
-                    self.write_values(f, |c| c.cap(&kind))?;
+                    self.write_values(f, |c| c.cap(kind))?;
                     f.write_str("]")?;
                 }
                 Ok(())
