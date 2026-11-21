@@ -1861,4 +1861,98 @@ mod tests {
         let plan = plan_order(&kinds, &[], &mut |_| Ok(vec![])).unwrap();
         assert_eq!(plan, [(1, Rest), (0, Rest)]);
     }
+
+    /// A binder that binds nothing: `max_out_of` never reaches it.
+    struct NoBinder;
+    impl ConfigBinder for NoBinder {
+        fn bind(
+            &self,
+            _: u64,
+            config: &[u8],
+            _: &[&str],
+            _: &[&str],
+            _: &[&str],
+            _: &[&str],
+        ) -> Result<Vec<u8>, BindError> {
+            Ok(config.to_vec())
+        }
+        fn resolve_refs<'a>(
+            &'a self,
+            _: u64,
+            _: u32,
+            bound: Vec<u8>,
+            _: &'a dyn RefSource,
+        ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<SecureVec, BindError>>
+        {
+            Box::pin(async move { Ok(SecureVec::from(bound)) })
+        }
+        fn unbind(&self, _: u64) {}
+        fn unbind_refs(&self, _: u64, bound: &[u8]) -> Result<Vec<u8>, BindError> {
+            Ok(bound.to_vec())
+        }
+        fn secret(&self, _: u64, _: u32) -> Option<busbar_contract::secret_ref::SecretRef> {
+            None
+        }
+        fn trust(&self, _: u64, _: u32) -> Option<Arc<busbar_ports::binder::TrustAnchor>> {
+            None
+        }
+        fn dest(&self, _: u64, _: u32) -> Option<Arc<busbar_ports::binder::DestDef>> {
+            None
+        }
+    }
+
+    fn registry_over(ceilings: crate::instance::Ceilings) -> Registry {
+        let images = crate::instance::ImagesBuilder::new(
+            &busbar_plugin_abi::host_side::host_vt::HOST,
+            Arc::new(crate::instance::SlotTable::new()),
+            ceilings,
+        )
+        .finish();
+        Registry::new(
+            images,
+            Arc::new(NoBinder),
+            Arc::new(crate::process::InstanceIds::default()),
+        )
+    }
+
+    fn declaring_max_out(kind: KindCode, bytes: u64) -> Described {
+        let mut r = Reply::new();
+        r.put_pod(tag::D_MAX_OUT, &U64Rec { value: bytes }).unwrap();
+        let rec = Records::new(r.as_bytes()).next().unwrap().unwrap();
+        Described {
+            kind,
+            methods: 0,
+            facts: 0,
+            items: vec![(rec.tag, rec.body.to_vec())],
+            schema: None,
+            metrics: Vec::new(),
+        }
+    }
+
+    /// v1.5.5: a plane's output ceiling is the inbound body cap (`limits.request_body_max_bytes`, 32 MiB when
+    /// unconfigured), not the 1 MiB other kinds get, so a plane may declare a D_MAX_OUT above 1 MiB (PS-6
+    /// same_protocol_bytes) and is clamped at the body cap.
+    #[test]
+    fn a_plane_max_out_follows_the_request_body_cap_not_the_one_mib_ceiling() {
+        use busbar_contract::transport::registry::DEFAULT_REQUEST_BODY_MAX_BYTES as BODY;
+        let registry = registry_over(crate::instance::Ceilings::DEFAULT);
+        let eight = 8 << 20;
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Plane, eight as u64)),
+            eight
+        );
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Plane, (BODY as u64) * 2)),
+            BODY
+        );
+        // Every other kind keeps its own ceiling.
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Transport, eight as u64)),
+            crate::instance::Ceilings::DEFAULT.max_out
+        );
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Store, (BODY as u64) * 2)),
+            crate::instance::Ceilings::DEFAULT.max_out_store
+        );
+    }
 }
