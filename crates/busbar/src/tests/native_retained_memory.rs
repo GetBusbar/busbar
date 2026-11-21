@@ -261,8 +261,13 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         let warm_sizes = busbar_contract::size_census::snapshot();
         // Bisection: refused calls (no route serves the model: sealed and audited, no upstream,
         // no money) before the priced ones.
+        busbar_contract::size_census::TRACE.store(true, std::sync::atomic::Ordering::Relaxed);
         serve(&client, addr, "no-such-model", false, CALLS).await;
         let (refused, refused_held) = settled_heap(&fixture).await;
+        busbar_contract::size_census::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
+        for (stack, count) in busbar_contract::size_census::take_stacks().iter().take(12) {
+            println!("native_retained_memory: 192B stack x{count}:\n{stack}");
+        }
         let refused_sizes = busbar_contract::size_census::snapshot();
         let per_refused = (refused - warm) / CALLS as i128;
         let warm = refused;
