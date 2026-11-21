@@ -962,6 +962,9 @@ async fn run(
             );
             fresh_record_bootstrap = result.record_bootstrap;
             if !command.continues_serving() {
+                // Hand the first start over while the Store is still open: past this return
+                // the Store and its native instance close before `main` exits.
+                root::exit::hand_over_before_return();
                 return None;
             }
             // The explicit fresh-instance action resumes every ordinary admission below. The same
@@ -2238,6 +2241,11 @@ mod native_opens_no_money;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_full_journal.rs"]
 mod native_full_journal;
+
+/// A kept-alive connection's stalled request is ended at its own deadline, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_connection_clocks.rs"]
+mod native_connection_clocks;
 
 #[cfg(all(test, unix))]
 #[test]
