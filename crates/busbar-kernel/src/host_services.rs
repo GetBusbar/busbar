@@ -227,6 +227,44 @@ const DEST_JUDGE_OPERATOR_INFRASTRUCTURE: &str = "BUSBAR-6014: dest.judge refuse
      operator-infrastructure egress class: that class belongs to a target the operator configured, \
      never to a host a plugin names; judge it in the default or open-web class";
 
+/// BUSBAR-6014: `dest.judge` refuses an egress class outside the defined `EGRESS_*` set. The guard
+/// refuses private addresses only for the classes it knows, so an undefined class fails CLOSED here:
+/// refused before the guard is asked, no address returned.
+const DEST_JUDGE_UNDEFINED_CLASS: &str = "BUSBAR-6014: dest.judge refuses an undefined \
+     egress class: judge a destination in the default, provider, open-web or loopback-allowed class";
+
+/// Whether `class` is one of the defined `EGRESS_*` classes.
+const fn defined_egress_class(class: u32) -> bool {
+    use busbar_contract::conn::codes::{
+        EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
+        EGRESS_PROVIDER,
+    };
+    matches!(
+        class,
+        EGRESS_DEFAULT
+            | EGRESS_PROVIDER
+            | EGRESS_OPERATOR_INFRASTRUCTURE
+            | EGRESS_OPEN_WEB
+            | EGRESS_LOOPBACK_ALLOWED
+    )
+}
+
+/// Logs and audits a plugin's `dest.judge` ABI-rule refusal, once per process.
+fn flag_dest_judge_refusal(what: &str) {
+    if !DEST_JUDGE_CLASS_FLAGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
+            "a plugin asked dest.judge under {what}; refused (logged once per process)"
+        );
+        crate::audit::auditlog::record_plugin_refusal(
+            crate::audit::auditlog::PluginRefusal::Op,
+            "plugin",
+            "dest.judge",
+            "BUSBAR-6014",
+        );
+    }
+}
+
 /// Whether the refusal of a plugin's operator-infrastructure `dest.judge` was already logged and
 /// audited (once per process: the service carries no caller).
 static DEST_JUDGE_CLASS_FLAGGED: std::sync::atomic::AtomicBool =
@@ -887,6 +925,8 @@ impl Drop for WorkOpening {
 type NativeClaimKey = (Arc<str>, RecordSchemaId, String);
 #[derive(Clone, Copy)]
 struct NativeClaimAttempt {
+    /// The earliest instant an earlier spend of the key binds this claim (store seconds).
+    issued_at: u64,
     expires_at: u64,
     pending: Option<crate::persistence::scoped::PendingClaim>,
     driving: bool,
@@ -2958,20 +2998,12 @@ impl KernelServices {
         let explain = flags & svc::DEST_EXPLAIN != 0;
 
         if class == busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE {
-            if !DEST_JUDGE_CLASS_FLAGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                crate::diagnostics::diag_warn!(
-                    crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
-                    "a plugin asked dest.judge under the operator-infrastructure egress class; \
-                     refused (logged once per process)"
-                );
-                crate::audit::auditlog::record_plugin_refusal(
-                    crate::audit::auditlog::PluginRefusal::Op,
-                    "plugin",
-                    "dest.judge",
-                    "BUSBAR-6014",
-                );
-            }
+            flag_dest_judge_refusal("the operator-infrastructure egress class");
             return Ran::Now(Stored::refused(DEST_JUDGE_OPERATOR_INFRASTRUCTURE));
+        }
+        if !defined_egress_class(class) {
+            flag_dest_judge_refusal("an undefined egress class");
+            return Ran::Now(Stored::refused(DEST_JUDGE_UNDEFINED_CLASS));
         }
         let Some(j) = &self.judge else {
             return Ran::Now(Stored::refused(NO_DEST_JUDGE));
@@ -3026,7 +3058,7 @@ impl KernelServices {
                 return submit_async(pool, later, async move {
                     match records.rows.get(schema, &key).await {
                         Ok(Some(value)) => {
-                            native_record_found(value.expose(&crate::seal::lend()).clone())
+                            native_record_found(value.into_exposed(&crate::seal::lend()))
                         }
                         Ok(None) => Stored::ready(svc::ABSENT),
                         Err(_) => failed(STORE_FAILED),
@@ -3087,7 +3119,7 @@ impl KernelServices {
                                 return failed(STORE_FAILED);
                             }
                             key.drain(..scope);
-                            rows.push((key, value.expose(&crate::seal::lend()).clone()));
+                            rows.push((key, value.into_exposed(&crate::seal::lend())));
                         }
                         cursor = page.next;
                         if cursor.is_none() {
@@ -3126,10 +3158,13 @@ impl KernelServices {
             let Some(pool) = self.pool() else {
                 return Ran::Now(failed(NO_POOL));
             };
-            let Some(expires_ms) = (self.wall_ms)().checked_add(ttl_ms) else {
+            let wall_ms = (self.wall_ms)();
+            let Some(expires_ms) = wall_ms.checked_add(ttl_ms) else {
                 return Ran::Now(Stored::refused(EXPIRY_OVERFLOW));
             };
             let expires_at = expires_ms.div_ceil(1000);
+            // A spend of the same key binds this claim when it fell inside the window before now.
+            let issued_at = wall_ms.saturating_sub(ttl_ms) / 1000;
             if store
                 .register_claim_scope(caller.namespace(), kind)
                 .is_err()
@@ -3154,6 +3189,7 @@ impl KernelServices {
                 let attempt = claims
                     .entry(claim_key.clone())
                     .or_insert(NativeClaimAttempt {
+                        issued_at,
                         expires_at,
                         pending: None,
                         driving: false,
@@ -3181,7 +3217,12 @@ impl KernelServices {
                     Some(pending) => scoped.retry_claim(kind.as_str(), pending).await,
                     None => {
                         scoped
-                            .redeem(kind.as_str(), token, attempt.expires_at)
+                            .redeem_since(
+                                kind.as_str(),
+                                token,
+                                attempt.issued_at,
+                                attempt.expires_at,
+                            )
                             .await
                     }
                 };
@@ -4157,6 +4198,10 @@ impl KernelServices {
         target: Destination<'_>,
         done: Judged,
     ) -> Option<Result<SocketAddr, u64>> {
+        // Fail closed on a class outside the EGRESS_* set: the guard knows only the defined ones.
+        if !defined_egress_class(target.egress_class) {
+            return Some(Err(svc::DEST_NO_HOST));
+        }
         let pin = |v: Admitted| v.map(|(addr, _)| addr).map_err(|r| r.verdict);
         match &self.judge {
             Some(j) => j
@@ -4173,6 +4218,9 @@ impl KernelServices {
         class: u32,
         done: Judged,
     ) -> Option<Result<SocketAddr, u64>> {
+        if !defined_egress_class(class) {
+            return Some(Err(svc::DEST_NO_HOST));
+        }
         if !dest.contains("://") {
             return self.judge_destination(
                 Destination {
