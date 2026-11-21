@@ -20,7 +20,7 @@ use busbar_ports::CallCx;
 use crate::c_cancel_inflight::{counting_waker, poll_once, rig, spec, YieldNeeds};
 
 #[test]
-#[ignore = "blocked (re-checked 2026-11-16) on #271: busbar-ffi host.rs `Drop for Chain` and `Drop for Session` (cancel) and `Drop for Instance` (close) call the plugin outside `driver::step` and discard its Status (`let _ = cancel_raw(..)`, `let _ = close(..)`), so a Drop that panics there answers FAULT to nobody: no `report_fault`, no quarantine, no `plugin_fault` audit (busbar-ffi is owner-pinned, unsafe.yaml). The session half also needs a session-kind (plane/transport) fixture built with plugin!, none in busbar-plugin-test. The no-abort half for a chain future's Drop (cancel) and the plugin value's Drop (close) runs as the sibling test below"]
+#[ignore = "blocked on #271, the close half only: a chain's cancel (ChainGuard::cancel) and a session's (busbar-ffi CancelScope, driver::session_cancel) run watched as their slot and report FAULT (a_panicking_chain_cancel_is_watched_and_quarantines_its_instance, a_panicking_session_cancel_is_watched_and_quarantines_its_instance below); `Drop for Instance` (close) runs under entry::guard but its Status is still discarded (busbar-ffi host.rs `let _ = close(..)`), so a close that panics is audited nowhere. The no-abort half runs as a_panicking_drop_in_cancel_or_close_does_not_abort"]
 fn drop_panic_in_cancel_or_close_faults_and_quarantines() {
     todo!("owner: W1-L2 (C-PANIC-CANCEL)")
 }
@@ -502,4 +502,208 @@ fn cancel_at_full_output_depth_restores_the_enclosing_watch_on_success_and_fault
         });
         assert_guarded_cancel_before_release();
     }
+}
+
+/// A client transport whose session's `Drop` records the entry scope it runs in (the owner slot and whether the
+/// watchdog scanner sees `ENTRY_CANCEL` for it) and then panics, inside the plugin's `cancel` entry: a session
+/// handle dropped without `end` is cancelled. No `unsafe`: the glue is `plugin!`'s output.
+mod session_fixture {
+    use std::sync::{Mutex, PoisonError};
+
+    use busbar_plugin_abi::fail::{failed, refused, Fail};
+    use busbar_plugin_abi::host::Host;
+    use busbar_plugin_abi::host_side::watch;
+    use busbar_plugin_abi::need::ChainBytes;
+    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_abi::records::{Out, Writer};
+    use busbar_plugin_abi::transport::{self as tp, tag, ConnInfo};
+    use busbar_plugin_abi::types::{Bytes, Slice};
+    use busbar_plugin_abi::Transport;
+    use busbar_ports::transport::ConnIn;
+
+    /// (the slot `begin` ran as, the slot the cancel ran as, whether ENTRY_CANCEL was watched for it).
+    pub(super) type Seen = (Option<u32>, Option<u32>, bool);
+    static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
+
+    pub(super) fn take() -> Vec<Seen> {
+        std::mem::take(&mut *SEEN.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub struct Dial;
+
+    pub struct Fused {
+        slot: Option<u32>,
+    }
+
+    impl Drop for Fused {
+        fn drop(&mut self) {
+            let watched = std::cell::Cell::new(false);
+            watch::scan(
+                |slot, entry| {
+                    if Some(slot) == self.slot && entry == watch::ENTRY_CANCEL {
+                        watched.set(true);
+                    }
+                    (u32::MAX, 0)
+                },
+                |_, _, _, _| {},
+            );
+            SEEN.lock().unwrap_or_else(PoisonError::into_inner).push((
+                self.slot,
+                watch::current_slot(),
+                watched.get(),
+            ));
+            panic!("C-PANIC-CANCEL: a session's Drop panics during cancel");
+        }
+    }
+
+    impl Open for Dial {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Dial)
+        }
+
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(tp::M_BEGIN | tp::M_INGEST | tp::M_EMIT | tp::M_OFFER)
+                .facts(tp::FB_CLIENT)
+                .schema(r#"{"type":"object"}"#);
+        }
+    }
+
+    impl Transport for Dial {
+        type Session = Fused;
+
+        fn begin(&self, _h: &Host, conn: &ConnInfo<'_>, out: &mut Out<'_>) -> Result<Fused, Fail> {
+            if conn.role != tp::ROLE_CLIENT {
+                return Err(Fail::refused(refused::R_UNSUPPORTED));
+            }
+            out.put_pod(
+                tag::SESSION,
+                &tp::SessionRec {
+                    flags: 0,
+                    stream_window: 0,
+                    conn_window: 0,
+                    _r: 0,
+                },
+            )
+            .map_err(|_| Fail::failed(failed::F_LIMIT))?;
+            Ok(Fused {
+                slot: watch::current_slot(),
+            })
+        }
+
+        fn ingest(
+            &self,
+            _h: &Host,
+            _s: &mut Fused,
+            _bytes: Bytes<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn emit(
+            &self,
+            _h: &Host,
+            _s: &mut Fused,
+            _stream: u64,
+            _pieces: u32,
+            _arg: u32,
+            _credit: u64,
+            _parts: Slice<'_, Bytes<'_>>,
+            _out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn offer(&self, _h: &Host, role: u32, out: &mut Out<'_>) -> Result<(), Fail> {
+            match role {
+                tp::ROLE_CLIENT => out
+                    .put_text(tag::ALPN, "http/1.1")
+                    .map_err(|_| Fail::failed(failed::F_LIMIT)),
+                tp::ROLE_SERVER => Ok(()),
+                _ => Err(Fail::refused(refused::R_UNSUPPORTED)),
+            }
+        }
+    }
+
+    busbar_plugin_abi::plugin!(Transport, Dial, name: "fixture-panic-session-cancel");
+
+    /// A client connection to dial.
+    pub(super) fn conn() -> ConnIn<'static> {
+        ConnIn {
+            role: tp::ROLE_CLIENT,
+            flags: 0,
+            alpn: "http/1.1",
+            sni: "provider.example",
+            peer: "198.51.100.7:443",
+            local: "192.0.2.2:50001",
+            tls_peer_cert: &[],
+            leftover: &[],
+            head: &[],
+            local_fingerprint: "",
+            mono_ns: 1,
+        }
+    }
+}
+
+/// GetBusbar/busbar#271, the session arm: a session handle dropped without `end` is cancelled inline as its
+/// instance's slot under the watchdog word `ENTRY_CANCEL` (as a chain's cancel is), and a FAULT its `cancel`
+/// answers (the session's `Drop` panicked) is the instance's: one `plugin_fault` audit, the instance quarantined,
+/// so its next `begin` is refused before any plugin entry. The owner is restored afterwards.
+#[test]
+fn a_panicking_session_cancel_is_watched_and_quarantines_its_instance() {
+    use busbar_plugin_abi::host_side::watch;
+    use busbar_plugin_test::suites::harness::Harness;
+    use busbar_plugin_test::FakeNeeds;
+    use busbar_ports::transport::{TransportOut, TransportPort};
+
+    let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let harness = Harness::admit(session_fixture::PLUGIN.plugin(), FakeNeeds::default())
+        .unwrap_or_else(|r| panic!("admit the session fixture: {r:?}"));
+    let port = harness
+        .open_transport("session-cancel-fault", b"{}")
+        .unwrap_or_else(|e| panic!("open session-cancel-fault: {e:?}"));
+    let capture = crate::min3_store::Capture::default();
+    let _capture = capture.install();
+    session_fixture::take();
+
+    let session = port
+        .begin(&session_fixture::conn(), &mut |_o: TransportOut<'_>| {})
+        .unwrap_or_else(|e| panic!("begin: {e:?}"));
+    drop(session);
+
+    let seen = session_fixture::take();
+    assert_eq!(seen.len(), 1, "one cancel dropped the session: {seen:?}");
+    let (expected, observed, watched) = seen[0];
+    assert!(expected.is_some(), "begin ran as the instance's slot");
+    assert_eq!(
+        observed, expected,
+        "the session's cancel runs as its instance's slot"
+    );
+    assert!(
+        watched,
+        "the scanner sees ENTRY_CANCEL for the instance's slot"
+    );
+    assert_eq!(
+        watch::current_slot(),
+        None,
+        "entry owner restored after the cancel"
+    );
+    assert_one_cancel_fault(&capture, "session-cancel-fault", false);
+    assert!(
+        matches!(
+            port.begin(&session_fixture::conn(), &mut |_o: TransportOut<'_>| {}),
+            Err(busbar_ports::PortError::Call(
+                busbar_plugin_abi::fail::CallError::Quarantined
+            ))
+        ),
+        "the faulted instance refuses its next begin before plugin entry"
+    );
+    assert!(
+        session_fixture::take().is_empty(),
+        "the refused begin made no session to cancel"
+    );
 }

@@ -41,7 +41,9 @@ pub(super) async fn serve_at(
         "providers": {},
         "public_url": origin,
         "oauth_as": oauth.authoring(&busbar_kernel::seal::acquire()),
-        "auth": {"chain":[],"admin_auth":[]},
+        // No `admin_auth`: the closed default chain over the fixture's operator credential
+        // (`admin_auth: []`, the open admin posture, is refused in 1.6.0).
+        "auth": {"chain":[]},
         "admin_listen": admin_listen,
         "advanced": {},
     });
@@ -54,11 +56,13 @@ pub(super) async fn serve_at(
         let credential = directory.join("operator-token");
         std::fs::write(&credential, "oauth-consent-route-operator")
             .expect("write test operator input");
-        let operator = busbar_kernel::config::operator_provider();
+        // The operator credential in its 1.6 form: the SHA-256 of the token as `settings`.
+        let operator = crate::root::test_plugins::bind_operator();
         document["auth"]["admin_auth"] = serde_json::json!([operator]);
         document["identity-providers"] = serde_json::json!({});
         document["identity-providers"][operator] = serde_json::json!({
-            "module":operator,"token":{"file":credential},
+            "module": operator,
+            "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&credential) },
         });
     }
     let app = application_with_document(document).await;
