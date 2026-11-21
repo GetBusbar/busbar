@@ -24,9 +24,9 @@ use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER,
-    W_MODEL, W_STICKY, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
+    P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY,
+    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -35,8 +35,8 @@ use busbar_ports::plane::TargetIn;
 use busbar_ports::{FactVal, PortError};
 
 use super::port_session::{
-    hand_out, within_budget, AttemptItem, Calls, Effects, SessionError, Task, ToClient, UpExchange,
-    Violation,
+    hand_out, within_budget, AttemptItem, Calls, ClientSink, Effects, SessionError, Task, ToClient,
+    UpExchange, Violation,
 };
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
@@ -59,9 +59,39 @@ pub struct Wants {
     pub upstream: Option<Box<str>>,
     /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
     pub sticky: Option<Box<str>>,
+    /// W_SIGHT: the FORWARD is the operator's sighting fetch of its W_UPSTREAM member, never a
+    /// forwarded request. Only an operator egress walks it (`port_egress`); every other walk that
+    /// reads it reaches no member.
+    pub sight: bool,
+    /// W_NEEDS: the capacities a member must carry to be walked, one per name, in the order first stated.
+    pub needs: Vec<Need>,
+}
+
+/// One need of a request (W_NEEDS `<want-key>=<decimal u64>`): the member must carry the tag
+/// `capacity.<name>` at or above `at_least`. The name is the plane's own (D_WANT_KEY), opaque to core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Need {
+    pub name: Box<str>,
+    pub at_least: u64,
+}
+
+/// The name a FORWARD's walk is resolved on and the key's grant judged on (Approve): the member or
+/// member group the request names (W_MEMBER), else the one member it pins (W_UPSTREAM). A pinned walk
+/// reaches that member alone, so the grant judged is the member's own, never that of the registration
+/// walk it belongs to (a name no grant of the member's kind states). Neither named: the configured
+/// registration default.
+#[must_use]
+pub fn walk_selector<'a>(member: Option<&'a str>, upstream: Option<&'a str>) -> Option<&'a str> {
+    member.or(upstream)
 }
 
 impl Wants {
+    /// [`walk_selector`] of this FORWARD's wants.
+    #[must_use]
+    pub fn walk_selector(&self) -> Option<&str> {
+        walk_selector(self.member.as_deref(), self.upstream.as_deref())
+    }
+
     #[must_use]
     pub fn from_facts(facts: &[(u32, FactVal)]) -> Self {
         let mut wants = Wants::default();
@@ -75,6 +105,12 @@ impl Wants {
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
+                (W_SIGHT, FactVal::U(n)) => wants.sight = *n != 0,
+                (W_NEEDS, FactVal::Text(t)) => {
+                    if let Some(need) = Need::read(t) {
+                        wants.raise(need);
+                    }
+                }
                 (W_STICKY, FactVal::Text(t)) if t.len() <= STICKY_MAX => {
                     wants.sticky = Some(t.clone());
                 }
@@ -87,6 +123,29 @@ impl Wants {
         wants.member = wants.member.or(legacy_member);
         wants.sticky = wants.sticky.or(legacy_sticky);
         wants
+    }
+
+    /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
+    pub fn raise(&mut self, need: Need) {
+        match self.needs.iter_mut().find(|held| held.name == need.name) {
+            Some(held) => held.at_least = held.at_least.max(need.at_least),
+            None => self.needs.push(need),
+        }
+    }
+}
+
+impl Need {
+    /// One W_NEEDS text, `<want-key>=<decimal u64>`; `None` for any other shape.
+    #[must_use]
+    pub fn read(text: &str) -> Option<Self> {
+        let (name, least) = text.split_once('=')?;
+        if name.is_empty() || least.is_empty() || !least.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            name: name.into(),
+            at_least: least.parse().ok()?,
+        })
     }
 }
 
@@ -131,6 +190,9 @@ pub struct Candidate {
     pub params: Vec<(Box<str>, Box<str>)>,
 }
 
+/// How many of a member's configured parameters one target lends from the call's own frame.
+const PARAMS_INLINE: usize = 8;
+
 impl Candidate {
     /// The walk this candidate came out of, exactly as the admitted walk named it: what a
     /// re-resolution of the same target is asked for beside [`Self::qualified_member`].
@@ -162,14 +224,12 @@ impl Candidate {
             TargetIdentity::Registration => (dialect, model),
             TargetIdentity::Model { dialect, model } => (dialect.as_ref(), model.as_ref()),
         };
-        let params: Vec<Pair<'_>> = self
-            .params
-            .iter()
-            .map(|(k, v)| Pair {
-                name: Str::new(k),
-                value: Bytes::new(v.as_bytes()),
-            })
-            .collect();
+        // The params are lent in this call's frame; a member with more than `PARAMS_INLINE` spills to the heap.
+        let mut params = smallvec::SmallVec::<[Pair<'_>; PARAMS_INLINE]>::new();
+        params.extend(self.params.iter().map(|(k, v)| Pair {
+            name: Str::new(k),
+            value: Bytes::new(v.as_bytes()),
+        }));
         f(&TargetIn {
             attempt,
             flags: self.flags,
@@ -457,6 +517,9 @@ struct Fed {
     gone: bool,
     /// What the answers asked of a message exchange (an upgrade session's; empty for every other).
     asked: super::port_duplex::Asked,
+    /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
+    /// attempt failed FC_RETRY_ELSEWHERE.
+    needs: Vec<Need>,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -477,6 +540,15 @@ async fn step<K: Calls + ?Sized>(
         fed.asked.take(&mut answer);
     }
     fed.client.extend(answer.client);
+    fed.needs.extend(
+        answer
+            .facts
+            .iter()
+            .filter_map(|(key, value)| match (*key, value) {
+                (W_NEEDS, FactVal::Text(text)) => Need::read(text),
+                _ => None,
+            }),
+    );
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
     }
@@ -523,8 +595,25 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
         fed.gone = relayed.gone;
         return Ok(fed);
     }
+    // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
+    // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
+    // when it next speaks; the unit then settles once, billed what its plane stated before it.
+    let cut = effects
+        .client()
+        .and_then(|sink: &dyn ClientSink| sink.cut());
     loop {
-        match reply.rest.next().await {
+        let next = match &cut {
+            Some(cut) => tokio::select! {
+                biased;
+                () = cut.cancelled() => {
+                    fed.gone = true;
+                    return Ok(fed);
+                }
+                next = reply.rest.next() => next,
+            },
+            None => reply.rest.next().await,
+        };
+        match next {
             Ok(Some(Chunk::Body(bytes))) => {
                 if !bytes.is_empty() && !step(task, &mut fed, P_BODY, &bytes, effects).await? {
                     return Ok(fed);
@@ -612,9 +701,11 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     }
     let mut attempts = 0_u32;
     let mut local_quota = false;
+    // The wants the later members are walked under, once an FC_RETRY_ELSEWHERE failure raised a need.
+    let mut raised: Option<Wants> = None;
     routed(effects, None);
     loop {
-        let Some(member) = members.next(wants).await else {
+        let Some(member) = members.next(raised.as_ref().unwrap_or(wants)).await else {
             return Ok(Attempted::Exhausted {
                 attempts,
                 local_quota,
@@ -632,7 +723,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             class: FC_SERVER,
             retry_after_s: 0,
         };
-        let fed = if task.selected_attempts() {
+        let mut fed = if task.selected_attempts() {
             let Some(prepared) =
                 task.prepare_selected(&member, attempts, dialect, model, effects)?
             else {
@@ -714,6 +805,14 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                     retry_after_s: a.retry_after_s,
                 },
             );
+            // This member cannot serve the request and another may: the need it stated is the one the
+            // later members must meet. A need beside any other failure raises nothing.
+            if a.class == FC_RETRY_ELSEWHERE && !fed.needs.is_empty() {
+                let later = raised.get_or_insert_with(|| wants.clone());
+                for need in std::mem::take(&mut fed.needs) {
+                    later.raise(need);
+                }
+            }
             continue;
         }
         task.served_attempt()?;

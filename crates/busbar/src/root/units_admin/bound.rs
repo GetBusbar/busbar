@@ -482,14 +482,31 @@ fn trust_key_answer(row: &KeyRow) -> Result<AdminAnswer, GovernanceError> {
 }
 
 /// `GET /trust` (r3 §3.1): served from the serving kernel's trust book through the one
-/// projection; 503 when no native trust custody is installed, never an empty success (§6).
-pub(crate) fn trust_list_effect(
+/// projection, one keyset page per read (`cursor`, `limit` as every admin list takes them, refused
+/// first); 503 when no native trust custody is installed, never an empty success (§6).
+pub(crate) async fn trust_list_effect(
     kernel: Option<&Arc<KernelServices>>,
+    target: &str,
 ) -> Result<AdminAnswer, GovernanceError> {
+    use busbar_core_admin::trust_inventory::TRUST_LIST_OP;
+    use busbar_core_admin::v1::contract::LIST_LIMIT_DEFAULT;
+    let uri = target.parse().map_err(|_| GovernanceError::Validation)?;
+    let axum::extract::Query(query) =
+        axum::extract::Query::<HashMap<String, String>>::try_from_uri(&uri)
+            .map_err(|_| GovernanceError::Validation)?;
+    let window = match busbar_core_admin::v1::json::cursor::window(
+        &query,
+        TRUST_LIST_OP,
+        "",
+        LIST_LIMIT_DEFAULT,
+    ) {
+        Ok(window) => window,
+        Err(response) => return super::refusal_answer(*response).await,
+    };
     let readout = kernel
         .cloned()
         .map(busbar_kernel::trust::TrustReadout::over);
-    match busbar_core_admin::trust_inventory::trust_list_body(readout.as_ref()) {
+    match busbar_core_admin::trust_inventory::trust_list_body(readout.as_ref(), &window) {
         Ok(body) => Ok(super::json_answer(body)),
         Err(why) => Ok(refused_reason("service_unavailable", &why.0, &no_details())),
     }
@@ -497,17 +514,18 @@ pub(crate) fn trust_list_effect(
 
 /// The trust arms run only for a resolved principal (r3 §4.3): never the unresolved fallback.
 pub(crate) fn trust_actor_unresolved(verb: busbar_core_admin::KernelVerb) -> AdminAnswer {
-    trust_effect(
-        refused_reason(
-            "scope_insufficient",
-            "a trust decision needs a resolved principal",
-            &json::json!({
-                "needed_scope": "full",
-                "needed_verb": busbar_core_admin::verb_name(verb),
-            }),
-        ),
-        "not_applied",
-    )
+    use busbar_kernel::admin::gate;
+    let full = busbar_contract::authz::Scope::Full.as_str();
+    let mut refused = refused_reason(
+        gate::REASON_INSUFFICIENT_SCOPE,
+        "a trust decision needs a resolved principal",
+        &gate::scope_details_for(full, busbar_core_admin::verb_name(verb)),
+    );
+    refused.headers.push((
+        "www-authenticate".to_string(),
+        gate::insufficient_scope_challenge(full),
+    ));
+    trust_effect(refused, "not_applied")
 }
 
 /// The request's `Idempotency-Key`, as [`replayable`] keys it: the operation a decision records.
@@ -813,7 +831,11 @@ pub(crate) fn live_planes(app: Arc<busbar_kernel::state::AppHandle>) -> PlaneLoo
         busbar_kernel::plane_driver::registry::plane_decls()
             .iter()
             .map(|decl| decl.declaration)
-            .find(|decl| decl.key == key && snapshot.plane_configured(decl))
+            // The empty key is an unqualified (1.5.5) lane's: the fallback plane's.
+            .find(|decl| {
+                (decl.key == key || (key.is_empty() && decl.fallback))
+                    && snapshot.plane_configured(decl)
+            })
     })
 }
 
@@ -1152,7 +1174,6 @@ async fn settle_terminal(
     cache: &ReplayCache,
     store: Option<&ReplayStore>,
     key: (String, String),
-    at: u64,
     retained: &ReplayValue,
     terminal: ReplayValue,
 ) {
@@ -1167,8 +1188,17 @@ async fn settle_terminal(
         },
     );
     if let Some(store) = store.and_then(|store| store()) {
+        // Written on the store's clock, the one every node judges the replay window with.
+        let settled_at = match durable::store_now(&store).await {
+            Ok(at) => at,
+            Err(why) => {
+                tracing::error!(reason = ?why, "the store did not keep a resolved Idempotency-Key outcome; its retained receipt remains held");
+                return;
+            }
+        };
         if let Err(why) =
-            durable::settle_retained(&store, &key, at, &stored_answer(retained), &settled).await
+            durable::settle_retained(&store, &key, settled_at, &stored_answer(retained), &settled)
+                .await
         {
             tracing::error!(reason = %why, "the store did not keep a resolved Idempotency-Key outcome; its retained receipt remains held");
         }
@@ -1347,7 +1377,7 @@ where
         }
         let Replayed { answer, terminal } = held.replay(journal, context).await;
         if let Some(terminal) = terminal {
-            settle_terminal(cache, store, key, unit.at(), &held.value, terminal).await;
+            settle_terminal(cache, store, key, &held.value, terminal).await;
         }
         return Ok(replayed(
             answer,
@@ -1366,9 +1396,25 @@ where
         Probe::NoKey => effect().await.map(|outcome| outcome.answer),
         Probe::Reserved(mut reservation) => {
             let store_now = store.and_then(|store| store());
+            // The replay window is judged on the store's clock, shared by every node (DES-345 §1): a node
+            // whose own clock runs ahead must replay a held answer, never run the effect again.
+            let at = match &store_now {
+                Some(store_now) => match durable::store_now(store_now).await {
+                    Ok(at) => at,
+                    Err(why) => {
+                        tracing::error!(reason = ?why, "an Idempotency-Key could not be claimed in the store");
+                        return Ok(own(refused_reason(
+                            "service_unavailable",
+                            "the store could not record this Idempotency-Key; nothing was done",
+                            &no_details(),
+                        )));
+                    }
+                },
+                None => unit.at(),
+            };
             let claim = match &store_now {
                 Some(store_now) => {
-                    match durable::claim_held(store_now, reservation.key(), unit.at()).await {
+                    match durable::claim_held(store_now, reservation.key(), at).await {
                         Ok(claim) => Some(claim),
                         Err(Refused::Answer(kept) | Refused::Retained(kept)) => {
                             return match kept_answer(&kept) {
@@ -1387,7 +1433,6 @@ where
                                                 cache,
                                                 store,
                                                 key,
-                                                unit.at(),
                                                 &held.value,
                                                 terminal,
                                             )
@@ -1465,7 +1510,7 @@ where
                                 Arc::new(HeldSettlement {
                                     store: Arc::clone(store_now),
                                     claim: claim.clone(),
-                                    at: unit.at(),
+                                    at,
                                     settled: settled.clone(),
                                 })
                             });
@@ -1485,7 +1530,7 @@ where
                 }
             };
             if let (Some(store_now), Some(claim)) = (&store_now, &claim) {
-                if let Err(why) = durable::settle(store_now, claim, unit.at(), &settled).await {
+                if let Err(why) = durable::settle(store_now, claim, at, &settled).await {
                     tracing::error!(reason = %why, "the store did not keep an Idempotency-Key's outcome; its original claim remains held");
                 }
             }

@@ -39,7 +39,7 @@ mechanism! {
 
 /// One step request. Body = NeedRec, then arg0..arg3 bytes back to back (lengths in `lens`).
 /// `secret` = a SecretHandle (SECRET; the client cert for OPEN/STARTTLS/FETCH with TLS_MUTUAL), 0 = none.
-/// `trust` = a TrustHandle (OPEN/STARTTLS/FETCH: an operator CA added to policy roots), 0 = none.
+/// `trust` = a TrustHandle (OPEN/STARTTLS/FETCH: an operator CA, the dial's only root), 0 = none.
 /// Both are indices into the *calling instance's own* binding table (§12.7); there is no other way to name one.
 /// `flags` bits 16..=19 (OPEN, FETCH only; round 7) = the egress class the plugin states for this destination
 /// (`egress::*`, today's per-need `egress_class`, same numbers); zero on every other op. A value > 4 is INVALID.
@@ -309,7 +309,7 @@ pub mod api {
         pub pooled: u64,
         pub alpn: Option<String>,
     }
-    /// What [`starttls_bound`] answers: the far end's channel binding (RFC 5929 section 4.1
+    /// What `starttls_bound` answers: the far end's channel binding (RFC 5929 section 4.1
     /// `tls-server-end-point`, the leaf certificate hashed with its signature hash).
     pub struct Upgraded {
         pub channel_binding: Vec<u8>,
@@ -492,18 +492,6 @@ pub mod api {
                 tls,
             },
             unit,
-        )
-    }
-    /// [`starttls`], answering the upgraded conn's channel binding (STARTTLS data1): the far end's
-    /// RFC 5929 `tls-server-end-point` value, for SCRAM-*-PLUS and the like.
-    pub fn starttls_bound<'a>(c: &'a Conn, tls: Tls<'a>) -> NeedFut<'a, Upgraded> {
-        NeedFut::new(
-            Req::StartTls {
-                conn: c.id,
-                chain: c.chain,
-                tls,
-            },
-            upgraded,
         )
     }
     pub fn write<'a>(c: &'a Conn, bytes: &'a [u8]) -> NeedFut<'a, ()> {
@@ -1558,6 +1546,7 @@ pub mod api {
         results.next(req.op()).map(drop)
     }
 
+    #[cfg(test)]
     fn upgraded(req: &mut Req<'_>, results: &mut Results<'_>) -> Result<Upgraded, NeedErr> {
         let res = results.next(req.op())?;
         if !matches!(res.data1.len(), 32 | 48 | 64) {

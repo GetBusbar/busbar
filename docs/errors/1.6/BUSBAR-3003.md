@@ -12,7 +12,7 @@ An admin apply tried to read-modify-write the config overlay but found the exist
 
 ## How to fix it
 
-Fix or remove the corrupt overlay file to restore durability, then re-apply. Until then admin config mutations cannot be persisted (they are refused, not silently lost).
+Fix or remove the corrupt Store overlay (or restore it from backup) to restore durability, then re-apply. Until then admin config mutations cannot be persisted (they are refused, not silently lost).
 
 ---
 

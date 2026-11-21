@@ -43,17 +43,22 @@ pub fn section_key<'a>(root_term: Option<&'a str>, instance: &'a str) -> &'a str
 }
 
 /// The admitted plane sections one read recognizes: each top-level key, with the instance it is
-/// the section of.
+/// the section of; and each instance's declared registration pointers ([`Grammar::registration_paths_of`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SectionNames(BTreeMap<&'static str, &'static str>);
+pub(crate) struct SectionNames(
+    BTreeMap<&'static str, &'static str>,
+    BTreeMap<&'static str, Vec<String>>,
+);
 
 impl SectionNames {
     pub(crate) fn of(grammar: &Grammar) -> Self {
+        let sections = grammar
+            .items
+            .iter()
+            .filter(|item| item.kind == ItemKind::Section);
         Self(
-            grammar
-                .items
-                .iter()
-                .filter(|item| item.kind == ItemKind::Section)
+            sections
+                .clone()
                 .map(|item| {
                     (
                         intern(grammar.section_key_of(&item.name)),
@@ -61,7 +66,27 @@ impl SectionNames {
                     )
                 })
                 .collect(),
+            sections
+                .map(|item| {
+                    let paths = grammar.registration_paths_of(&item.name).to_vec();
+                    (intern(&item.name), paths)
+                })
+                .filter(|(_, paths)| !paths.is_empty())
+                .collect(),
         )
+    }
+
+    /// The registration pointers plane instance `instance` declares; none when it declares none.
+    pub(crate) fn registration_paths(&self, instance: &str) -> &[String] {
+        self.1.get(instance).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every recognized plane instance's name.
+    pub(crate) fn instances(&self) -> Vec<&'static str> {
+        let mut names: Vec<_> = self.0.values().copied().collect();
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     /// The interned `(key, instance)` when `key` is an admitted plane's section key that no core
@@ -175,21 +200,22 @@ pub fn is_core_key(key: &str) -> bool {
     core_keys().contains(key)
 }
 
-/// The audiences of the recognized plane sections that serve HTTP routes: each section's
-/// `canonical_uri`, in instance-name order. `serves_http` is the root reader's judgement of the
-/// instance's admitted routes (the loader's route records); a section that states no
-/// `canonical_uri` has no audience to protect.
+/// The audiences of the recognized plane instances that serve HTTP routes: the settled
+/// `<term>.routes.<id>.audience` of each (D6, CC-53: core reads an audience only there, never a
+/// plane's own word), in instance-name then route order, each distinct resource once. `serves_http`
+/// is the root reader's judgement of the instance's admitted routes (the loader's route records).
 #[must_use]
 pub fn plane_audiences(
-    sections: &std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
+    route_audiences: &super::min3::RouteAudiences,
     serves_http: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    use busbar_contract::yaml::ValueExt as _;
-    sections
-        .iter()
-        .filter(|(instance, _)| serves_http(instance))
-        .filter_map(|(_, section)| section.get("canonical_uri")?.as_str().map(str::to_owned))
-        .collect()
+    let mut out: Vec<String> = Vec::new();
+    for ((instance, _route), audience) in route_audiences {
+        if serves_http(instance) && !out.iter().any(|seen| **seen == **audience) {
+            out.push(audience.to_string());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -198,26 +224,46 @@ mod tests {
 
     #[test]
     fn the_issuer_resources_are_the_http_instances_route_audiences() {
-        let sections = std::collections::BTreeMap::from([
-            (
-                "decisions",
-                busbar_contract::yaml::from_str("canonical_uri: https://dec.example\n").unwrap(),
-            ),
-            (
-                "mcp",
-                busbar_contract::yaml::from_str("canonical_uri: https://tools.example\n").unwrap(),
-            ),
-            (
-                "quiet",
-                busbar_contract::yaml::from_str("greeting: hi\n").unwrap(),
-            ),
+        let audiences = super::super::min3::RouteAudiences::from([
+            (("decisions".into(), 1), "https://dec.example".into()),
+            (("mcp".into(), 1), "https://tools.example".into()),
+            (("mcp".into(), 2), "https://tools.example".into()),
+            (("quiet".into(), 1), "https://quiet.example".into()),
         ]);
         assert_eq!(
-            plane_audiences(&sections, |instance| instance == "mcp"),
+            plane_audiences(&audiences, |instance| instance == "mcp"),
             vec!["https://tools.example".to_owned()]
         );
-        assert!(plane_audiences(&sections, |_| false).is_empty());
-        assert!(plane_audiences(&sections, |instance| instance == "quiet").is_empty());
+        assert!(plane_audiences(&audiences, |_| false).is_empty());
+        assert!(plane_audiences(&audiences, |instance| instance == "nobody").is_empty());
+    }
+
+    #[test]
+    fn the_issuer_resources_include_each_route_audience_of_an_http_instance() {
+        let routes = super::super::min3::RouteAudiences::from([
+            (("llm".into(), 2), "https://gw.example/llm".into()),
+            (("mcp".into(), 1), "https://tools.example".into()),
+            (("quiet".into(), 1), "https://quiet.example".into()),
+        ]);
+        assert_eq!(
+            plane_audiences(&routes, |instance| instance != "quiet"),
+            vec![
+                "https://gw.example/llm".to_owned(),
+                "https://tools.example".to_owned()
+            ]
+        );
+        assert_eq!(
+            plane_audiences(&routes, |instance| instance == "mcp"),
+            vec!["https://tools.example".to_owned()]
+        );
+        assert!(plane_audiences(&routes, |_| false).is_empty());
+    }
+
+    #[test]
+    fn the_issuer_resources_ignore_a_planes_own_canonical_uri() {
+        // CC-53: a plane's `canonical_uri` is the plane's word; core protects only settled route audiences.
+        let routes = super::super::min3::RouteAudiences::new();
+        assert!(plane_audiences(&routes, |_| true).is_empty());
     }
 
     #[test]

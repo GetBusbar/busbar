@@ -159,7 +159,11 @@ crate::kind! {
         /// next entry of the host chain named by `key`; core assigns the sequence (1, 2, ...), frames it
         /// length-prefixed, links it into the chain's hash under the instance's namespace and scope, and
         /// seals it, exactly as kernel host_chains.rs does today; ttl_s must be 0 (else P_STORE_FAILED). Not
-        /// allowed inside COMMIT. A DELETE of a key drops its plain record and its chain.
+        /// allowed inside COMMIT. A DELETE of a key drops its plain record and its chain. 1.6 growth, LK_RETAIN
+        /// (never with LK_CHAIN): the record is one of the instance's retained records (a finished one); core
+        /// keeps at most the plane's D_RETAIN_MAX of them across every caller scope, and a retained STORE past
+        /// the bound deletes the oldest-written one's plain record in the same commit. A plane that states no
+        /// D_RETAIN_MAX gets P_STORE_FAILED for it.
         pub struct StoreRec {
             pub flags: u32,
             pub key_len: u32,
@@ -529,6 +533,12 @@ crate::kind! {
             pub route: u32,
             pub class: u32,
         }
+        /// 1.6 growth, HS_ROUTE (nested in D_HEAD_SPAN): a declared route the head rule is read on, and
+        /// `own` = 1 when the rule's decision there is the route's own D_ROUTE_SPAN (0: the rule's HS_SPAN).
+        pub struct HeadRouteRec {
+            pub route: u32,
+            pub own: u32,
+        }
         /// 1.6 growth, D_FACT_KEY head: the fact key (FACT_KEY_FIRST..=FACT_KEY_LAST) and FK_* flags.
         pub struct KeyDeclRec {
             pub key: u32,
@@ -871,11 +881,32 @@ crate::kind! {
             LG_CLASS = 0x01AA;
             /// 1.6 growth (DESIGN-REFINE section 14), describe: RouteHeaderRec (route, 0) + TEXT name
             /// `[a-z][a-z0-9_]{0,31}`: the entry span core opens around an arrival on that route. Core builds
-            /// one callsite per stated name when it binds the routes, its fields the route pattern's own
-            /// placeholders; it reads no word of the name. At most one per route; the route must be a declared
+            /// one callsite per stated name when it binds the routes, with no field (the route pattern's
+            /// placeholders are not the span's); it reads no word of the name. At most one per route; the route must be a declared
             /// D_ROUTE; `forward` and `forward_once` are core's own spans and are DescribeInvalid. Absent: the
             /// route opens no entry span (core's `forward` alone). A describe written without it still loads.
             D_ROUTE_SPAN = 0x01AB;
+            /// 1.6 growth, describe: U64Rec, at most once, 1..=u64::MAX: how many records stored with LK_RETAIN
+            /// core keeps for one instance of this plane, across every caller scope, the oldest-written out
+            /// first (the number the plane's own documentation states). Absent: an LK_RETAIN STORE fails. A
+            /// describe written without it still loads.
+            D_RETAIN_MAX = 0x01AC;
+            /// 1.6 growth (OBS-HEADER-ENTRY), describe: one head-field rule of the entry-span choice, which
+            /// reads head fields first, then the path (docs/observability.md). Nested, in order: HS_FIELD
+            /// (TEXT: a head field name, `[a-z0-9-]`, 1..=128 bytes), HS_PREFIX? (TEXT, 1..=128 bytes: the
+            /// field value's first bytes, exactly; absent = any value), HS_SPAN? (TEXT, D_ROUTE_SPAN's grammar:
+            /// the entry span the rule opens; absent = the arrival opens none) and HS_ROUTE+ (HeadRouteRec:
+            /// each declared route the rule is read on, at most once). On an arrival core reads the rules
+            /// stated for its route in describe order: the first whose field the arrival carries (its first
+            /// value starting with HS_PREFIX) decides, HS_SPAN or, where `own` = 1, the route's own
+            /// D_ROUTE_SPAN; no rule deciding, the route's D_ROUTE_SPAN. Core reads no word of a name, field
+            /// or prefix, and records no field of a rule's span. At most 64. A describe written without it
+            /// still loads, and its routes open their D_ROUTE_SPAN alone.
+            D_HEAD_SPAN = 0x01AD;
+            HS_FIELD = 0x01AE;
+            HS_PREFIX = 0x01AF;
+            HS_SPAN = 0x01B0;
+            HS_ROUTE = 0x01B1;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1048,6 +1079,7 @@ crate::kind! {
             LK_PREFIX: u32 = 1;
             LK_CALLER: u32 = 2;
             LK_CHAIN: u32 = 4;
+            LK_RETAIN: u32 = 8;
             RENDER_REFUSAL: u32 = 1;
             RENDER_CATALOG: u32 = 2;
             RV_ACCEPT: u32 = 1;
@@ -1213,6 +1245,13 @@ crate::kind! {
         /// copy the fact, opaque, into audit, usage and export attributes under its declared name.
             FK_TEXT: u32 = 1;
             FK_LABEL: u32 = 2;
+        /// 1.6 growth, KeyDeclRec.flags, RECORD ATTRIBUTES: a fact core fills on each unit's record (GET /records
+        /// `attributes`, and the `/kinds` row's `record_attributes`) under the declared name, from what it seals for
+        /// every unit; the plane never states it. FK_CORE_SERVED = the member that served the unit (the subject of
+        /// its served lane); FK_CORE_NAMED = the member of the route's walk kind the request named, as admitted
+        /// (W_MEMBER). Each with FK_TEXT, without FK_LABEL, at most once per plane.
+            FK_CORE_SERVED: u32 = 4;
+            FK_CORE_NAMED: u32 = 8;
             FACT_KEY_FIRST: u32 = 0x300;
             FACT_KEY_LAST: u32 = 0x3FF;
         /// 1.6 growth, wants. W_MEMBER (FACT_TEXT): the member of the route's walk kind the request names.
@@ -1223,6 +1262,16 @@ crate::kind! {
             W_MEMBER: u32 = 0x106;
             W_NEEDS: u32 = 0x107;
             W_STICKY: u32 = 0x108;
+        /// 1.6 growth, wants. W_SIGHT (FACT 1), stated with FORWARD and W_UPSTREAM on a ROUTE_ADMIN route the
+        /// operator chain admitted: the operator's own SIGHTING FETCH of that one member (a connect verb: the
+        /// plane's listing request, as `probe` encodes it under TGT_SIGHT), never a forwarded request. Core walks
+        /// only the named member with Target.flags TGT_SIGHT, so Verify judges it as it judges a sighting probe: a
+        /// counterparty the trust book holds but has not approved is reached, one no record names is not. Every
+        /// exchange of it is one plain request and reply on the HTTP carrier (no WebSocket, no message), or it is
+        /// never sent; it opens no unit and bills no one. Stated in
+        /// any other session (a caller's request, a host-bound child) the walk reaches no member and the session
+        /// is refused R_NOT_TRUSTED. An operator FORWARD without it is verified as every walk is: it is no sighting.
+            W_SIGHT: u32 = 0x109;
         /// 1.6 growth, failure classes: RETRY_ELSEWHERE = this member cannot serve this request and another
         /// may (with W_NEEDS when the plane knows what it needs); MEMBER_DOWN = the member is unusable for every
         /// request until its breaker recovers.
@@ -1482,9 +1531,10 @@ crate::kind! {
             /// method takes `&mut self`, and its `Drop` is the only cancel (busbar-ffi's `Session`), so a cancel cannot
             /// race a method and two entries on one token need two `&mut` borrows, which the borrow checker refuses (I6).
             #[cfg(feature = "host")]
+            /// Field order is drop order: the session cancels while `inst` still holds its instance and slot.
             pub struct SessionHandle {
-                inst: std::sync::Arc<crate::host_side::driver::Instance>,
                 session: busbar_ffi::host::Session<Marker>,
+                inst: std::sync::Arc<crate::host_side::driver::Instance>,
             }
 
             #[cfg(feature = "host")]

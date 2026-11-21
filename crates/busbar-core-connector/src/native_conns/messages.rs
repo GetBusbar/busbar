@@ -163,11 +163,6 @@ impl Exchange {
             PieceKind::Fields | PieceKind::Body | PieceKind::HookReply => {}
         }
     }
-
-    /// A message-framing connection is never kept for another exchange: `release` answers `Err` for it.
-    pub(super) fn never_kept(&self) -> bool {
-        self.upgraded.is_some()
-    }
 }
 
 #[cfg(test)]

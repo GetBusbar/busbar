@@ -204,6 +204,20 @@ async fn answer(
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
+/// Whether the deployment's native data chain admits `token` (BA-F-9: the one Authenticate).
+async fn admitted_by_the_data_chain(app: &Arc<busbar_kernel::state::App>, token: &str) -> bool {
+    crate::root::serve::lines::session(
+        Arc::clone(app),
+        super::auth_admit_tests::lease(),
+        "mcp",
+        "stdio",
+        Some(AUDIENCE),
+        Some(token.into()),
+    )
+    .await
+    .is_ok()
+}
+
 #[derive(Clone, Default)]
 struct Buf(Arc<Mutex<Vec<u8>>>);
 
@@ -260,7 +274,7 @@ fn bound_token(jkt: serde_json::Value) -> String {
 async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_explained() {
     let (app, _auth) = no_authorization_server("presentation").await;
     let token = common::credentials::token_for("alice", &["eng"], AUDIENCE);
-    let router = busbar_kernel::build_router(app);
+    let router = busbar_kernel::build_router(Arc::clone(&app));
     let (absent_status, absent_body) = answer(&router, "GET", "/stats", &[]).await;
     assert_eq!(absent_status, 401, "the actual chain requires a credential");
     let (buf, _guard) = capture();
@@ -284,15 +298,8 @@ async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_expl
         "a refused DPoP presentation is not answered as an absent credential"
     );
     assert_refused_record(&buf.take(), "door", "unverifiable", "DPoP scheme");
-    let (genuine, _) = answer(
-        &router,
-        "GET",
-        "/stats",
-        &[("authorization", format!("Bearer {token}"))],
-    )
-    .await;
-    assert_eq!(
-        genuine, 200,
+    assert!(
+        admitted_by_the_data_chain(&app, &token).await,
         "a genuinely signed unbound OIDC bearer is admitted"
     );
     let anonymous = answer(&router, "POST", "/auth/token", &[]).await;
@@ -305,13 +312,11 @@ async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_expl
 #[tokio::test]
 async fn without_an_authorization_server_a_dpop_bound_token_is_refused_at_the_door() {
     let (app, _auth) = no_authorization_server("door").await;
-    let router = busbar_kernel::build_router(app);
+    let router = busbar_kernel::build_router(Arc::clone(&app));
     let unbound = common::credentials::token_for("alice", &["eng"], AUDIENCE);
-    let (precondition, _) =
-        answer(&router, "GET", "/stats", &[("x-api-key", unbound.clone())]).await;
-    assert_eq!(
-        precondition, 200,
-        "precondition: x-api-key carries a credential here"
+    assert!(
+        admitted_by_the_data_chain(&app, &unbound).await,
+        "precondition: the data chain admits the unbound credential"
     );
     let bound = bound_token(serde_json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
