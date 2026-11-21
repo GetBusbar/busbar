@@ -1,0 +1,14 @@
+Core	Pass	overlay `<dir>/busbar-overlay.json`: the top-level key `written_by` is dropped (1.5.5 ignored it)
+Core	Pass	overlay `<dir>/busbar-overlay.json`: `limits.max_inbound_concurrent` is the overlay's `root.limits.max_inbound_concurrent`
+Core	Pass	overlay `<dir>/busbar-overlay.json`: the rollback pin `plugin_versions.busbar-auth-oidc: 1.0.3` is dropped: it names a 1.5.x artifact version 1.6.0 cannot load, and what it lowered (the plugin's version floor) is not config.yaml input
+Core	Pass	overlay `<dir>/busbar-overlay.json`: `export.exp1` is added from the overlay
+Core	Pass	overlay `<dir>/busbar-overlay.json`: `identity-providers.idp1` is added from the overlay
+Core	Pass	overlay `<dir>/busbar-overlay.json`: hook `api_hook` is written to `hooks` as a 1.6.0 definition
+Core	Pass	overlay `<dir>/busbar-overlay.json`: hook `shadowed` is written to `hooks` as a 1.6.0 definition
+Core	Pass	overlay `<dir>/busbar-overlay.json`: hook `base_hook` is deleted (an admin-API deletion): removed from `hooks`, `pools.hooks` and every pool's `hooks`
+Core	Pass	overlay `<dir>/busbar-overlay.json`: group `eng` is written to `groups`
+Core	Pass	overlay `<dir>/busbar-overlay.json`: group `doomed_group` is deleted (an admin-API deletion)
+Core	Pass	auth.role_bindings.idp1."*": added a binding granting every pool (no group, no budget). 1.5.5 admitted every principal it identifies with no grant; 1.6.0 refuses such a principal (401) unless a binding grants it, and a binding that names no grant reaches nothing, so this binding keeps 1.5.5's access
+Core	Pass	BUSBAR-3408: auth.role_bindings.idp1."*" was written by the migration to keep 1.5.5's access: every principal it identifies is admitted on every pool with no budget, as 1.5.5 admitted them. Tighten it (allowed_pools, a group with limits) or remove it to refuse them. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3408
+Core	Pass	store: added `store: {module: memory}`, the store 1.5.5 ran a config with no `store:` block on (its state is kept in RAM and lost on restart, as in 1.5.5); 1.6.0 has no default store, so the block names it
+Core	Pass	BUSBAR-3172: listen_insecure_transport was written by the migration: `listen` 0.0.0.0:8080 has no TLS and 1.5.5 served it in plaintext to the network, which 1.6.0 refuses without an acceptance, so the upgrade wrote `listen_insecure_transport: { accept: [plaintext], reason: "served without TLS by 1.5.5, carried by the 1.6.0 upgrade" }` to keep it serving. Anything sent to it, credentials included, can be read and altered on the network path: add `tls:` (cert and key) and remove `listen_insecure_transport`, or bind it to a loopback address. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3172
