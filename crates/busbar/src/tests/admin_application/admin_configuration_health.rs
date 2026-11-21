@@ -451,3 +451,156 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     let _ = std::fs::remove_dir_all(&dir);
     println!("{WITNESS}");
 }
+
+/// `config_digest` (CONSOLE-API-GAPS #11): `GET /info` and `GET /config` state one digest of the
+/// effective configuration; a reload of the same configuration keeps it, a changed secret value
+/// behind the same reference keeps it, and a changed section moves it.
+#[tokio::test]
+async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_section_change() {
+    const CHILD: &str = "BUSBAR_ADMIN_CONFIG_DIGEST_STABLE";
+    const WITNESS: &str = "actual root case config_digest_is_stable_across_same_config_reload_and_moves_on_a_section_change completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) =
+        crate::distribution::rig::actual_store("config_digest_is_stable-actual-store");
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let plugin_document = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "plugins": plugin_document,
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    const SECRET_A: &str = "digest-witness-upstream-secret-a";
+    const SECRET_B: &str = "digest-witness-upstream-secret-b";
+    let upstream_key = directory.join("provider-key");
+    std::fs::write(&upstream_key, SECRET_A).expect("write actual provider input");
+    let protocol = crate::dist_root_install::provider_dialects()
+        .into_iter()
+        .find(|protocol| *protocol == "openai")
+        .expect("the actual linked OpenAI provider dialect");
+    let definitions = std::collections::HashMap::from([(
+        "test-provider".to_string(),
+        busbar_contract::json::from_value::<busbar_kernel::config::ProviderDef>(
+            &busbar_contract::json::json!({
+                "protocol": protocol, "base_url": "http://127.0.0.1:1/",
+            }),
+        )
+        .expect("actual provider definition"),
+    )]);
+    document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
+    document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &providers_path,
+        busbar_contract::json::to_vec_pretty(&definitions).unwrap(),
+    )
+    .unwrap();
+    let mut disk = document.clone();
+    std::fs::write(&config_path, json::to_vec_pretty(&disk).unwrap()).unwrap();
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .providers(definitions.clone())
+        .config_paths(Some(config_path.clone()), Some(providers_path)),
+    )
+    .await;
+    let deploy = prepared.deploy();
+    busbar_kernel::config::readback::ConfiguredView::capture_documents(
+        &mut app,
+        &deploy,
+        &definitions,
+    );
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+    async fn reload(client: &reqwest::Client, addr: std::net::SocketAddr) {
+        let resp = client
+            .post(format!("http://{addr}/api/v1/admin/config/reload"))
+            .header("authorization", "Bearer admintok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{:?}", resp.text().await);
+    }
+    // One digest per generation, the same on both reads, never carrying a secret value.
+    async fn digest(client: &reqwest::Client, addr: std::net::SocketAddr) -> String {
+        let info = read(client, addr, "/info").await;
+        let config = read(client, addr, "/config").await;
+        for body in [&info, &config] {
+            let text = body.to_string();
+            assert!(
+                !text.contains(SECRET_A) && !text.contains(SECRET_B),
+                "a read never carries a secret value: {text}"
+            );
+        }
+        let digest = info["config_digest"]
+            .as_str()
+            .unwrap_or_else(|| panic!("/info states config_digest: {info}"))
+            .to_owned();
+        assert!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "config_digest is lowercase hex SHA-256: {digest}"
+        );
+        assert_eq!(
+            config["config_digest"].as_str(),
+            Some(digest.as_str()),
+            "GET /config states the digest GET /info states: {config}"
+        );
+        for secret in [SECRET_A, SECRET_B] {
+            assert_ne!(
+                digest,
+                hex::encode(busbar_contract::digest::sha256(secret.as_bytes())),
+                "the digest is not a secret's hash"
+            );
+        }
+        digest
+    }
+
+    let booted = digest(&client, addr).await;
+    reload(&client, addr).await;
+    assert_eq!(
+        digest(&client, addr).await,
+        booted,
+        "a reload of the same configuration keeps the digest"
+    );
+
+    std::fs::write(&upstream_key, SECRET_B).expect("rotate the provider input");
+    reload(&client, addr).await;
+    assert_eq!(
+        digest(&client, addr).await,
+        booted,
+        "a new secret value behind the same reference keeps the digest"
+    );
+
+    let mut models = disk["pools"]["models"].clone();
+    models["m-new"] = json::json!({"provider":"test-provider","max_concurrent":4});
+    disk["pools"] =
+        json::json!({"models": models, "p":{"members":[{"model":"m0"},{"model":"m-new"}]}});
+    std::fs::write(&config_path, json::to_vec_pretty(&disk).unwrap()).unwrap();
+    reload(&client, addr).await;
+    let changed = digest(&client, addr).await;
+    assert_ne!(changed, booted, "a changed pools section moves the digest");
+
+    handle.abort();
+    println!("{WITNESS}");
+}
