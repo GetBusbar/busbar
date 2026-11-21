@@ -139,21 +139,25 @@ async fn booted_with(
     )
     .await
     .expect("the boot builds");
-    limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
-        .keep_in_store(
-            app.governance
-                .as_ref()
-                .expect("the deployment configures governance")
-                .core_store_handle()
-                .expect("the configured Store exposes its rate-history slots"),
-            123,
-        )
-        .expect("native rate history attaches");
-    crate::root::kernel::ROOT_CARD
-        .boot_in_store(None)
-        .await
-        .expect("the configured Store boots its rate history");
+    // The rate-card history is the process's: it binds to the first boot's Store once. A second
+    // boot in the same test process (a simulated restart) keeps it, as units_admin's boots do.
+    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+        limits.stage_boot();
+        crate::root::kernel::ROOT_CARD
+            .keep_in_store(
+                app.governance
+                    .as_ref()
+                    .expect("the deployment configures governance")
+                    .core_store_handle()
+                    .expect("the configured Store exposes its rate-history slots"),
+                123,
+            )
+            .expect("native rate history attaches");
+        crate::root::kernel::ROOT_CARD
+            .boot_in_store(None)
+            .await
+            .expect("the configured Store boots its rate history");
+    }
     limits.keep().await.expect("the boot commits its limits");
     if let Some(rotate) = rotate {
         rotate.await;
