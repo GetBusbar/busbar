@@ -153,6 +153,17 @@ mod corpus {
     /// `busbar --validate` on the case: `Err` carries why it is red.
     fn validate(case: &Case) -> Result<(), String> {
         let dir = lay_out(case, "validate");
+        // A case that takes its state directory from the launcher (`CORPUS_STATE`) is judged in its
+        // own directory with the deployment's signing key there, as the served boot holds it: the
+        // key is the host's secret, never part of the document, and --validate resolves it strictly.
+        let state = case
+            .env
+            .iter()
+            .any(|(key, _)| key == "CORPUS_STATE")
+            .then(|| {
+                common::chat_spend::signing_key(&dir);
+                dir.display().to_string()
+            });
         let before = files(&dir);
         let mut command = Command::new(common::boot::exe());
         command
@@ -164,6 +175,9 @@ mod corpus {
             .env("RUST_LOG", "warn");
         for (key, value) in &case.env {
             command.env(key, value);
+        }
+        if let Some(state) = &state {
+            command.env("CORPUS_STATE", state);
         }
         let out = command.output().expect("run busbar --validate");
         let after = files(&dir);
