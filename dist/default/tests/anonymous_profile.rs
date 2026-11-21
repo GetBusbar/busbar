@@ -644,8 +644,10 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
 }
 
 /// The same anonymous deployment with a binding that grants no kind the matrix requests: the pool
-/// `other` only (no pool `e2e`, no agent, no tool server).
-const UNGRANTED: &str = "{ allowed_pools: [other] }";
+/// `other` only and the tool server `other` (no pool `e2e`, no agent, no `probe` tool server). The
+/// tools plane mounts only when some binding grants a tool server, and its trust approval of
+/// `other` is refused (BUSBAR-9007) on a node where it does not.
+const UNGRANTED: &str = "{ allowed_pools: [other], allowed_tools: [other] }";
 
 /// ANON-MATRIX: one request per linked plane (llm, mcp, a2a, decisions, streaming) from a caller
 /// that presents no credential, on the node whose `role_bindings.anonymous` grants it and on the
