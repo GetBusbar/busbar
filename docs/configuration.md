@@ -1238,6 +1238,17 @@ handling) are each plugin's own documentation, not core's. What core owns:
   and the [outbound TLS trust store](#advancedtls); a metadata host is always refused;
 - the restart and admin-API behavior below.
 
+An instance whose `module:` no installed export plugin answers to (its identity or a former name)
+refuses the configuration (BUSBAR-3131), unless the instance carries the explicit, reasoned
+acceptance `uninstalled: { accept: skip, reason: "<why>" }`. With it the instance is skipped: it is
+not opened, exports nothing, and every boot and apply logs one warning naming the instance, the word
+and the reason. `accept` has the one word `skip`; `reason` is required (1 to 256 characters, one
+line). Once a plugin answering to the word is installed the instance loads and the acceptance is
+inert: remove it then, so a later missing plugin refuses again. The 1.6.0 upgrade writes this
+acceptance on each 1.5.5 instance of an exporter 1.5.5 linked in (`prometheus`, `otlp`,
+`request-log-webhook`, `request-log-file`), which the default build ships as a separately installed
+plugin; see [migration-1.6.md](migration-1.6.md).
+
 Export instance membership, `module`, `streams` and `fields` are **restart-to-apply** for push
 delivery: the process keeps its boot-opened sinks and their projections. Removing a definition
 therefore does not guarantee that its push delivery has stopped until restart. Settings of an
