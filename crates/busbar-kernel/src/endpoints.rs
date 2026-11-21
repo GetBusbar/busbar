@@ -185,10 +185,21 @@ pub fn catalog_names(
     names.into_iter().map(str::to_string).collect()
 }
 
+/// One reason this process is not ready: its catalogued BUSBAR code and the Unix ms its condition
+/// began. `/readyz` is 200 exactly when [`readiness`] names none; `GET /info` states the list.
+#[derive(Clone, Copy, Debug)]
+pub struct NotReady {
+    pub diagnostic: &'static crate::diagnostics::Diagnostic,
+    pub since_ms: u64,
+}
+
 /// Root-owned probe inputs, constructed with the completed durability service before serving.
 pub struct ProbeState {
     journal: Option<std::sync::Arc<crate::persistence::journal::runtime::RuntimeJournal>>,
-    stopping: std::sync::atomic::AtomicBool,
+    /// Unix ms these inputs were bound: when a condition fixed for their lifetime began.
+    bound_ms: u64,
+    /// Unix ms readiness closed for shutdown; 0 while serving.
+    stopping_ms: std::sync::atomic::AtomicU64,
 }
 
 impl ProbeState {
@@ -198,29 +209,47 @@ impl ProbeState {
     ) -> Self {
         Self {
             journal,
-            stopping: std::sync::atomic::AtomicBool::new(false),
+            bound_ms: crate::store::now_ms(),
+            stopping_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
-    /// Readiness closes immediately; this does not stop listeners or acquire admission.
+    /// Readiness closes immediately; this does not stop listeners or acquire admission. The first
+    /// call fixes the time the shutdown began.
     pub fn begin_stopping(&self) {
-        self.stopping
-            .store(true, std::sync::atomic::Ordering::Release);
+        let _first = self.stopping_ms.compare_exchange(
+            0,
+            crate::store::now_ms().max(1),
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        );
     }
 
-    fn permits(&self, app: &App) -> bool {
-        if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
-            return false;
+    /// Every probe-owned reason this process is not ready, appended to `out`.
+    fn reasons(&self, app: &App, out: &mut Vec<NotReady>) {
+        let stopping = self.stopping_ms.load(std::sync::atomic::Ordering::Acquire);
+        if stopping != 0 {
+            out.push(NotReady {
+                diagnostic: &crate::diagnostics::READINESS_STOPPING,
+                since_ms: stopping,
+            });
         }
         if let Some(governance) = &app.governance {
-            let gate = governance.admissions();
-            if self.journal.is_none() || gate.is_closed() || gate.terminal() >= gate.cap() {
-                return false;
+            if self.journal.is_none() {
+                out.push(NotReady {
+                    diagnostic: &crate::diagnostics::READINESS_DURABILITY_ABSENT,
+                    since_ms: self.bound_ms,
+                });
+            }
+            if let Some(since_ms) = governance.admissions().paused_since_ms() {
+                out.push(NotReady {
+                    diagnostic: &crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
+                    since_ms,
+                });
             }
         }
-        self.journal
-            .as_ref()
-            .is_none_or(|journal| journal.refuses_money().is_none())
+        // WIP R3: READINESS_JOURNAL_REFUSES_MONEY needs the journal's refusal start time
+        // (refuses_money() states only the reason); see notes/ADMIN-INFO-DIGEST-READY.md.
     }
 }
 
@@ -241,6 +270,21 @@ pub async fn readyz_route(
     readyz(current, probes).await
 }
 
+/// Every reason this process is not ready now, from the inputs `/readyz` judges. `None` probes =
+/// the root has not bound them yet.
+#[must_use]
+pub fn readiness(app: &App, probes: Option<&ProbeState>) -> Vec<NotReady> {
+    let mut out = Vec::new();
+    match probes {
+        Some(probes) => probes.reasons(app, &mut out),
+        None => out.push(NotReady {
+            diagnostic: &crate::diagnostics::READINESS_UNBOUND,
+            since_ms: crate::snapshot::process_started_ms(),
+        }),
+    }
+    out
+}
+
 /// A side-effect-free snapshot of this process's current admission eligibility. Its plane part is
 /// `/healthz`'s: a configured plane is unready only when its door slot did not open; a plane served
 /// through its port seats alone has no door slot and is judged by its seats (NEEDS 893).
@@ -248,8 +292,15 @@ pub async fn readyz(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
 ) -> Response {
-    let ready = probes.is_some_and(|axum::Extension(probes)| probes.permits(&app))
-        && first_unopened_plane(&app).is_none()
+    // WIP R3: journal refusal, unopened plane and no usable lanes move into `readiness` once
+    // each has its own start time; until then they are judged here as before.
+    let ready = probes.is_some_and(|axum::Extension(probes)| {
+        readiness(&app, Some(&probes)).is_empty()
+            && probes
+                .journal
+                .as_ref()
+                .is_none_or(|journal| journal.refuses_money().is_none())
+    }) && first_unopened_plane(&app).is_none()
         && seats_usable(&app, now()) != Some(false);
     if ready {
         (StatusCode::OK, "ok").into_response()

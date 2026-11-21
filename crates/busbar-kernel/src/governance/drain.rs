@@ -5,7 +5,7 @@
 //! governed admission gate custody can see, and the spend-custody classification that decides a
 //! non-retired exit's code (0 clean, 75 spend saved but streams cut, 70 spend unsaved).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -183,8 +183,10 @@ pub struct AdmissionGate {
     /// The number of `ended` entries in the unit checkpoint book; changed only under its lock.
     terminal: Arc<AtomicU64>,
     cap: AtomicU64,
-    /// Rising-edge latch for the paused diagnostic.
-    full: AtomicBool,
+    /// Rising-edge latch for the paused diagnostic: the Unix ms the backlog reached its cap, 0 below.
+    full_ms: AtomicU64,
+    /// The Unix ms the gate closed for the drain, 0 while open.
+    closed_ms: AtomicU64,
 }
 
 impl AdmissionGate {
@@ -194,7 +196,8 @@ impl AdmissionGate {
             word: AtomicU64::new(0),
             terminal,
             cap: AtomicU64::new(MAX_PENDING_CHECKPOINTS),
-            full: AtomicBool::new(false),
+            full_ms: AtomicU64::new(0),
+            closed_ms: AtomicU64::new(0),
         }
     }
 }
@@ -224,8 +227,8 @@ impl AdmissionGate {
         let backlog = self.terminal.load(Ordering::Relaxed);
         let cap = self.cap.load(Ordering::Relaxed);
         if backlog.saturating_mul(10) < cap.saturating_mul(9)
-            && self.full.load(Ordering::Relaxed)
-            && self.full.swap(false, Ordering::Relaxed)
+            && self.full_ms.load(Ordering::Relaxed) != 0
+            && self.full_ms.swap(0, Ordering::Relaxed) != 0
         {
             tracing::info!(
                 backlog,
@@ -234,7 +237,16 @@ impl AdmissionGate {
             );
         }
         if backlog >= cap {
-            if !self.full.swap(true, Ordering::Relaxed) {
+            if self
+                .full_ms
+                .compare_exchange(
+                    0,
+                    crate::store::now_ms().max(1),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
                 crate::diag_warn!(
                     crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
                     cause = "custody_full",
@@ -256,6 +268,8 @@ impl AdmissionGate {
     /// Idempotent. After it, `live()` only falls.
     pub fn close(&self) {
         if self.word.fetch_or(CLOSED, Ordering::AcqRel) & CLOSED == 0 {
+            self.closed_ms
+                .store(crate::store::now_ms().max(1), Ordering::Release);
             crate::diag_warn!(
                 crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
                 cause = "drain",
@@ -264,6 +278,18 @@ impl AdmissionGate {
                 "governed admission closed: the gateway is shutting down"
             );
         }
+    }
+
+    /// When governed admission paused: the drain close, else the backlog reaching its cap (as
+    /// the last admission attempt saw it). `None` while governed admission is open.
+    #[must_use]
+    pub fn paused_since_ms(&self) -> Option<u64> {
+        if self.is_closed() {
+            return Some(self.closed_ms.load(Ordering::Acquire));
+        }
+        (self.terminal() >= self.cap())
+            .then(|| self.full_ms.load(Ordering::Relaxed))
+            .filter(|since| *since != 0)
     }
 
     #[must_use]
