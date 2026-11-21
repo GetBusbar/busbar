@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-8009: delete_key: tombstone committed and key evicted, but cache reconcile failed"
+title: "BUSBAR-8009: delete_key: tombstone committed and key evicted, but cache reconcile failed — RETIRED"
 description: "What Busbar error BUSBAR-8009 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-8009
 ---
 
 **Area:** Governance & cost (8xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-An admin key deletion committed the tombstone in the store and evicted the deleted key from the in-memory caches (it no longer authenticates), but the follow-up full cache reconcile failed. The deletion is durable and the key is dead; only OTHER cache entries may be stale until the next successful refresh. Rare admin path.
+RETIRED. Nothing emits this code: an admin key deletion publishes the identity commit it made and evicts the key from the in-memory caches directly; there is no follow-up full cache reconcile round-trip that can fail.
 
 ## How to fix it
 
-Investigate the governance store's reachability — the deletion itself is complete and safe. The cache self-heals on the next successful refresh; sustained failures indicate an unhealthy store.
+Nothing emits this code.
 
 ---
 
