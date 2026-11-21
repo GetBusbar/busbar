@@ -824,7 +824,7 @@ struct VerbDoc {
 fn gated_403() -> (&'static str, String) {
     (
         "403",
-        "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's \
+        "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's \
          per-principal rate class is exhausted, or an idempotent retry is still in flight"
             .to_string(),
     )

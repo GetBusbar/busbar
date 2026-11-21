@@ -594,11 +594,13 @@ impl Refusal {
                 text: Some(TEXT_TRAILERS),
                 ..base
             },
+            // RFC 6750 §3.1, owner rule 42: the Bearer challenge names `insufficient_scope`.
             Self::ScopeDenied => Row {
                 row: "10",
                 status: 403,
                 code: R_DENIED,
                 by: plane,
+                challenge: true,
                 text: Some(TEXT_DENIED),
                 ..base
             },
