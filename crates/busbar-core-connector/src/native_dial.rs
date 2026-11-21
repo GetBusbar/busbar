@@ -1218,6 +1218,12 @@ impl NativeConnection {
         self.drain_target()?;
         self.write_ready(cx)?;
         let handed = self.read_ready(cx)?;
+        // What the reads queued goes out in this same drive: the proxy's answer that opens a tunnel
+        // queues the target's ClientHello, and a handshake record queues the answer to it. Nothing the
+        // far end sends can wake the drive before those bytes reach it, so they are written now.
+        if !self.out.is_empty() {
+            self.write_ready(cx)?;
+        }
         if self.phase == Phase::Handshaking {
             self.finish_handshake()?;
         }
@@ -1486,7 +1492,10 @@ impl NativeConnection {
         if !plain.is_empty() {
             self.ingest(plain.as_slice())?;
         }
-        if ended {
+        // After the framer's CLOSE the session takes no further call: an end met in the same feed as
+        // the answer that closed it (a TLS answer and its close_notify in one read) is not handed to
+        // it, and the answers it came with stand.
+        if ended && self.session.as_ref().is_some_and(TransportConn::is_live) {
             self.ingest(&[])?;
         }
         Ok(self.inbox_pieces() > before)

@@ -127,7 +127,15 @@ fn full_history_prices_original_fee_without_winner_or_arrival_card() {
     assert_eq!(projected.schema, wire::UNIT_RECORD_SCHEMA_V2);
     assert_eq!(projected.billing.as_ref().unwrap().partitions.len(), 6);
     assert_eq!(projected.provider.as_deref(), Some("actual-provider"));
-    assert_eq!(projected.pool.as_deref(), Some("p\u{1f}original"));
+    assert_eq!(
+        projected.billing.as_ref().map(|b| b.request_pool.as_str()),
+        Some("p\u{1f}original"),
+        "the request's pool stays on the signed billing evidence"
+    );
+    assert!(
+        projected.attributes.is_empty(),
+        "no plane declared, no attributes"
+    );
     assert_eq!(projected.target.as_deref(), Some("p\u{1f}model"));
     price(&mut projected, input.unwrap(), &history.current());
     assert!(projected.priced);
