@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-4028: create_key allowed_pools names an unconfigured pool (key still created)"
+title: "BUSBAR-4028: create_key allowed_pools names an unconfigured pool (key still created) — RETIRED"
 description: "What Busbar error BUSBAR-4028 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-4028
 ---
 
 **Area:** Auth & identity (4xxx) · **Severity:** benign_recurring · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-A create_key request listed an `allowed_pools` entry that names no configured pool — a likely typo. The key is still created (the entry activates if the pool is configured later), so this is a non-fatal advisory. It is a per-request, caller-side signal, so it is emitted at debug.
+RETIRED. Nothing emits this code: create_key stores each `allowed_pools` name as given and does not look it up among the configured pools, so a name that matches no pool is not reported. It grants nothing until a pool of that name exists.
 
 ## How to fix it
 
-None required — the key was created. If the pool name was a typo, correct it or configure the named pool so the allowed_pools entry takes effect.
+Nothing emits this code. Check the key's `allowed_pools` against the pools a plane serves when a key is refused a pool it should reach.
 
 ---
 
