@@ -37,7 +37,7 @@ use busbar_ports::export::{Delivered, ExportPort, FamilyIn, SampleIn};
 use busbar_ports::{CallCx, PortError};
 
 /// Lines one instance holds queued before the kernel's next line is shed (the old door's bound).
-pub const MAX_QUEUED_LINES: usize = 4096;
+pub use busbar_contract::export_calls::MAX_QUEUED_LINES;
 /// Lines in one delivered line set at most.
 pub const MAX_BATCH_LINES: usize = 256;
 /// Bytes in one delivered line set at most (a single larger line still goes alone).

@@ -418,6 +418,15 @@ impl GovState {
         Some(signature.len())
     }
 
+    /// Signs `statement` with the engine identity key derived from the configured signing key
+    /// (ENGINE-IDENTITY-PROOF): the key's raw public half and the signature, from one read of the
+    /// signing material, so a concurrent rotation never pairs one key with another's signature.
+    /// `None` = no `auth.signing_key`, and the engine states no identity it can prove.
+    pub fn sign_engine_identity(&self, statement: &[u8]) -> Option<([u8; 32], [u8; 64])> {
+        let m = self.signing_material()?;
+        Some(m.signer.sign_engine_identity(statement))
+    }
+
     pub fn record_counts_served_in_era(
         &self,
         cost: &crate::cost::CostModel,
