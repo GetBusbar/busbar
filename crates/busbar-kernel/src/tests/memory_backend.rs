@@ -49,11 +49,11 @@ fn identity(role: u8) -> [u8; 16] {
 }
 
 #[derive(Default)]
-struct State {
-    rows: BTreeMap<Address, Secret<Vec<u8>>>,
-    generations: HashMap<[u8; 16], u64>,
+pub(super) struct State {
+    pub(super) rows: BTreeMap<Address, Secret<Vec<u8>>>,
+    pub(super) generations: HashMap<[u8; 16], u64>,
     /// Each writer's slot rows, by slot: the last evaluated sequence and its verdict.
-    slots: HashMap<[u8; 16], BTreeMap<u32, SlotRow>>,
+    pub(super) slots: HashMap<[u8; 16], BTreeMap<u32, SlotRow>>,
 }
 
 impl State {
@@ -76,7 +76,7 @@ impl State {
 /// One ephemeral dataset.
 pub(crate) struct MemoryBackend {
     info: BackendInfo,
-    state: Mutex<State>,
+    pub(super) state: Mutex<State>,
     /// Seconds the store clock runs ahead of the system clock (a conformance clock jump).
     skew: AtomicU64,
 }
