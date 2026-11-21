@@ -1961,12 +1961,15 @@ async fn install_filesystem_failures_are_internal_errors() {
         "a refused real admission does not inject a publication failure"
     );
     let response = client.post(format!("http://{blocked_addr}/api/v1/admin/plugins")).header("authorization", "Bearer admintok").json(&json::json!({"file":"plugin.tar.gz", "tarball_b64":base64::engine::general_purpose::STANDARD.encode(&tarball)})).send().await.unwrap();
+    let status = response.status().as_u16();
+    let body = response.bytes().await.unwrap();
     assert_eq!(
-        response.status().as_u16(),
+        status,
         500,
-        "create_dir_all fails on the actual regular-file path after genuine admission"
+        "create_dir_all fails on the actual regular-file path after genuine admission: {}",
+        String::from_utf8_lossy(&body)
     );
-    let error = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    let error = json::parse_value(&body).unwrap();
     assert_eq!(error["error"]["code"], "internal");
     assert_eq!(error["error"]["message"], "internal error");
     assert_eq!(std::fs::read(&blocked_dir).unwrap(), b"keep this file");
