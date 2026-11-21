@@ -1699,6 +1699,25 @@
     "type WakeTicket": {
       "kind": "alias",
       "target": "busbar_contract::conn::ConnWake"
+    },
+    "ProviderLaneCaps": {
+      "deny_unknown_fields": false,
+      "fields": {
+        "anthropic_adaptive_thinking": {
+          "optional": true,
+          "type": "bool"
+        },
+        "max_output_key": {
+          "optional": true,
+          "type": "MaxOutputKeyCfg"
+        },
+        "native_structured_output": {
+          "optional": true,
+          "type": "bool"
+        }
+      },
+      "kind": "struct",
+      "transparent": false
     }
   }
 }
