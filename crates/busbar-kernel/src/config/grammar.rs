@@ -600,7 +600,7 @@ impl Pin {
                 "is read from config.yaml's plugins: block as",
                 "but the Store's plugin pins and document patch give",
                 "make config.yaml's plugins: block admit the same module; or write the canonical \
-                 `{ module: …, settings: … }` form; or start once with --ignore-overlay to boot \
+                 `{ module: …, settings: … }` form; or start once with --config-only to boot \
                  without the Store's pins and patches, then remove the pin with plugins/rollback.",
             ),
             Pin::NextBoot => (
