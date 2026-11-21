@@ -510,6 +510,7 @@ fn fixture_editing(
             chain,
             keys: Arc::default(),
             routes: Arc::new(RequestRoutes::new("plane/test", None, None, None).unwrap()),
+            listing_kinds: Arc::default(),
         },
     });
     Fixture {
