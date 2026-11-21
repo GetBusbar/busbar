@@ -208,7 +208,13 @@ One binary and one YAML file. No interpreter, no database, no sidecar.
 curl -fsSL https://getbusbar.com/install.sh | sh      # busbar + providers.yaml into ./
 
 cat > config.yaml <<'EOF'
+listen: "127.0.0.1:8080"                              # loopback: plaintext is accepted here without a TLS block
 store: { module: memory }
+auth:                                              # open local trial; use chain: [keys] before exposing the port
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: ["*"] }
 providers:
   anthropic: { api_key: { env: ANTHROPIC_KEY } }   # the NAME of the env var, never the key
 models:

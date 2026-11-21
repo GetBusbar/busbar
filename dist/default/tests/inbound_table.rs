@@ -556,10 +556,22 @@ fn mint(
             .map(|term| format!(r#","allowed_{term}":["*"]"#))
             .collect()
     };
+    mint_with_grants(rt, booted, name, &pools, audience)
+}
+
+/// Mint a key whose grant members are exactly `grants` (JSON members, each led by a comma, or
+/// none at all: a key with no `allowed_` member).
+fn mint_with_grants(
+    rt: &tokio::runtime::Runtime,
+    booted: &Booted,
+    name: &str,
+    grants: &str,
+    audience: Option<&str>,
+) -> String {
     let audience = audience
         .map(|uri| format!(r#","audience":"{uri}""#))
         .unwrap_or_default();
-    let body = format!(r#"{{"name":"{name}"{pools}{audience}}}"#);
+    let body = format!(r#"{{"name":"{name}"{grants}{audience}}}"#);
     let minted = send(
         rt,
         &booted.admin,
@@ -777,6 +789,82 @@ fn v155_rows() -> Vec<V155> {
             }
         })
         .collect()
+}
+
+/// The third table of `routes.tsv`: the grant callers (ARCH-DECISIONS section 7, deny by default).
+/// Each key holds a pool list; the first holds no `allowed_` member at all, the second also
+/// `allowed_agents: ["*"]`, the third `allowed_agents: []`. A route of the agent kind reaches
+/// only the second: one judgement at Approve, before the plane sees the request.
+#[test]
+fn inbound_table_a_key_reaches_only_the_kinds_it_is_granted() {
+    let upstream = common::upstream::Responder::start(BTreeMap::new());
+    let booted = boot(&upstream.url(), true);
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let pool_list = r#","allowed_pools":["a-pool-no-row-names"]"#;
+    let callers = [
+        ("no allowed_ member", String::new()),
+        (
+            "allowed_agents [\"*\"]",
+            format!(r#"{pool_list},"allowed_agents":["*"]"#),
+        ),
+        (
+            "allowed_agents []",
+            format!(r#"{pool_list},"allowed_agents":[]"#),
+        ),
+    ];
+    let keys: Vec<String> = callers
+        .iter()
+        .enumerate()
+        .map(|(at, (_, grants))| {
+            mint_with_grants(&rt, &booted, &format!("grant-caller-{at}"), grants, None)
+        })
+        .collect();
+    let third = ROUTES.split("\n\n").nth(2).expect("the grant table");
+    let mut lines = third.lines().filter(|line| !line.trim().is_empty());
+    let header: Vec<&str> = lines.next().expect("a header").split('\t').collect();
+    assert_eq!(
+        header,
+        [
+            "grant_row",
+            "method",
+            "path",
+            "body",
+            "no_allowed_member",
+            "agents_star",
+            "agents_empty",
+            "note"
+        ]
+    );
+    let mut failures: Vec<String> = Vec::new();
+    let mut seen = 0;
+    for line in lines {
+        let fields: Vec<&str> = line.split('\t').collect();
+        assert_eq!(fields.len(), header.len(), "routes.tsv: `{line}`");
+        seen += 1;
+        for (at, (caller, _)) in callers.iter().enumerate() {
+            let got = send(
+                &rt,
+                &booted.data,
+                fields[1],
+                fields[2],
+                Some(&keys[at]),
+                body_of(fields[3], BODY_CAP),
+            );
+            if let Some(why) = judge(&Expect::parse(fields[4 + at]), &got) {
+                failures.push(format!(
+                    "{} {} {} [{caller}]: {why}",
+                    fields[0], fields[1], fields[2]
+                ));
+            }
+        }
+    }
+    assert!(seen >= 2, "the grant table lost rows: {seen}");
+    assert!(
+        failures.is_empty(),
+        "{} grant cells are not as the table says:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 /// The far end of every member the v1.5.5 rows reach: it answers each provider's own path with that

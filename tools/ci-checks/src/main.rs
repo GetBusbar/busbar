@@ -37,6 +37,7 @@
 //! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
+//! - `no-uncompiled-tests`: every `.rs` file under `dist/default/tests` and `crates/*/tests` is compiled by a Cargo target (`uncompiled_tests.rs`).
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
 //!   `plugin-rules` and `c-alias`, run from a plugin repo's CI against the repo or its files.
@@ -64,9 +65,10 @@ mod migrate_size;
 mod no_serde_json;
 mod record_op_source;
 mod spdx;
+mod uncompiled_tests;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 19] = [
+const CHECKS: [&str; 20] = [
     "no-getrandom",
     "no-known-red",
     "spdx-headers",
@@ -86,6 +88,7 @@ const CHECKS: [&str; 19] = [
     "migrate-overlay-docs",
     "migrate-size",
     "record-op-source",
+    "no-uncompiled-tests",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
 const ARG_CHECKS: [&str; 9] = [
@@ -163,6 +166,7 @@ fn main() -> ExitCode {
             "migrate-overlay-docs" => migrate_overlay::docs(&root),
             "migrate-size" => migrate_size::run(&root),
             "record-op-source" => record_op_source::record_op_source(&root),
+            "no-uncompiled-tests" => uncompiled_tests::no_uncompiled_tests(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
             "c-alias" => fleet::c_alias(&root, rest),
             "c-transport" => core_src::c_transport(&root),
@@ -832,3 +836,6 @@ mod release_targets_tests;
 
 #[cfg(test)]
 mod core_scan_tests;
+
+#[cfg(test)]
+mod uncompiled_tests_tests;
