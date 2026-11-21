@@ -6,8 +6,8 @@
 
 use core::future::Future;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -17,6 +17,7 @@ use busbar_contract::Secret;
 use busbar_plugin_abi::fail::refused::R_NOT_FOUND;
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller};
 use busbar_plugin_abi::host_side::scrub::{Scrub, MIN_NEEDLE};
+use busbar_plugin_abi::types::KindCode;
 use busbar_ports::secret::SecretPort;
 use busbar_ports::{CallCx, PortError};
 use foldhash::HashMap;
@@ -258,6 +259,13 @@ impl Default for CredPolicy {
     }
 }
 
+/// How often the rotation poll ([`Custody::rotate`]) re-reads every unleased value an instance holds: the
+/// interval BUSBAR-8028 states.
+pub const ROTATION_POLL: Duration = Duration::from_secs(30);
+
+/// The audit action of a rotation poll's outcome (BUSBAR-8028).
+pub const ROTATE_ACTION: &str = "plugin.credential.rotate";
+
 /// The per-instance key of the plugin-facing cache (round 7, I14): the runtime instance id and the binding
 /// handle. A new instance (reconfigure, reopen, an `open` that converted its data) starts with no entries.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -323,6 +331,8 @@ pub struct Custody<H: CustodyHost> {
     /// DES-454 §4.2: a rotation successor's seed overlay, by instance id. Its misses take a seeded source's
     /// value from here instead of fetching it; every other instance never sees it.
     seeds: Mutex<HashMap<u64, Arc<RoundValues>>>,
+    /// BUSBAR-8028 at WARN once a [`REPORT_WINDOW`] per instance ([`Self::rotate`]).
+    rotation_gate: crate::refresh::Throttle,
     #[cfg(feature = "conformance")]
     probe: ArcSwapOption<Probe>,
 }
@@ -330,6 +340,29 @@ pub struct Custody<H: CustodyHost> {
 struct Handles {
     map: ArcSwap<HashMap<u32, Arc<Entry>>>,
     grow: Mutex<()>,
+    /// Set by the instance's first leading miss: what the rotation poll registers into and names.
+    owner: OnceLock<Owner>,
+}
+
+/// The instance a rotation poll re-reads for: its scrub set, its kind and configured name, and whether its
+/// last poll failed.
+struct Owner {
+    scrub: Arc<Scrub>,
+    kind: KindCode,
+    name: Box<str>,
+    failing: AtomicBool,
+}
+
+impl Owner {
+    fn kind_word(&self) -> String {
+        let kind = self.kind;
+        format!("{kind:?}").to_ascii_lowercase()
+    }
+
+    /// The audit resource and the report window's key: `<kind>:<name>`.
+    fn resource(&self) -> String {
+        format!("{}:{}", self.kind_word(), self.name)
+    }
 }
 
 /// One per-instance entry: the published value (read lock-free by the hit path), its generation, and the
@@ -378,6 +411,7 @@ impl<H: CustodyHost> Custody<H> {
             grow: Mutex::new(()),
             sources: Mutex::new(HashMap::default()),
             seeds: Mutex::new(HashMap::default()),
+            rotation_gate: crate::refresh::Throttle::new(REPORT_WINDOW),
             #[cfg(feature = "conformance")]
             probe: ArcSwapOption::empty(),
         }
@@ -405,6 +439,150 @@ impl<H: CustodyHost> Custody<H> {
         };
         for entry in handles.map.load().values() {
             *lock(&entry.cell) = Arc::new(tokio::sync::OnceCell::new());
+        }
+    }
+
+    /// THE ROTATION POLL (#142, BUSBAR-8028; DES-454 §2.2): re-read every unleased value an instance has
+    /// published (a leased one renews at its lease end, through the lease path) and, where the source now
+    /// answers different bytes, register the new value in the instance's scrub set and publish it, so the
+    /// instance's next SECRET Need takes it with no reload. The value it replaces stays masked as the handle's
+    /// previous generation. A re-read that fails keeps what is published, reports BUSBAR-8028 (cause
+    /// unresolvable) at WARN at most once a [`REPORT_WINDOW`] per instance (debug otherwise) and is audited
+    /// [`ROTATE_ACTION`] degraded; an applied change, and the first good poll after a failure, are audited
+    /// applied. Each re-read carries the instance on its call stack (a self-reference is a cycle) and is
+    /// bounded by `timeout`. Off every request path: the host refresher drives it every [`ROTATION_POLL`].
+    pub async fn rotate(&self, timeout: Duration, report: &dyn crate::refresh::Report) {
+        let instances = self.instances.load_full();
+        for (&instance, handles) in instances.iter() {
+            let Some(owner) = handles.owner.get() else {
+                continue;
+            };
+            let mut failed: Option<(u32, String)> = None;
+            let mut applied = false;
+            let entries = handles.map.load_full();
+            for (&handle, entry) in entries.iter() {
+                let key = CustodyKey { instance, handle };
+                match self.rotate_one(key, entry, owner, timeout).await {
+                    Ok(changed) => applied |= changed,
+                    Err(text) if failed.is_none() => failed = Some((handle, text)),
+                    Err(_) => {}
+                }
+            }
+            self.report_rotation(owner, failed, applied, report);
+        }
+    }
+
+    /// One handle of the poll: Ok(true) when a changed value was registered and published.
+    async fn rotate_one(
+        &self,
+        key: CustodyKey,
+        entry: &Entry,
+        owner: &Owner,
+        timeout: Duration,
+    ) -> Result<bool, String> {
+        let unleased =
+            Option::as_ref(&*entry.published.load()).is_some_and(|held| held.until.is_none());
+        if !unleased {
+            return Ok(false);
+        }
+        let Some(binding) = self.host.binding(key) else {
+            return Ok(false);
+        };
+        let cell = Arc::clone(&*lock(&entry.cell));
+        let stack = pushed(CallStack::default(), key.instance)
+            .ok_or_else(|| String::from("the call stack is full"))?;
+        let cx = CallCx {
+            deadline: Instant::now() + timeout,
+            request_id: 0,
+            stack,
+            mono_ns: crate::store::monotonic_ns(),
+        };
+        let resolved = self
+            .resolved(cx, &binding, None)
+            .await
+            .map_err(refusal_text)?;
+        let held = Arc::new(Held::new(Arc::clone(&resolved.value), resolved.until));
+        let mut values: Vec<&[u8]> = Vec::with_capacity(1 + resolved.fills.len());
+        values.push(resolved.value.as_slice());
+        values.extend(resolved.fills.iter().map(|fill| fill.as_slice()));
+        let mut current = lock(&entry.cell);
+        // A renewal, a seed or a miss's leader replaced the cell since this read began: theirs stands.
+        if !Arc::ptr_eq(&*current, &cell) {
+            return Ok(false);
+        }
+        let unchanged = Option::as_ref(&*entry.published.load())
+            .is_some_and(|published| published.digest == held.digest);
+        if unchanged {
+            return Ok(false);
+        }
+        if values.iter().any(|value| value.len() < MIN_NEEDLE) {
+            tracing::info!(
+                target: "busbar::audit",
+                event = "secret_too_short_to_scrub",
+                kind = ?owner.kind,
+                instance = &*owner.name,
+                handle = key.handle,
+            );
+        }
+        // Register, then publish (round 19), and the cell answers the new value to any later miss.
+        owner.scrub.register(key.handle, &values);
+        publish(entry, &held);
+        *current = Arc::new(tokio::sync::OnceCell::new_with(Some(held)));
+        Ok(true)
+    }
+
+    /// One instance's poll outcome: BUSBAR-8028 and a degraded audit on a failure (once a window), an applied
+    /// audit on a change or on the first good poll after a failure.
+    fn report_rotation(
+        &self,
+        owner: &Owner,
+        failed: Option<(u32, String)>,
+        applied: bool,
+        report: &dyn crate::refresh::Report,
+    ) {
+        use crate::audit_ring::{OUTCOME_APPLIED, OUTCOME_DEGRADED};
+        use crate::diagnostics::PLUGIN_CREDENTIAL_ROTATION_FAILED;
+        let resource = owner.resource();
+        let recovered = failed.is_none() && owner.failing.swap(false, Ordering::AcqRel);
+        if applied || recovered {
+            report.audit(ROTATE_ACTION, &resource, OUTCOME_APPLIED);
+        }
+        if recovered {
+            report.info(
+                "the plugin instance's secret references re-read again",
+                &[("instance", owner.name.to_string())],
+            );
+        }
+        let Some((handle, error)) = failed else {
+            return;
+        };
+        owner.failing.store(true, Ordering::Release);
+        let message =
+            "a plugin instance's secret reference could not be re-read; the value it holds is kept";
+        let mut fields = vec![
+            ("instance", owner.name.to_string()),
+            ("kind", owner.kind_word()),
+            ("handle", handle.to_string()),
+            ("cause", String::from("unresolvable")),
+            ("error", error),
+        ];
+        match self.rotation_gate.pass(&resource, self.host.now()) {
+            Some(others) => {
+                fields.push(("others", others.to_string()));
+                report.diag(
+                    &PLUGIN_CREDENTIAL_ROTATION_FAILED,
+                    tracing::Level::WARN,
+                    message,
+                    &fields,
+                );
+                report.audit(ROTATE_ACTION, &resource, OUTCOME_DEGRADED);
+            }
+            None => report.diag(
+                &PLUGIN_CREDENTIAL_ROTATION_FAILED,
+                tracing::Level::DEBUG,
+                message,
+                &fields,
+            ),
         }
     }
 
@@ -437,6 +615,7 @@ impl<H: CustodyHost> Custody<H> {
         let handles = Arc::new(Handles {
             map: ArcSwap::from_pointee(HashMap::default()),
             grow: Mutex::new(()),
+            owner: OnceLock::new(),
         });
         let mut next = (*current).clone();
         next.insert(instance, Arc::clone(&handles));
@@ -501,6 +680,12 @@ impl<H: CustodyHost> Custody<H> {
         };
         let stack = pushed(who.stack, who.instance).ok_or(CustodyDenied::Cycle)?;
         let scrub = self.host.scrub(who).ok_or(CustodyDenied::Unavailable)?;
+        self.handles(key.instance).owner.get_or_init(|| Owner {
+            scrub: Arc::clone(&scrub),
+            kind: who.kind,
+            name: Box::from(who.name),
+            failing: AtomicBool::new(false),
+        });
         // The caller's one clock reading for this operation (the node's monotonic clock), handed to the secret plugin;
         // the deadline stays the caller's own.
         let cx = CallCx {
@@ -811,6 +996,15 @@ fn denied(error: PortError) -> SourceRefusal {
             reason: reason(ERROR_KIND_INTERNAL, text),
         },
         PortError::Call(_) => CustodyDenied::Unavailable.into(),
+    }
+}
+
+/// A rotation re-read's refusal as BUSBAR-8028's `error` field: the source's own value-free answer when it
+/// gave one, else the denial.
+fn refusal_text(refusal: SourceRefusal) -> String {
+    match refusal.reason {
+        Some(reason) => reason.text,
+        None => format!("{:?}", refusal.denied),
     }
 }
 
