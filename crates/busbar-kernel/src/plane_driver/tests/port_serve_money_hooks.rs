@@ -1176,17 +1176,46 @@ async fn serve_recorded(
     gates: Vec<Arc<Call>>,
 ) -> (Result<Ran, SessionError>, Arc<HookRecords>) {
     let records = Arc::new(HookRecords::default());
+    // A hook granted `prompt` is lent the conversation only once its read is durably recorded:
+    // the seat's journal here confirms every amendment.
+    let journal = crate::audit::amend::NodeAmendments::new();
+    journal
+        .bind(
+            Some(Arc::new(Confirmed)),
+            0,
+            &crate::teller::Kernel::new().durability_token(),
+        )
+        .await
+        .unwrap();
+    let mut binder = Bindings::selecting(
+        vec![req().route],
+        "pool",
+        &selecting(rewrites, gates, Vec::new()),
+        gov_state().await,
+    );
+    binder.amendments = Arc::new(journal);
     let result = serve_keeping(
         plane,
         request,
-        Some(bindings(
-            &selecting(rewrites, gates, Vec::new()),
-            gov_state().await,
-        )),
+        Some(Arc::new(binder)),
         Some(Arc::clone(&records)),
     )
     .await;
     (result, records)
+}
+
+/// An audit journal sink that confirms every amendment at once.
+struct Confirmed;
+impl crate::audit::amend::AmendSink for Confirmed {
+    fn sealed(
+        &self,
+        _: &crate::audit::amend::Amendment,
+    ) -> Result<
+        busbar_kernel_audit::amend::AmendCommit,
+        busbar_kernel_audit::amend::AmendPersistError,
+    > {
+        Ok(Box::pin(async { Ok(()) }))
+    }
 }
 
 /// Issue #460, DES-a2a-rq C1 (RED before: the stage skipped the plane's R_INVALID, so the request
