@@ -146,7 +146,9 @@ impl AuthMiddleware {
             readers: Vec::new(),
             reader_by_carrier: foldhash::HashMap::default(),
             carriers: Vec::new(),
-            issued: None,
+            // What a mint naming an issued kind mints with: the shapes the admitted auth images declare, whatever
+            // the chain names (1.5.5 minted the AWS credential whatever the chain).
+            issued: crate::preflight::native_issued_shapes(),
         })
     }
 
