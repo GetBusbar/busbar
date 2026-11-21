@@ -475,6 +475,7 @@ fn a_door_rows_claims_and_audience_are_what_its_open_faced_the_world_with() {
         ),
         facing: (reg.facing)(b"{}", b"", Some("https://gw.example"), &[]).expect("faces"),
         opened: true,
+        refused_ms: 0,
     };
     assert_eq!(
         (decl.claims)(&slot),
@@ -595,6 +596,7 @@ fn a_doors_listed_names_are_scope_filtered_as_its_admission_judges() {
         section: DoorSection::new(decl.door, NAMED, busbar_contract::yaml::Value::Null),
         facing,
         opened: true,
+        refused_ms: 0,
     };
     let slots: std::collections::BTreeMap<
         &'static str,
@@ -641,6 +643,7 @@ fn a_doors_listed_names_are_scope_filtered_as_its_admission_judges() {
                 ..Default::default()
             },
             opened: true,
+            refused_ms: 0,
         }),
     );
     assert_eq!(
@@ -667,6 +670,7 @@ fn a_doors_listed_names_are_scope_filtered_as_its_admission_judges() {
             section: DoorSection::new(None, NAMED, busbar_contract::yaml::Value::Null),
             facing: doorless_facing,
             opened: true,
+            refused_ms: 0,
         }) as std::sync::Arc<dyn std::any::Any + Send + Sync>,
     )]
     .into_iter()
