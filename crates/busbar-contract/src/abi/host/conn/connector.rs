@@ -188,7 +188,7 @@ pub const NEVER_KEPT: &[&str] = &[
     "x-amz-security-token",
 ];
 
-/// The index of each connector service in [`ConnectorSlots`], in table order.
+/// The number of each connector service.
 pub mod service {
     /// Establish a stream for a need on the connector lane.
     pub const ESTABLISH: u32 = 0;
@@ -219,9 +219,6 @@ pub mod service {
     /// Write one piece of a request on a FRAMED stream, with its descriptor: the framer builds its
     pub const WRITE_REQUEST: u32 = 13;
 }
-
-/// How many services [`ConnectorSlots`] holds.
-pub const SERVICES: u32 = 14;
 
 /// The separator between the addresses of [`EstablishIn::within`].
 pub const WITHIN_SEPARATOR: &str = ",";
@@ -263,43 +260,3 @@ pub const CAUSE_FRAMER: u64 = 5;
 /// own TLS, its answer to CONNECT). The proxy's, never a provider's: no breaker is charged for it.
 /// Core's own numbering, never lowered to the plugin interface.
 pub const CAUSE_PROXY: u64 = 9;
-
-/// THE CONNECTOR TABLE: one [`ServiceFn`] per [`service`], in index order. A NULL slot is a
-/// service this host does not offer, and a plugin that needs it refuses to open.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ConnectorSlots {
-    /// `size_of::<ConnectorSlots>()`.
-    pub size: u32,
-    /// [`SERVICES`].
-    pub slots: u32,
-    /// [`service::ESTABLISH`], in `EstablishIn`.
-    pub establish: Option<ServiceFn>,
-    /// [`service::REJECT_ENDPOINT`], in `StreamIn`.
-    pub reject_endpoint: Option<ServiceFn>,
-    /// [`service::SIDE_STREAM`], in `StreamIn`.
-    pub side_stream: Option<ServiceFn>,
-    /// [`service::READ`], in `IoIn`.
-    pub read: Option<ServiceFn>,
-    /// [`service::WRITE`], in `IoIn`.
-    pub write: Option<ServiceFn>,
-    /// [`service::UPGRADE_SECURE`], in `UpgradeIn`.
-    pub upgrade_secure: Option<ServiceFn>,
-    /// [`service::FACTS`], in `FactsIn`.
-    pub facts: Option<ServiceFn>,
-    /// [`service::CHECKOUT`], in `CheckoutIn`.
-    pub checkout: Option<ServiceFn>,
-    /// [`service::CHECKIN`], in `CheckinIn`.
-    pub checkin: Option<ServiceFn>,
-    /// [`service::CLOSE`], in `StreamIn`.
-    pub close: Option<ServiceFn>,
-    /// [`service::RANDOM`], in `RandomIn`: RETIRED, always NULL (`random.fill` is the one random
-    /// service).
-    pub random: Option<ServiceFn>,
-    /// [`service::IDENTITY`], in `IdentityIn`.
-    pub identity: Option<ServiceFn>,
-    /// [`service::READ_REPLY`], in `ReplyIn`.
-    pub read_reply: Option<ServiceFn>,
-    /// [`service::WRITE_REQUEST`], in `RequestIn`.
-    pub write_request: Option<ServiceFn>,
-}
