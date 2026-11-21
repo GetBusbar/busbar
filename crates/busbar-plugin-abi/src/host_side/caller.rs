@@ -74,10 +74,27 @@ pub struct Caller<'a> {
     /// before it calls a SecretPort (§12.2).
     pub stack: CallStack,
     pub out_of_process: bool,
+    /// The node monotonic clock reading (`busbar_contract::mono_instant::monotonic_ns`) the host took for this
+    /// operation; consumers that need the clock reuse it rather than read again (one reading per operation).
+    /// 0 = the adapter had none to give: a consumer then takes its own reading, and never treats 0 as a time.
+    pub mono_ns: u64,
     /// Round 8: the instance's core-owned operator limits (§12.22), copied from the Instance (Copy, 16 bytes; no
     /// allocation). The connector applies `connect_timeout_ms`/`timeout_ms` to dials and I/O and
     /// `plaintext` to TLS_NONE/`http://` Needs; `deadline` above already includes `timeout_ms`.
     pub limits: InstanceLimits,
+}
+
+impl Caller<'_> {
+    /// The operation's clock reading: the caller's own when the adapter gave one, else `fresh()` (the consumer's
+    /// single reading). A 0 never stands for a time.
+    #[must_use]
+    pub fn reading(&self, fresh: impl FnOnce() -> u64) -> u64 {
+        if self.mono_ns == 0 {
+            fresh()
+        } else {
+            self.mono_ns
+        }
+    }
 }
 
 /// Round 15: mint a host-side chain id (`Caller::chain`). `(ord << 32) | n`: `ord` is this thread's ordinal, taken
