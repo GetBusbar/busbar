@@ -25,6 +25,15 @@ fn entry(ttl_ms: u64, recovery_backoff_ms: u64) -> TrustEntry {
     }
 }
 
+/// One page as wide as a list may be: every key of these fixtures.
+fn whole_list() -> super::super::cursor::Window {
+    let query = std::collections::HashMap::from([("limit".to_string(), "1000".to_string())]);
+    match super::super::cursor::window(&query, TRUST_LIST_OP, "", 1000) {
+        Ok(window) => window,
+        Err(_) => panic!("a page request"),
+    }
+}
+
 async fn readout() -> TrustReadout {
     let kernel = KernelServices::new();
     kernel
@@ -75,7 +84,7 @@ fn the_four_views_are_declared_in_order() {
 #[tokio::test]
 async fn without_custody_nothing_answers_empty() {
     assert!(
-        trust_list_body(None).is_err(),
+        trust_list_body(None, &whole_list()).is_err(),
         "no empty success for GET /trust"
     );
     assert!(state(None).is_null());
@@ -92,9 +101,10 @@ async fn without_custody_nothing_answers_empty() {
 #[tokio::test]
 async fn one_projection_feeds_get_trust_and_the_views() {
     let readout = readout().await;
-    let body: Value = json::parse_value(&trust_list_body(Some(&readout)).expect("served"))
-        .expect("the body is JSON");
-    let listed = body["keys"].as_array().expect("keys").clone();
+    let body: Value =
+        json::parse_value(&trust_list_body(Some(&readout), &whole_list()).expect("served"))
+            .expect("the body is JSON");
+    let listed = body["items"].as_array().expect("items").clone();
     let mut from_views = Vec::new();
     for view in ["subjects", "items"] {
         for row in rows(Some(&readout), view)
