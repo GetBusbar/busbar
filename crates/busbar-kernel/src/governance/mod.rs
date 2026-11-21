@@ -18,6 +18,8 @@ pub mod drain;
 mod current_credential_tests;
 pub(crate) mod exact_debt;
 pub mod fee_debt;
+// Fleet-exact hard caps on a shared store (BUDGET-FLEET-CAP).
+pub(crate) mod fleet_cap;
 pub mod persistence;
 pub mod principal_transition;
 pub mod recovery;
@@ -794,6 +796,9 @@ pub struct GovState {
     /// The budget cells, keyed by the bucket's name as shared text: a charge, a flush flight and
     /// a fee capture name their bucket by sharing this key.
     pub(crate) budget: Sharded<BudgetCell, Text>,
+
+    /// This node's credit on the fleet's hard caps (BUDGET-FLEET-CAP); off unless enabled.
+    pub(crate) fleet: fleet_cap::FleetCaps,
 
     selected_rates: Arc<selected_resource::SelectedRates>,
 
@@ -2071,6 +2076,7 @@ pub async fn run_budget_flusher(
                 }
                 gov.flush_budgets_final().await;
                 gov.flush_metering_final().await;
+                release_current_fleet_caps(&gov, app.as_ref()).await;
                 break;
             }
         }
@@ -2110,6 +2116,26 @@ async fn drain_money(
         resume_current_correction_verdicts(gov, app).await;
         gov.flush_budgets_final().await;
         gov.flush_metering_final().await;
+        release_current_fleet_caps(gov, app).await;
+    }
+}
+
+/// BUDGET-FLEET-CAP: at graceful shutdown, hand the fleet back the credit this node was granted
+/// and never spent, against the cost model of the generation this ledger serves.
+async fn release_current_fleet_caps(
+    gov: &Arc<GovState>,
+    app: Option<&Arc<crate::state::AppHandle>>,
+) {
+    let Some(app) = app else {
+        return;
+    };
+    let snapshot = app.load();
+    if snapshot
+        .governance
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, gov))
+    {
+        gov.release_fleet_caps(&snapshot.cost).await;
     }
 }
 

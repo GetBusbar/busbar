@@ -812,10 +812,10 @@ store:
 
 **Fleet semantics (honest):** with a cluster-shared store behind N Busbar nodes,
 virtual keys, accumulated usage, the audit log, and the revocation denylist are genuinely shared.
-The limit hard caps are enforced PER NODE from each node's in-memory counters and reconciled
-durably through ADDITIVE flushes, so the shared store converges on the true fleet total, but
-between flushes N nodes splitting traffic can admit up to ~N times a configured cap. The caps are
-not a synchronous cluster-wide gate.
+The limit hard caps (`requests`, `tokens`, `budget`) hold across the fleet: each node admits only
+against credit it reserved from the shared store by an atomic conditional write that never lets the
+fleet's reserved total pass the cap (see [operations.md](operations.md)). Over `store: memory` each
+node enforces its caps alone.
 
 **Metering retention (all backends):** `usage_metering` rows are one per (key,
 metering-bucket day, model, provider), accumulated forever. Busbar has no prune path on any store
