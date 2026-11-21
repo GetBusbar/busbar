@@ -274,7 +274,7 @@ async fn require_if_match_428() {
         .unwrap();
     assert_eq!(refused.status().as_u16(), 428);
     let body = json::parse_value(&refused.bytes().await.unwrap()).unwrap();
-    assert_eq!(body["error"]["code"], "invalid_request");
+    assert_eq!(body["error"]["code"], "precondition_required");
     assert_eq!(body["error"]["reason"], "if_match_required");
     let etag = s.get("/groups").send().await.unwrap().headers()["etag"]
         .to_str()
