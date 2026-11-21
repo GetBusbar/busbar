@@ -403,6 +403,10 @@ pub struct AuditPage {
     /// The position of the last returned row: the next page resumes strictly after it.
     #[serde(skip)]
     pub last_position: Option<AuditPosition>,
+    /// The position of each returned row, in `items` order: what a live stream names each row's
+    /// event by, so a reader resumes strictly after the last row it read.
+    #[serde(skip)]
+    pub positions: Vec<AuditPosition>,
     /// The newest position of the unfiltered view in its order: an ascending feed with no matching
     /// row resumes past it.
     #[serde(skip)]
