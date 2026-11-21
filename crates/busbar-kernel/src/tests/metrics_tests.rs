@@ -1026,7 +1026,6 @@ macro_rules! gauge_plane {
                 viewer: None,
                 retain_verify_gates: None,
                 default_section: None,
-                resolve_provider: None,
                 door: None,
             };
     };

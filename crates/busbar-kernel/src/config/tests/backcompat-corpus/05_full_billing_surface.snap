@@ -1,6 +1,6 @@
 per_request_fee = 2
-limits.default_max_tokens = 4096
-limits.reasoning_effort_budgets = minimal=1024 low=4096 medium=12000 high=32000
+pools.limits.default_max_tokens = 4096
+pools.limits.reasoning_effort_budgets = minimal=1024 low=4096 medium=12000 high=32000
 rate_card:
   claude-haiku: input=0.8 output=4 cache_read=0.08 cache_write=1
   claude-sonnet: input=3 output=15 cache_read=0.3 cache_write=3.75

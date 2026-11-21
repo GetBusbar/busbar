@@ -26,9 +26,18 @@ fn append(log: &PlaneAuditLog, seq: u64, action: &str) {
     );
 }
 
+/// The position of the row `append` wrote at `seq`.
+fn at(seq: u64) -> AuditPosition {
+    AuditPosition {
+        at_ms: seq * 1000,
+        chain: "admin".into(),
+        seq,
+    }
+}
+
 fn query<'a>(after: Option<u64>, descending: bool, actions: &'a [&'a str]) -> AuditQuery<'a> {
     AuditQuery {
-        after,
+        after: after.map(at),
         descending,
         limit: 100,
         actions,
@@ -98,7 +107,7 @@ fn audit_cursor_below_the_ring_is_expired() {
     let oldest = 11;
     assert_eq!(
         log.list_after(&query(Some(3), false, &[])).err(),
-        Some(oldest - 1),
+        Some(at(oldest - 1)),
         "rows between the cursor and the ring were evicted"
     );
     assert!(log.list_after(&query(Some(oldest - 1), false, &[])).is_ok());

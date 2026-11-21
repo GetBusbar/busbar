@@ -17,6 +17,8 @@ pub type IssuerHandle = Arc<dyn Any + Send + Sync>;
 
 /// Everything the owner is built from on a boot or a reload. Building never fails for a missing
 /// precondition: the owner answers with a handle that serves nothing until its preconditions hold.
+/// It fails for what the operator wrote and the owner cannot serve (a settings block that cannot be
+/// built, a reload it cannot apply): the refusal names the key, and boot or the apply is refused.
 pub struct IssuerBuild {
     /// The optional settings block, exactly as the operator wrote it. Core reads no key in it;
     /// it was accepted by [`IssuerSeam::check`] before it got here.
@@ -40,7 +42,8 @@ pub struct IssuerBuild {
     pub custody: Option<Arc<crate::governance::at_rest::AtRestKeys>>,
 }
 
-type IssuerBuildFn = fn(IssuerBuild) -> Pin<Box<dyn Future<Output = IssuerHandle> + Send>>;
+type IssuerBuildFn =
+    fn(IssuerBuild) -> Pin<Box<dyn Future<Output = Result<IssuerHandle, String>> + Send>>;
 
 type IssuerCheckFn = fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
 
@@ -94,11 +97,13 @@ type IssuerJudgeFn = for<'a> fn(
 /// What the owner of core-issued credentials gives core, once, at the composition root.
 pub struct IssuerSeam {
     /// The owner's raw user-input schema for its optional settings block.
-    pub input_schema: fn() -> serde_json::Value,
+    pub input_schema: fn() -> busbar_contract::json::Value,
 
     /// Accept or refuse the optional settings block, listing the secret references it holds.
     pub check: IssuerCheckFn,
 
+    /// Build one generation ([`IssuerBuild`]): a handle, or why what was written cannot be served,
+    /// naming the key. A refusal refuses boot or the apply; it is never a dormant handle.
     pub build: IssuerBuildFn,
 
     /// The owner's public routes on the data listener. Mounted at fixed paths on every boot; each
@@ -111,6 +116,11 @@ pub struct IssuerSeam {
 
     /// The one question core asks: whose is this credential, and is it live ([`IssuerVerdict`]).
     pub judge: IssuerJudgeFn,
+
+    /// The `WWW-Authenticate` text of a 401 on a route bound to `audience` (the route's resource)
+    /// whose chain admits core-issued credentials: it tells a client where it learns how to obtain
+    /// a credential for that resource. `None`: the owner names nothing for it.
+    pub challenge: fn(&str) -> Option<String>,
 }
 
 static SEAM: OnceLock<IssuerSeam> = OnceLock::new();
@@ -127,7 +137,7 @@ pub fn seam() -> Option<&'static IssuerSeam> {
 }
 
 /// The installed owner's raw user-input grammar, absent when this build links no owner.
-pub fn input_schema() -> Option<serde_json::Value> {
+pub fn input_schema() -> Option<busbar_contract::json::Value> {
     SEAM.get().map(|owner| (owner.input_schema)())
 }
 
@@ -137,6 +147,25 @@ pub fn mount(router: CoreRouter) -> CoreRouter {
         Some(seam) => (seam.mount)(router),
         None => router,
     }
+}
+
+/// The exact paths the installed owner's public routes take on the data listener, read from what
+/// [`IssuerSeam::mount`] actually mounts (so the reservation can never disagree with the mount).
+/// Every one is core's on every boot, dormant or serving: a plane route on one of them is refused
+/// (`plane_driver::port_routes::plan`), whatever its method. Empty when this build links no owner.
+pub fn public_paths() -> Vec<String> {
+    let Some(seam) = SEAM.get() else {
+        return Vec::new();
+    };
+    let (_, table) = (seam.mount)(CoreRouter::new()).into_parts();
+    let mut paths: Vec<String> = table
+        .routes()
+        .iter()
+        .map(|route| route.path.clone())
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// Mount the operator approval pages on an ADMIN router, when this build links an owner.
@@ -154,6 +183,22 @@ pub async fn judge(handle: &IssuerHandle, presentation: Presentation<'_>) -> Iss
         Some(seam) => (seam.judge)(handle, presentation).await,
         None => IssuerVerdict::NotMine,
     }
+}
+
+/// The challenge of a 401 on a route bound to `audience` whose chain admits core-issued
+/// credentials, as the owner renders it ([`IssuerSeam::challenge`]). `None` where nothing is
+/// issued for the route: this build links no owner, the deployment has no `public_url` (no
+/// identity), or the route is bound to no audience (every credential core issues names one). A
+/// text that is not a header value is never written: the route keeps its other challenge.
+pub fn challenge(public_url: Option<&str>, audience: Option<&str>) -> Option<Box<str>> {
+    let owner = SEAM.get()?;
+    public_url?;
+    let text = (owner.challenge)(audience?)?;
+    (!text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b == b' ' || b == b'\t' || b.is_ascii_graphic()))
+    .then(|| text.into_boxed_str())
 }
 
 /// What a verdict means to admission: `Ok(Some(..))` a live credential this deployment issued;

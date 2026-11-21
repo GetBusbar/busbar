@@ -616,14 +616,6 @@ pub trait PerRequestHandle: Send + Sync {
 
 /// ONE AUTH INSTANCE'S OUTBOUND CALLS, as the kernel's egress walk makes them.
 pub trait OutboundAuth: Send + Sync {
-    /// Bind `style` to its resolved `credential` (secret; empty for a passthrough-only binding)
-    fn open_outbound(
-        &self,
-        style: &str,
-        credential: &[u8],
-        settings: &serde_json::Value,
-    ) -> Result<u64, String>;
-
     /// `fields` ON THE SPOT: one ticket-less crossing on the caller's thread. `Some` only for a
     fn fields_now(&self, handle: u64, request: &FieldsRequest) -> Option<Fields>;
 
@@ -656,7 +648,7 @@ pub fn prepare_references(
         sources,
         owner,
         &|reference| resolver.resolve_at_config(reference, scope),
-        crate::plugin_settings::ReferenceDelivery::Strip(field_base),
+        field_base,
     )
 }
 

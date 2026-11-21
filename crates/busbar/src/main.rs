@@ -391,7 +391,7 @@ fn main() {
         let argv = root::cli::argv();
         let config =
             std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
-        root::migrate::run(&config, argv.providers.is_some(), argv.ignore_overlay)
+        root::migrate::run(&config, argv.providers_flag_given(), argv.ignore_overlay)
             .unwrap_or_else(|error| die(error));
     }
     #[cfg(not(unix))]
@@ -740,6 +740,7 @@ async fn run(
             .protect(&base_cfg)
             .unwrap_or_else(|error| die(error)),
         instances: Arc::clone(&boot_instances),
+        booted: Default::default(),
     };
     // The power-on self-test's verdict before the serving path's first crypto use (#172): the trust
     // store, the Store's opening and every listener come after it.
@@ -961,6 +962,9 @@ async fn run(
             );
             fresh_record_bootstrap = result.record_bootstrap;
             if !command.continues_serving() {
+                // Hand the first start over while the Store is still open: past this return
+                // the Store and its native instance close before `main` exits.
+                root::exit::hand_over_before_return();
                 return None;
             }
             // The explicit fresh-instance action resumes every ordinary admission below. The same
@@ -1045,6 +1049,7 @@ async fn run(
     let audit_seal_every = deploy.audit.seal_every;
 
     busbar_kernel::router::configure_server_timing(response_headers_cfg.server_timing);
+    root::port_mount::configure_route_headers(response_headers_cfg.route_policy);
 
     let resolved_export = config::resolve_export_in(
         &deploy.export,
@@ -1338,7 +1343,8 @@ async fn run(
             die("fresh record bootstrap and a cold receipt file are mutually exclusive");
         }
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -1354,7 +1360,8 @@ async fn run(
     // Consumption is durable in the attached store and must finish before any plane admission.
     if let Some(path) = std::env::var_os(busbar_kernel::host_record_bootstrap::RECEIPT_ENV) {
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -2220,6 +2227,27 @@ pub(crate) mod native_listener_fixture;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
+
+/// MONEY, LEDGER M-3 (PROOF-082): an uncounted native local answer is charged nothing, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_local_money.rs"]
+mod native_local_money;
+
+/// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_opens_no_money.rs"]
+mod native_opens_no_money;
+
+/// MONEY, LEDGER F-8 (PROOF-107): a full journal is answered durability unavailable, never a
+/// silent close of the caller's connection, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_full_journal.rs"]
+mod native_full_journal;
+
+/// A kept-alive connection's stalled request is ended at its own deadline, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_connection_clocks.rs"]
+mod native_connection_clocks;
 
 #[cfg(all(test, unix))]
 #[test]

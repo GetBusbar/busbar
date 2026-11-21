@@ -3,7 +3,7 @@
 
 pub use super::overlay_native::{migration_rows, MigrationRows};
 pub use super::overlay_store::OverlayStore;
-use super::{ConfigMgmtCfg, DeployCfg, GroupCfg, HookCfg, RootCfg, StoreCfg, TlsCfg};
+use super::{ConfigMgmtCfg, DeployCfg, GroupCfg, HookCfg, RateEntryCfg, RootCfg, StoreCfg, TlsCfg};
 use crate::diagnostics::{diag_error, CONFIG_OVERLAY_PATCH_UNPARSABLE};
 use busbar_contract::plugin::Kind;
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,16 @@ pub struct RootSettings {
     pub admin_tls: Option<TlsCfg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_require_mtls: Option<bool>,
+    /// A STORED overlay's 1.5.5 root card (rate history of the root key): read so every stored
+    /// overlay still decodes, and applied to the card of the plane declaring the 1.5.5 classes
+    /// ([`RootSettings::apply_card_to_deploy`]). A new admin write refuses it (ROOT-TERM-CUT: the
+    /// card is that plane's `rate_card`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_card: Option<BTreeMap<String, RateEntryCfg>>,
+    /// A STORED overlay's 1.5.5 root per-request fee: applied to the fees of the plane declaring
+    /// the 1.5.5 classes, at the figure stored. A new admin write refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_request_fee: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<StoreCfg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,6 +122,10 @@ impl RootSettings {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             admin_require_mtls: &'a Option<bool>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
+            rate_card: &'a Option<BTreeMap<String, RateEntryCfg>>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            per_request_fee: &'a Option<i64>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
             store: Option<F2>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             security: &'a Option<crate::config::patch::SecurityPatch>,
@@ -130,6 +144,8 @@ impl RootSettings {
             admin_listen: &self.admin_listen,
             admin_tls: self.admin_tls.as_ref().map(|value| value.authoring(seal)),
             admin_require_mtls: &self.admin_require_mtls,
+            rate_card: &self.rate_card,
+            per_request_fee: &self.per_request_fee,
             store: self.store.as_ref().map(|value| value.authoring(seal)),
             security: &self.security,
             limits: &self.limits,
@@ -141,6 +157,70 @@ impl RootSettings {
 }
 
 impl RootSettings {
+    /// The plane a stored root card and fee belong to: the one plane declaring the 1.5.5 classes
+    /// (`D_LEGACY_CLASS`, the registry's fallback plane), `None` when this root stores neither.
+    /// A stored fee below 0, or a card or fee with no such plane, is refused naming the setting.
+    fn legacy_card_plane(&self) -> Result<Option<&'static str>, String> {
+        if self.rate_card.is_none() && self.per_request_fee.is_none() {
+            return Ok(None);
+        }
+        if let Some(fee) = self.per_request_fee.filter(|fee| *fee < 0) {
+            return Err(format!(
+                "the stored overlay's per_request_fee must be >= 0 (got {fee}); a negative fee \
+                 would credit every request"
+            ));
+        }
+        crate::plane_driver::registry::plane_decls()
+            .iter()
+            .find(|d| d.fallback)
+            .map(|d| Some(d.key))
+            .ok_or_else(|| {
+                "the stored overlay carries a 1.5.5 root rate_card or per_request_fee, and no \
+                 admitted plane declares the 1.5.5 usage classes to carry them; install that \
+                 plane, or clear the overlay's root settings"
+                    .to_owned()
+            })
+    }
+}
+
+/// A stored root card in the card's 1.6.0 form: each 1.5.5 lane's four `*_utok` tiers as `units`
+/// at the exact nano-unit rate the card holds them by (a lane already pricing its token classes by
+/// `units` is kept). A rate the card cannot hold is refused naming its lane and tier, never
+/// rounded.
+fn units_card(
+    card: &BTreeMap<String, RateEntryCfg>,
+) -> Result<BTreeMap<String, RateEntryCfg>, String> {
+    card.iter()
+        .map(|(lane, entry)| {
+            if entry.prices_tokens_by_units() {
+                return Ok((lane.clone(), entry.clone()));
+            }
+            let mut units = entry.units.clone();
+            for (class, nanos) in entry.raw_tier_rates().units() {
+                let nanos = nanos.ok_or_else(|| {
+                    format!(
+                        "the stored overlay's rate_card['{lane}'].{class}_utok is a rate the card \
+                         cannot hold (a non-zero rate is a whole number of nano-units; it is never \
+                         rounded)"
+                    )
+                })?;
+                units.insert(
+                    class.to_owned(),
+                    busbar_kernel_ledger::cost::UnitRate::from_nanos(nanos),
+                );
+            }
+            Ok((
+                lane.clone(),
+                RateEntryCfg {
+                    units,
+                    ..RateEntryCfg::default()
+                },
+            ))
+        })
+        .collect()
+}
+
+impl RootSettings {
     pub fn is_empty(&self) -> bool {
         let RootSettings {
             listen,
@@ -148,6 +228,8 @@ impl RootSettings {
             admin_listen,
             admin_tls,
             admin_require_mtls,
+            rate_card,
+            per_request_fee,
             store,
             security,
             limits,
@@ -160,6 +242,8 @@ impl RootSettings {
             && admin_listen.is_none()
             && admin_tls.is_none()
             && admin_require_mtls.is_none()
+            && rate_card.is_none()
+            && per_request_fee.is_none()
             && store.is_none()
             && security.is_none()
             && limits.is_none()
@@ -175,6 +259,8 @@ impl RootSettings {
             admin_listen,
             admin_tls,
             admin_require_mtls,
+            rate_card,
+            per_request_fee,
             store,
             security,
             limits,
@@ -207,6 +293,22 @@ impl RootSettings {
         }
         if let Some(v) = admin_require_mtls {
             deploy.admin_require_mtls = *v;
+        }
+        // The stored 1.5.5 card and fee land on the plane declaring the 1.5.5 classes; with no such
+        // plane they stay unapplied here and [`apply_root_to_deploy`] refuses them.
+        if let Ok(Some(plane)) = self.legacy_card_plane() {
+            if let Some(card) = rate_card {
+                if let Ok(card) = units_card(card) {
+                    deploy.plane_rate_cards.insert(plane.to_owned(), card);
+                }
+            }
+            if let Some(fee) = per_request_fee {
+                deploy
+                    .plane_fees
+                    .entry(plane.to_owned())
+                    .or_default()
+                    .per_request = *fee;
+            }
         }
         if store.is_some() {
             deploy.store.clone_from(store);
@@ -516,6 +618,12 @@ pub fn from_state(hooks: &HashMap<String, HookCfg>, global_hooks: &[String]) -> 
 /// because of that grammar (a shorthand no module the read admits declares) refuses the read.
 pub fn apply_root_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) -> Result<(), String> {
     if let Some(root) = &doc.root {
+        // A stored root card or fee that no plane can carry, or a card rate it cannot hold, is
+        // refused, never dropped (migrate never refuses what it can carry; this it cannot).
+        root.legacy_card_plane()?;
+        if let Some(card) = &root.rate_card {
+            units_card(card)?;
+        }
         root.apply_to_deploy(deploy);
         // The stored root's settings bags are read under this read's grammar: record their words.
         if let Some(store) = root.store.as_ref() {
@@ -564,7 +672,7 @@ pub fn apply_named_maps_to_deploy(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                         "the config overlay's `{}.{name}` definition cannot be read under this \
                          configuration's plugins: block: {e}. Restore the module that declares the \
                          word, or edit or remove the definition (a boot recovers with \
-                         --ignore-overlay)",
+                         --config-only)",
                         section.key()
                     ));
                 }
@@ -623,13 +731,13 @@ pub fn apply_pre_resolve_sections(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                 phase: hook.phase.clone(),
                 kind: Some(hook.kind),
                 timeout_ms: Some(hook.timeout_ms),
-                on_error: Some(
-                    if super::hooks::on_error_terminal(&hook.on_error).is_some() {
-                        super::OnErrorCfg::Terminal(hook.on_error.clone())
+                on_error: hook.on_error.as_ref().map(|name| {
+                    if super::hooks::on_error_terminal(name).is_some() {
+                        super::OnErrorCfg::Terminal(name.clone())
                     } else {
-                        super::OnErrorCfg::Hook(hook.on_error.clone())
-                    },
-                ),
+                        super::OnErrorCfg::Hook(name.clone())
+                    }
+                }),
                 on_empty: hook.on_empty.clone(),
                 prompt: Some(hook.prompt),
                 signals: hook.signals.clone(),
