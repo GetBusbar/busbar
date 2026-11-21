@@ -366,30 +366,28 @@ fn ordinary_cli_flags_of(argv: &Argv) -> Option<i32> {
             }
             let mut entries = config_validate::metadata_enforced_entries();
             let config_path = resolve_config_path(argv.config.as_deref());
-            if let Ok(raw) = std::fs::read_to_string(&config_path) {
-                match config::interpolate_env(&raw) {
-                    Ok(interpolated) => {
-                        match crate::root::boot::start_grammar().and_then(|grammar| {
-                            config::deploy_from_yaml_str(&interpolated, grammar)
-                                .map_err(|e| e.to_string())
-                        }) {
-                            Ok(deploy) => {
-                                if let Some(sec) = deploy.security {
-                                    entries.extend(sec.blocked_metadata_hosts);
-                                }
-                            }
-                            Err(_) => {
-                                eprintln!(
-                                    "warning: {}",
-                                    diagnostics::CLI_METADATA_BLOCKLIST_CONFIG_UNREADABLE.coded(
-                                        format_args!(
-                                    "config at {config_path} did not parse; printing the built-in \
-                                     metadata denylist only (security.blocked_metadata_hosts \
-                                     skipped). Run busbar normally to see the parse error"
-                                )
-                                    )
-                                );
-                            }
+            // Old settings are migrated, never refused (UD-66): an unstamped (1.5.5) config.yaml is
+            // read as the document boot's upgrade plans in memory; nothing is written, and the plan's
+            // report is not printed (stdout is the denylist alone). A refused plan leaves the file as
+            // written, whose read then fails into the warning below.
+            let path = std::path::Path::new(&config_path);
+            let _ = crate::root::migrate::plan_for_validate(
+                path,
+                argv.providers_flag_given(),
+                false,
+                "read",
+            );
+            if path.exists() {
+                // Read as `--list-plugins` reads it: the held plan in place of the file, typed under
+                // the grammar process start judged (the planes' sections among it).
+                match inventory_read(
+                    path,
+                    argv.providers.as_deref().map(std::path::Path::new),
+                    config::EnvSubst::Strict,
+                ) {
+                    Ok(loaded) => {
+                        if let Some(sec) = loaded.deploy.security {
+                            entries.extend(sec.blocked_metadata_hosts);
                         }
                     }
                     Err(_) => {
@@ -397,9 +395,9 @@ fn ordinary_cli_flags_of(argv: &Argv) -> Option<i32> {
                             "warning: {}",
                             diagnostics::CLI_METADATA_BLOCKLIST_CONFIG_UNREADABLE.coded(
                                 format_args!(
-                                    "config at {config_path} failed to interpolate; printing the \
-                                 built-in metadata denylist only (security.blocked_metadata_hosts \
-                                 skipped). Run busbar normally to see the interpolation error"
+                                    "config at {config_path} did not parse; printing the built-in \
+                                     metadata denylist only (security.blocked_metadata_hosts \
+                                     skipped). Run busbar normally to see the parse error"
                                 )
                             )
                         );
@@ -583,6 +581,9 @@ async fn validate_read(
     }
 
     let destination_guard = |c: &config::RootCfg| {
+        // The composition root's offline rules boot's build runs (public_url among them), so
+        // `--validate` refuses what boot refuses.
+        crate::root::door_steps::offline_root_rules(c).map_err(|errors| errors.join("\n  - "))?;
         crate::root::connector::guard_for(&c.destinations())?;
         crate::root::connector::trust_store_of(&c.outbound_tls)
             .map(|_| ())
@@ -843,11 +844,44 @@ fn list_plugins_config(
     // process start judged for this same file; when start refused (an invalid archive, a conflict) it is
     // typed under the linked images' words alone, and the refusal is printed as an inventory line
     // ([`list_plugins_command`] prints the start refusal).
-    let loaded = busbar_kernel::appbuild::read_config_documents(
+    let loaded = inventory_read(config_path, providers, config::EnvSubst::Lenient);
+    match loaded {
+        Ok(l) => {
+            let store = l.deploy.store.as_ref().map(|g| g.module.clone());
+            Ok((l.deploy.plugins, store))
+        }
+        // Start refused the plugins directory, so the document may name words only a dropped-in
+        // module declares (`store.module: <plugin>`): the inventory still reads its own `plugins:`
+        // block and `store.module` without any module's words (the start refusal is printed as an
+        // inventory line by [`list_plugins_command`]). A file that does not read even so is refused.
+        Err(e) => crate::root::boot::start_refusal()
+            .and_then(|_| crate::root::boot::inventory_block(config_path))
+            .ok_or_else(|| {
+                diagnostics::CLI_LIST_PLUGINS_CONFIG_UNREADABLE
+                    .coded(format_args!(
+                        "config {} exists but is not readable ({e}); refusing to inventory the \
+                         default plugins block",
+                        config_path.display()
+                    ))
+                    .to_string()
+            }),
+    }
+}
+
+/// config.yaml (and its catalog) as the inventory commands read it: the document boot's upgrade plans
+/// in memory in place of an unstamped file ([`InventoryRead`]), typed under the grammar process start
+/// judged for this same file; when start refused (an invalid archive, a conflict) it is typed under the
+/// linked images' words alone, and the refusal is printed as an inventory line.
+fn inventory_read(
+    config_path: &std::path::Path,
+    providers: Option<&std::path::Path>,
+    env_mode: config::EnvSubst,
+) -> Result<busbar_kernel::LoadedConfig, String> {
+    busbar_kernel::appbuild::read_config_documents(
         config_path,
         providers,
         false,
-        config::EnvSubst::Lenient,
+        env_mode,
         &InventoryRead,
         busbar_kernel::appbuild::DocumentPatchLoad {
             patch: None,
@@ -869,18 +903,7 @@ fn list_plugins_config(
             },
         };
         raw.typed(&grammar)
-    });
-    match loaded {
-        Ok(l) => {
-            let store = l.deploy.store.as_ref().map(|g| g.module.clone());
-            Ok((l.deploy.plugins, store))
-        }
-        Err(e) => Err(diagnostics::CLI_LIST_PLUGINS_CONFIG_UNREADABLE.coded(format_args!(
-            "config {} exists but is not readable ({e}); refusing to inventory the default plugins block",
-            config_path.display()
-        ))
-        .to_string()),
-    }
+    })
 }
 
 fn list_plugins_command() -> i32 {

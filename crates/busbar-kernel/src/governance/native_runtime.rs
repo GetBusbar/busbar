@@ -207,7 +207,7 @@ impl GovState {
         }
     }
 
-    pub(super) async fn stored_cell_async(
+    pub(in crate::governance) async fn stored_cell_async(
         &self,
         bucket_id: &str,
         window: u64,

@@ -21,16 +21,12 @@
 //! would go on (BUDGET-CUT: [`super::port_session::within_budget`], refused `R_BUDGET`): the crossing
 //! report is billed as stated (the ceiling never rewrites what the provider stated), nothing after it is
 //! served or billed. A session whose crossing report is its last (its END piece) simply ends.
-//!
-//! Not done here (PLANE-DRIVER.md): intents a plane states in a `FROM_UPSTREAM` piece answer are not resolved (the
-//! feed in `port_upstream` takes no resolver).
 
 use busbar_plugin_abi::fail::fact::FACT_UNSENT;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED};
 use busbar_plugin_abi::records::{Reply, Writer as _};
-use busbar_ports::codec::plane::encode_refusal;
 use busbar_ports::plane::PlaneIn;
 use busbar_ports::FactVal;
 use std::future::Future;
@@ -80,6 +76,10 @@ pub trait Books: Sync {
     /// it). Called before the session's `Failed` end. Default: kept nowhere.
     fn refused(&self, _why: UsageInvalid, _usage: &SessionUsage) {}
 
+    /// Only the `usage_class_undeclared` audit of [`Self::refused`], for a unit whose usage is not
+    /// kept by the ordinary money (a selected unit): no unread row, no unit seam. Default: kept nowhere.
+    fn undeclared(&self, _usage: &SessionUsage) {}
+
     /// The session's far end is being dialled: the unit has run. Default: kept nowhere.
     fn dialled(&self) {}
 }
@@ -127,6 +127,10 @@ impl Books for UnitBooks<'_> {
 
     fn refused(&self, why: UsageInvalid, usage: &SessionUsage) {
         self.money.refused(self.ctx, why, usage, self.principal);
+    }
+
+    fn undeclared(&self, usage: &SessionUsage) {
+        self.money.undeclared(self.ctx, usage, self.principal);
     }
 
     fn dialled(&self) {
@@ -431,7 +435,7 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     {
         return run_hook_session(calls, req, body, drive, hooks).await;
     }
-    let (mut task, first) = Task::begin(calls, req, body, drive.effects)?;
+    let (mut task, first) = Task::begin_booked(calls, req, body, drive.effects, drive.books)?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -474,7 +478,8 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             error
         }
     };
-    let (mut task, first) = Task::begin(calls, req, body, &buffered).map_err(at("begin"))?;
+    let (mut task, first) =
+        Task::begin_booked(calls, req, body, &buffered, drive.books).map_err(at("begin"))?;
     let outcome = async {
         // A route that binds no hook has nothing between its walk and its money to show the
         // request to: its screen holds every write, and asks nothing of the plane's answers that
@@ -603,7 +608,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         .invocation()
         .ok_or(SessionError::HookPrerequisite)?;
     let buffered = Buffered::new(drive.effects);
-    let (mut task, first) = Task::begin(calls, req, body, &buffered)?;
+    let (mut task, first) = Task::begin_booked(calls, req, body, &buffered, drive.books)?;
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
@@ -693,7 +698,7 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
 }
 
 /// What the walk states of its end once no member is left ([`Members::retry_after`], [`Members::unsent`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct WalkEnd {
     /// The Retry-After the exhausted answer carries.
     wait: Option<u32>,
@@ -701,6 +706,9 @@ struct WalkEnd {
     unsent: Option<u32>,
     /// The refusal the walk's own judgement gives the unit ([`Members::refusal`]).
     refusal: Option<u32>,
+    /// The `RF_CONNECT_URL` minted for the caller when the last member wanted the caller's own
+    /// connection ([`Members::connect_required`]; empty = none could be).
+    connect: Option<Box<str>>,
 }
 
 impl WalkEnd {
@@ -709,6 +717,7 @@ impl WalkEnd {
             wait: members.retry_after(),
             unsent: members.unsent(),
             refusal: members.refusal(),
+            connect: members.connect_required(),
         }
     }
 }
@@ -720,17 +729,34 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     model: &str,
     members: &mut M,
     send: &mut S,
-    (carrier, dialect, effects): (Option<&CarrierSession>, &str, &dyn Effects),
+    (carrier, dialect, resolver, effects): (
+        Option<&CarrierSession>,
+        &str,
+        &Resolver<'_>,
+        &dyn Effects,
+    ),
 ) -> Result<(Attempted, WalkEnd), SessionError> {
     match carrier {
         Some(carrier) => {
             let mut mapped = Mapped::new(members, &carrier.map);
-            let walked =
-                run_attempts(task, wants, dialect, model, &mut mapped, send, effects).await?;
+            let walked = run_attempts(
+                task,
+                wants,
+                dialect,
+                model,
+                &mut mapped,
+                send,
+                resolver,
+                effects,
+            )
+            .await?;
             Ok((walked, WalkEnd::of(&mapped)))
         }
         None => {
-            let walked = run_attempts(task, wants, dialect, model, members, send, effects).await?;
+            let walked = run_attempts(
+                task, wants, dialect, model, members, send, resolver, effects,
+            )
+            .await?;
             Ok((walked, WalkEnd::of(&*members)))
         }
     }
@@ -767,7 +793,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 return Err(SessionError::NotDriven);
             };
             let model = wants.member.clone().unwrap_or_default();
-            let seams = (drive.carrier, drive.dialect, drive.effects);
+            let seams = (drive.carrier, drive.dialect, drive.resolver, drive.effects);
             let walked = walk(task, &wants, &model, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);
             drive.send = Some(send);
@@ -783,6 +809,13 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.effects.observed_usage(task.usage());
                     hand_out(drive.effects, &mut ran.client).await;
                     ran.member = Some(member);
+                    ran.attempts = attempts;
+                }
+                // Core failed the exchange connect-required and the plane answered the client with it.
+                Attempted::Refused { client, attempts } => {
+                    ran.client.extend(client);
+                    drive.effects.observed_usage(task.usage());
+                    hand_out(drive.effects, &mut ran.client).await;
                     ran.attempts = attempts;
                 }
                 Attempted::Exhausted {
@@ -945,6 +978,7 @@ async fn exhausted<K: Calls + ?Sized>(
         wait,
         unsent,
         refusal,
+        connect,
     } = end;
     let code = if local_quota {
         busbar_plugin_abi::fail::refused::R_RATE_LIMITED
@@ -954,8 +988,14 @@ async fn exhausted<K: Calls + ?Sized>(
     let refusal = drive.refusals.for_core(req.route, code);
     let before = ran.client.len();
     let mut arg = Reply::new();
-    let encoded = encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text)
-        .and_then(|()| unsent.map_or(Ok(()), |class| arg.put_fact(FACT_UNSENT, u64::from(class))));
+    // A walk that ended on a caller-mode member the caller holds no connection to carries the address
+    // core minted for that caller after its R_CONNECT_REQUIRED (`connections::connect_required`).
+    let encoded = crate::connections::connect_required(
+        &mut arg,
+        &refusal,
+        connect.as_deref().unwrap_or_default(),
+    )
+    .and_then(|()| unsent.map_or(Ok(()), |class| arg.put_fact(FACT_UNSENT, u64::from(class))));
     if encoded.is_err() {
         ran.client.extend(plain_refusal(&refusal));
         stamp_retry_after(&mut ran.client[before..], wait);
