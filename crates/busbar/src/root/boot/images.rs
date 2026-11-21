@@ -118,7 +118,7 @@ enum Additional {
 /// declaring settings: the linked `env` and `file` images state `maxProperties: 0` (an empty object
 /// only), so their `secrets:` block is refused. An unreadable schema declares none (fail closed).
 fn schema_takes_settings(schema: &str) -> bool {
-    let Ok(shape) = serde_json::from_str::<SettingsShape>(schema) else {
+    let Ok(shape) = busbar_contract::json::parse_str::<SettingsShape>(schema) else {
         return false;
     };
     let closed = matches!(shape.additional, Some(Additional::Allowed(false)));
