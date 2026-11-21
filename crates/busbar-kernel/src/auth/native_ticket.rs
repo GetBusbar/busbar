@@ -27,8 +27,10 @@
 //! store that cannot answer is the 503. A presented ticket that is refused never falls through to
 //! the route's chain.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use foldhash::HashMap;
 
 use busbar_contract::records::VirtualKey;
 use busbar_contract::secure::SecureVec;
