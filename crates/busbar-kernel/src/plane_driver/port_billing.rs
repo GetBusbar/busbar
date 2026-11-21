@@ -35,7 +35,7 @@ use super::{NativeAdmissionError, ParentMoney};
 use crate::config::groups::ExhaustionMode;
 use crate::cost::CostModel;
 use crate::door::UnitKeyMint;
-use crate::governance::{GovState, LimitBlocked, PLANE_LANE_SEP};
+use crate::governance::{GovState, LimitBlocked};
 use crate::registry::Generation;
 use crate::teller::UnitCtx;
 
@@ -247,7 +247,7 @@ impl PortBilling {
             mode,
             arrived,
         } = admit;
-        let pool = format!("{instance}{PLANE_LANE_SEP}");
+        let pool = super::money::instance_lane(instance);
         let grant = self.gov.try_admit(&cost, &key, &pool, arrived)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
@@ -309,7 +309,7 @@ impl PortBilling {
         self.money.open_child(
             &admitted,
             child,
-            format!("{instance}{PLANE_LANE_SEP}"),
+            super::money::instance_lane(instance),
             Arc::clone(&classes),
             FeeRefund::PlaneFeeUnits(Arc::default()),
         )?;
