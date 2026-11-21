@@ -345,7 +345,10 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
     .await;
     assert_ne!(listed, 401, "the actual named role authenticates");
     assert_ne!(listed, 403, "the actual named verb passes authorization");
-    for (method, needed) in [("POST", "full"), ("GET", "read-only")] {
+    for (method, needed, verb) in [
+        ("POST", "full", "post_keys"),
+        ("GET", "read-only", "get_keys"),
+    ] {
         let (refused, body) = call(
             served.addr,
             method,
@@ -358,12 +361,29 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
             refused, 403,
             "{method}: the actual role's list does not name this verb"
         );
+        let envelope = busbar_contract::json::parse_value(body.as_bytes())
+            .expect("the actual refusal is the JSON admin envelope");
+        let error = &envelope["error"];
+        assert_eq!(error["code"].as_str(), Some("forbidden"), "{method}: {body}");
         assert_eq!(
-            body,
-            format!(
-                "{{\"error\":{{\"code\":\"forbidden\",\"message\":\"this endpoint requires the `{needed}` admin scope\"}}}}"
-            ),
-            "the actual refusal keeps the existing scope envelope byte for byte"
+            error["reason"].as_str(),
+            Some("insufficient_scope"),
+            "{method}: {body}"
+        );
+        assert_eq!(
+            error["message"].as_str(),
+            Some(format!("this endpoint requires the `{needed}` admin scope").as_str()),
+            "the actual refusal keeps the scope message byte for byte: {body}"
+        );
+        assert_eq!(
+            error["details"]["required_scope"].as_str(),
+            Some(needed),
+            "{method}: {body}"
+        );
+        assert_eq!(
+            error["details"]["required_verb"].as_str(),
+            Some(verb),
+            "{method}: the refusal names the verb the role's list lacks: {body}"
         );
     }
     served.stop().await;
