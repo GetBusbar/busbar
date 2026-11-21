@@ -176,6 +176,30 @@ pub fn node_drain() -> EngineEvent {
     }
 }
 
+/// `store.restored`: this node found the Store behind its restore witness and bumped the restore
+/// epoch (#331). Everything the Store held after the backup point is gone; see the operations guide.
+#[must_use]
+pub fn store_restored(
+    check: crate::persistence::restore::RestoreCheck,
+    rewind: crate::persistence::restore::Rewind,
+) -> EngineEvent {
+    EngineEvent {
+        action: "store.restored",
+        severity: "error",
+        message: "the Store was restored to an older backup".into(),
+        data: format!(
+            "{{\"restore_epoch\":{},\"detected_at\":{},\"witnessed_seq\":{},\"witnessed_epoch\":{},\"stored_seq\":{},\"stored_epoch\":{}}}",
+            check.band.epoch,
+            check.band.at,
+            rewind.witnessed_seq,
+            rewind.witnessed_epoch,
+            rewind.stored_seq,
+            rewind.stored_epoch
+        ),
+        ..Default::default()
+    }
+}
+
 /// `diagnostic.raised`: a diagnostic of severity `Actionable` fired (`count` is the times so far).
 #[must_use]
 pub fn diagnostic_raised(code: u16, name: &str, count: u64) -> EngineEvent {
