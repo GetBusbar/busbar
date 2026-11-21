@@ -100,6 +100,8 @@ impl AdminTransport for JsonV1 {
             .route("/usage", get(get_usage))
             .route("/config", get(get_config))
             .route("/audit", get(get_audit))
+            .route("/audit/stream", get(live::audit_stream))
+            .route("/records/stream", get(live::records_stream))
             .route(PATH_CONFIG_VALIDATE, post(validate_config))
             .route("/config/tree", get(config_tree::get))
             .route("/config/versions", get(list_config_versions))
@@ -668,6 +670,7 @@ pub(crate) mod generation;
 mod hook_attachments;
 mod instance_settings;
 pub(crate) mod kinds;
+pub mod live;
 pub mod trust_inventory;
 mod views;
 pub(crate) use hook_attachments::attachments_of;
