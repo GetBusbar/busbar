@@ -345,9 +345,9 @@ async fn app() -> (
         core: anchor,
         rules,
     } = fresh
-        .initialize_principal_format(&config, &plugin_config)
+        .initialize_unmarked(&config, &plugin_config)
         .await
-        .expect("the new custody namespace receives its principal baseline before serving");
+        .expect("the new custody namespace receives its creation witness before serving");
     let store = observed.expect("the primitive custody fault wrapper was installed");
     store.core.set(anchor.clone()).ok().unwrap();
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone()).unwrap();
