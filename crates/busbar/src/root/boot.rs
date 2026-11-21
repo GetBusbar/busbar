@@ -1443,6 +1443,36 @@ fn configured_block() -> Option<PluginsCfg> {
     plugins.enabled.then_some(plugins)
 }
 
+/// What `--list-plugins` inventories when process start refused the plugins directory: the `plugins:`
+/// block (the default block when none is written) and `store.module` of the config at `path`, read
+/// without any module's words (it is manifest-only, docs/plugins.md "Inspecting and validating").
+/// `None` when the file does not read as YAML or its `plugins:` block is not the current shape.
+pub(crate) fn inventory_block(path: &std::path::Path) -> Option<(PluginsCfg, Option<String>)> {
+    use busbar_contract::yaml::ValueExt;
+    // An unstamped config.yaml whose upgrade planned is read as the planned document (UD-66).
+    let raw = match crate::root::migrate::held(path) {
+        Some(held) => String::from(&*held),
+        None => std::fs::read_to_string(path).ok()?,
+    };
+    let text = busbar_kernel::config::interpolate_env_with(
+        &raw,
+        busbar_kernel::config::EnvSubst::Lenient,
+        &mut Vec::new(),
+    )
+    .ok()?;
+    let doc = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(&text).ok()?;
+    let plugins = match doc.get("plugins") {
+        Some(block) => busbar_contract::yaml::from_value::<PluginsCfg>(block.clone()).ok()?,
+        None => PluginsCfg::default(),
+    };
+    let store = doc
+        .get("store")
+        .and_then(|store| store.get("module"))
+        .and_then(|module| module.as_str())
+        .map(str::to_owned);
+    Some((plugins, store))
+}
+
 #[cfg(test)]
 pub(crate) async fn compose_book(
     journal: Arc<busbar_kernel::persistence::journal::RuntimeJournal>,
