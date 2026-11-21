@@ -1028,12 +1028,13 @@ impl AppHandle {
         self.probes.get()
     }
 
-    /// Every reason this process is not ready now, judged on the current generation from the
-    /// inputs `/readyz` reads; empty exactly when `/readyz` answers 200.
+    /// Every reason this process is not ready now, judged on `app` (the generation the caller
+    /// loaded from this handle) from the inputs `/readyz` reads; empty exactly when `/readyz`
+    /// answers 200 on that generation.
     #[must_use]
-    pub fn readiness(&self) -> Vec<crate::endpoints::NotReady> {
+    pub fn readiness(&self, app: &App) -> Vec<crate::endpoints::NotReady> {
         match self.probes() {
-            Some(probes) => probes.readiness(&self.load()),
+            Some(probes) => probes.readiness(app),
             None => vec![crate::endpoints::NotReady {
                 diagnostic: &crate::diagnostics::READINESS_UNBOUND,
                 since_ms: self.created_ms,

@@ -33,7 +33,12 @@ fn reject(action: &str, resource: &str, actor: &str, e: &AdminError) -> Response
 }
 
 pub(crate) async fn info(State(handle): State<Arc<AppHandle>>) -> Response {
-    respond(StatusCode::OK, service(&handle).info().await)
+    let app = handle.load();
+    let not_ready = handle.readiness(&app);
+    respond(
+        StatusCode::OK,
+        AdminService::new(app).info(&not_ready).await,
+    )
 }
 
 /// The `?include=` decorations a list read asks for: a comma list whose every name is one of
