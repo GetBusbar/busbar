@@ -395,7 +395,7 @@ fn recheck_arm(ids: bool, handover: bool) {
             OpenError::Config { code, text, .. } => {
                 assert_eq!(code, R_CONFIG);
                 assert!(
-                    text.starts_with("the install binding https://***@licence.example"),
+                    text.starts_with("the install binding https://***@binding.example"),
                     "the store's text, scrubbed: {text}"
                 );
                 assert!(!text.contains(store::INSTALL_PASSWORD), "{text}");
