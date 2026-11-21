@@ -272,7 +272,7 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://github.com/GetBusbar/busbar-plane-a2a",
-      "commit": "51d391a5f9155d2ab28f0f9835ba4558a792b946",
+      "commit": "1cf5f9894f42f0f539d869238add3d29d36aea1c",
       "package": "busbar-plane-a2a-plugin",
       "kind": "plane",
       "alias": "a2a",
@@ -294,7 +294,7 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "c283684658ea1b6c8cdf31a5a6e7b0d8aa0487ae",
+      "commit": "bbaca1afc829418a4cb5e361c0a6b2407d16d55b",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
