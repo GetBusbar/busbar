@@ -2,6 +2,16 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
+/// A hook lent the conversation and not shown the caller.
+const CONTENT: HookAccess = HookAccess {
+    content: true,
+    identity: false,
+};
+/// A hook lent the conversation and shown the caller.
+const BOTH: HookAccess = HookAccess {
+    content: true,
+    identity: true,
+};
 struct Count(std::sync::Mutex<Vec<u64>>);
 impl AmendSink for Count {
     fn sealed(
@@ -32,7 +42,7 @@ async fn bind_counter(journal: &NodeAmendments) {
 async fn an_access_on_one_nodes_journal_is_not_read_by_another_nodes() {
     let (a, b) = (NodeAmendments::new(), NodeAmendments::new());
     bind_counter(&a).await;
-    hook_reads(&a, &["p2-404-hook"], Some("key-a"), "openai", false)
+    hook_reads(&a, &["p2-404-hook"], Some("key-a"), "openai", CONTENT)
         .await
         .unwrap();
     assert_eq!(
@@ -57,10 +67,10 @@ async fn an_access_on_one_nodes_journal_is_not_read_by_another_nodes() {
 async fn a_bound_sink_takes_the_held_tail_then_every_new_amendment() {
     let journal = NodeAmendments::new();
     bind_counter(&journal).await;
-    hook_reads(&journal, &["h"], None, "openai", false)
+    hook_reads(&journal, &["h"], None, "openai", CONTENT)
         .await
         .unwrap();
-    hook_reads(&journal, &["h"], None, "openai", false)
+    hook_reads(&journal, &["h"], None, "openai", CONTENT)
         .await
         .unwrap();
     let first = journal.recent()[0].seq;
@@ -107,12 +117,12 @@ async fn refused_original_stage_leaves_no_amendment_chain_hole() {
         .bind(Some(std::sync::Arc::new(Refuse)), 0, &token)
         .await
         .unwrap();
-    assert!(hook_reads(&journal, &["h"], None, "openai", false)
+    assert!(hook_reads(&journal, &["h"], None, "openai", CONTENT)
         .await
         .is_err());
     assert!(journal.recent().is_empty());
     bind_counter(&journal).await;
-    hook_reads(&journal, &["h"], None, "openai", false)
+    hook_reads(&journal, &["h"], None, "openai", CONTENT)
         .await
         .unwrap();
     assert_eq!(journal.recent()[0].seq, 1);
@@ -169,11 +179,11 @@ async fn a_recorded_read_is_sealed_exactly_as_the_chain_seals_its_body() {
         &["compress", "redact"],
         Some("pseudonym-1"),
         "openai",
-        true,
+        BOTH,
     )
     .await
     .unwrap();
-    hook_reads(&journal, &["h"], None, "anthropic", false)
+    hook_reads(&journal, &["h"], None, "anthropic", CONTENT)
         .await
         .unwrap();
     let projection = Projection::for_test(
@@ -302,7 +312,7 @@ async fn three_hook_reads_are_one_sealed_unit() {
         )
         .await
         .unwrap();
-    hook_reads(&journal, &["a", "b", "c"], None, "openai", false)
+    hook_reads(&journal, &["a", "b", "c"], None, "openai", CONTENT)
         .await
         .unwrap();
     let units = units.0.lock().unwrap().clone();

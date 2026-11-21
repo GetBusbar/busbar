@@ -57,6 +57,31 @@ impl Fixture {
             },
         }
     }
+    /// The fixture with the node's own access recorder: every read a call confirms is sealed on
+    /// the returned journal exactly as `NativeHookBindings` has it sealed.
+    async fn recording() -> (Self, Arc<crate::audit::amend::NodeAmendments>) {
+        let journal = Arc::new(crate::audit::amend::NodeAmendments::new());
+        journal
+            .bind(
+                Some(Arc::new(Durable)),
+                0,
+                &crate::teller::Kernel::new().durability_token(),
+            )
+            .await
+            .unwrap();
+        let mut fixture = Self::new();
+        fixture.selected.reads = {
+            let journal = journal.clone();
+            Arc::new(move |names, principal, dialect, access| {
+                let journal = journal.clone();
+                Box::pin(async move {
+                    crate::audit::amend::hook_reads(&journal, names, principal, dialect, access)
+                        .await
+                })
+            })
+        };
+        (fixture, journal)
+    }
     async fn invoke(
         &self,
         call: &Arc<Call>,
@@ -65,6 +90,19 @@ impl Fixture {
         let lent = Lent::of(self, Vec::new(), Vec::new());
         let input = lent.input(projection, self);
         call::one(call, abi::POINT_ROUTE, &input).await
+    }
+}
+/// An amendment sink that confirms every amendment at once.
+struct Durable;
+impl crate::audit::amend::AmendSink for Durable {
+    fn sealed(
+        &self,
+        _: &crate::audit::amend::Amendment,
+    ) -> Result<
+        busbar_kernel_audit::amend::AmendCommit,
+        busbar_kernel_audit::amend::AmendPersistError,
+    > {
+        Ok(Box::pin(async { Ok(()) }))
     }
 }
 /// What a hook input shares, owned by the test: the fixture's selection as it stands, pool
@@ -244,6 +282,68 @@ async fn a_call_is_lent_the_prompt_by_grant_and_demand_and_the_caller_by_the_ope
                     "the verified identity records are not part of a hook 3.0 view"
                 );
                 assert!(!seen[0].body, "BODY has no operator grant");
+            }
+        }
+    }
+}
+
+/// THE RECORD NAMES WHAT CROSSED, AND ONLY IT. At every point a hook is heard (a decision, a
+/// rewrite, a tap), with and without the `prompt` grant and with and without the `user` grant, the
+/// node's journal seals one access for the call naming `content` when it was lent the
+/// conversation and `identity` when it was shown the caller, and nothing when it was handed
+/// neither. RED: a hook granted `user` and not `prompt` was recorded as having read the content
+/// too (v1.5.5 recorded nothing for it), so the audit said content crossed when it did not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_access_is_recorded_as_exactly_what_the_call_was_handed() {
+    for point in [abi::POINT_ROUTE, abi::POINT_REWRITE, abi::POINT_NOTIFY] {
+        for prompt in [PromptAccess::No, PromptAccess::Ro, PromptAccess::Rw] {
+            for user in [UserAccess::No, UserAccess::Ro] {
+                let (fixture, journal) = Fixture::recording().await;
+                let spy = Arc::new(Spy {
+                    facts: abi::FB_WANTS_PROMPT,
+                    seen: Mutex::default(),
+                });
+                let call = configured(spy.clone(), prompt, user);
+                let projection = projection();
+                let lent = Lent::of(&fixture, Vec::new(), Vec::new());
+                let input = lent.input(&projection, &fixture);
+                let case = format!(
+                    "point {point}, prompt {}, user {}",
+                    prompt.sends_prompt(),
+                    user.sends_user()
+                );
+                assert!(call::one(&call, point, &input).await.is_ok(), "{case}");
+                let seen = spy.seen.lock().unwrap();
+                assert_eq!(seen.len(), 1, "{case}");
+                assert_eq!(seen[0].prompt, prompt.sends_prompt(), "{case}");
+                assert_eq!(seen[0].end_user, user.sends_user(), "{case}");
+                let mut crossed = Vec::new();
+                if seen[0].prompt {
+                    crossed.push("content".to_owned());
+                }
+                if seen[0].end_user {
+                    crossed.push("identity".to_owned());
+                }
+                let expected = if crossed.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![crossed]
+                };
+                let recorded: Vec<Vec<String>> = journal
+                    .recent()
+                    .iter()
+                    .map(|amendment| match &amendment.body {
+                        crate::audit::amend::AmendBody::Access(access) => {
+                            assert_eq!(access.name, "configured-name", "{case}");
+                            access.fields.clone()
+                        }
+                        other => panic!("{case}: a hook read sealed as {other:?}"),
+                    })
+                    .collect();
+                assert_eq!(
+                    recorded, expected,
+                    "{case}: the record names what crossed, and only it"
+                );
             }
         }
     }
@@ -631,11 +731,11 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
     let reads = Arc::new(Mutex::new(Vec::new()));
     fixture.selected.reads = {
         let reads = reads.clone();
-        Arc::new(move |names, _, _, identity| {
+        Arc::new(move |names, _, _, access| {
             reads
                 .lock()
                 .unwrap()
-                .extend(names.iter().map(|name| (name.to_string(), identity)));
+                .extend(names.iter().map(|name| (name.to_string(), access)));
             Box::pin(async { Ok(()) })
         })
     };
@@ -659,7 +759,13 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
     assert_eq!(answer.verb, abi::VERB_ABSTAIN);
     assert_eq!(
         *reads.lock().unwrap(),
-        vec![("fallback-configured-name".into(), true)]
+        vec![(
+            "fallback-configured-name".into(),
+            crate::audit::amend::HookAccess {
+                content: true,
+                identity: true
+            }
+        )]
     );
     assert_eq!(
         ran.iter()
