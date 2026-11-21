@@ -13,6 +13,8 @@
 //! | the `mcp:` config (`mcp_stdio_serve`, `anonymous_profile`) | `a_1_5_5_mcp_block_boots_migrated_and_its_endpoint_serves` |
 //! | the `tools:` registration shape (`stdio_budget_servers.yaml`) | `a_1_5_5_tools_registration_boots_migrated_and_is_kept` |
 //! | the top-level `tools:` beside `mcp:` (`mcp_sections`) | `a_1_5_5_mcp_block_and_tools_registration_boot_migrated_together` |
+| the FIPS boot-smoke config (busbar-release `ci/build.yml`, DECISIONS-LOG L1060) | `a_1_5_5_boot_smoke_config_boots_migrated_and_serves_healthz` |
+| the smoke's `--providers` flag (1.5.5 had none; refused by design, §A3 1) | `an_unstamped_document_with_providers_flag_is_refused_and_left_untouched` |
 
 #![cfg(unix)]
 #![cfg(all(linked_section_pools, linked_section_tools))]
@@ -230,5 +232,109 @@ fn a_1_5_5_mcp_block_and_tools_registration_boot_migrated_together() {
         "one plane section, the registration kept, no top-level `mcp:`: {migrated}"
     );
     drop(gateway);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The boot smoke's config as the 1.5.5 smoke wrote it: no `config_version`, the operator token's
+/// hash from the environment, the empty providers catalog `{}` beside it.
+fn smoke_config_1_5_5(dir: &std::path::Path, data: u16, admin: u16) -> PathBuf {
+    let signing = common::chat_spend::signing_key(dir);
+    std::fs::write(dir.join("providers.yaml"), "{}\n").expect("write providers.yaml");
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "listen: \"127.0.0.1:{data}\"
+listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback boot smoke\" }}
+admin_listen: \"127.0.0.1:{admin}\"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback boot smoke\" }}
+store: {{ module: memory }}
+identity-providers:
+  admin-tokens: {{ module: admin-tokens, settings: {{ sha256: \"${{BUSBAR_ADMIN_TOKEN_SHA256}}\" }} }}
+auth:
+  chain: [keys]
+  signing_key: {{ file: \"{}\" }}
+  admin_auth: [admin-tokens]
+",
+            signing.display()
+        ),
+    )
+    .expect("write config.yaml");
+    config
+}
+
+const SMOKE_TOKEN_SHA256: &str = "b387a02d0dd7775ab8eb2746fb8fef4e062f958417c0b32fc18dbd84ee370723";
+
+/// The FIPS boot smoke's 1.5.5 document, started the way 1.5.5 started it (no `--providers`: 1.5.5
+/// had no such flag): it boots migrated, answers `/healthz`, and is stamped.
+#[test]
+fn a_1_5_5_boot_smoke_config_boots_migrated_and_serves_healthz() {
+    let dir = workdir("smoke");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let config = smoke_config_1_5_5(&dir, data, admin);
+    let log = dir.join("gateway.log");
+    let out = std::fs::File::create(&log).expect("log file");
+    let child = std::process::Command::new(common::boot::exe())
+        .arg("-c")
+        .arg(&config)
+        .env_remove("BUSBAR_PROVIDERS")
+        .env("BUSBAR_ADMIN_TOKEN_SHA256", SMOKE_TOKEN_SHA256)
+        .stdin(std::process::Stdio::null())
+        .stdout(out.try_clone().expect("log handle"))
+        .stderr(out)
+        .spawn()
+        .expect("spawn busbar");
+    let mut node = common::chat_spend::Gateway {
+        child,
+        log,
+        data,
+        admin,
+    };
+    node.ready().unwrap_or_else(|log| {
+        panic!("the 1.5.5 smoke document boots migrated; log:\n{log}")
+    });
+    let migrated = std::fs::read_to_string(&config).expect("config.yaml");
+    assert!(
+        migrated.contains("config_version"),
+        "the first boot stamped the migrated smoke document:\n{migrated}"
+    );
+    drop(node);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--providers` on an unstamped document is refused with the upgrade's own text (1.5.5 had no
+/// such flag, so no 1.5.5 document is started with it) and nothing is written: the document stays
+/// byte-identical.
+#[test]
+fn an_unstamped_document_with_providers_flag_is_refused_and_left_untouched() {
+    let dir = workdir("smoke-providers");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let config = smoke_config_1_5_5(&dir, data, admin);
+    let before = std::fs::read(&config).expect("config.yaml");
+    let out = std::process::Command::new(common::boot::exe())
+        .arg("-c")
+        .arg(&config)
+        .arg("--providers")
+        .arg(dir.join("providers.yaml"))
+        .env_remove("BUSBAR_PROVIDERS")
+        .env("BUSBAR_ADMIN_TOKEN_SHA256", SMOKE_TOKEN_SHA256)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run busbar");
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "the refusal exits non-zero:\n{log}");
+    assert!(
+        log.contains("1.5.5 had no --providers flag"),
+        "the refusal names its cause:\n{log}"
+    );
+    assert_eq!(
+        std::fs::read(&config).expect("config.yaml"),
+        before,
+        "a refused upgrade writes nothing"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
