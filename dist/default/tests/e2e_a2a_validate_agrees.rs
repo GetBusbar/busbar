@@ -183,3 +183,48 @@ fn an_approval_for_an_agent_the_section_does_not_register_is_refused_by_both() {
     assert!(!valid, "--validate accepts what boot refuses: {said}");
     assert!(said.contains("trust.agents.ledger"), "--validate: {said}");
 }
+
+/// One approved item digest, `sha256:` and 64 hex digits.
+const ITEM_DIGEST: &str = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+/// `trust.agents.billing` approving one item, with `root` written before it when given.
+fn trust_items(root: &str) -> String {
+    format!("trust:\n  agents:\n    billing:\n{root}      items:\n        lookup: \"{ITEM_DIGEST}\"\n")
+}
+
+/// An unpinned registration has no authenticity root, so it approves nothing (docs/admin-api.md: "registrable,
+/// inspectable, never approvable"). Item approvals written for it in core's `trust:` would be served at whatever
+/// answers at its URL; both `--validate` and boot refuse them, naming the key.
+#[test]
+fn trust_items_for_an_unpinned_agent_are_refused_by_validate_and_by_boot() {
+    let node = written(
+        "unpinned-items",
+        &format!("{}{}", agents("unpinned"), trust_items("")),
+    );
+    let booted = boot(&node).expect_err("an unpinned registration's item approvals never serve");
+    assert!(booted.contains("trust.agents.billing.items"), "boot: {booted}");
+    let (valid, said) = validate(&node);
+    assert!(!valid, "--validate accepts what boot refuses: {said}");
+    assert!(
+        said.contains("trust.agents.billing.items"),
+        "--validate: {said}"
+    );
+}
+
+/// The same item approvals under the operator's authenticity root are the documented form.
+#[test]
+fn trust_items_under_a_root_validate_and_boot() {
+    let node = written(
+        "rooted-items",
+        &format!(
+            "{}{}",
+            agents("jws_issuer_key"),
+            trust_items(&format!(
+                "      root: {{ mechanism: jws_issuer_key, key: \"{ISSUER_KEY}\" }}\n"
+            ))
+        ),
+    );
+    let (valid, said) = validate(&node);
+    assert!(valid, "--validate: {said}");
+    boot(&node).unwrap_or_else(|log| panic!("rooted item approvals boot: {log}"));
+}
