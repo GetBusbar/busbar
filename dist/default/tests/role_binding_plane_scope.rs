@@ -494,7 +494,7 @@ async fn role_binding_plane_scope_a_key_granted_one_tool_is_refused_another() {
     assert_eq!(
         status,
         200,
-        "the granted tool is served ({status}; the node's last error: {}): {body}\n{}",
+        "the granted tool is served ({status}; the answer: {body}; the node's last error: {})\n{}",
         node.last_error(),
         node.log()
     );
