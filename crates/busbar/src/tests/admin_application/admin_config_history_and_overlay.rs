@@ -149,7 +149,7 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    assert_eq!(created.status().as_u16(), 201, "{:?}", created.text().await);
     let deleted = admin(client.delete(format!("http://{addr}/api/v1/admin/hooks/rbk")))
         .send()
         .await
@@ -400,7 +400,7 @@ async fn test_admin_v1_config_plane_golden_path() {
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status().as_u16(), 201);
+    assert_eq!(created.status().as_u16(), 201, "{:?}", created.text().await);
 
     assert!(get("/api/v1/admin/hooks".into()).await["items"]
         .as_array()
@@ -591,7 +591,8 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
     let create_group = |name: &'static str| {
         let c = client.clone();
         async move {
-            c.post(format!("http://{addr}/api/v1/admin/groups"))
+            let response = c
+                .post(format!("http://{addr}/api/v1/admin/groups"))
                 .header("authorization", "Bearer admintok")
                 .header("content-type", "application/json")
                 .body(
@@ -603,9 +604,15 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                 )
                 .send()
                 .await
-                .unwrap()
-                .status()
-                .as_u16()
+                .unwrap();
+            let status = response.status().as_u16();
+            if status != 201 {
+                println!(
+                    "group {name}: {status}: {}",
+                    response.text().await.unwrap_or_default()
+                );
+            }
+            status
         }
     };
     assert_eq!(create_group("api_team").await, 201);
