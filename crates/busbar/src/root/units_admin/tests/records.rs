@@ -24,6 +24,44 @@ fn no_plane(_: &str) -> Option<PlaneDeclaration> {
     None
 }
 
+/// The fallback plane (the one an unqualified lane belongs to), declaring its records carry the
+/// member that served them as `model` and the member the request named as `pool`.
+fn fallback(key: &str) -> Option<PlaneDeclaration> {
+    use busbar_contract::plane::{AttributeSource, RecordAttribute};
+    const ATTRIBUTES: &[RecordAttribute] = &[
+        RecordAttribute {
+            name: "model",
+            source: AttributeSource::Served,
+        },
+        RecordAttribute {
+            name: "pool",
+            source: AttributeSource::Named,
+        },
+    ];
+    key.is_empty().then_some(PlaneDeclaration {
+        key: "fallback-plane",
+        fallback: true,
+        config_section: "fallback-plane",
+        scope_kinds: &[],
+        subject_noun: "member",
+        admin_noun: "member",
+        audit_kind: "member",
+        signing_domain: None,
+        signing_kid_prefix: None,
+        owned_config_sections: &[],
+        billable_classes: &[],
+        class_parents: &[],
+        fee_units: &[],
+        metric_families: &[],
+        record_kinds: &[],
+        required_config_sections: &[],
+        trust_keys: &[],
+        served_op_classes: &[],
+        record_attributes: ATTRIBUTES,
+        caller_credential_refusal: None,
+    })
+}
+
 /// One unit sealed at `wall_ms`, under recipe v7's facts.
 fn inputs_at(unit: u64, wall_ms: u64) -> AuditInputs {
     let mut inputs = audit_inputs(unit);
@@ -201,12 +239,24 @@ async fn records_filters_exact() {
     assert!(seqs(&body).is_empty());
     let (_, body) = page(&view, "?to_ms=3000").await;
     assert_eq!(seqs(&body), vec![1, 2], "to_ms bounds arrivals before it");
-    let (_, body) = page(&view, "?target=upstream-a&model=upstream-a&instance=pools").await;
+    let (_, body) = page(&view, "?target=upstream-a&instance=pools").await;
     assert_eq!(
         seqs(&body).len(),
         6,
-        "target, model and instance from the sealed lane"
+        "target and instance from the sealed lane"
     );
+    let (_, body) = page(&view, "?model=upstream-a").await;
+    assert_eq!(
+        body["error"]["code"], "invalid_request",
+        "`model` is no core filter: the plane's facts are `attr.<name>`"
+    );
+    let (status, _) = page(&view, "?attr.model=upstream-a").await;
+    assert_eq!(
+        status, 400,
+        "an attribute no registered plane declares is refused, never read as no filter"
+    );
+    let (status, _) = page(&view, "?attr.Model=upstream-a").await;
+    assert_eq!(status, 400, "an attribute name is a declarable fact name");
     let (status, _) = page(&view, "?modle=upstream-a").await;
     assert_eq!(status, 400, "a mistyped filter never widens a read");
     let (status, _) = page(&view, "?limit=1001").await;
@@ -310,7 +360,6 @@ fn pre_v7_records_never_resolve_from_config() {
     assert_eq!(record.arrived_at_ms, 1_700_000_000_250);
     assert_eq!(record.arrived_at_precision, "ms");
     assert_eq!(record.group.as_deref(), Some("team-a"));
-    assert_eq!(record.pool.as_deref(), Some("default"));
     assert_eq!(record.provider.as_deref(), Some("acme"));
     assert_eq!(
         record.unit,
@@ -318,7 +367,20 @@ fn pre_v7_records_never_resolve_from_config() {
     );
     assert_eq!(record.key.as_deref(), Some("pseudonym-1"));
     assert_eq!(record.target.as_deref(), Some("upstream-a"));
-    assert_eq!(record.model.as_deref(), Some("upstream-a"));
+    assert!(
+        record.attributes.is_empty(),
+        "a record of no declared plane carries no attributes: {:?}",
+        record.attributes
+    );
+    let (record, _) = project(&v7, &fallback);
+    assert_eq!(
+        record.attributes,
+        [("model", "upstream-a"), ("pool", "default")]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .into(),
+        "the declared attributes, by the plane's names: the served lane's subject and the \
+         member the request named, from the sealed bytes"
+    );
     assert_eq!(record.instance.as_deref(), Some("pools"));
     assert_eq!(
         record.kind, None,
@@ -335,16 +397,17 @@ fn pre_v7_records_never_resolve_from_config() {
     assert_eq!(record.arrived_at_ms, old.wall * 1_000);
     assert_eq!(record.arrived_at_precision, "s");
     assert_eq!(
-        (record.group, record.pool, record.provider),
-        (None, None, None),
+        (record.group, record.provider),
+        (None, None),
         "never resolved from current config"
     );
     assert_eq!(record.unit, None, "no sealed incarnation, no unit id");
     assert_eq!(record.unit_key, "1", "the unit key is still served");
+    let (record, _) = project(&old, &fallback);
     assert_eq!(
-        record.model.as_deref(),
-        Some("upstream-a"),
-        "the sealed lane"
+        record.attributes,
+        [("model".to_owned(), "upstream-a".to_owned())].into(),
+        "the sealed lane's subject; the request's member was not sealed before v7"
     );
     assert!(record.timing.is_none());
 }
