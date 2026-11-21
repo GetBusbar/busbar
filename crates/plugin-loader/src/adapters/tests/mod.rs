@@ -5,6 +5,7 @@
 
 mod formats;
 mod growth_describe;
+mod head_span;
 mod pull_scopes;
 mod retain_max;
 mod route_span;
