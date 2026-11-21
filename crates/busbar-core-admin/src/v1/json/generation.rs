@@ -377,6 +377,21 @@ pub fn valid_idempotency_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
+/// The `Idempotency-Key` a mutation was sent with: the key its `GET /operations/{key}` record is
+/// kept under, echoed as `operation_key` by a verb whose completion comes after its reply.
+pub(crate) fn operation_key(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .filter(|key| valid_idempotency_key(key))
+        .map(str::to_string)
+}
+
+/// This process's incarnation, the one `GET /info` names.
+pub(crate) fn live_incarnation() -> Option<&'static str> {
+    busbar_kernel::snapshot::process_generation().map(|(nonce, _)| nonce)
+}
+
 fn self_idempotent(req: &Request, rel: &str) -> bool {
     let template = req
         .extensions()
@@ -822,7 +837,13 @@ pub(crate) async fn get_operation(
             );
         }
     };
-    let body = match operation_body(&key, &actor, looked) {
+    let live = Live {
+        incarnation: live_incarnation(),
+        config_generation: app
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire),
+    };
+    let body = match operation_body(&key, &actor, looked, &live) {
         Ok(body) => body,
         Err(refused) => return refused,
     };
@@ -837,12 +858,46 @@ pub(crate) async fn get_operation(
         .into_response()
 }
 
+/// What the serving process is, read once per `GET /operations/{key}`: an operation's `result`
+/// is worked out against it when read, so no stored record changes after its reply was settled.
+struct Live {
+    incarnation: Option<&'static str>,
+    config_generation: u64,
+}
+
+/// The `result` of an applied operation: what serves once it has completed, or `null` while it
+/// has not. A restart's reply names the incarnation that accepted it (`incarnation_before`); it
+/// has completed once a different incarnation serves, and its result is that incarnation and its
+/// configuration generation. Any other applied operation completed with its reply: its result is
+/// the configuration generation it left, and no incarnation, since it did not change process.
+fn operation_result(
+    response: &busbar_contract::json::Value,
+    generation: u64,
+    live: &Live,
+) -> busbar_contract::json::Value {
+    use busbar_contract::json::JsonValueTrait;
+    let restarting = response.get("restarting").and_then(|v| v.as_bool()) == Some(true);
+    if !restarting {
+        return busbar_contract::json::json!({
+            "incarnation": null, "config_generation": generation,
+        });
+    }
+    let before = response.get("incarnation_before").and_then(|v| v.as_str());
+    match (before, live.incarnation) {
+        (Some(before), Some(now)) if before != now => busbar_contract::json::json!({
+            "incarnation": now, "config_generation": live.config_generation,
+        }),
+        _ => busbar_contract::json::json!(null),
+    }
+}
+
 /// The `GET /operations/{key}` record for what the idempotency store holds under `key`, or the
 /// refusal when the stored bytes cannot be read.
 fn operation_body(
     key: &str,
     actor: &str,
     looked: Looked,
+    live: &Live,
 ) -> Result<busbar_contract::json::Value, Response> {
     let operation_id = operation_id(actor, key);
     Ok(match looked {
@@ -855,7 +910,7 @@ fn operation_body(
                 "state": "in_flight", "status": null,
                 "request_sha256": hex::encode(intent.fingerprint), "received_at": intent.received_at,
                 "completed_at": null, "config_generation": intent.generation, "audit_seq": null,
-                "response": null,
+                "response": null, "result": null,
             })
         }
         Looked::InFlight {
@@ -866,7 +921,7 @@ fn operation_body(
             "state": "in_flight", "status": null,
             "request_sha256": hex::encode(request_sha256), "received_at": received_at,
             "completed_at": null, "config_generation": null, "audit_seq": null,
-            "response": null,
+            "response": null, "result": null,
         }),
         Looked::Done {
             answer,
@@ -879,15 +934,21 @@ fn operation_body(
                     "the stored answer is unreadable",
                 ));
             };
+            let response = busbar_contract::json::parse_value(done.body).unwrap_or_default();
+            let rejected = done.status >= 400;
+            let result = if rejected {
+                busbar_contract::json::json!(null)
+            } else {
+                operation_result(&response, done.generation, live)
+            };
             busbar_contract::json::json!({
                 "idempotency_key": key, "principal": actor, "operation_id": operation_id,
-                "state": if done.status >= 400 { "rejected" } else { "applied" },
+                "state": if rejected { "rejected" } else { "applied" },
                 "status": done.status,
                 "request_sha256": hex::encode(done.fingerprint),
                 "received_at": done.received_at, "completed_at": completed_at,
                 "config_generation": done.generation, "audit_seq": null,
-                "response": busbar_contract::json::parse_value(done.body)
-                    .unwrap_or_default(),
+                "response": response, "result": result,
             })
         }
     })
