@@ -90,7 +90,7 @@ pub struct App {
     /// Operator opt-in (env `BUSBAR_INCREMENTAL_SCAN`) for the gate's incremental-scan tenant. `false`
     /// (the default) ⇒ every gate screens the full projection every turn, byte-identical to 1.5.4; the
     /// firing sites pass `incremental: None`. Env-driven, not config, so activating it does not touch
-    /// the frozen `config-schema.snapshot.json` / config-stability gate.
+    /// the `config-schema.snapshot.json` baseline.
     pub incremental_scan: bool,
     /// THE PER-PLANE FAILOVER POOL MAPS, keyed by the plane's stable
     /// decl key (the opaque registry key) — a registry-keyed map in place of the former plane-named
@@ -188,19 +188,14 @@ pub struct App {
     /// `base_url` (verbatim, no `/v1`). `None` ⇒ no hosted login (config_validate requires it when
     /// any `browser_login` method is configured). Rebuilt on every apply/reload.
     pub public_url: Option<String>,
-    /// THE AUTHORIZATION SERVER (`oauth_as:`), or `None` when this deployment is not one.
+    /// THE ISSUER OF CORE CREDENTIALS (OAUTH-CORE section 2): built on every boot and reload, with
+    /// or without an `oauth_as:` settings block, and serving nothing until its preconditions hold
+    /// (`public_url`, a core store, a protected resource). `None` only in a build that links no
+    /// owner (`crate::issuer::seam`); the composition root always installs one.
     ///
-    /// `None` is the whole zero-cost-when-off property: nothing is constructed, nothing is
-    /// allocated, no signing key exists, no sweeper runs and no route is mounted. See
-    /// `crate::oauth_as`.
-    ///
-    /// TYPE-ERASED (`Arc<dyn Any + Send + Sync>`, not `Arc<busbar_core_oauth2::plane::AsPlane>`): the
-    /// concrete plane object lives in the sibling `busbar-core-oauth2` crate, which depends on
-    /// busbar-core ONE-WAY — core naming `busbar_core_oauth2::plane::AsPlane` here would be the reverse
-    /// edge Cargo refuses as a cycle. The real type is built and downcast on the `busbar-core-oauth2`
-    /// side of the seam (`crate::oauth_as::seam`); core only carries the opaque handle and knows
-    /// `Some`/`None`.
-    pub oauth_as: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// OPAQUE: the owner (`busbar-core-oauth2`) depends on the kernel one-way, so the kernel carries
+    /// its handle and hands it back through the seam, and never looks inside.
+    pub issuer: Option<crate::issuer::seam::IssuerHandle>,
     /// DEMOTIONS THAT OUTLIVE THE PROCESS THAT TOOK THEM — the write side of the durable quarantine
     /// record, and the reason a restart no longer hands a demoted upstream its approval back.
     ///
@@ -422,7 +417,7 @@ pub struct AppParts {
 
     pub public_url: Option<String>,
 
-    pub oauth_as: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    pub issuer: Option<crate::issuer::seam::IssuerHandle>,
 
     pub demotion_record: Arc<crate::trust::demotion::DemotionRecord>,
 
@@ -674,7 +669,7 @@ impl App {
             admin_chain,
             admin_modules,
             public_url,
-            oauth_as,
+            issuer,
             demotion_record,
             amendments,
             planes,
@@ -761,7 +756,7 @@ impl App {
             native_data: None,
             login_methods,
             public_url,
-            oauth_as,
+            issuer,
             demotion_record,
             amendments,
             planes,
@@ -858,8 +853,9 @@ impl App {
         }
     }
 
-    pub fn oauth_as_any(&self) -> Option<&Arc<dyn std::any::Any + Send + Sync>> {
-        self.oauth_as.as_ref()
+    /// The handle of the issuer of core credentials, when this build links its owner.
+    pub fn issuer(&self) -> Option<&crate::issuer::seam::IssuerHandle> {
+        self.issuer.as_ref()
     }
 }
 

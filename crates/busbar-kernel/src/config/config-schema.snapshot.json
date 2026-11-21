@@ -1,9 +1,8 @@
 {
   "_meta": {
-    "description": "busbar config-surface structural fingerprint — FROZEN at 1.5.3, additive-only forever (enforced by the config-stability gate).",
-    "frozen_at": "1.5.3",
-    "generator": "scripts/config-schema.py gen",
-    "surface": "serde-Deserialize structs/enums (derived AND hand-impl'd, including each hand-impl'd type's declared shape, accepted wire keys, and the input forms it REFUSES outright -- the last frozen in BOTH directions, because a refusal that is dropped widens the grammar and may admit an inline literal the type exists to reject) + the named-definition-map type aliases, over the tracked source set (SOURCES in scripts/config-schema.py): the busbar config module, SecretRef, UpstreamCreds, the A2A `agents:` grammar, the MCP `tools:` grammar, the streaming `streams:` grammar and the decision plane's `decisions:` grammar"
+    "baseline": "1.6.0",
+    "description": "busbar config-surface structural fingerprint at the 1.6.0 baseline: core grammar only (the kind sections and the sections core owns). A plane owns its own sections (models, pools, rate_card, per_request_fee, agents, tools, mcp, streams, decisions, agent_push) and its grammar is not recorded here. Kept honest by the schema_snapshot_tests in busbar-kernel and the source_rules config test in busbar-contract; edit it with the config type it describes.",
+    "surface": "serde-Deserialize structs/enums (derived AND hand-impl'd, including each hand-impl'd type's declared shape, accepted wire keys, and the input forms it REFUSES outright -- the last recorded in BOTH directions, because a refusal that is dropped widens the grammar and may admit an inline literal the type exists to reject) + the named-definition-map type aliases, over core's config module, SecretRef and UpstreamCreds"
   },
   "types": {
     "AdvancedCfg": {
@@ -64,119 +63,6 @@
         "worker_threads": {
           "optional": true,
           "type": "NonZeroUsize"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "AffinityCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "header_name": {
-          "optional": true,
-          "type": "String"
-        },
-        "mode": {
-          "optional": true,
-          "type": "AffinityMode"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "AffinityMode": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "session"
-      ]
-    },
-    "AgentDefCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "allow_private": {
-          "optional": true,
-          "type": "bool"
-        },
-        "client_identity": {
-          "optional": true,
-          "type": "ClientIdentityCfg"
-        },
-        "egress_scopes": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "hooks": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "pin": {
-          "optional": false,
-          "type": "AgentPinCfg"
-        },
-        "protocol_version": {
-          "optional": true,
-          "type": "String"
-        },
-        "recovery_backoff": {
-          "optional": true,
-          "type": "String"
-        },
-        "reverify_ttl": {
-          "optional": true,
-          "type": "String"
-        },
-        "upstream_credential": {
-          "optional": true,
-          "type": "super::creds::OutboundCredential"
-        },
-        "upstream_credentials": {
-          "optional": true,
-          "type": "busbar_contract::config::UpstreamCreds"
-        },
-        "url": {
-          "optional": false,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "AgentPinCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "fingerprint": {
-          "optional": true,
-          "type": "String"
-        },
-        "key": {
-          "optional": true,
-          "type": "String"
-        },
-        "mechanism": {
-          "optional": false,
-          "type": "PinMechanism"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "AgentsCfg": {
-      "deserialize": "manual",
-      "fields": {},
-      "kind": "struct"
-    },
-    "AskEntryCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "method": {
-          "optional": false,
-          "type": "String"
-        },
-        "params": {
-          "optional": true,
-          "type": "serde_json::Value"
         }
       },
       "kind": "struct",
@@ -246,61 +132,6 @@
         "user-bound"
       ]
     },
-    "BreakerCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "base_cooldown_secs": {
-          "optional": true,
-          "type": "u64"
-        },
-        "max_cooldown_secs": {
-          "optional": true,
-          "type": "u64"
-        },
-        "trip": {
-          "optional": true,
-          "type": "BreakerTripConfig"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "BreakerTripConfig": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "consecutive_n": {
-          "optional": true,
-          "type": "u32"
-        },
-        "min_requests": {
-          "optional": true,
-          "type": "usize"
-        },
-        "mode": {
-          "optional": true,
-          "type": "BreakerTripMode"
-        },
-        "threshold": {
-          "optional": true,
-          "type": "f64"
-        },
-        "window_secs": {
-          "optional": true,
-          "type": "u64"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "BreakerTripMode": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "consecutive",
-        "error_rate"
-      ]
-    },
     "BrowserLoginCfg": {
       "deny_unknown_fields": true,
       "fields": {
@@ -311,25 +142,6 @@
         "max_failures": {
           "optional": true,
           "type": "u32"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "CandidatePoolCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "breaker": {
-          "optional": true,
-          "type": "BreakerCfg"
-        },
-        "members": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "repeatable": {
-          "optional": true,
-          "type": "Vec<String>"
         }
       },
       "kind": "struct",
@@ -346,64 +158,12 @@
       "kind": "struct",
       "transparent": false
     },
-    "ChildEnvValue": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "Plain",
-        "Secret"
-      ]
-    },
-    "ClientIdentityCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "cert": {
-          "optional": false,
-          "type": "busbar_contract::secret_ref::SecretRef"
-        },
-        "key": {
-          "optional": false,
-          "type": "busbar_contract::secret_ref::SecretRef"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
     "ConfigMgmtCfg": {
       "deny_unknown_fields": true,
       "fields": {
         "locked": {
           "optional": true,
           "type": "bool"
-        },
-        "overlay": {
-          "optional": true,
-          "type": "OverlayCfg"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "CredentialPlacement": {
-      "deserialize": "manual",
-      "fields": {},
-      "kind": "struct"
-    },
-    "DecisionsSection": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "hooks": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "models": {
-          "optional": true,
-          "type": "HashMap<String, ModelCfg>"
-        },
-        "upstream_credentials": {
-          "optional": true,
-          "type": "UpstreamCreds"
         }
       },
       "kind": "struct",
@@ -428,14 +188,6 @@
           "optional": true,
           "type": "AdvancedCfg"
         },
-        "agent_push": {
-          "optional": true,
-          "type": "serde_yaml::Value"
-        },
-        "agents": {
-          "optional": true,
-          "type": "DeclaredSections"
-        },
         "auth": {
           "optional": true,
           "type": "AuthDeployCfg"
@@ -451,10 +203,6 @@
         "config_version": {
           "optional": true,
           "type": "u64"
-        },
-        "decisions": {
-          "optional": true,
-          "type": "DeclaredSections"
         },
         "export": {
           "optional": true,
@@ -488,14 +236,6 @@
           "optional": true,
           "type": "String"
         },
-        "mcp": {
-          "optional": true,
-          "type": "EndpointSection"
-        },
-        "models": {
-          "optional": true,
-          "type": "HashMap<String, ModelCfg>"
-        },
         "oauth_as": {
           "optional": true,
           "type": "serde_yaml::Value"
@@ -504,17 +244,9 @@
           "optional": true,
           "type": "OutboundCfg"
         },
-        "per_request_fee": {
-          "optional": true,
-          "type": "i64"
-        },
         "plugins": {
           "optional": true,
           "type": "PluginsCfg"
-        },
-        "pools": {
-          "optional": true,
-          "type": "PoolsCfg"
         },
         "providers": {
           "optional": true,
@@ -527,10 +259,6 @@
         "public_url": {
           "optional": true,
           "type": "String"
-        },
-        "rate_card": {
-          "optional": true,
-          "type": "std::collections::BTreeMap<String, RateEntryCfg>"
         },
         "routing": {
           "optional": true,
@@ -552,26 +280,13 @@
           "optional": true,
           "type": "StoreCfg"
         },
-        "streams": {
-          "optional": true,
-          "type": "DeclaredSections"
-        },
         "tls": {
           "optional": true,
           "type": "TlsCfg"
-        },
-        "tools": {
-          "optional": true,
-          "type": "DeclaredSections"
         }
       },
       "kind": "struct",
       "transparent": false
-    },
-    "EndpointSection": {
-      "deserialize": "manual",
-      "fields": {},
-      "kind": "struct"
     },
     "EnvFetch": {
       "deny_unknown_fields": true,
@@ -621,36 +336,6 @@
         "streams": {
           "optional": true,
           "type": "Vec<String>"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "FailoverCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "exclusions": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "max_hops": {
-          "optional": true,
-          "type": "usize"
-        },
-        "timeout_secs": {
-          "optional": true,
-          "type": "u64"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "FallbackBody": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "fallback_pool": {
-          "optional": false,
-          "type": "String"
         }
       },
       "kind": "struct",
@@ -945,10 +630,6 @@
     "LimitsCfg": {
       "deny_unknown_fields": true,
       "fields": {
-        "default_max_tokens": {
-          "optional": true,
-          "type": "u32"
-        },
         "hard_down_cooldown_secs": {
           "optional": true,
           "type": "u64"
@@ -976,10 +657,6 @@
         "pool_max_idle_per_host": {
           "optional": true,
           "type": "usize"
-        },
-        "reasoning_effort_budgets": {
-          "optional": true,
-          "type": "ReasoningEffortBudgets"
         },
         "request_body_max_bytes": {
           "optional": true,
@@ -1013,135 +690,6 @@
         "max_completion_tokens",
         "max_tokens"
       ]
-    },
-    "McpCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "allowed_origins": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "authorization_servers": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "canonical_uri": {
-          "optional": false,
-          "type": "String"
-        },
-        "scopes_supported": {
-          "optional": true,
-          "type": "Vec<String>"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "McpPinMechanism": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "cert_spki",
-        "mtls",
-        "pinned_pubkey",
-        "unpinned"
-      ]
-    },
-    "McpServerDefCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "allow_private": {
-          "optional": true,
-          "type": "bool"
-        },
-        "args": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "aud": {
-          "optional": true,
-          "type": "String"
-        },
-        "command": {
-          "optional": true,
-          "type": "String"
-        },
-        "cwd": {
-          "optional": true,
-          "type": "String"
-        },
-        "env": {
-          "optional": true,
-          "type": "std::collections::BTreeMap<String, ChildEnvValue>"
-        },
-        "grants": {
-          "optional": true,
-          "type": "ServerRequestGrants"
-        },
-        "hooks": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "max_caller_ask_rounds": {
-          "optional": true,
-          "type": "u32"
-        },
-        "max_input_required_rounds": {
-          "optional": true,
-          "type": "u32"
-        },
-        "pin": {
-          "optional": false,
-          "type": "ServerPinCfg"
-        },
-        "prompts_allow": {
-          "optional": true,
-          "type": "indexmap::IndexMap<String, PromptAllowCfg>"
-        },
-        "resource_templates_allow": {
-          "optional": true,
-          "type": "indexmap::IndexMap<String, ResourceTemplateAllowCfg>"
-        },
-        "resources_allow": {
-          "optional": true,
-          "type": "indexmap::IndexMap<String, ResourceAllowCfg>"
-        },
-        "sampling_bounds": {
-          "optional": true,
-          "type": "SamplingBoundsCfg"
-        },
-        "timeout": {
-          "optional": true,
-          "type": "String"
-        },
-        "token_exchange": {
-          "optional": true,
-          "type": "TokenExchangeCfg"
-        },
-        "tools_allow": {
-          "optional": true,
-          "type": "indexmap::IndexMap<String, ToolAllowCfg>"
-        },
-        "transport": {
-          "optional": true,
-          "type": "ServerTransport"
-        },
-        "upstream_credentials": {
-          "optional": true,
-          "type": "busbar_contract::config::UpstreamCreds"
-        },
-        "url": {
-          "optional": true,
-          "type": "String"
-        },
-        "verify_ttl": {
-          "optional": true,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
     },
     "MintCeilingCfg": {
       "deny_unknown_fields": true,
@@ -1188,45 +736,6 @@
         "thinking_always_on": {
           "optional": true,
           "type": "bool"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "ModelCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "attempt_timeout_ms": {
-          "optional": true,
-          "type": "u64"
-        },
-        "default_max_tokens": {
-          "optional": true,
-          "type": "u32"
-        },
-        "max_concurrent": {
-          "optional": true,
-          "type": "usize"
-        },
-        "max_requests": {
-          "optional": true,
-          "type": "i64"
-        },
-        "prompt_caching": {
-          "optional": true,
-          "type": "bool"
-        },
-        "provider": {
-          "optional": false,
-          "type": "String"
-        },
-        "reasoning": {
-          "optional": true,
-          "type": "bool"
-        },
-        "upstream_model": {
-          "optional": true,
-          "type": "String"
         }
       },
       "kind": "struct",
@@ -1285,11 +794,6 @@
         "downgrade"
       ]
     },
-    "OnExhaustedCfg": {
-      "deserialize": "manual",
-      "fields": {},
-      "kind": "struct"
-    },
     "OtlpSettings": {
       "deny_unknown_fields": true,
       "fields": {
@@ -1300,45 +804,6 @@
       },
       "kind": "struct",
       "transparent": false
-    },
-    "OutboundCredential": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "lease_ttl_ms": {
-          "optional": false,
-          "type": "u64"
-        },
-        "placement": {
-          "optional": true,
-          "type": "CredentialPlacement"
-        },
-        "secret": {
-          "optional": false,
-          "type": "SecretRef"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "OverlayBackend": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "file": {
-          "optional": true,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "OverlayCfg": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "Backend",
-        "Disabled"
-      ]
     },
     "OverlayDoc": {
       "deny_unknown_fields": false,
@@ -1382,17 +847,6 @@
       },
       "kind": "struct",
       "transparent": false
-    },
-    "PinMechanism": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "cert_spki",
-        "jws_issuer_key",
-        "mtls",
-        "unpinned"
-      ]
     },
     "PlaneFeesCfg": {
       "deny_unknown_fields": true,
@@ -1505,33 +959,6 @@
         "weighted"
       ]
     },
-    "PoolCfg": {
-      "deserialize": "manual",
-      "fields": {},
-      "kind": "struct"
-    },
-    "PoolMember": {
-      "deserialize": "manual",
-      "fields": {},
-      "kind": "struct"
-    },
-    "PoolPolicy": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "cheapest",
-        "fastest",
-        "least_busy",
-        "usage",
-        "weighted"
-      ]
-    },
-    "PoolsCfg": {
-      "deserialize": "manual",
-      "fields": {},
-      "kind": "struct"
-    },
     "PromptAccess": {
       "deny_unknown_fields": false,
       "kind": "enum",
@@ -1541,78 +968,6 @@
         "ro",
         "rw"
       ]
-    },
-    "PromptAllowCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "ask_caller": {
-          "optional": true,
-          "type": "Vec<AskRoundCfg>"
-        },
-        "description": {
-          "optional": true,
-          "type": "String"
-        },
-        "messages": {
-          "optional": true,
-          "type": "Vec<PromptMessageCfg>"
-        },
-        "template": {
-          "optional": true,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "PromptContentCfg": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "audio",
-        "image",
-        "resource",
-        "text"
-      ]
-    },
-    "PromptMessageCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "content": {
-          "optional": false,
-          "type": "PromptContentCfg"
-        },
-        "role": {
-          "optional": true,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "PromptResourceCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "blob": {
-          "optional": true,
-          "type": "String"
-        },
-        "mime_type": {
-          "optional": true,
-          "type": "String"
-        },
-        "text": {
-          "optional": true,
-          "type": "String"
-        },
-        "uri": {
-          "optional": false,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
     },
     "ProviderAuth": {
       "deny_unknown_fields": false,
@@ -1794,6 +1149,10 @@
           "optional": true,
           "type": "HealthCfg"
         },
+        "insecure_transport": {
+          "optional": true,
+          "type": "serde_yaml::Value"
+        },
         "max_output_key": {
           "optional": true,
           "type": "MaxOutputKeyCfg"
@@ -1834,47 +1193,6 @@
       "kind": "struct",
       "transparent": false
     },
-    "ProviderLaneCaps": {
-      "deny_unknown_fields": false,
-      "fields": {
-        "anthropic_adaptive_thinking": {
-          "optional": true,
-          "type": "bool"
-        },
-        "max_output_key": {
-          "optional": true,
-          "type": "MaxOutputKeyCfg"
-        },
-        "native_structured_output": {
-          "optional": true,
-          "type": "bool"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "QueueBody": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "queue": {
-          "optional": false,
-          "type": "QueueInner"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "QueueInner": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "max_ms": {
-          "optional": false,
-          "type": "u64"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
     "RateEntryCfg": {
       "deny_unknown_fields": true,
       "fields": {
@@ -1907,130 +1225,6 @@
       "fields": {},
       "kind": "struct"
     },
-    "RawPoolCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "affinity": {
-          "optional": true,
-          "type": "AffinityCfg"
-        },
-        "attempt_timeout_ms": {
-          "optional": true,
-          "type": "u64"
-        },
-        "breaker": {
-          "optional": true,
-          "type": "BreakerCfg"
-        },
-        "failover": {
-          "optional": true,
-          "type": "FailoverCfg"
-        },
-        "hooks": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "members": {
-          "optional": true,
-          "type": "Vec<PoolMember>"
-        },
-        "on_exhausted": {
-          "optional": true,
-          "type": "OnExhaustedCfg"
-        },
-        "repeatable": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "tier": {
-          "optional": true,
-          "type": "String"
-        },
-        "upstream_credentials": {
-          "optional": true,
-          "type": "busbar_contract::config::UpstreamCreds"
-        },
-        "weights": {
-          "optional": true,
-          "type": "std::collections::BTreeMap<String, u32>"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "ReasoningEffortBudgets": {
-      "deny_unknown_fields": false,
-      "fields": {
-        "high": {
-          "optional": true,
-          "type": "u32"
-        },
-        "low": {
-          "optional": true,
-          "type": "u32"
-        },
-        "medium": {
-          "optional": true,
-          "type": "u32"
-        },
-        "minimal": {
-          "optional": true,
-          "type": "u32"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "ResourceAllowCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "blob": {
-          "optional": true,
-          "type": "String"
-        },
-        "description": {
-          "optional": true,
-          "type": "String"
-        },
-        "mime_type": {
-          "optional": true,
-          "type": "String"
-        },
-        "name": {
-          "optional": true,
-          "type": "String"
-        },
-        "text": {
-          "optional": true,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "ResourceTemplateAllowCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "description": {
-          "optional": true,
-          "type": "String"
-        },
-        "mime_type": {
-          "optional": true,
-          "type": "String"
-        },
-        "name": {
-          "optional": true,
-          "type": "String"
-        },
-        "text": {
-          "optional": true,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
     "ResponseHeadersCfg": {
       "deny_unknown_fields": true,
       "fields": {
@@ -2041,41 +1235,6 @@
         "server_timing": {
           "optional": true,
           "type": "bool"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "RichMember": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "attempt_timeout_ms": {
-          "optional": true,
-          "type": "u64"
-        },
-        "context_max": {
-          "optional": true,
-          "type": "usize"
-        },
-        "model": {
-          "optional": false,
-          "type": "String"
-        },
-        "reasoning": {
-          "optional": true,
-          "type": "bool"
-        },
-        "tags": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
-        "tier": {
-          "optional": true,
-          "type": "String"
-        },
-        "weight": {
-          "optional": true,
-          "type": "u32"
         }
       },
       "kind": "struct",
@@ -2174,41 +1333,6 @@
       "kind": "struct",
       "transparent": false
     },
-    "SamplingBoundsCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "max_input_response_bytes": {
-          "optional": false,
-          "type": "u32"
-        },
-        "max_messages": {
-          "optional": false,
-          "type": "u32"
-        },
-        "max_prompt_bytes": {
-          "optional": false,
-          "type": "u32"
-        },
-        "max_stop_sequence_bytes": {
-          "optional": false,
-          "type": "u32"
-        },
-        "max_stop_sequences": {
-          "optional": false,
-          "type": "u32"
-        },
-        "temperature_max_milli": {
-          "optional": false,
-          "type": "u32"
-        },
-        "temperature_min_milli": {
-          "optional": false,
-          "type": "u32"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
     "SecretModuleCfg": {
       "deny_unknown_fields": true,
       "fields": {
@@ -2243,49 +1367,6 @@
       },
       "kind": "struct",
       "transparent": false
-    },
-    "ServerPinCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "key": {
-          "optional": true,
-          "type": "String"
-        },
-        "mechanism": {
-          "optional": false,
-          "type": "McpPinMechanism"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "ServerRequestGrants": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "elicitation": {
-          "optional": true,
-          "type": "bool"
-        },
-        "roots": {
-          "optional": true,
-          "type": "bool"
-        },
-        "sampling": {
-          "optional": true,
-          "type": "bool"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "ServerTransport": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "stdio",
-        "streamable_http"
-      ]
     },
     "SplitDocument": {
       "deserialize": "manual",
@@ -2380,39 +1461,6 @@
       "kind": "struct",
       "transparent": false
     },
-    "StreamsCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "context_window_tokens": {
-          "optional": true,
-          "type": "u32"
-        },
-        "max_output_tokens": {
-          "optional": true,
-          "type": "u32"
-        },
-        "session": {
-          "optional": true,
-          "type": "SessionConfig"
-        },
-        "session_max_secs": {
-          "optional": true,
-          "type": "std::num::NonZeroU32"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "TaskSupport": {
-      "deny_unknown_fields": false,
-      "kind": "enum",
-      "transparent": false,
-      "variants": [
-        "none",
-        "optional",
-        "required"
-      ]
-    },
     "TlsCfg": {
       "deny_unknown_fields": true,
       "fields": {
@@ -2431,69 +1479,6 @@
       },
       "kind": "struct",
       "transparent": false
-    },
-    "TokenExchangeCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "subject_token": {
-          "optional": false,
-          "type": "busbar_contract::secret_ref::SecretRef"
-        },
-        "subject_token_type": {
-          "optional": true,
-          "type": "String"
-        },
-        "token_url": {
-          "optional": false,
-          "type": "String"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "ToolAllowCfg": {
-      "deny_unknown_fields": true,
-      "fields": {
-        "ask_caller": {
-          "optional": true,
-          "type": "Vec<AskRoundCfg>"
-        },
-        "description": {
-          "optional": true,
-          "type": "String"
-        },
-        "input_schema": {
-          "optional": true,
-          "type": "serde_json::Value"
-        },
-        "output_schema": {
-          "optional": true,
-          "type": "serde_json::Value"
-        },
-        "publish_as": {
-          "optional": true,
-          "type": "String"
-        },
-        "schema_hash": {
-          "optional": true,
-          "type": "String"
-        },
-        "task_ask_caller": {
-          "optional": true,
-          "type": "Vec<AskRoundCfg>"
-        },
-        "task_support": {
-          "optional": true,
-          "type": "TaskSupport"
-        }
-      },
-      "kind": "struct",
-      "transparent": false
-    },
-    "ToolsCfg": {
-      "deserialize": "manual",
-      "fields": {},
-      "kind": "struct"
     },
     "UpstreamCreds": {
       "deny_unknown_fields": false,
@@ -2551,27 +1536,6 @@
       "kind": "struct",
       "transparent": false
     },
-    "manual-de AgentsCfg": {
-      "fields": {},
-      "kind": "manual",
-      "refused": [],
-      "wire_keys": []
-    },
-    "manual-de CredentialPlacement": {
-      "fields": {},
-      "kind": "manual",
-      "refused": [],
-      "wire_keys": [
-        "bearer",
-        "header"
-      ]
-    },
-    "manual-de EndpointSection": {
-      "fields": {},
-      "kind": "manual",
-      "refused": [],
-      "wire_keys": []
-    },
     "manual-de LimitCfg": {
       "fields": {
         "downgrade_to": {
@@ -2601,33 +1565,6 @@
       ]
     },
     "manual-de OnErrorCfg": {
-      "fields": {},
-      "kind": "manual",
-      "refused": [],
-      "wire_keys": []
-    },
-    "manual-de OnExhaustedCfg": {
-      "fields": {},
-      "kind": "manual",
-      "refused": [],
-      "wire_keys": [
-        "least_bad",
-        "reject"
-      ]
-    },
-    "manual-de PoolCfg": {
-      "fields": {},
-      "kind": "manual",
-      "refused": [],
-      "wire_keys": []
-    },
-    "manual-de PoolMember": {
-      "fields": {},
-      "kind": "manual",
-      "refused": [],
-      "wire_keys": []
-    },
-    "manual-de PoolsCfg": {
       "fields": {},
       "kind": "manual",
       "refused": [],
@@ -2671,12 +1608,6 @@
       "refused": [],
       "wire_keys": []
     },
-    "manual-de ToolsCfg": {
-      "fields": {},
-      "kind": "manual",
-      "refused": [],
-      "wire_keys": []
-    },
     "type AdminChainAnswer": {
       "kind": "alias",
       "target": "(ChainVerdict, Option<busbar_contract::authz::Scope>)"
@@ -2688,10 +1619,6 @@
     "type Answer": {
       "kind": "alias",
       "target": "Arc<Mutex<(Option<Result<SocketAddr, Verdict>>, Option<Waker>)>>"
-    },
-    "type AskRoundCfg": {
-      "kind": "alias",
-      "target": "indexmap::IndexMap<String, AskEntryCfg>"
     },
     "type AuthKey": {
       "kind": "alias",
@@ -2772,6 +1699,25 @@
     "type WakeTicket": {
       "kind": "alias",
       "target": "busbar_contract::conn::ConnWake"
+    },
+    "ProviderLaneCaps": {
+      "deny_unknown_fields": false,
+      "fields": {
+        "anthropic_adaptive_thinking": {
+          "optional": true,
+          "type": "bool"
+        },
+        "max_output_key": {
+          "optional": true,
+          "type": "MaxOutputKeyCfg"
+        },
+        "native_structured_output": {
+          "optional": true,
+          "type": "bool"
+        }
+      },
+      "kind": "struct",
+      "transparent": false
     }
   }
 }

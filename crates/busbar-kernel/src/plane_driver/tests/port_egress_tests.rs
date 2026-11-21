@@ -10,13 +10,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use busbar_contract::abi::auth::{NO_MEMBER_AUTH_FIELD, SCOPE_REQUEST_FIELD};
+use busbar_contract::abi::transport::FAULT_CALLER;
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::transport::codes::{
     FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
 };
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, ATT_RETRY, CARRIER_GRPC, CARRIER_HTTP, FC_RATE_LIMIT, FC_SERVER, OUTBOUND_NONE,
+    ATT_HARD, ATT_RETRY, CARRIER_GRPC, CARRIER_HTTP, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN,
+    FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
 };
 
 use super::{is_request_of, request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
@@ -248,7 +250,9 @@ fn a_pick_becomes_a_candidate_named_as_the_operator_and_stated_as_its_target() {
     assert_eq!(&*got.upstream, "a");
     assert_eq!(&*got.provider, "{\"k\":1}");
     assert_eq!(&*got.base_path, "/v1");
-    assert_eq!(got.flags, 2);
+    // The record states 2 (TGT_CALLER_OWNED), which core alone sets: this pick presents no caller's
+    // credential, so the candidate states none (DESIGN-REFINE section 13).
+    assert_eq!(got.flags, 0);
     assert_eq!(got.params, vec![("region".into(), "eu".into())]);
     // The walk is out of members: the pool's terminal ends it.
     assert!(finish(members.next(&Wants::default())).is_none());
@@ -356,6 +360,36 @@ fn the_plane_s_verdicts_are_the_breaker_s_inputs() {
     assert_eq!(
         told,
         vec![FAULT_HARD, FAULT_RATE_LIMIT, FAULT_TRANSIENT, FAULT_NONE]
+    );
+}
+
+/// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE, FC_MEMBER_DOWN), by their documented meaning: MEMBER_DOWN = the
+/// member is unusable for every request until its breaker recovers (the breaker's hard input, whatever the
+/// verdict); RETRY_ELSEWHERE = this member cannot serve this request and another may (nothing counts against
+/// the member's health). The older classes read as before.
+#[test]
+fn member_down_takes_the_member_down_and_retry_elsewhere_counts_nothing_against_it() {
+    let failure = |verdict, class| Failure {
+        verdict,
+        class,
+        retry_after_s: 0,
+    };
+    let told = judged_of(Fake::default(), |m| {
+        m.failed(&candidate(), &failure(ATT_RETRY, FC_MEMBER_DOWN));
+        m.failed(&candidate(), &failure(ATT_HARD, FC_MEMBER_DOWN));
+        m.failed(&candidate(), &failure(ATT_RETRY, FC_RETRY_ELSEWHERE));
+        m.failed(&candidate(), &failure(ATT_RETRY, FC_CONTEXT_LENGTH));
+        m.failed(&candidate(), &failure(ATT_HARD, FC_BILLING));
+    });
+    assert_eq!(
+        told,
+        vec![
+            FAULT_HARD,
+            FAULT_HARD,
+            FAULT_CALLER,
+            FAULT_TRANSIENT,
+            FAULT_HARD
+        ]
     );
 }
 
@@ -1212,6 +1246,104 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
 /// OWED-095 P095-46 (PROOF-093-G rows 24/25): the per-attempt cap a pool member is staged with, as the
 /// native provider catalog resolves it (`off_path::plane_provider_catalog::add_pool`; the root copies
 /// it onto the walked member, `root::plane_seats::extend_catalog`).
+/// OPERATOR-EGRESS (DECISIONS-LOG 19 Nov 20:39, SECURITY): the far end of an operator egress is the
+/// instance's own pool narrowed to the ONE member the plane names, when an operator may reach it,
+/// and to nothing otherwise: no spill or fallback to another member, nothing dialled for an empty
+/// or unknown name, and never a member that relays a caller's own credential (by its configured
+/// binding or as a passthrough pool member), since an operator egress has no caller.
+#[tokio::test]
+async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_reach() {
+    use std::sync::Arc;
+
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+
+    fn walk_over(rig: &ProbeEgress) -> super::PortEgress {
+        let targets: super::Targets = Arc::new(|_: &str, _: &str| Some(MemberTarget::bare()));
+        super::PortEgress::new(
+            Arc::clone(&rig.egress),
+            Arc::new(crate::teller::Kernel::new()),
+            "p".into(),
+            Accept::default(),
+            targets,
+            crate::plane_driver::verify_step::SeatVerify::new(None, "p"),
+        )
+    }
+
+    fn request() -> OutboundRequest {
+        OutboundRequest {
+            text: false,
+            member: busbar_contract::kept::Text::EMPTY,
+            pool: busbar_contract::kept::Text::EMPTY,
+            attempt_no: 1,
+            verb: b"POST".to_vec(),
+            target: b"/connect".to_vec(),
+            fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
+            body: b"{}".to_vec(),
+            need: 0,
+            scope: None,
+            no_member_auth: false,
+        }
+    }
+
+    let t = token();
+    let wants = Wants::default();
+
+    // The named member an operator may reach: walked, dialled, and nothing else after it.
+    let rig = ProbeEgress::pair();
+    let walk = walk_over(&rig);
+    let far = walk.operator_far_end("m0", &wants);
+    assert!(
+        matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m0"),
+        "the named member is walked"
+    );
+    assert!(far.send(&t, request()).await, "and dialled");
+    while let Some(piece) = far.next(&t).await {
+        far.judged(&t, FAULT_NONE);
+        if piece.last {
+            break;
+        }
+    }
+    assert!(
+        !matches!(far.member(&t, 2).await, Pick::Member { .. }),
+        "no other member of the pool is ever walked after it"
+    );
+    let opened = rig.opened_urls();
+    assert_eq!(opened.len(), 1, "one dial: {opened:?}");
+    assert!(opened[0].starts_with("https://a.test/"), "{opened:?}");
+
+    // No name, an unknown name, a member whose binding relays the caller's credential: no member.
+    for named in ["", "nobody", "m1"] {
+        let rig = ProbeEgress::pair();
+        let walk = walk_over(&rig);
+        let far = walk.operator_far_end(named, &wants);
+        assert!(
+            !matches!(far.member(&t, 1).await, Pick::Member { .. }),
+            "{named:?}: an operator egress reaches no member"
+        );
+        assert!(
+            rig.opened_urls().is_empty(),
+            "{named:?}: nothing is dialled"
+        );
+    }
+
+    // A pool member marked passthrough is never reached by an operator, whatever its binding.
+    let mut rig = ProbeEgress::pair();
+    Arc::get_mut(&mut rig.egress)
+        .expect("the rig's walk is not shared yet")
+        .pools
+        .get_mut("p")
+        .unwrap()
+        .members[0]
+        .passthrough = true;
+    let walk = walk_over(&rig);
+    let far = walk.operator_far_end("m0", &wants);
+    assert!(
+        !matches!(far.member(&t, 1).await, Pick::Member { .. }),
+        "a passthrough pool member is never an operator's far end"
+    );
+    assert!(rig.opened_urls().is_empty(), "nothing is dialled");
+}
+
 mod staged_attempt_caps {
     use crate::plane_driver::provider_catalog::ProviderPlane;
 
@@ -1836,4 +1968,172 @@ mod walked_breaker {
             "a unit started after the apply walks the new generation: {admitted:?}"
         );
     }
+}
+
+/// A Verify whose trust book holds `member` of plane instance `seat` as a counterparty it has
+/// never sighted, so the operator has approved nothing of it (A2A-CONNECT-SIGHT).
+fn holding_unsighted(member: &str) -> crate::plane_driver::verify_step::SeatVerify {
+    let book = crate::trust::book::TrustBook::default();
+    let instance: std::sync::Arc<str> = std::sync::Arc::from("seat");
+    book.admit(
+        &instance,
+        [(
+            member.to_owned(),
+            crate::trust::section::TrustEntry {
+                pin: None,
+                policy: crate::trust::reverify::Policy {
+                    ttl_ms: 0,
+                    recovery_backoff_ms: 0,
+                },
+                approved: std::collections::BTreeMap::new(),
+            },
+        )],
+        [],
+    );
+    crate::plane_driver::verify_step::SeatVerify::new(Some(std::sync::Arc::new(book)), "seat")
+}
+
+/// What an operator verb FORWARDs with: pinned to member `a`, stating W_SIGHT or not.
+fn operator_wants(sight: bool) -> Wants {
+    Wants {
+        upstream: Some("a".into()),
+        sight,
+        ..Wants::default()
+    }
+}
+
+/// The operator's sighting fetch (W_SIGHT on an operator egress) reaches the one member it names
+/// although the trust book holds it unapproved, and the member is picked as a sighting: the plane
+/// is told TGT_SIGHT beside the member's own flags.
+#[test]
+fn an_operator_sighting_fetch_reaches_a_member_the_book_holds_unapproved_as_a_sighting() {
+    use busbar_plugin_abi::plane::TGT_SIGHT;
+    let tok = token();
+    let cell = Mutex::new(Some(picking(Fake::default())));
+    let make =
+        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let verify = holding_unsighted("a");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
+    let mut members = walk.members();
+    let got = finish(members.next(&operator_wants(true)))
+        .expect("the operator's sighting fetch reaches the member it names");
+    assert_eq!(&*got.upstream, "a");
+    // The record states 2 (TGT_CALLER_OWNED), which core alone sets and this pick does not
+    // (DESIGN-REFINE section 13): the candidate states the sighting and nothing else.
+    assert_eq!(
+        got.flags,
+        crate::plane_driver::port_upstream::target_flags(2, false) | TGT_SIGHT,
+        "a sighting, beside the member's own flags"
+    );
+    assert_eq!(got.flags, TGT_SIGHT);
+    assert_eq!(members.refusal(), None, "nothing was refused");
+}
+
+/// An operator FORWARD that states no W_SIGHT is verified as every walk is (PM ruling, G-E2E 20
+/// Nov): it is never a sighting, so a member the trust book holds unapproved is refused as not
+/// trusted and nothing is picked.
+#[test]
+fn an_operator_forward_without_the_sighting_want_is_never_a_sighting() {
+    let tok = token();
+    let cell = Mutex::new(Some(picking(Fake::default())));
+    let make =
+        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let verify = holding_unsighted("a");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
+    let mut members = walk.members();
+    assert!(finish(members.next(&operator_wants(false))).is_none());
+    assert_eq!(
+        members.refusal(),
+        Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED)
+    );
+}
+
+/// W_SIGHT outside an operator egress (a caller's request, a host-bound child) reaches no member:
+/// the far end is never built, nothing is picked, and the session is refused as not trusted.
+#[test]
+fn a_sighting_fetch_stated_outside_an_operator_egress_reaches_no_member() {
+    let tok = token();
+    let cell = Mutex::new(Some(picking(Fake::default())));
+    let make =
+        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let verify = holding_unsighted("a");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify);
+    let mut members = walk.members();
+    assert!(finish(members.next(&operator_wants(true))).is_none());
+    assert_eq!(
+        members.refusal(),
+        Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED)
+    );
+    assert!(walk.far().is_none(), "no far end was built for it");
+    assert!(cell.lock().unwrap().is_some(), "nothing was picked");
+}
+
+/// A sighting fetch is the plane's own listing request, plane-neutral (an agent card's GET, a tool
+/// server's `tools/list` POST): one plain HTTP request and reply is sent and its reply read; a
+/// WebSocket handshake, another carrier or a message on the exchange is never sent.
+#[test]
+fn a_sighting_fetch_sends_only_plain_http_exchanges() {
+    use busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
+    let fake = picking(Fake::default());
+    {
+        let mut pieces = fake.pieces.lock().unwrap();
+        for _ in 0..2 {
+            pieces.push_back(Some(head_piece(200)));
+            pieces.push_back(Some(body_piece(b"{}", true)));
+        }
+    }
+    let tok = token();
+    let cell = Mutex::new(Some(fake));
+    let make =
+        |_: &Wants, _: Option<&super::RequestPoolReceipt>| cell.lock().unwrap().take().unwrap();
+    let verify = holding_unsighted("a");
+    let walk = EgressWalk::new(&make, &tok, &target_for, &verify).operator_sighting();
+    let mut members = walk.members();
+    let member = finish(members.next(&operator_wants(true))).expect("the member is sighted");
+    let mut send = walk.sender();
+    for refused in [
+        UpExchange {
+            carrier: CARRIER_WEBSOCKET,
+            method: Some("GET".into()),
+            body: Vec::new(),
+            ..exchange()
+        },
+        UpExchange {
+            carrier: CARRIER_GRPC,
+            ..exchange()
+        },
+        UpExchange {
+            msgs: vec![(0, b"m".to_vec())],
+            ..exchange()
+        },
+    ] {
+        assert!(
+            matches!(finish(send.open(&member, refused)), Err(SendFailed)),
+            "a sighting fetch is one plain request and reply"
+        );
+    }
+    assert!(
+        walk.far().unwrap().sent.lock().unwrap().is_empty(),
+        "nothing else is ever dialled"
+    );
+    let card = UpExchange {
+        method: Some("GET".into()),
+        path: Some("/v1/.well-known/document".into()),
+        body: Vec::new(),
+        ..exchange()
+    };
+    for listing in [card, exchange()] {
+        let mut open =
+            finish(send.open(&member, listing)).expect("a plain listing request is sent");
+        assert_eq!(open.status, 200);
+        assert_eq!(
+            finish(open.rest.next()).unwrap(),
+            Some(Chunk::Body(b"{}".to_vec()))
+        );
+        assert_eq!(finish(open.rest.next()).unwrap(), None);
+    }
+    let sent = walk.far().unwrap().sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].verb, b"GET".to_vec());
+    assert_eq!(sent[1].verb, b"POST".to_vec());
 }

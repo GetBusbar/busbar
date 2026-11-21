@@ -65,7 +65,7 @@ fn named_binding_preserves_the_opened_port_grants_and_error_policy() {
 #[test]
 fn every_named_call_obeys_its_own_settled_instance_timeout() {
     let mut guard = definition();
-    guard.on_error = "fallback".into();
+    guard.on_error = Some("fallback".into());
     let mut fallback = definition();
     fallback.timeout_ms = 101;
     let hooks = [("guard".into(), guard), ("fallback".into(), fallback)]
@@ -92,28 +92,34 @@ fn every_named_call_obeys_its_own_settled_instance_timeout() {
     assert_eq!(call.fallbacks[0].timeout.as_millis(), 19);
 }
 
+/// RED before §E (#459, DONE 4 upgrade break): a 1.5.5 hook declaring `candidate_breaker_state`
+/// and `candidate_latency_p95_ms` (both valid `hooks.*.signals[]` values; 1.5.5 accepted p95 and
+/// sent the breaker state) was refused at boot ("requests signal ... with no native encoding").
+/// It binds, and its call carries both requested signals.
 #[test]
-fn missing_native_signal_encodings_refuse_the_named_attachment() {
+fn a_hook_requesting_p95_and_breaker_signals_boots() {
+    let guard: HookCfg = busbar_contract::json::parse_str(
+        r#"{"kind":"gate","module":"image","timeout_ms":37,"on_error":"reject",
+            "signals":["candidate_breaker_state","candidate_latency_p95_ms","candidate_error_rate"]}"#,
+    )
+    .unwrap();
+    let hooks = [("guard".into(), guard)].into_iter().collect();
+    let ports = [("guard".into(), opened(1 << POINT_ROUTE, 0, &[]))]
+        .into_iter()
+        .collect();
+    let call = Calls {
+        hooks: &hooks,
+        opened: &ports,
+        words: &BTreeMap::new(),
+    }
+    .named("guard", POINT_ROUTE)
+    .expect("a 1.5.5 hook requesting the breaker state and the p95 binds");
     for signal in [
         crate::hooks::Signal::CandidateBreakerState,
         crate::hooks::Signal::CandidateLatencyP95Ms,
+        crate::hooks::Signal::CandidateErrorRate,
     ] {
-        let mut guard = definition();
-        guard.signals = vec![signal];
-        let hooks = [("guard".into(), guard)].into_iter().collect();
-        let ports = [("guard".into(), opened(1 << POINT_ROUTE, 0, &[]))]
-            .into_iter()
-            .collect();
-        let error = Calls {
-            hooks: &hooks,
-            opened: &ports,
-            words: &BTreeMap::new(),
-        }
-        .named("guard", POINT_ROUTE)
-        .err()
-        .expect("unsupported configured signal must refuse before publication");
-        assert!(error.contains("guard"), "{error}");
-        assert!(error.contains(signal.name()), "{error}");
+        assert!(call.signals.wants(signal), "{}", signal.name());
     }
 }
 
@@ -155,11 +161,11 @@ fn missing_port_and_missing_point_refuse_by_configured_name() {
 #[test]
 fn fallbacks_preserve_every_deadline_grant_and_the_final_terminal() {
     let mut first = definition();
-    first.on_error = "fallback".into();
+    first.on_error = Some("fallback".into());
     let mut fallback = definition();
     fallback.timeout_ms = 81;
     fallback.prompt = PromptAccess::No;
-    fallback.on_error = "first".into();
+    fallback.on_error = Some("first".into());
     let hooks = [("guard".into(), first), ("fallback".into(), fallback)]
         .into_iter()
         .collect();
@@ -186,7 +192,7 @@ fn fallbacks_preserve_every_deadline_grant_and_the_final_terminal() {
 #[test]
 fn fallback_cycle_and_missing_fallback_refuse() {
     let mut guard = definition();
-    guard.on_error = "guard".into();
+    guard.on_error = Some("guard".into());
     let mut hooks = [("guard".into(), guard)]
         .into_iter()
         .collect::<HookRegistry>();
@@ -203,7 +209,7 @@ fn fallback_cycle_and_missing_fallback_refuse() {
     .err()
     .unwrap()
     .contains("cycle"));
-    hooks.get_mut("guard").unwrap().on_error = "absent".into();
+    hooks.get_mut("guard").unwrap().on_error = Some("absent".into());
     assert!(Calls {
         hooks: &hooks,
         opened: &ports,
@@ -445,7 +451,7 @@ fn rewrite_without_declared_prompt_and_missing_fallback_point_refuse() {
         "guard".into(),
         opened(1 << POINT_REWRITE, FB_WANTS_PROMPT, &[]),
     );
-    hooks.get_mut("guard").unwrap().on_error = "fallback".into();
+    hooks.get_mut("guard").unwrap().on_error = Some("fallback".into());
     hooks.insert("fallback".into(), definition());
     ports.insert(
         "fallback".into(),
@@ -465,7 +471,7 @@ fn rewrite_without_declared_prompt_and_missing_fallback_point_refuse() {
 #[test]
 fn fallback_group_scope_is_checked_without_replacing_its_final_terminal() {
     let mut guard = definition();
-    guard.on_error = "fallback".into();
+    guard.on_error = Some("fallback".into());
     let mut fallback = definition();
     fallback.groups = vec!["team".into()];
     let hooks = [("guard".into(), guard), ("fallback".into(), fallback)]
@@ -546,7 +552,7 @@ fn configured_strategy_disambiguates_by_admitted_identity_and_default_does_not_o
 #[test]
 fn implicit_strategy_plan_deduplicates_pool_and_fallback_words_before_any_open() {
     let mut guard = definition();
-    guard.on_error = "rank".into();
+    guard.on_error = Some("rank".into());
     let hooks = [("guard".into(), guard)].into_iter().collect();
     let configured = [("guard".into(), "guard-image".into())]
         .into_iter()
@@ -615,7 +621,7 @@ fn implicit_strategy_plan_checks_all_images_and_respects_named_instance_identity
 fn inherited_default_suppresses_unused_strategy_but_keeps_its_live_fallback() {
     let mut default = definition();
     default.default = true;
-    default.on_error = "fallback-rank".into();
+    default.on_error = Some("fallback-rank".into());
     let hooks = [("default".into(), default)].into_iter().collect();
     let configured = [("default".into(), "default-image".into())]
         .into_iter()
@@ -698,7 +704,7 @@ fn typed_walk_tables_keep_named_pools_direct_models_and_registration_distinct() 
 fn direct_model_plan_never_inherits_default_pool_strategy_or_its_fallback_open() {
     let mut default = definition();
     default.default = true;
-    default.on_error = "missing-strategy".into();
+    default.on_error = Some("missing-strategy".into());
     let hooks = [("default".into(), default)].into_iter().collect();
     let configured = [("default".into(), "image".into())].into_iter().collect();
     let plan = WalkPlan::new(
@@ -904,7 +910,7 @@ async fn owned_capture_survives_consumed_config_and_binds_only_late_candidate_se
     let inputs = transferable(
         Inputs::capture_walking(&cfg, "seat".into(), Some("seat".into()), Some(&catalog)).unwrap(),
     );
-    cfg.hooks.get_mut("guard").unwrap().on_error = "first".into();
+    cfg.hooks.get_mut("guard").unwrap().on_error = Some("first".into());
     // The seat catalog's pool the registration walk read is consumed too: the capture keeps its copy.
     for pool in catalog.pools.values_mut() {
         pool.config.gates.clear();
@@ -1075,4 +1081,40 @@ async fn each_catalog_walk_selects_its_own_pool_gates_and_an_unwalked_pool_refus
         &*counters.pool, "e2e",
         "a walk's counters carry its operator name"
     );
+}
+
+/// DES-a2a-rq C1 (PRD-5): a `prompt: rw` hook that names no `on_error` fails closed; every other grant keeps
+/// `nothing`, and an explicit `on_error` always wins.
+#[test]
+fn a_prompt_rw_hook_without_on_error_fails_closed() {
+    let words = BTreeMap::new();
+    for (prompt, on_error, point, expected) in [
+        ("rw", None, POINT_REWRITE, PolicyOnError::Reject),
+        (
+            "rw",
+            Some("nothing"),
+            POINT_REWRITE,
+            PolicyOnError::Weighted,
+        ),
+        ("ro", None, POINT_ROUTE, PolicyOnError::Weighted),
+        ("no", None, POINT_ROUTE, PolicyOnError::Weighted),
+    ] {
+        let on_error = on_error.map_or(String::new(), |word| format!(r#","on_error":"{word}""#));
+        let hook: HookCfg = busbar_contract::json::parse_str(&format!(
+            r#"{{"kind":"gate","module":"image","prompt":"{prompt}"{on_error}}}"#
+        ))
+        .unwrap();
+        let hooks = [("guard".into(), hook)].into_iter().collect();
+        let ports = [("guard".into(), opened(1 << point, FB_WANTS_PROMPT, &[]))]
+            .into_iter()
+            .collect();
+        let call = Calls {
+            hooks: &hooks,
+            opened: &ports,
+            words: &words,
+        }
+        .named("guard", point)
+        .unwrap();
+        assert_eq!(call.on_error, expected, "prompt: {prompt}{on_error}");
+    }
 }

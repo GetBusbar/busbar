@@ -17,19 +17,9 @@ pub fn fleet_data_dir() -> Option<std::path::PathBuf> {
 }
 
 use busbar_contract::plugin_rows::PluginRows;
-pub use busbar_kernel_identity::operator::LinkedAuth;
 
 pub type RegistryBuild =
     fn(RegistryIn<'_>, &mut dyn FnMut(BuildNote<'_>)) -> Result<Arc<dyn PluginRows>, String>;
-
-/// One row this build LINKS onto the cold-kind axis, as the root's linked tables state it: the root
-/// turns each into the registry row its loader admits (answering also to the former names the root
-/// legacy table gives its key).
-#[derive(Clone, Copy)]
-pub enum LinkedRow {
-    /// A linked auth row ([`LinkedAuth`]).
-    Auth(LinkedAuth),
-}
 
 /// One plugin that is linked AND dropped in, the linked build serving it: what the boot logs for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,8 +53,6 @@ pub type EndpointLocate =
     fn(&Arc<dyn PluginRows>, &str) -> Result<crate::config_validate::ProviderDestination, String>;
 
 pub struct RegistryIn<'a> {
-    pub linked: Vec<LinkedRow>,
-
     pub plugins: Option<&'a config::PluginsCfg>,
 
     pub data_dir: Option<&'a std::path::Path>,
@@ -100,13 +88,26 @@ pub type PluginsFetch = fn(
     &[String],
 ) -> Result<Vec<Fetched>, Vec<String>>;
 
-/// One compiled-in MIN-3 image: its verified identity, the alias it is linked under and its kind word
-/// (`store`, `plane`, ...).
+/// One compiled-in MIN-3 image: its verified identity, the alias it is linked under, its kind word
+/// (`store`, `plane`, ...) and the `former_names` its header states.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkedImage {
     pub identity: String,
     pub alias: String,
     pub kind: &'static str,
+    pub former_names: Vec<String>,
+}
+
+impl LinkedImage {
+    /// Whether this image answers `module`: its identity, its linked alias or one of its former names (the words
+    /// the loader's generic `module:` match resolves an admitted image by).
+    #[must_use]
+    pub fn answers(&self, module: &str) -> bool {
+        !module.is_empty()
+            && (self.identity == module
+                || self.alias == module
+                || self.former_names.iter().any(|name| name == module))
+    }
 }
 
 /// WHAT THE COMPOSITION ROOT INSTALLS into the kernel, by name: its linked entries and its registry
@@ -162,6 +163,10 @@ pub struct RootInstall {
     /// module's chains are built natively by the root (its admin chains in `root::min3_admin_auth`), never opened through
     /// the door auth axis. `None` = no native auth image is admitted.
     pub native_auth: Option<fn(&str) -> bool>,
+    /// The shapes core mints issued credentials with (IF §12.8): per issued kind an admitted native auth image
+    /// declares (`D_ISSUED_KIND`), the shape its `D_ISSUED_SHAPE` states, as the root's image prepare decoded them
+    /// at admission. `None` = no admitted image declares an issued kind, and every mint naming one is refused.
+    pub native_issued: Option<fn() -> crate::issued::IssuedShapes>,
     /// What the root keeps of each resolved configuration beside the generation built from it
     /// ([`crate::appbuild::ConfigProjection`]), taken by every build. `None` = a generation keeps
     /// no projection.
@@ -208,11 +213,6 @@ pub fn root_rows() -> RootInstall {
 fn unset() -> RootInstall {
     RootInstall::default()
 }
-
-pub use busbar_kernel_identity::operator::{
-    install_linked as install_linked_auth, linked as linked_auth_rows,
-    linked_names as linked_auth_names,
-};
 
 pub use busbar_kernel_identity::operator::{choose as choose_operator, Judged, OperatorBinding};
 
@@ -265,14 +265,6 @@ pub fn style_flags(word: &str) -> u32 {
         .into_iter()
         .find(|s| s.name == word)
         .map_or(0, |s| s.flags)
-}
-
-pub fn linked_rows() -> Vec<LinkedRow> {
-    busbar_kernel_identity::operator::linked()
-        .iter()
-        .copied()
-        .map(LinkedRow::Auth)
-        .collect()
 }
 
 /// The admitted native hook images' facts (WP3 hook step).
@@ -403,13 +395,13 @@ pub(crate) fn linked_hook_answers(module: &str) -> bool {
     hook_facts().is_some_and(|facts| facts.linked(module))
 }
 
-/// Whether a linked native (MIN-3) image of `kind` (its kind word) answers `module`: its identity or its linked alias.
+/// Whether a linked native (MIN-3) image of `kind` (its kind word) answers `module` ([`LinkedImage::answers`]).
 /// A linked image needs no plugins directory: it is compiled in and admitted at process start.
 fn linked_image_answers(kind: &str, module: &str) -> bool {
     root_rows()
         .linked_images
         .iter()
-        .any(|image| image.kind == kind && (image.identity == module || image.alias == module))
+        .any(|image| image.kind == kind && image.answers(module))
 }
 
 /// Whether an admitted native (MIN-3) auth image answers `module` ([`RootInstall::native_auth`]).
@@ -417,6 +409,15 @@ pub fn native_auth_answers(module: &str) -> bool {
     root_rows()
         .native_auth
         .is_some_and(|answers| answers(module))
+}
+
+/// The issued shapes the admitted native auth images declare ([`RootInstall::native_issued`]); empty when the root
+/// installs none.
+#[must_use]
+pub fn native_issued_shapes() -> crate::issued::IssuedShapes {
+    root_rows()
+        .native_issued
+        .map_or_else(crate::issued::IssuedShapes::default, |shapes| shapes())
 }
 
 /// Operator remedy shared by the store refusals.
@@ -493,7 +494,6 @@ pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
         .ok_or("no composition root installed the plugin registry build")?;
     build(
         RegistryIn {
-            linked: linked_rows(),
             plugins: None,
             data_dir: None,
             inventory_only: false,
@@ -624,7 +624,6 @@ pub fn plugins_preflight(
     plugins_cfg.warn_invalid_floors();
 
     let build = RegistryIn {
-        linked: linked_rows(),
         plugins: Some(plugins_cfg),
         data_dir: None,
         inventory_only: false,
@@ -877,13 +876,21 @@ pub(crate) fn resolve_signing_key(
     Ok(Some(TokenSigner::from_secret_bytes(&secret, DEFAULT_KID)))
 }
 
+/// Whether an `auth.chain` module names a plugin the plugins directory must supply. `keys` and `anonymous` are the
+/// chain's built-in members, and a linked auth image is present (compiled in, admitted at process start): neither
+/// names a plugin. Any other module does, whatever a linked image of another kind answers to.
 pub(crate) fn is_real_auth_plugin_ref(m: &str, in_process: fn(&str) -> bool) -> bool {
-    // `keys` and `anonymous` are the chain's built-in members: neither names a plugin.
-    !crate::auth::native_chain::BuiltIn::is(m) && !in_process(m)
+    !crate::auth::native_chain::BuiltIn::is(m)
+        && !in_process(m)
+        && !linked_image_answers(busbar_contract::kinds::codes::AUTH, m)
 }
 
+/// Whether an `identity-providers` module names a plugin the plugins directory must supply: not a built-in, and
+/// not a linked auth image (present, as for [`is_real_auth_plugin_ref`]).
 pub(crate) fn is_real_identity_provider_plugin_ref(m: &str, in_process: fn(&str) -> bool) -> bool {
-    !config::is_builtin_identity_module(m) && !in_process(m)
+    !config::is_builtin_identity_module(m)
+        && !in_process(m)
+        && !linked_image_answers(busbar_contract::kinds::codes::AUTH, m)
 }
 
 pub(crate) fn valid_identity_provider_modules(registry: &dyn PluginRows) -> String {
@@ -975,6 +982,10 @@ mod central2_boot_log_tests;
 #[cfg(test)]
 #[path = "tests/central2_missing_plugin_tests.rs"]
 mod central2_missing_plugin_tests;
+
+#[cfg(test)]
+#[path = "tests/linked_auth_preflight_tests.rs"]
+mod linked_auth_preflight_tests;
 
 impl std::fmt::Debug for Fetched {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -76,7 +76,7 @@ fn admit<'a>(r: &Rig, group: Option<&str>) -> Admit<'a> {
 }
 
 fn five_tokens() -> SessionUsage {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["requests", "tokens"]);
     usage
         .answer(
             "tokens",
@@ -108,7 +108,7 @@ fn a_cancelled_unit_is_closed_by_its_settlement_too() {
     let r = rig(BTreeMap::new());
     let unit = r.billing.open(admit(&r, None)).unwrap();
     unit.money
-        .ended(&unit.ctx, Ending::Failed, &SessionUsage::new(), None);
+        .ended(&unit.ctx, Ending::Failed, &SessionUsage::default(), None);
     r.billing.settle(unit.ctx.key, super::end_of(502, true));
     assert_eq!(r.money.open_units(), 0);
 }
@@ -976,6 +976,44 @@ mod routed {
             "the sole request and concurrency slot are still free for a unit with a member"
         );
         assert_eq!(usage(&b, "k"), (1, FEE));
+    }
+
+    /// SESSION-SLOT-ORDER: a unit's `concurrent` slot is free at its settlement, in the same step,
+    /// even while an owner of its answer (the delivery, a session's relay) still holds the
+    /// admitted request. The slot is never freed earlier: while the unit is open the next unit of
+    /// the same group is refused, so the cap is never exceeded.
+    #[test]
+    fn a_settled_unit_frees_its_concurrency_slot_while_its_request_is_still_held() {
+        let b = book(vec![limit(LimitMetric::Concurrent, 1, None)]);
+        let key = team_key(EVERY_POOL);
+        let first = charge(&b, &key, 1, "frontier");
+        let held = admitted(&first).clone();
+
+        let second = charge(&b, &key, 2, "frontier");
+        assert!(
+            matches!(
+                budget_refusal(&second),
+                LimitBlocked::Limit {
+                    metric: "concurrent",
+                    ..
+                }
+            ),
+            "the open unit holds the group's one slot"
+        );
+
+        b.billing
+            .settle(held.unit(), super::super::end_of(200, true));
+        assert_eq!(b.money.open_units(), 0, "the unit settled");
+        let third = charge(&b, &key, 3, "frontier");
+        assert_eq!(
+            admitted(&third).pool(),
+            format!("seat{SEP}frontier"),
+            "the settled unit's slot is free while its request is still held"
+        );
+        // The first unit's request is held to here.
+        drop(held);
+        b.billing
+            .settle(admitted(&third).unit(), super::super::end_of(200, true));
     }
 
     /// Row 286: a child nested to a destination with no member its key may reach is refused at its

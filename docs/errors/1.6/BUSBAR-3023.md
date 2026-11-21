@@ -10,11 +10,11 @@ slug: docs/1.6/errors/BUSBAR-3023
 
 ## What it means
 
-RETIRED. Nothing emits this code: an unreadable overlay reports as BUSBAR-3005 at boot and BUSBAR-3017 on the settings read.
+RETIRED. Nothing emits this code: an unreadable overlay refuses the boot or reload, and reports as BUSBAR-3017 on the settings read.
 
 ## How to fix it
 
-Nothing emits this code. See BUSBAR-3005 and BUSBAR-3017.
+Nothing emits this code. See BUSBAR-3017.
 
 ---
 

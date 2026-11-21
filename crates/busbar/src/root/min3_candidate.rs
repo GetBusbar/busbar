@@ -33,7 +33,11 @@ pub(crate) fn install_initial(
     native: Arc<super::min3_boot::Booted>,
     services: Arc<super::serve::Services>,
 ) -> Result<(), String> {
-    install(app, native, services, None)
+    let boot = Arc::clone(&native);
+    install(app, native, services, None)?;
+    // The boot generation is the one that serves: its opens' metric sinks are the live ones.
+    boot.publish_metrics();
+    Ok(())
 }
 
 /// Runtime preparation retains inert work until the existing publication callback.
@@ -203,6 +207,9 @@ impl Workers {
         if let Some(prior) = state.active.take() {
             *retiring = Some(Self::retire(prior));
         }
+        // This generation now serves: its opens' metric sinks replace the live ones, keeping the
+        // series of every unchanged declaration. A refused candidate never reaches here.
+        next.native.publish_metrics();
         state.active = Some(RunningGeneration {
             generation: next,
             workers: workers.start(),
@@ -267,7 +274,6 @@ pub(crate) struct Factory {
     listeners: Arc<super::min3_listener_plan::NativeListenerPlan>,
     node: Arc<super::plane_node::Node>,
     observers: Arc<super::export_observer::ExportObservers>,
-    boot_has_exports: bool,
     /// The kernel the admin trust verbs decide in ([`super::serve::admin_trust`]): every candidate's
     /// kernel judges in its trust book, so there is one book across generations (A2T-RELOAD).
     trust: Arc<busbar_kernel::host_services::KernelServices>,
@@ -292,7 +298,6 @@ impl Factory {
             listeners,
             node,
             observers,
-            boot_has_exports: native.has_exports(),
             trust,
         })
     }
@@ -305,14 +310,9 @@ impl Factory {
         Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
     > {
         Box::pin(async move {
-            // The required desired-versus-boot export evidence and aggregate CHECK
-            // producer are not supplied by this native request-side construction.
-            // Never reopen an immutable export or silently relabel its boot backend.
-            if self.boot_has_exports || !cfg.export_defs.is_empty() {
-                return Err(
-                    "native export reload requires its retained boot-evidence producer".into(),
-                );
-            }
+            // Export instances are the boot's and are never reopened here (`prepare_next`
+            // reserves none): the kernel keeps the boot sinks, projects the candidate's
+            // export routes onto them and marks every membership change pending restart.
             // The candidate serves on the listeners the boot bound (a changed `listen` waits for a
             // restart): those are the own ports its Needs must not reach.
             let mut destinations = cfg.destinations();
