@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::answer::{decode_metrics, Answer};
 use busbar_plugin_abi::host_side::caller::Caller;
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
@@ -29,6 +29,7 @@ use crate::call::kinds::hook::Proxy;
 use crate::instance::ErrorBook;
 use busbar_ports::codec::hook::encode_view;
 use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+use busbar_ports::metric::MetricSink;
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, PortError};
 
@@ -44,6 +45,9 @@ pub struct HookAdapter<N: Needs> {
     latch: AtomicBool,
     /// The image declared `M_ON_IO` (exactly one of `on` / `on_io` is declared).
     io: bool,
+    /// Where the METRIC records of an OK answer go (core's recorder, by the instance's configured name); `None`
+    /// when the image declared no metric or core installed no recorder.
+    metrics: Option<Arc<dyn MetricSink>>,
 }
 
 impl<N: Needs> HookAdapter<N> {
@@ -58,7 +62,15 @@ impl<N: Needs> HookAdapter<N> {
             errors,
             latch: AtomicBool::new(false),
             io,
+            metrics: None,
         }
+    }
+
+    /// Records the METRIC observations of every OK answer into `metrics` (§12.17).
+    #[must_use]
+    pub fn recording(mut self, metrics: Option<Arc<dyn MetricSink>>) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     pub fn proxy(&self) -> &Proxy {
@@ -88,6 +100,10 @@ impl<N: Needs> HookAdapter<N> {
         let inst = self.proxy.instance();
         let status = answer.status;
         if status == Status::OK {
+            if let Some(metrics) = &self.metrics {
+                record_metrics(answer, &**metrics)
+                    .map_err(|e| PortError::Call(CallError::Fault(e)))?;
+            }
             return decode_answer(answer.records(), &inst.scrub)
                 .map_err(|e| PortError::Call(CallError::Fault(fault(e))));
         }
@@ -183,8 +199,28 @@ fn fault(e: RecErr) -> FaultReason {
     }
 }
 
-/// The VERDICT then the answer's data records (IF §8.4); METRIC records are skipped (core keeps the series from
-/// the answer, §12.17, not from this port). Anything else is `RecErr`.
+/// The most label values one METRIC carries that core records (a declaration names at most 8 keys); an
+/// observation with more cannot fit any declaration, so it is handed over cut and the recorder drops it as a
+/// label-count misfit.
+const MAX_METRIC_LABELS: usize = 8;
+
+/// Hands the METRIC records of an OK answer to `sink`, through the one generic decoder (§12.17): all or nothing,
+/// so a malformed METRIC (the plugin broke the §3 shape) is a FAULT and records nothing. The label values are
+/// borrowed from the answer into a fixed array: no allocation per observation.
+pub fn record_metrics(answer: &Answer<'_>, sink: &dyn MetricSink) -> Result<(), FaultReason> {
+    decode_metrics(answer, &mut |m| {
+        let mut labels = [""; MAX_METRIC_LABELS + 1];
+        let mut count = 0;
+        for value in m.labels().take(MAX_METRIC_LABELS + 1) {
+            labels[count] = value;
+            count += 1;
+        }
+        sink.observe(m.id, m.op, m.value, &labels[..count]);
+    })
+}
+
+/// The VERDICT then the answer's data records (IF §8.4); METRIC records are skipped here (`record_metrics` hands
+/// them to core's recorder, §12.17). Anything else is `RecErr`.
 pub fn decode_answer(recs: Records<'_>, scrub: &Scrub) -> Result<HookAnswer, RecErr> {
     let mut recs = recs;
     let first = recs.next().ok_or(RecErr::Truncated)??;
@@ -291,6 +327,47 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// HOOK-NATIVE-STATUS (#456): an OK answer's METRIC records reach the instance's sink, label values in
+    /// order; a malformed METRIC records nothing and is a FAULT.
+    #[test]
+    fn an_answers_metric_records_reach_the_sink() {
+        use std::sync::Mutex;
+        #[derive(Default)]
+        struct Seen(Mutex<Vec<(u32, u32, f64, Vec<String>)>>);
+        impl MetricSink for Seen {
+            fn observe(&self, id: u32, op: u32, value: f64, labels: &[&str]) {
+                self.0.lock().unwrap().push((
+                    id,
+                    op,
+                    value,
+                    labels.iter().map(|l| (*l).to_owned()).collect(),
+                ));
+            }
+        }
+        let mut r = Reply::new();
+        verdict(&mut r, VERB_ABSTAIN, 0);
+        r.put_metric(1, 1, 2.0, &["gold", "eu"]).unwrap();
+        r.put_metric(2, 3, 0.5, &[]).unwrap();
+        let answer = Answer::parse(Status::OK, r.as_bytes()).unwrap();
+        let seen = Seen::default();
+        record_metrics(&answer, &seen).unwrap();
+        assert_eq!(
+            *seen.0.lock().unwrap(),
+            vec![
+                (1, 1, 2.0, vec!["gold".to_owned(), "eu".to_owned()]),
+                (2, 3, 0.5, Vec::new()),
+            ]
+        );
+        let mut r = Reply::new();
+        verdict(&mut r, VERB_ABSTAIN, 0);
+        r.put_metric(1, 1, 2.0, &["ok"]).unwrap();
+        r.put(gtag::METRIC, b"short").unwrap();
+        let answer = Answer::parse(Status::OK, r.as_bytes()).unwrap();
+        let seen = Seen::default();
+        assert!(record_metrics(&answer, &seen).is_err());
+        assert!(seen.0.lock().unwrap().is_empty());
     }
 
     #[test]

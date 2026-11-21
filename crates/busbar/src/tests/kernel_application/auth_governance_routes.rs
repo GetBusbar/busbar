@@ -127,7 +127,7 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -253,7 +253,7 @@ async fn open_chain_with_operator_is_anonymous_keyless_and_unmetered() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");

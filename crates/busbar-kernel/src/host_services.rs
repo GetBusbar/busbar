@@ -887,6 +887,8 @@ impl Drop for WorkOpening {
 type NativeClaimKey = (Arc<str>, RecordSchemaId, String);
 #[derive(Clone, Copy)]
 struct NativeClaimAttempt {
+    /// The earliest instant an earlier spend of the key binds this claim (store seconds).
+    issued_at: u64,
     expires_at: u64,
     pending: Option<crate::persistence::scoped::PendingClaim>,
     driving: bool,
@@ -1016,8 +1018,6 @@ pub struct KernelServices {
     disk: Arc<crate::host_disk::DiskLane>,
 
     sessions: crate::channels::line_carriers::LineCarriers,
-
-    verify: crate::host_verify::VerifyBook,
 
     credentials: Option<Arc<dyn CredentialRead>>,
 
@@ -1257,7 +1257,6 @@ impl KernelServices {
             )),
             disk: inputs.disk,
             sessions: crate::channels::line_carriers::LineCarriers::new(),
-            verify: crate::host_verify::VerifyBook::default(),
             outbound: crate::host_outbound::Custody::default(),
             credentials: Some(inputs.credentials),
             tickets: inputs.tickets,
@@ -1301,7 +1300,6 @@ impl KernelServices {
             )),
             disk: Arc::default(),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
-            verify: crate::host_verify::VerifyBook::default(),
             outbound: crate::host_outbound::Custody::default(),
             credentials: None,
             tickets: None,
@@ -2528,7 +2526,6 @@ impl KernelServices {
                 _ = at.tick() => {
                     self.flush_tick();
                     self.sweep_claims_tick();
-                    self.verify_tick();
                     self.trust_resync_tick();
                     let wall = std::time::UNIX_EPOCH
                         + std::time::Duration::from_millis((self.wall_ms)());
@@ -2589,10 +2586,6 @@ impl KernelServices {
                 ),
             }
         }));
-    }
-
-    pub fn verify_tick(&self) {
-        self.verify.expire((self.wall_ms)());
     }
 
     pub fn drain(&self, deadline: std::time::Duration) -> bool {
@@ -3135,10 +3128,13 @@ impl KernelServices {
             let Some(pool) = self.pool() else {
                 return Ran::Now(failed(NO_POOL));
             };
-            let Some(expires_ms) = (self.wall_ms)().checked_add(ttl_ms) else {
+            let wall_ms = (self.wall_ms)();
+            let Some(expires_ms) = wall_ms.checked_add(ttl_ms) else {
                 return Ran::Now(Stored::refused(EXPIRY_OVERFLOW));
             };
             let expires_at = expires_ms.div_ceil(1000);
+            // A spend of the same key binds this claim when it fell inside the window before now.
+            let issued_at = wall_ms.saturating_sub(ttl_ms) / 1000;
             if store
                 .register_claim_scope(caller.namespace(), kind)
                 .is_err()
@@ -3163,6 +3159,7 @@ impl KernelServices {
                 let attempt = claims
                     .entry(claim_key.clone())
                     .or_insert(NativeClaimAttempt {
+                        issued_at,
                         expires_at,
                         pending: None,
                         driving: false,
@@ -3190,7 +3187,12 @@ impl KernelServices {
                     Some(pending) => scoped.retry_claim(kind.as_str(), pending).await,
                     None => {
                         scoped
-                            .redeem(kind.as_str(), token, attempt.expires_at)
+                            .redeem_since(
+                                kind.as_str(),
+                                token,
+                                attempt.issued_at,
+                                attempt.expires_at,
+                            )
                             .await
                     }
                 };
@@ -4027,24 +4029,6 @@ impl KernelServices {
         )
     }
 
-    /// `verify.lookup`: `caller`'s own verify cache under `key`, single-flight.
-    pub fn verify_lookup(&self, caller: &Caller, key: &[u8], later: Later) -> Ran {
-        if self.facts(caller).is_none() {
-            return Ran::Now(Stored::refused(NOT_ADMITTED));
-        }
-        self.verify
-            .lookup(caller.namespace(), key, (self.wall_ms)(), later)
-    }
-
-    /// `verify.store`: store `entry` under `key` in `caller`'s verify cache for `ttl_ms`.
-    pub fn verify_store(&self, caller: &Caller, key: &[u8], entry: &[u8], ttl_ms: u64) -> Stored {
-        if self.facts(caller).is_none() {
-            return Stored::refused(NOT_ADMITTED);
-        }
-        self.verify
-            .store(caller.namespace(), key, entry, ttl_ms, (self.wall_ms)())
-    }
-
     /// `content.scan`: pass `content` through the gates the unit `unit` binds.
     pub fn content_scan(
         &self,
@@ -4292,10 +4276,6 @@ pub fn distrust_code(why: Distrust) -> u64 {
         Distrust::UnknownItem => svc::DISTRUST_UNKNOWN_ITEM,
     }
 }
-
-#[cfg(test)]
-#[path = "tests/host_stage_tests.rs"]
-mod host_stage_tests;
 
 #[cfg(test)]
 #[path = "tests/host_chains_tests.rs"]

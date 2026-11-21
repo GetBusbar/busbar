@@ -4226,6 +4226,44 @@
         ],
         "type": "object"
       },
+      "EngineIdentityProof": {
+        "description": "`InfoView.engine_identity`: an Ed25519 proof under the engine identity key, derived from the\nconfigured `auth.signing_key` alone (seed = SHA-256 of `busbar/engine-identity/v1` followed by\nthe 32-byte secret), so it is the same for every restart, every node sharing the key and a\nwiped Store, and rotating `auth.signing_key` changes it. A client verifies `signature` with\n`public_key` over the statement, checks `identity` is the SHA-256 of `public_key`, and that the\nstatement's values are the ones this `/info` read carries.",
+        "properties": {
+          "identity": {
+            "description": "The identity a client pins: lowercase hex SHA-256 of the raw 32-byte `public_key`.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "observed_at_ms": {
+            "description": "Epoch milliseconds at which this proof was signed: one clock reading for this `/info` read.\nA client refuses a proof not newer than the last one it accepted.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer",
+            "x-busbar-exact-number": {
+              "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
+              "integer_format": "uint64",
+              "representation": "json-integer-token"
+            }
+          },
+          "public_key": {
+            "description": "The engine identity key's raw 32-byte Ed25519 public key, lowercase hex.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "signature": {
+            "description": "The 64-byte Ed25519 signature, lowercase hex, over the UTF-8 statement\n`busbar-engine-identity/v1\\n{deployment_id}\\n{node_id}\\n{incarnation}\\n{observed_at_ms}`:\nthe values of this `/info` read, an absent `deployment_id` or `node_id` written empty,\n`observed_at_ms` in decimal, no trailing newline.",
+            "pattern": "^[0-9a-f]{128}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "identity",
+          "public_key",
+          "observed_at_ms",
+          "signature"
+        ],
+        "type": "object"
+      },
       "Error": {
         "properties": {
           "code": {
@@ -5021,6 +5059,17 @@
               "string",
               "null"
             ]
+          },
+          "engine_identity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EngineIdentityProof"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proof of the identity this engine holds across restarts (ENGINE-IDENTITY-PROOF), signed on\nthis read. `deployment_id` is a Store row: a memory Store draws a new one on every restart\nand any engine may state any value, so a client pins `engine_identity.identity` and accepts\na changed `deployment_id` as the same engine only under the same proven identity. Absent\nwhen no `auth.signing_key` is configured (the engine has no identity to prove) or when\n`incarnation` is null (nothing binds the proof to this process)."
           },
           "incarnation": {
             "description": "This process's incarnation, the join-id term (`{node_id}.{incarnation}.{unit_key}`): a\nrandom 128-bit process generation, shared with the `/metrics` build_info series. Stable\nacross configuration reloads; a new process draws a new one. Null when OS randomness failed;\nclients must not fabricate a restart identity.",
@@ -10159,6 +10208,13 @@
         "noun": "store"
       },
       "store.disconnected": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "store"
+      },
+      "store.restored": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
