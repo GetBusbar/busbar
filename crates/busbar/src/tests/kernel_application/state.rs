@@ -41,7 +41,7 @@ async fn every_swap_re_attaches_the_probers_the_root_bound() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),

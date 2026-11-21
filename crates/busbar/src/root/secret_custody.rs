@@ -6,14 +6,14 @@
 //! configured secret instance; custody reaches it through its `SecretPort` and hands the plugin the
 //! reference's `settings` only, never its `module` (I2).
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::{
     Custody, CustodyDenied, CustodyEvent, CustodyHost, CustodyKey, HeldView, Leased, RoundValues,
-    SecretCustody, SecretSource, SourceRefusal,
+    SecretCustody, SecretSource, SourceRefusal, ROTATION_POLL,
 };
 use busbar_kernel::plugin_config::{ConfigBinder, RefSource};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
@@ -115,6 +115,30 @@ pub(crate) struct BootSecrets {
     binder: Arc<dyn ConfigBinder>,
     slots: Arc<busbar_plugin_loader::instance::SlotTable>,
     custody: Custody<Host>,
+    /// The runtime the prefix was built on, which the rotation poll re-reads its sources on (#142). None off
+    /// any runtime (a unit test's prefix): such a prefix is not kept in the refresher.
+    runtime: Option<tokio::runtime::Handle>,
+}
+
+/// THE ROTATION POLL'S DRIVER (#142, BUSBAR-8028): the host's one refresher re-reads every unleased value this
+/// prefix's custody has handed an instance, once a [`ROTATION_POLL`], on its own thread (off every request
+/// path), so a rotated `{file:}` secret reaches the instance's next request with no reload. The prefix is kept
+/// as a `Weak`: it leaves the refresher with the last instance that captured it.
+impl busbar_kernel::refresh::Refreshable for BootSecrets {
+    fn refresh(&self, now: Instant) -> Instant {
+        // A draining process re-reads nothing: its runtime may already be stopping.
+        if let Some(runtime) = self
+            .runtime
+            .as_ref()
+            .filter(|_| !busbar_kernel::refresh::stopping())
+        {
+            runtime.block_on(self.custody.rotate(
+                super::min3_boot::CORE_SECRET_DEADLINE,
+                &busbar_kernel::refresh::HOST_REPORT,
+            ));
+        }
+        now + ROTATION_POLL
+    }
 }
 
 impl BootSecrets {
@@ -195,12 +219,26 @@ impl BootSecrets {
             binder: Arc::clone(&binder),
             slots: Arc::clone(&slots),
         });
-        Arc::new(Self {
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        let polled = runtime.is_some();
+        let prefix = Arc::new(Self {
             view,
             binder,
             slots,
             custody,
-        })
+            runtime,
+        });
+        if polled {
+            let kept = Arc::downgrade(&prefix) as Weak<dyn busbar_kernel::refresh::Refreshable>;
+            if let Err(why) = busbar_kernel::refresh::keep(kept, Instant::now() + ROTATION_POLL) {
+                // The refresher's own start failure: rotated secrets are then taken only at a reload.
+                tracing::error!(
+                    reason = why,
+                    "the secret rotation poll is not running: a rotated secret is taken only at the next reload"
+                );
+            }
+        }
+        prefix
     }
 
     /// Extend after a successful reserved open. Existing Needs keep their old prefix and cache;

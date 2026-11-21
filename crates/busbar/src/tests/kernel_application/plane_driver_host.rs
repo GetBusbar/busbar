@@ -48,7 +48,7 @@ async fn a_role_bound_standing_is_rechecked_against_the_live_snapshot_bindings()
     let deploy = kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
@@ -153,7 +153,7 @@ async fn the_host_hook_read_port_seals_one_access_amendment_on_the_node_journal(
         let deploy = kernel::config::deploy_from_deserializer(
             serde_json::json!({
                 "providers": {},
-                "auth": { "chain": [] },
+                "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": { "module": module, "settings": settings },
                 "advanced": {  },
             }),
