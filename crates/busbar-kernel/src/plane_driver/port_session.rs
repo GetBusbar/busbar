@@ -2028,12 +2028,15 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     .any(|item| matches!(item, ToClient::Msg { .. }))
             {
                 Some("the answer writes a message to the caller")
-            } else if answer
-                .exchanges
-                .iter()
-                .any(|exchange| exchange.id != 0 || (!messages && !exchange.msgs.is_empty()))
-            {
+            } else if answer.exchanges.iter().any(|exchange| exchange.id != 0) {
                 Some("the answer opens an exchange other than exchange 0")
+            } else if !messages
+                && answer
+                    .exchanges
+                    .iter()
+                    .any(|exchange| !exchange.msgs.is_empty())
+            {
+                Some("the answer carries messages on exchange 0 outside a message session")
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
