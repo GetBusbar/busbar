@@ -329,6 +329,28 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
 }
 
 /// How many `config.reload` rows the audit holds as rejected.
+/// One line naming why an actual-root child failed: its served node's warnings and errors, then
+/// its panic (location and message), escape sequences removed.
+fn child_cause(errors: &str) -> String {
+    let plain: String = errors
+        .split('\u{1b}')
+        .enumerate()
+        .map(|(at, piece)| match at {
+            0 => piece,
+            _ => piece.split_once('m').map_or(piece, |(_, rest)| rest),
+        })
+        .collect();
+    let mut cause: Vec<&str> = plain
+        .lines()
+        .filter(|line| line.contains(" WARN ") || line.contains(" ERROR "))
+        .take(4)
+        .collect();
+    if let Some((_, panic)) = plain.split_once("panicked at ") {
+        cause.extend(panic.lines().take(2));
+    }
+    cause.join(" | ")
+}
+
 fn rejected_reloads() -> usize {
     busbar_kernel::audit::auditlog::AUDIT_LOG
         .list_filtered(
@@ -379,9 +401,18 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                     .args(["--exact", &name, "--nocapture"])
                     .env(CASE, case)
                     .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .expect("start exact actual-root scenario"),
             );
+            // The child's panic and the served node's warnings are on its stderr: drained while
+            // it runs (a full pipe would stall it) and named on the failure's first line.
+            let mut errors = child.0.stderr.take().unwrap();
+            let errors = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                errors.read_to_string(&mut text).map(|_| text)
+            });
             let until = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
@@ -394,9 +425,11 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    let errors = errors.join().unwrap().unwrap();
                     assert!(
                         status.success(),
-                        "actual-root scenario {case} failed: {status}: {output}"
+                        "actual-root scenario {case} failed: {status}: {}\n--- stderr:\n{errors}\n--- stdout:\n{output}",
+                        child_cause(&errors)
                     );
                     assert!(
                         output.contains(WITNESS),
@@ -737,9 +770,18 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
                     .args(["--exact", &name, "--nocapture"])
                     .env(CASE, case)
                     .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .expect("start exact actual-root scenario"),
             );
+            // The child's panic and the served node's warnings are on its stderr: drained while
+            // it runs (a full pipe would stall it) and named on the failure's first line.
+            let mut errors = child.0.stderr.take().unwrap();
+            let errors = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                errors.read_to_string(&mut text).map(|_| text)
+            });
             let until = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
@@ -752,9 +794,11 @@ async fn config_refusal_or_unknown_reply_never_attempts_price_activation() {
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    let errors = errors.join().unwrap().unwrap();
                     assert!(
                         status.success(),
-                        "actual-root scenario {case} failed: {status}: {output}"
+                        "actual-root scenario {case} failed: {status}: {}\n--- stderr:\n{errors}\n--- stdout:\n{output}",
+                        child_cause(&errors)
                     );
                     assert!(
                         output.contains(WITNESS),
@@ -909,9 +953,18 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
                     .args(["--exact", &name, "--nocapture"])
                     .env(CASE, case)
                     .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .expect("start exact actual-root scenario"),
             );
+            // The child's panic and the served node's warnings are on its stderr: drained while
+            // it runs (a full pipe would stall it) and named on the failure's first line.
+            let mut errors = child.0.stderr.take().unwrap();
+            let errors = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                errors.read_to_string(&mut text).map(|_| text)
+            });
             let until = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
@@ -924,9 +977,11 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    let errors = errors.join().unwrap().unwrap();
                     assert!(
                         status.success(),
-                        "actual-root scenario {case} failed: {status}: {output}"
+                        "actual-root scenario {case} failed: {status}: {}\n--- stderr:\n{errors}\n--- stdout:\n{output}",
+                        child_cause(&errors)
                     );
                     assert!(
                         output.contains(WITNESS),
@@ -1194,9 +1249,18 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
                     .args(["--exact", &name, "--nocapture"])
                     .env(CASE, case)
                     .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .expect("start exact actual-root scenario"),
             );
+            // The child's panic and the served node's warnings are on its stderr: drained while
+            // it runs (a full pipe would stall it) and named on the failure's first line.
+            let mut errors = child.0.stderr.take().unwrap();
+            let errors = std::thread::spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                errors.read_to_string(&mut text).map(|_| text)
+            });
             let until = Instant::now() + Duration::from_secs(60);
             loop {
                 if let Some(status) = child.0.try_wait().unwrap() {
@@ -1209,9 +1273,11 @@ async fn callback_panics_preserve_one_coherent_published_price_generation() {
                         .unwrap()
                         .read_to_string(&mut output)
                         .unwrap();
+                    let errors = errors.join().unwrap().unwrap();
                     assert!(
                         status.success(),
-                        "actual-root scenario {case} failed: {status}: {output}"
+                        "actual-root scenario {case} failed: {status}: {}\n--- stderr:\n{errors}\n--- stdout:\n{output}",
+                        child_cause(&errors)
                     );
                     assert!(
                         output.contains(WITNESS),
