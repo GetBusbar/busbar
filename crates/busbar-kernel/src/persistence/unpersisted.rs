@@ -56,27 +56,10 @@ pub const STORELESS_NOTICE: &str = "no `store:` is configured: nothing is kept p
 pub const STORELESS_REFUSAL: &str = "this busbar's config names no `store:`, so nothing it keeps \
      outlives this process; add a `store:` block to keep keys, budgets and configuration edits";
 
-/// The datasets this process opened as its process table: a store whose dataset is one of these is
-/// not a configured store, and a verb that would keep a record in it answers [`STORELESS_REFUSAL`].
-static TABLES: Mutex<BTreeSet<[u8; 16]>> = Mutex::new(BTreeSet::new());
-
-/// Whether `store` runs on this process's table (the config names no store), not on a configured store.
-pub fn is_process_table(store: &crate::persistence::facade::CoreStore) -> bool {
-    TABLES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(&store.info().dataset.0)
-}
-
 impl Unpersisted {
     /// A fresh, empty table with identities drawn from the OS CSPRNG.
     pub fn open() -> Result<Arc<Self>, String> {
-        let table = Self::draw()?;
-        TABLES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(table.info.dataset.0);
-        Ok(table)
+        Self::draw()
     }
 
     fn draw() -> Result<Arc<Self>, String> {

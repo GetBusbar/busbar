@@ -1113,10 +1113,7 @@ async fn create_key_owned(
         return disabled_write(who);
     };
     // UD-09: with no `store:` a minted key would be kept nowhere past this process.
-    if gov
-        .core_store_handle()
-        .is_ok_and(|core| busbar_kernel::persistence::unpersisted::is_process_table(&core))
-    {
+    if gov.is_storeless() {
         return key_err(
             who,
             &AdminError::Conflict(
