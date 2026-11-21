@@ -45,7 +45,7 @@ pub(crate) fn hold_destination(lane: &DiskLane, dest: DiskDest) -> HeldDestinati
 fn destination(path: &Path) -> DiskDest {
     DiskDest {
         key: "path".into(),
-        path: path.display().to_string(),
+        path: path.display().to_string().into(),
         rotate_at: Some(1),
         rotate: DiskRotate::Rename { keep: 2 },
     }
@@ -75,7 +75,7 @@ fn blocked_destination_preserves_its_fifo_and_rotation_while_another_file_comple
     for n in 1..=2 {
         let mut dest = destination(&a);
         // Different manifest keys for the same configured path share custody.
-        dest.key = format!("key-{n}");
+        dest.key = format!("key-{n}").into();
         let done = done.clone();
         lane.submit(
             dest,

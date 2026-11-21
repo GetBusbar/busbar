@@ -256,7 +256,7 @@ impl crate::conns::Connector {
         } = reopen;
         let answer: Answer = Arc::new(Mutex::new((None, None, Vec::new())));
         let judged = self.judge_into(
-            &dial.located.authority,
+            dial.located.authority.as_str(),
             dial.located.secure,
             judged_class,
             reach,
@@ -266,7 +266,7 @@ impl crate::conns::Connector {
             // Answered at once: left in the answer, so `Exchange::connected` takes it like any other.
             answer.lock().expect("judgement").0 = Some(verdict);
         }
-        let via = match self.via_for(dial.located.secure, &dial.located.authority) {
+        let via = match self.via_for(dial.located.secure, dial.located.authority.as_str()) {
             Ok(via) => via,
             Err(error) => {
                 exchange.failed = Some(error);

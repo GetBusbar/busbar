@@ -236,10 +236,11 @@ pub struct NestAsk {
 /// the host applies to it. The plugin names the key; nothing here comes from the plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskDest {
-    /// The declared settings key.
-    pub key: String,
-    /// The path the operator configured under it.
-    pub path: String,
+    /// The declared settings key. Shared with the binding that made it: an append moves a reference,
+    /// never a copy.
+    pub key: Arc<str>,
+    /// The path the operator configured under it, shared the same way.
+    pub path: Arc<str>,
     /// Rotate before an append that finds the file at least this many bytes long; `None` = never.
     pub rotate_at: Option<u64>,
     /// HOW the host rotates a due file. The host applies it; the plugin's manifest only states the
