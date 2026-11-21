@@ -1440,6 +1440,10 @@ async fn run(
         Arc::clone(&listener_plan),
         root::plane_node::node(),
         Arc::clone(&export_observers),
+        // The kernel the admin trust verbs decide in (`admin_trust` below): every reload judges in its book.
+        services
+            .kernel()
+            .unwrap_or_else(|| die("native candidate factory has no serving kernel")),
     );
     let root_rules = Arc::new(
         root_rules
