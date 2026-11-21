@@ -56,7 +56,7 @@ async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, 
     );
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("write the actual operator secret");
-    let document = serde_json::json!({
+    let document = busbar_contract::json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).

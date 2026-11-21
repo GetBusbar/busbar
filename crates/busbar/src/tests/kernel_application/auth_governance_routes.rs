@@ -467,12 +467,12 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
-    let document = serde_json::json!({
+    let document = busbar_contract::json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
-        "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
+        "identity-providers": busbar_contract::json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
         "auth": { "chain": ["ordinary-oidc"], "admin_auth": [operator], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
         "pools": { "fees": { "per_request": 1 } },
@@ -493,7 +493,7 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
 /// chain installed as `App::native_data` by the native admin authority, BA-F-9), and the App it
 /// serves. A dropped-in OIDC image is not a legacy door plugin: only this boot opens it.
 async fn served_session_deployment(
-    document: serde_json::Value,
+    document: busbar_contract::json::Value,
     directory: &std::path::Path,
 ) -> (
     crate::distribution::rig::native_admin::ServedAdmin,
@@ -578,12 +578,12 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     );
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
-    let document = serde_json::json!({
+    let document = busbar_contract::json::json!({
         "providers": {},
         // The battery's identity provider is a loopback JWKS (docs/configuration.md
         // `outbound.block_private_addresses`).
         "outbound": { "block_private_addresses": false },
-        "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
+        "identity-providers": busbar_contract::json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
         "auth": { "chain": ["ordinary-oidc"], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
         "pools": { "fees": { "per_request": 1 } },
