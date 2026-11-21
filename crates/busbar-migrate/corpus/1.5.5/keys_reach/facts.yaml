@@ -1,0 +1,17 @@
+# The LLM plane's legacy map, and the self-serve key id derivation under this node's signing key:
+# alice's key was minted at epoch 3; bob's id is no subject's at any epoch.
+operator_modules: [admin-tokens]
+env:
+  OPENAI_KEY: "corpus-openai-key"
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+legacy:
+  term: pools
+  columns:
+    - [tokens_input, input]
+    - [tokens_output, output]
+    - [tokens_cache_read, cache_read]
+    - [tokens_cache_write, cache_write]
+    - [tokens_cache_creation, cache_write]
+self_ids:
+  - [alice, 3, vk_alice]

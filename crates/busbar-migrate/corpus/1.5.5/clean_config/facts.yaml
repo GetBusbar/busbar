@@ -1,0 +1,6 @@
+# v1.5.5 shipped this file as examples/clean-config-1.5.0.yaml, with its providers.yaml.
+operator_modules: [admin-tokens]
+env:
+  AWS_BEDROCK_CREDS: "AKIACORPUSTEST:corpus-secret"
+  ANTHROPIC_API_KEY: "corpus-anthropic-api-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token

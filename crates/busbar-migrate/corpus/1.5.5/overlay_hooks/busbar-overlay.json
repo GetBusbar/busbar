@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "hooks": {
+    "api_hook": {"kind": "gate", "module": "ratelimit", "timeout_ms": 5, "on_error": "reject",
+      "prompt": "no", "user": "ro", "priority": 3, "at": null, "on_empty": null,
+      "settings": {"rps": 10}, "signals": [], "global": true, "default": false, "groups": [],
+      "phase": []},
+    "shadowed": {"kind": "gate", "plugin": "new-gate", "timeout_ms": 1, "on_error": "api_hook",
+      "prompt": "no", "user": "no", "priority": 0, "at": "response", "on_empty": "weighted",
+      "settings": {}, "signals": [], "global": false, "default": false, "groups": ["eng"],
+      "phase": []}
+  },
+  "global_hooks": ["api_hook", "base_hook"],
+  "deleted": ["base_hook"],
+  "groups": {"eng": {"enabled": true}},
+  "deleted_groups": ["doomed_group"],
+  "root": {"limits": {"max_inbound_concurrent": 512}},
+  "named_maps": {
+    "identity-providers": {"idp1": {"module": "oidc", "settings": {"issuer": "https://idp.example"}}},
+    "export": {"exp1": {"module": "webhook", "settings": {"url": "https://hooks.example/in"}}}
+  },
+  "plugin_versions": {"busbar-auth-oidc": "1.0.3"},
+  "written_by": "a later 1.5.x admin API"
+}

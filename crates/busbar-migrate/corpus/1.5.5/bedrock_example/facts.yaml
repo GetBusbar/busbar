@@ -1,0 +1,6 @@
+# v1.5.5 shipped this file as examples/claude-code-bedrock/config.yaml, with its providers.yaml.
+operator_modules: [admin-tokens]
+env:
+  BUSBAR_SIGNING_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
+  AWS_BEDROCK_CREDS: "AKIACORPUSTEST:corpus-secret"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token

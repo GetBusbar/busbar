@@ -1,0 +1,6 @@
+# Nothing beyond the operator credential.
+operator_modules: [admin-tokens]
+env:
+  SSO_SECRET: "corpus-sso-secret"
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
