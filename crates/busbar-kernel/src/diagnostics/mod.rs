@@ -771,11 +771,11 @@ diagnostics! {
         "A plane member's upstream credential is no longer presented, so every hop on the member is refused (credential_unavailable). Cause lease-expired: its lease_ttl_ms ran out with no successful refresh (reported when the lease ends, whether or not a hop arrives). Cause revoked-at-source: the source answered not-found or permission-denied twice, one second apart, so busbar dropped the credential at once instead of riding out an outage. Reported once per lapse and audited as upstream_credential.refresh, rejected. Refreshes continue; the first that succeeds presents the credential again.",
         "For revoked-at-source, this is expected after deleting the secret or removing busbar's access to it; restore it to resume. For lease-expired, see the BUSBAR-8026 lines for the member: they name the source and the error. A longer lease_ttl_ms rides out longer outages; a shorter one revokes faster.";
 
-    /// RETIRED in 1.6.0: nothing emits it. Core does not poll a plugin instance's secret references for rotation.
-    PLUGIN_CREDENTIAL_ROTATION_FAILED = 8028, Governance, Actionable, "plugin-credential-rotation-failed", "1.6.0", true,
-        "A plugin's rotated credential could not be applied — RETIRED",
-        "RETIRED. Nothing emits this code: busbar does not poll the secret references a secret or auth plugin instance was opened with, so there is no in-place rotation that can fail. A changed reference takes effect when the configuration is reloaded or busbar restarts; a plugin that refreshes its own credential reports its failures under its own `BUSBAR-<plugin>-NNNN` codes.",
-        "Nothing emits this code.";
+    /// A plugin instance's own rotated credential could not be applied; the running instance is kept.
+    PLUGIN_CREDENTIAL_ROTATION_FAILED = 8028, Governance, Actionable, "plugin-credential-rotation-failed", "1.6.0", false,
+        "A plugin's rotated credential could not be applied",
+        "busbar re-reads every secret reference a running plugin instance has resolved through its secret handles every 30 seconds (a value with a lease renews at its lease end instead). When the source answers different bytes (a rotated token file, for example a workload-identity token), the instance's next request takes the new value with no reload, and the value it replaced stays masked in its logs. This failed: the reference could not be re-read (cause unresolvable). The running instance keeps the value it holds and the change is retried on the next poll. Reported at most once a minute per instance and audited as plugin.credential.rotate, degraded; an applied change, and the first good poll after a failure, are audited as applied.",
+        "Check the reference and the error field: the source (the file, the variable or the backend) could not be read. Fix it at the source. If the old material expires first, the plugin's own calls fail until the new material is read.";
 
     PLUGIN_TICK_FAILED in busbar_contract::diagnostic;
 
@@ -1501,9 +1501,9 @@ diagnostics! {
         detail "groups.eng has a `requests` limit of 0, which rejects every request through the group from the first admission; set a positive amount, or set `enabled: false` to freeze the group explicitly";
 
     CONFIG_STORE_INVALID = 3120, Config, Fatal, "config-store-invalid", "1.6.0", false,
-        "The store block is missing or names no module",
-        "Busbar keeps keys, budgets, audit and configuration overlays in the store named by top-level `store:`. The block is missing or its `module:` is empty. 1.6.0 has no default store: a 1.5.5 config.yaml with no `store:` block ran on the store built into 1.5.5, and the one-time upgrade writes that block into it, so a config.yaml stamped `config_version: 1` must name its store itself.",
-        "Add `store: { module: <store plugin> }` (naming a store module and its `settings:`; see that plugin's own documentation). For what 1.5.5 did with no block (state kept in RAM, lost on restart), name the compiled-in `memory` store."
+        "A feature needs a store the config does not name, or the store block names no module",
+        "Busbar keeps keys minted by the admin API, group budgets and spend, priced usage, the core OAuth issuer's records and the admin configuration overlay in the store named by top-level `store:`. Config is literal: a config with no `store:` block has no store and boots without one, but each feature that keeps such records is refused by name when no store is named, and a `store:` block that is written must name its `module:`.",
+        "Add `store: { module: <store plugin> }` (naming a store module and its `settings:`; see that plugin's own documentation), or remove the feature the refusal names. For what 1.5.5 did with no block (state kept in RAM, lost on restart), name the compiled-in `memory` store: the one-time upgrade of a 1.5.5 config.yaml with no block writes exactly that."
         => config_store_invalid(detail) "{detail}",
         example "store:\n  module: \"\"",
         detail "store.module must be non-empty; name the configured Store plugin";

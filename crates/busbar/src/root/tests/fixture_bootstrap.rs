@@ -139,6 +139,7 @@ pub(crate) async fn open(
         secrets: Mutex::new(Arc::clone(&built.secrets)),
         built: &built,
         at_rest: cfg.auth.as_ref().and_then(|auth| auth.signing_key.clone()),
+        storeless: None,
     };
     for (index, phase) in &plan.steps {
         if *phase == busbar_plugin_loader::instance::BootPhase::StoreSecrets {
