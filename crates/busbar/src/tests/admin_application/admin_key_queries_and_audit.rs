@@ -479,8 +479,8 @@ async fn test_admin_v1_hook_mutation_404_is_audited() {
     println!("{WITNESS}");
 }
 
-/// ADMIN-CURSOR-BOUND: on a served root, a list cursor is bound to its list and its filters, a walk
-/// stays exact while rows are inserted between pages, and `limit` has one rule on every list.
+/// ADMIN-CURSOR-BOUND: on a served root, a list cursor is bound to its list and its filters, a key
+/// walk stays exact while a key is minted between pages, and `limit` has one rule on every list.
 #[tokio::test]
 async fn test_admin_v1_list_cursors_are_bound_and_limits_strict() {
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_C0B5A7E1D2F4";
@@ -561,7 +561,8 @@ async fn test_admin_v1_list_cursors_are_bound_and_limits_strict() {
         assert_eq!(answer.1["error"]["reason"], reason, "{what}: {}", answer.1);
     };
 
-    // Groups: rows inserted behind and ahead of the cursor between pages.
+    // Groups: a keyset walk over the base groups. (An API group write needs a disk base, which this
+    // root does not have: the walk with rows inserted between pages is the keys walk below.)
     let (status, p1) = get("/groups?limit=2").await;
     assert_eq!(status, 200, "{p1}");
     assert_eq!(names(&p1, "name"), ["g0", "g2"]);
@@ -570,24 +571,10 @@ async fn test_admin_v1_list_cursors_are_bound_and_limits_strict() {
         .expect("more groups remain")
         .to_string();
     assert!(c1.starts_with("k1.groups."), "a keyset cursor: {c1}");
-    for name in ["g1", "g3"] {
-        let (status, body) = post(
-            "/groups",
-            json::json!({"name": name, "config": {"parent": "g0"}}),
-        )
-        .await;
-        assert_eq!(status, 201, "create {name}: {body}");
-    }
     let (status, p2) = get(&format!("/groups?limit=2&cursor={c1}")).await;
     assert_eq!(status, 200, "{p2}");
-    assert_eq!(
-        names(&p2, "name"),
-        ["g3", "g4"],
-        "no group served twice, none that was there skipped; g1 landed behind the cursor"
-    );
+    assert_eq!(names(&p2, "name"), ["g4"]);
     assert!(p2["next_cursor"].is_null(), "{p2}");
-    let (_, whole) = get("/groups").await;
-    assert_eq!(names(&whole, "name"), ["g0", "g1", "g2", "g3", "g4"]);
 
     // A `/groups` cursor is refused by every other list.
     for list in [
