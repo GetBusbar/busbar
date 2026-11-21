@@ -749,13 +749,13 @@ pub fn apply_pre_resolve_sections(deploy: &mut DeployCfg, doc: &OverlayDoc) -> R
                 phase: hook.phase.clone(),
                 kind: Some(hook.kind),
                 timeout_ms: Some(hook.timeout_ms),
-                on_error: Some(
-                    if super::hooks::on_error_terminal(&hook.on_error).is_some() {
-                        super::OnErrorCfg::Terminal(hook.on_error.clone())
+                on_error: hook.on_error.as_ref().map(|name| {
+                    if super::hooks::on_error_terminal(name).is_some() {
+                        super::OnErrorCfg::Terminal(name.clone())
                     } else {
-                        super::OnErrorCfg::Hook(hook.on_error.clone())
-                    },
-                ),
+                        super::OnErrorCfg::Hook(name.clone())
+                    }
+                }),
                 on_empty: hook.on_empty.clone(),
                 prompt: Some(hook.prompt),
                 signals: hook.signals.clone(),
