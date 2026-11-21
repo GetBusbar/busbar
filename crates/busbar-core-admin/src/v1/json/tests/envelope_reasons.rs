@@ -132,6 +132,10 @@ const TRUST_REASONS: &[&str] = &[
 ];
 
 #[cfg(feature = "openapi-schema")]
+/// DES-NATIVE-HOOKS-PARITY r3 B.2(2): the hook writes' candidate refusal.
+const CANDIDATE_REASONS: &[&str] = &["config_candidate_refused"];
+
+#[cfg(feature = "openapi-schema")]
 const PLUGIN_REFUSALS: &[&str] = &[
     "integrity",
     "signature",
@@ -318,6 +322,7 @@ fn reason_table_is_closed() {
         .chain(ADDED_REASONS)
         .chain(CODE_REASONS)
         .chain(TRUST_REASONS)
+        .chain(CANDIDATE_REASONS)
         .map(|s| s.to_string())
         .collect();
     let have: std::collections::BTreeSet<String> = table.keys().cloned().collect();
