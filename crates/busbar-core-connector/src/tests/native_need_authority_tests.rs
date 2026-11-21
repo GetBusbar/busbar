@@ -283,7 +283,7 @@ impl RefSource for DeniedRefs {
 }
 
 #[derive(Clone, Copy)]
-struct DeniedRecords;
+pub(crate) struct DeniedRecords;
 
 impl PluginRecords for DeniedRecords {
     fn claim_until(
@@ -385,7 +385,7 @@ impl PluginRecords for DeniedRecords {
 }
 
 #[derive(Clone, Copy)]
-struct DeniedDirectory;
+pub(crate) struct DeniedDirectory;
 
 impl busbar_kernel::directory::PluginDirectory for DeniedDirectory {
     fn apply(

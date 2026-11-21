@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Source checks over core: C-TRANSPORT test 11 (TRANSPORT-SECURITY-POLICY §8), C-EXPORT-STREAMS's
-//! one-definition check (IF §14), C-NO-LICENCE (a) with its round-30 scope, and the per-file LOC report
-//! (IF §15 rule 7; IF rule 15: `test_host.rs` counts as test code). Each is a `syn` or token scan.
+//! one-definition check (IF §14), C-NO-LICENCE (a) with its round-30 scope and its tree-wide half,
+//! and the per-file LOC report (IF §15 rule 7; IF rule 15: `test_host.rs` counts as test code). Each
+//! is a `syn` or token scan.
 
 use std::path::Path;
 
@@ -188,32 +189,71 @@ pub(crate) fn export_stream_findings(files: &[(String, String)]) -> Vec<String> 
 
 // ---- C-NO-LICENCE (a) --------------------------------------------------------------------------------
 
-/// Case-insensitive `licen[cs]e|entitlement|licensed_to|BUSBAR-604`.
+/// The licence concept: case-insensitive `licen[cs]e|licensed_to|BUSBAR-604`. Checked over the whole
+/// engine tree (LICENCE-DESIGN §4, G0: OSS never knows the word). `entitlement` is not in it: the plane
+/// grant word is not licensing.
+const LICENCE_CONCEPT: [&str; 4] = ["licence", "license", "licensed_to", "busbar-604"];
+
+/// Case-insensitive `licen[cs]e|entitlement|licensed_to|BUSBAR-604`: the narrow plugin-facing scope.
 pub(crate) fn licence_word(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    [
-        "licence",
-        "license",
-        "entitlement",
-        "licensed_to",
-        "busbar-604",
-    ]
-    .iter()
-    .any(|word| lower.contains(word))
+    lower.contains("entitlement") || LICENCE_CONCEPT.iter().any(|word| lower.contains(word))
 }
 
-fn walk_tokens(stream: TokenStream, hits: &mut Vec<(usize, String)>) {
+/// The tree-wide scan's named exemptions, by file (path prefix) and why.
+const LICENCE_EXEMPT_FILES: [(&str, &str); 3] = [
+    ("tools/ci-checks/", "this guard: it carries the pattern"),
+    (
+        "crates/busbar-plugin-test/tests/c_no_licence.rs",
+        "this guard's own conformance case",
+    ),
+    (
+        "dist/default/tests/store_boots_through_min3.rs",
+        "the 1.5.5 migration that strips the obsolete store `license_key` (owner N3)",
+    ),
+];
+
+/// The tree-wide scan's named exemptions, by exact identifier and why.
+const LICENCE_EXEMPT_IDENTS: [(&str, &str); 1] =
+    [("license", "the pack manifest's SPDX licence field")];
+
+/// The tree-wide scan's named exemptions, by text removed (lowercase) before the scan, and why.
+const LICENCE_EXEMPT_TEXT: [(&str, &str); 5] = [
+    (
+        "\"license\"",
+        "the pack manifest's SPDX licence field, as a key",
+    ),
+    ("--license <spdx>", "the pack command's SPDX flag"),
+    ("spdx license", "the SPDX field's doc"),
+    ("no-licence", "this guard's own name"),
+    ("no_licence", "this guard's own name"),
+];
+
+/// Whether `text` (an identifier when `ident`, else a literal or doc comment) names the licence
+/// concept once the named exemptions are taken out.
+pub(crate) fn licence_concept(text: &str, ident: bool) -> bool {
+    if ident && LICENCE_EXEMPT_IDENTS.iter().any(|(name, _)| text == *name) {
+        return false;
+    }
+    let mut lower = text.to_ascii_lowercase();
+    for (fragment, _) in LICENCE_EXEMPT_TEXT {
+        lower = lower.replace(fragment, "");
+    }
+    LICENCE_CONCEPT.iter().any(|word| lower.contains(word))
+}
+
+fn walk_tokens(stream: TokenStream, word: fn(&str, bool) -> bool, hits: &mut Vec<(usize, String)>) {
     for tree in stream {
         match tree {
-            proc_macro2::TokenTree::Group(group) => walk_tokens(group.stream(), hits),
+            proc_macro2::TokenTree::Group(group) => walk_tokens(group.stream(), word, hits),
             proc_macro2::TokenTree::Ident(ident) => {
-                if licence_word(&ident.to_string()) {
+                if word(&ident.to_string(), true) {
                     hits.push((ident.span().start().line, format!("identifier `{ident}`")));
                 }
             }
             proc_macro2::TokenTree::Literal(literal) => {
                 let text = literal.to_string();
-                if licence_word(&text) {
+                if word(&text, false) {
                     hits.push((
                         literal.span().start().line,
                         "a string literal or doc comment".to_string(),
@@ -228,9 +268,21 @@ fn walk_tokens(stream: TokenStream, hits: &mut Vec<(usize, String)>) {
 /// A Rust file: identifiers, string literals and doc comments (`///`, `//!`, `#[doc]` lex as `#[doc =
 /// "..."]`); plain `//` and `/* */` comments are dropped by the lexer, so they are not scanned.
 pub(crate) fn licence_rust(source: &str) -> Result<Vec<(usize, String)>, String> {
+    licence_rust_with(source, |text, _| licence_word(text))
+}
+
+/// [`licence_rust`] with the tree-wide word test, [`licence_concept`].
+pub(crate) fn licence_rust_tree(source: &str) -> Result<Vec<(usize, String)>, String> {
+    licence_rust_with(source, licence_concept)
+}
+
+fn licence_rust_with(
+    source: &str,
+    word: fn(&str, bool) -> bool,
+) -> Result<Vec<(usize, String)>, String> {
     let stream: TokenStream = source.parse().map_err(|error| format!("lex: {error}"))?;
     let mut hits = Vec::new();
-    walk_tokens(stream, &mut hits);
+    walk_tokens(stream, word, &mut hits);
     Ok(hits)
 }
 
@@ -290,7 +342,8 @@ pub(crate) fn licence_header(source: &str) -> Vec<(usize, String)> {
 
 /// The C-NO-LICENCE (a) scope: `busbar-plugin-abi`, `plugin-loader` admit/scan/refusal,
 /// `busbar_plugin.h` and the §15 CI job sources (`ci/**`; this crate carries the pattern literal in its
-/// own source and doc, a permitted site).
+/// own source and doc, a permitted site), for `licen[cs]e|entitlement`; then [`licence_tree`], the
+/// licence concept over the whole engine tree.
 pub(crate) fn no_licence(root: &Path) -> Outcome {
     let mut findings = Vec::new();
     let mut files = Vec::new();
@@ -311,19 +364,19 @@ pub(crate) fn no_licence(root: &Path) -> Outcome {
     if ci.is_dir() {
         rust_files(&ci, &mut files)?;
     }
-    for file in files {
+    for file in &files {
         let text =
-            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", rel(root, &file)))?;
+            std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", rel(root, file)))?;
         match licence_rust(&text) {
             Ok(hits) => {
                 for (line, what) in hits {
                     findings.push(format!(
                         "{}:{line}: {what} names licence or entitlement (C-NO-LICENCE (a))",
-                        rel(root, &file)
+                        rel(root, file)
                     ));
                 }
             }
-            Err(error) => findings.push(format!("{}: {error}", rel(root, &file))),
+            Err(error) => findings.push(format!("{}: {error}", rel(root, file))),
         }
     }
     let header = root.join("crates/busbar-plugin-abi/include/busbar_plugin.h");
@@ -334,6 +387,60 @@ pub(crate) fn no_licence(root: &Path) -> Outcome {
                 "{}:{line}: names licence or entitlement (C-NO-LICENCE (a))",
                 rel(root, &header)
             ));
+        }
+    }
+    findings.extend(licence_tree(root, &files)?);
+    Ok(findings)
+}
+
+/// Every `.rs` file under `dir`, tests and fixtures included (`target` and dot directories are not
+/// source).
+fn every_rust_file(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    for path in sorted_entries(dir)? {
+        if path.is_dir() {
+            let skipped = path
+                .file_name()
+                .is_some_and(|name| name == "target" || name.to_string_lossy().starts_with('.'));
+            if !skipped {
+                every_rust_file(&path, out)?;
+            }
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// The tree-wide half (LICENCE-DESIGN §4, G0): every Rust file of the engine (`crates`, `dist`, `ci`,
+/// `tools`), tests included, for the licence concept, less the named exemptions and the files the
+/// narrow scope (`scoped`) already read.
+pub(crate) fn licence_tree(root: &Path, scoped: &[std::path::PathBuf]) -> Outcome {
+    let mut files = Vec::new();
+    for top in ["crates", "dist", "ci", "tools"] {
+        let dir = root.join(top);
+        if dir.is_dir() {
+            every_rust_file(&dir, &mut files)?;
+        }
+    }
+    let mut findings = Vec::new();
+    for file in files {
+        let path = rel(root, &file);
+        let exempt = LICENCE_EXEMPT_FILES
+            .iter()
+            .any(|(prefix, _)| path.starts_with(prefix));
+        if exempt || scoped.contains(&file) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("{path}: {e}"))?;
+        match licence_rust_tree(&text) {
+            Ok(hits) => {
+                for (line, what) in hits {
+                    findings.push(format!(
+                        "{path}:{line}: {what} names licence (C-NO-LICENCE (a), tree-wide)"
+                    ));
+                }
+            }
+            Err(error) => findings.push(format!("{path}: {error}")),
         }
     }
     Ok(findings)
