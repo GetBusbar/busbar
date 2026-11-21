@@ -645,11 +645,17 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
     Ok(stage)
 }
 
-/// A restricting hook's own tags, as its restrict keeps them: moved out of the answer as written,
-/// the ones empty without their surrounding space dropped (a restrict reads each tag trimmed, so
-/// none is copied to trim it).
+/// A restricting hook's own tags, as its restrict keeps them: moved out of the answer, each
+/// without surrounding space, the empty ones dropped. A tag is copied only when it has space to
+/// trim off.
 fn restrict_tags(mut tags: Vec<Box<str>>) -> Vec<Box<str>> {
-    tags.retain(|tag| !tag.trim().is_empty());
+    tags.retain_mut(|tag| {
+        let kept = tag.trim();
+        if kept.len() != tag.len() {
+            *tag = Box::from(kept);
+        }
+        !tag.is_empty()
+    });
     tags
 }
 
