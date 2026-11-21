@@ -249,6 +249,7 @@ async fn attach_requires_if_match_when_required() {
     let refused = s.attach("h1", "pools", json::json!("last")).await;
     assert_eq!(refused.status().as_u16(), 428);
     let body = json::parse_value(&refused.bytes().await.unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "precondition_required");
     assert_eq!(body["error"]["reason"], "if_match_required");
     let etag = s.get("/hooks").send().await.unwrap().headers()["etag"]
         .to_str()

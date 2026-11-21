@@ -94,6 +94,7 @@ fn ticket_fixture(who: Who, desk: Option<Arc<TicketDesk>>, open: bool) -> Fixtur
             chain: Arc::clone(&old.owners.chain),
             keys: Arc::clone(&old.owners.keys),
             routes: Arc::clone(&old.owners.routes),
+            listing_kinds: Arc::clone(&old.owners.listing_kinds),
         },
         cost: Arc::clone(&old.cost),
         withheld_names: crate::auth::native_chain::HeaderNames::of(

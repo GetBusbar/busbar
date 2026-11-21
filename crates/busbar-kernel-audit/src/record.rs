@@ -791,6 +791,15 @@ impl AuditChain {
         &self.heads
     }
 
+    /// CARRY THE ANCHORS THE STORE RETAINED (audit-chain-digest-v4 §6) in place of the ones this
+    /// chain rebuilt from its records: an anchor outlives a record that no longer decodes or was
+    /// cut. Later lines sample on from them.
+    #[must_use]
+    pub fn with_heads(mut self, heads: crate::heads::HeadHistory) -> Self {
+        self.heads = heads;
+        self
+    }
+
     /// Check one record's signature against one key.
     pub fn verify_signature(
         record: &AuditRecord,
