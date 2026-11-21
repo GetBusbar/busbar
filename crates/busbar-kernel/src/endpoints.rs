@@ -186,7 +186,8 @@ pub fn catalog_names(
 }
 
 /// One reason this process is not ready: its catalogued BUSBAR code and the Unix ms its condition
-/// began. `/readyz` is 200 exactly when [`readiness`] names none; `GET /info` states the list.
+/// began. `/readyz` is 200 exactly when [`crate::state::AppHandle::readiness`] names none;
+/// `GET /info` states the list.
 #[derive(Clone, Copy, Debug)]
 pub struct NotReady {
     pub diagnostic: &'static crate::diagnostics::Diagnostic,
@@ -225,8 +226,10 @@ impl ProbeState {
         );
     }
 
-    /// Every probe-owned reason this process is not ready, appended to `out`.
-    fn reasons(&self, app: &App, out: &mut Vec<NotReady>) {
+    /// Every reason this process is not ready on `app`, from the inputs `/readyz` judges.
+    #[must_use]
+    pub fn readiness(&self, app: &App) -> Vec<NotReady> {
+        let mut out = Vec::new();
         let stopping = self.stopping_ms.load(std::sync::atomic::Ordering::Acquire);
         if stopping != 0 {
             out.push(NotReady {
@@ -250,6 +253,7 @@ impl ProbeState {
         }
         // WIP R3: READINESS_JOURNAL_REFUSES_MONEY needs the journal's refusal start time
         // (refuses_money() states only the reason); see notes/ADMIN-INFO-DIGEST-READY.md.
+        out
     }
 }
 
@@ -270,21 +274,6 @@ pub async fn readyz_route(
     readyz(current, probes).await
 }
 
-/// Every reason this process is not ready now, from the inputs `/readyz` judges. `None` probes =
-/// the root has not bound them yet.
-#[must_use]
-pub fn readiness(app: &App, probes: Option<&ProbeState>) -> Vec<NotReady> {
-    let mut out = Vec::new();
-    match probes {
-        Some(probes) => probes.reasons(app, &mut out),
-        None => out.push(NotReady {
-            diagnostic: &crate::diagnostics::READINESS_UNBOUND,
-            since_ms: crate::snapshot::process_started_ms(),
-        }),
-    }
-    out
-}
-
 /// A side-effect-free snapshot of this process's current admission eligibility. Its plane part is
 /// `/healthz`'s: a configured plane is unready only when its door slot did not open; a plane served
 /// through its port seats alone has no door slot and is judged by its seats (NEEDS 893).
@@ -295,7 +284,7 @@ pub async fn readyz(
     // WIP R3: journal refusal, unopened plane and no usable lanes move into `readiness` once
     // each has its own start time; until then they are judged here as before.
     let ready = probes.is_some_and(|axum::Extension(probes)| {
-        readiness(&app, Some(&probes)).is_empty()
+        probes.readiness(&app).is_empty()
             && probes
                 .journal
                 .as_ref()
