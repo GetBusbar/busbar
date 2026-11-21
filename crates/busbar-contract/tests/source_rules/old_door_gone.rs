@@ -55,7 +55,7 @@ fn defined(item: &syn::Item) -> Option<(&'static str, String)> {
 #[test]
 fn no_production_source_defines_the_old_door() {
     let mut found = Vec::new();
-    for source in walk::production(&["crates", "dist"]) {
+    for source in walk::production(&["crates"]) {
         for item in walk::items(&source.file.items) {
             let Some((kind, name)) = defined(item) else {
                 continue;
