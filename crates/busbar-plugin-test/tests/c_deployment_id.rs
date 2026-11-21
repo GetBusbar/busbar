@@ -38,11 +38,8 @@ fn every_read_is_all_zero_or_exactly_the_id() {
     assert_eq!(vt::deployment().0, ID);
 }
 
-#[test]
-#[ignore = "owner: W1-K9; blocked (re-checked on dev 2026-11-16): boot does not yet open the planes, stores and hooks through the MIN-3 Registry (min3_boot configured(), OUTSTANDING rows 7 to 10)"]
-fn step_2b_reads_none_and_2c_reads_the_stored_id() {
-    todo!("owner: W1-K9 (C-DEPLOYMENT-ID)")
-}
+// (a) runs over the boot's own bootstrap stage, which this crate cannot reach:
+// busbar root::min3_boot::tests::step_2b_reads_none_and_2c_reads_the_stored_id.
 
 /// (c), C-PANIC-HOST's injection arm: with the id published, inside a real entry (`entry::guard`), busbar-plugin-abi's
 /// `conformance` injection makes the next HOST body panic: the raw `deployment` answers all zero (the safe layer
@@ -95,11 +92,8 @@ fn injection_arm() {
     );
 }
 
-#[test]
-#[ignore = "owner: W1-K9; blocked (re-checked on dev 2026-11-16): boot does not yet open the planes, stores and hooks through the MIN-3 Registry (min3_boot configured(), OUTSTANDING rows 7 to 10)"]
-fn the_id_never_equals_a_run_of_the_keyset_seed() {
-    todo!("owner: W1-K9 (C-DEPLOYMENT-ID)")
-}
+// The id-never-a-keyset-run arm runs over the boot's keyset binding and boot identity:
+// busbar root::keyset::tests::the_id_never_equals_a_run_of_the_keyset_seed.
 
 #[path = "../../busbar/src/root/boot/walk.rs"]
 mod root_boot_walk;

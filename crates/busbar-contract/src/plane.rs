@@ -74,6 +74,11 @@ pub struct PlaneDeclaration {
     /// the plane that declares the class here; at most one plane declares a class
     /// ([`check_served_op_classes`]). `&[]` for a plane no other plane reaches.
     pub served_op_classes: &'static [ServedOpClass],
+    /// THE FACTS A RECORD OF THIS PLANE CARRIES (GET /records `attributes`; the plane's `/kinds` row
+    /// lists them in `record_attributes`), each under the name the plane declared and filled by core
+    /// from what it seals for every unit. Core names none of them. `&[]` for a plane whose records
+    /// carry none.
+    pub record_attributes: &'static [RecordAttribute],
     /// The plane-record KINDS this plane keeps on the store's neutral plane-record seam (the
     /// `PlaneRecord::kind` tags it writes). The administrative `plane_record_write` verb writes a
     /// record of a kind only if the named plane declares it here ([`declares_record_kind`]), so an
@@ -146,6 +151,25 @@ pub struct TrustKeyDecl {
 #[must_use]
 pub fn declares_record_kind(decl: &PlaneDeclaration, kind: &str) -> bool {
     decl.record_kinds.contains(&kind)
+}
+
+/// Where core reads a [`RecordAttribute`] from: a fact it seals for every unit (D_FACT_KEY flags
+/// `FK_CORE_SERVED` and `FK_CORE_NAMED`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeSource {
+    /// The member that served the unit: the subject of its served lane.
+    Served,
+    /// The member of the route's walk kind the request named, as it was admitted.
+    Named,
+}
+
+/// One fact a plane's records carry: the plane's name for it and where core reads it from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordAttribute {
+    /// The plane's name for the fact (`[a-z][a-z0-9_.]{0,63}`), the key of `attributes`.
+    pub name: &'static str,
+    /// What core fills it with.
+    pub source: AttributeSource,
 }
 
 /// One operation class a plane serves one level down, and the plane's DECLARED display name — the
