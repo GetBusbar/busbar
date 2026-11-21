@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **An admin hook write reopens the hook before it answers.**
+  1.6.0 Changed: `POST /hooks`, `PUT` and `DELETE /hooks/{name}` and `PATCH /hooks/{name}/settings` build a new configuration generation as a reload does, opening every hook it leaves with its settings, persisting the overlay, then publishing; the next call runs on the reopened hook and a deleted hook is closed. The edited hook's own refused open answers `400` `hook_no_ack`; any other refusal of the candidate answers the new reason `config_candidate_refused` (`details: {cause, detail}`, admin API revision 12). Nothing commits on a refusal and the running generation keeps serving; a refused write leaves the hooks' metric series as they were.
+
 - **Every node writes the durable admin audit log, each to its own chain (HA).**
   1.6.0 Changed: 1.5.5 took one durable audit writer and a second node detached its durable sink. Now each node appends to its own hash chain in the shared store (`chain` = its node id; `seq` and `prev_hash` count within it), every chain is verified on its own at boot, and a 1.5.5 store's single chain stays readable as the closed chain `admin`. `GET /audit` reads the store: without `chain=` it merges every chain by time, with `chain=<id>` it is one chain in `seq` order, and each page lists every chain (`chains`). Disclosure change: the exported `events` stream gains `node_id` (the chain) in its default and pinned fields.
 

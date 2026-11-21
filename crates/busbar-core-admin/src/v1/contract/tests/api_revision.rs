@@ -56,7 +56,11 @@ const API_REVISION_DIGESTS: &[(u32, &str)] = &[
     ),
     (
         12,
+<<<<<<< HEAD
         "c93f8697b2f88523754d4279593e967bafc4e7387b164f3b4ed7c39d59f57bb4",
+=======
+        "91ff28b6d18141c19bce3ed64755af6552a8df50936241bc69cb529c4d3011f3",
+>>>>>>> origin/card/LINE-HEAD
     ),
 ];
 
