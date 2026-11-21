@@ -1,4 +1,4 @@
-self.accrue_count_targets(&targets[..], model, era, units, now, false, meter)// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
