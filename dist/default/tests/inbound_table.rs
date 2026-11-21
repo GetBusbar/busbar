@@ -154,9 +154,8 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
             text(r#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#),
             false,
         ),
-        "openai-responses" | "gemini-interaction" => {
-            (JSON, text(r#"{"model":"test-model","input":"hi"}"#), false)
-        }
+        "openai-responses" => (JSON, text(r#"{"model":"test-model","input":"hi"}"#), false),
+        "gemini-interaction" => (JSON, text(r#"{"model":"gem-model","input":"hi"}"#), false),
         "openai-embeddings" => (JSON, text(r#"{"model":"oai-model","input":"hi"}"#), false),
         "openai-moderation" => (JSON, text(r#"{"model":"oai-model","input":"hi"}"#), false),
         "openai-image" => (
