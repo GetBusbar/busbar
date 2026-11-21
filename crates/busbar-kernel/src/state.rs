@@ -994,6 +994,9 @@ pub struct AppHandle {
     /// `/readyz` reads them here, whichever generation's router answers it. Set once by the root
     /// before serving.
     probes: std::sync::OnceLock<Arc<crate::endpoints::ProbeState>>,
+    /// Unix ms this handle was made: since when its readiness inputs are unbound, until the root
+    /// binds them.
+    created_ms: u64,
 }
 
 pub type ApplyFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
@@ -1018,6 +1021,7 @@ impl AppHandle {
             door_refuser: std::sync::OnceLock::new(),
             trust: None,
             probes: std::sync::OnceLock::new(),
+            created_ms: crate::store::now_ms(),
         }
     }
 
@@ -1035,6 +1039,20 @@ impl AppHandle {
     #[must_use]
     pub fn probes(&self) -> Option<&Arc<crate::endpoints::ProbeState>> {
         self.probes.get()
+    }
+
+    /// Every reason this process is not ready now, judged on `app` (the generation the caller
+    /// loaded from this handle) from the inputs `/readyz` reads; empty exactly when `/readyz`
+    /// answers 200 on that generation.
+    #[must_use]
+    pub fn readiness(&self, app: &App) -> Vec<crate::endpoints::NotReady> {
+        match self.probes() {
+            Some(probes) => probes.readiness(app),
+            None => vec![crate::endpoints::NotReady {
+                diagnostic: &crate::diagnostics::READINESS_UNBOUND,
+                since_ms: self.created_ms,
+            }],
+        }
     }
 
     /// This handle with the serving kernel's read-only trust handle (r3 §2.2).
