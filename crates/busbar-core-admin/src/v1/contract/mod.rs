@@ -569,6 +569,12 @@ pub struct HookView {
     /// Hook attach points (§8): every list this hook is attached to, with its place in the list.
     /// `instance` is the plane instance for a plane-section attach point, else null.
     pub attachments: Vec<HookAttachment>,
+    /// `GET /hooks?include=status`: this hook's `GET /hooks/{name}/status` body. Absent unless asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<serde_json::Value>,
+    /// `GET /hooks?include=health`: this hook's `GET /hooks/{name}/health` body. Absent unless asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<HookHealthView>,
 }
 
 /// One place a hook is attached (ADMIN-API-1.6 §8). `target` is `pools` (every pool),
@@ -632,6 +638,9 @@ pub struct GroupView {
     /// `user:<sub>` leaf on first self-mint). Skipped from the body when the group sets none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child_default: Option<Vec<LimitView>>,
+    /// `GET /groups?include=usage`: this group's `GET /groups/{name}/usage` body. Absent unless asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<GroupUsageView>,
 }
 
 /// One limit inside a `GroupView`: an explicit `{ metric, amount, per, pool }` projection of a
@@ -701,6 +710,7 @@ impl GroupView {
                 .child_default
                 .as_ref()
                 .map(|cd| cd.limits.iter().map(LimitView::from_cfg).collect()),
+            usage: None,
         }
     }
 }
