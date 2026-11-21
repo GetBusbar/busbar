@@ -35,7 +35,8 @@ routing:
   default_policy_timeout_ms: 99
 "#;
     let deploy: DeployCfg =
-        busbar_contract::yaml::from_str(yaml).expect("limits override must parse");
+        busbar_kernel::config::deploy_from_yaml_str(yaml, &crate::root::boot::axis_test_grammar())
+            .expect("limits override must parse");
     let l = LimitsResolved::from_sections(
         &deploy.limits,
         &deploy.advanced,
