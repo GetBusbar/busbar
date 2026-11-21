@@ -202,10 +202,7 @@ pub mod op {
     pub const VERIFY_LOOKUP: u32 = 13;
     /// `verify.store`.
     pub const VERIFY_STORE: u32 = 14;
-    /// `content.scan`.
-    pub const CONTENT_SCAN: u32 = 15;
-    /// `hook.call`.
-    pub const HOOK_CALL: u32 = 16;
+    // 15 and 16 are retired (the door hook services): never reused; their slots stay NULL.
     /// `random.fill`.
     pub const RANDOM_FILL: u32 = 17;
     /// `need.admit`.
@@ -442,11 +439,6 @@ pub const VERIFY_FOLLOW: u64 = 3;
 /// The most bytes one `random.fill` answers.
 pub const MAX_RANDOM_FILL: u64 = 1024;
 
-/// `content.scan`: the content passes.
-pub const CONTENT_PASS: u64 = 0;
-/// `content.scan`: the gate blocked it.
-pub const CONTENT_BLOCK: u64 = 1;
-
 /// Failed snapshot reads with this value mean the recorder is not installed yet.
 /// Other Failed outcomes retain their failure meaning.
 pub const SNAPSHOT_NOT_READY_VALUE: u64 = 1;
@@ -640,10 +632,10 @@ pub struct HostSlots {
     pub verify_lookup: Option<ServiceFn>,
     /// [`op::VERIFY_STORE`], in `VerifyStoreIn`.
     pub verify_store: Option<ServiceFn>,
-    /// [`op::CONTENT_SCAN`], in `ContentScanIn`.
-    pub content_scan: Option<ServiceFn>,
-    /// [`op::HOOK_CALL`], in `HookCallIn`.
-    pub hook_call: Option<ServiceFn>,
+    /// Retired op 15 (`content.scan`): always NULL, never reused.
+    pub _retired_15: Option<ServiceFn>,
+    /// Retired op 16 (`hook.call`): always NULL, never reused.
+    pub _retired_16: Option<ServiceFn>,
     /// [`op::RANDOM_FILL`], in `RandomFillIn`.
     pub random_fill: Option<ServiceFn>,
     /// [`op::NEED_ADMIT`], in `NeedAdmitIn`.
