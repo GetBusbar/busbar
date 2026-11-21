@@ -465,6 +465,10 @@ impl Pool {
     pub fn drops(&self) -> u64 {
         self.drops.load(Ordering::Relaxed)
     }
+    /// DIAGNOSTIC (RSS-PER-CALL, removed before landing): the blocks each class queue holds now.
+    pub fn queued(&self) -> [usize; 4] {
+        [0, 1, 2, 3].map(|class| self.queues.get(class).map_or(0, ArrayQueue::len))
+    }
 
     /// A block of the smallest class that fits `want` (one pop; a miss allocates it zeroed), or an exact zeroed
     /// block above 16 MiB (never pooled). Every block comes back with `len = high_water = 0`.

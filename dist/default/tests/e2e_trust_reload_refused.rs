@@ -59,16 +59,16 @@ fn boot(root: &str) -> Node {
         .boot()
 }
 
-/// The trust book as `GET /api/v1/admin/trust` lists it: its `keys`, as text.
+/// The trust book as `GET /api/v1/admin/trust` lists it: its `items` (one row per trust key), as text.
 fn trust_keys(node: &Node) -> String {
     let reply = node.operator("GET", "/api/v1/admin/trust", None);
     assert_eq!(reply.status, 200, "GET /trust: {}", reply.text());
     let listed = reply.json();
     assert!(
-        listed["keys"].as_array().is_some(),
-        "GET /trust lists its keys: {listed}"
+        listed["items"].as_array().is_some(),
+        "GET /trust lists its keys as `items`: {listed}"
     );
-    listed["keys"].to_string()
+    listed["items"].to_string()
 }
 
 /// Whether `keys` (the [`trust_keys`] text) lists a key for [`ITEM`] at [`AGENT`].
