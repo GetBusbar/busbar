@@ -277,23 +277,18 @@ pub(crate) fn build_client_config(
         .map(Arc::unwrap_or_clone)
         .map_err(refused),
         Some(identity) => {
-            let key = rustls_pki_types::PrivateKeyDer::try_from(
-                identity
-                    .private_key
-                    .expose(&busbar_kernel::seal::lend())
-                    .clone(),
-            )
-            .map_err(|e| BadClientIdentity(format!("private key: {e}")))?;
             let chain: Vec<rustls_pki_types::CertificateDer<'static>> = identity
                 .cert_chain
                 .iter()
                 .cloned()
                 .map(rustls_pki_types::CertificateDer::from)
                 .collect();
+            let certified = identity_key(&identity.private_key, chain)?;
             crypto_tls::client_config(|builder| {
                 select_client_output(
-                    wants_client_cert(builder, roots, verifier)
-                        .with_client_auth_cert(chain, key)?,
+                    wants_client_cert(builder, roots, verifier).with_client_cert_resolver(
+                        Arc::new(rustls::sign::SingleCertAndKey::from(certified)),
+                    ),
                 )
             })
             .map(Arc::unwrap_or_clone)
@@ -414,6 +409,30 @@ pub(crate) fn pinned_key_verifier(
     })
 }
 
+/// The client identity as rustls presents it, built while the private key stays in its wiping holder:
+/// the DER is read through a borrow and loaded straight into the provider's signer
+/// ([`crypto_tls::signing_key`], the one key-load path), never cloned out of the [`Secret`] into a
+/// bare buffer. Key and chain are held to the consistency rustls' `CertifiedKey::from_der` applies.
+///
+/// [`Secret`]: busbar_contract::Secret
+fn identity_key(
+    private_key: &busbar_contract::Secret<Vec<u8>>,
+    chain: Vec<CertificateDer<'static>>,
+) -> Result<rustls::sign::CertifiedKey, BadClientIdentity> {
+    let key = PrivateKeyDer::try_from(private_key.expose(&busbar_kernel::seal::lend()).as_slice())
+        .map_err(|e| BadClientIdentity(format!("private key: {e}")))?;
+    let signing = crypto_tls::signing_key(&key)
+        .map_err(|e| BadClientIdentity(format!("certificate chain: {e}")))?;
+    let certified = rustls::sign::CertifiedKey::new(chain, signing);
+    match certified.keys_match() {
+        // Unknown consistency is not an error, exactly as in `CertifiedKey::from_der`.
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {
+            Ok(certified)
+        }
+        Err(e) => Err(BadClientIdentity(format!("certificate chain: {e}"))),
+    }
+}
+
 /// What sealing `anchors` under `base` yields: the canonical key pin and the identity to present.
 type SealParts = (Option<String>, Option<Arc<rustls::sign::CertifiedKey>>);
 
@@ -434,18 +453,11 @@ pub(crate) fn seal_parts(
     let identity = match &anchors.client_identity {
         None => None,
         Some(identity) => {
-            let base = base.ok_or_else(|| {
+            base.ok_or_else(|| {
                 BadAnchors::Identity(BadClientIdentity(
                     "the connector secures no connection to present it on".into(),
                 ))
             })?;
-            let key = rustls_pki_types::PrivateKeyDer::try_from(
-                identity
-                    .private_key
-                    .expose(&busbar_kernel::seal::lend())
-                    .clone(),
-            )
-            .map_err(|e| BadAnchors::Identity(BadClientIdentity(format!("private key: {e}"))))?;
             let chain: Vec<rustls_pki_types::CertificateDer<'static>> = identity
                 .cert_chain
                 .iter()
@@ -453,9 +465,7 @@ pub(crate) fn seal_parts(
                 .map(rustls_pki_types::CertificateDer::from)
                 .collect();
             let certified =
-                rustls::sign::CertifiedKey::from_der(chain, key, base.crypto_provider()).map_err(
-                    |e| BadAnchors::Identity(BadClientIdentity(format!("certificate chain: {e}"))),
-                )?;
+                identity_key(&identity.private_key, chain).map_err(BadAnchors::Identity)?;
             Some(Arc::new(certified))
         }
     };
