@@ -95,13 +95,13 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "ada0133f45a9a69a71a15615441aa0092038eb29",
+      "commit": "b150e3437f77d2910c53235bce448cc90aa071b5",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
       "image": "libbusbar_plane_llm_plugin.so",
       "declares": "plane-llm/declares.json",
-      "lock_sha256": "59cd0a9cde50a7eb75ade833c734dc9b313e6780f6c20edb440385bbd0112076"
+      "lock_sha256": "4236b5ba7764fb89a23d0b6168b37eb59dde6cbd95d0d481e93f33ff81c0d159"
     },
     {
       "repo": "busbar-secret-env",
