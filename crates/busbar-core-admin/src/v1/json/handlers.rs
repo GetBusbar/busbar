@@ -4618,6 +4618,11 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                     if let Some(verb) = crate::admin_codec::verbs::name_at(m.as_str(), path) {
                         op.insert("x-busbar-verb".to_string(), json!(verb));
                     }
+                    if let Some(action) =
+                        crate::admin_codec::verbs::audit_action_at(m.as_str(), path)
+                    {
+                        op.insert("x-busbar-audit-action".to_string(), json!(action));
+                    }
 
                     op.insert("security".to_string(), json!([{"bearerAuth": []}]));
 

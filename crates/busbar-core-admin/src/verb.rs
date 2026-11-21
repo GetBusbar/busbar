@@ -114,8 +114,8 @@ const fn audit_action_of(verb: KernelVerb) -> Option<&'static str> {
         V::AmendRateHistory => "amend_rate_history",
         V::RecoveryList => "recovery_list",
         V::RecoveryResolve => "recovery_resolve",
-        V::PutHooksNameAttachmentsTarget => "put_hooks_name_attachments_target",
-        V::DeleteHooksNameAttachmentsTarget => "delete_hooks_name_attachments_target",
+        V::PutHooksNameAttachmentsTarget => "hook.attach",
+        V::DeleteHooksNameAttachmentsTarget => "hook.detach",
         V::TrustApprove | V::MemberApprove => "trust_approve",
         V::TrustRevoke => "trust_revoke",
         V::GetConfig
