@@ -15,7 +15,7 @@ fn a_config_without_a_store_block_is_not_refused_for_its_absence() {
     busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
 
     let deploy: config::DeployCfg =
-        yaml::from_str("providers: {}\nstore: {module: inert-store-metadata}\nauth: {chain: []}\n")
+        yaml::from_str("providers: {}\nlisten_insecure_transport: {accept: [plaintext], reason: \"test fixture listener\"}\nstore: {module: inert-store-metadata}\nauth: {chain: []}\n")
             .expect("host-only fixture parses");
     let mut cfg = config::resolve(&deploy, &std::collections::HashMap::new())
         .expect("host-only fixture resolves");
