@@ -344,9 +344,20 @@ impl Doc {
 
     /// A provider entry `name` of `protocol` at `base_url`, keyed by the unset variable `API_KEY`,
     /// with the fixture catalog's one error-map row (as [`make_provider`] writes it).
-    pub(crate) fn provider(mut self, name: &str, protocol: &str, base_url: &str) -> Self {
+    pub(crate) fn provider(self, name: &str, protocol: &str, base_url: &str) -> Self {
+        self.provider_mapping(name, protocol, base_url, ("400", "client_error"))
+    }
+
+    /// As [`Doc::provider`], with the catalog's one error-map row `(code, class)` as given.
+    pub(crate) fn provider_mapping(
+        mut self,
+        name: &str,
+        protocol: &str,
+        base_url: &str,
+        (code, class): (&str, &str),
+    ) -> Self {
         let def: config::ProviderDef = busbar_contract::yaml::from_str(&format!(
-            "protocol: {protocol}\nbase_url: \"{base_url}\"\nerror_map:\n  \"400\": client_error\n"
+            "protocol: {protocol}\nbase_url: \"{base_url}\"\nerror_map:\n  \"{code}\": {class}\n"
         ))
         .expect("the fixture provider definition parses");
         self.defs.insert(name.to_string(), def);
@@ -4039,10 +4050,18 @@ fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
         validate(&cfg_with(HashMap::new())).is_ok(),
         "an empty error_map relies on the HTTP status and is valid"
     );
-    let errs = validate(&cfg_with(
-        [("1234".to_string(), "not_a_status_class".to_string())].into(),
-    ))
-    .expect_err("an unknown class word is refused");
+    // KA-F34 (D62): the class word is judged at resolve, for a provider a model reaches.
+    let errs = Doc::new()
+        .provider_mapping(
+            "p",
+            proto_a(),
+            "https://api.example.com",
+            ("1234", "not_a_status_class"),
+        )
+        .model("m", make_model("p", 10))
+        .read()
+        .err()
+        .expect("an unknown class word is refused");
     assert!(errs.join(" | ").contains("invalid StatusClass"), "{errs:?}");
 }
 
