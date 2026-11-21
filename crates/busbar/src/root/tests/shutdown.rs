@@ -355,6 +355,9 @@ impl Fixture {
         Self::with_ephemeral(capacity, false).await
     }
     async fn with_ephemeral(capacity: usize, ephemeral: bool) -> Self {
+        // Boot installs the native admin audit owner before serving (`hydrate_all`); without it the
+        // drain's own `node.drain` row could never resolve and no fixture could retire its writer.
+        busbar_kernel::audit::auditlog::ensure_global_audit_stream_registered().await;
         let backend = Arc::new(FlushBackend {
             inner: crate::root::real_store::native_backend().await,
             ephemeral,

@@ -592,8 +592,8 @@ async fn a_pools_row_keeps_the_flat_fee() {
     assert_eq!((book, admin), (10, 10 * MICROS_PER_MINOR));
     assert_eq!(
         busbar_core_admin::v1::service::row_lane(POOLS_MODEL, pools_plane),
-        POOLS_MODEL,
-        "the fallback plane's key is a pools row"
+        format!("{pools_plane}{PLANE_LANE_SEP}{POOLS_MODEL}"),
+        "a row metered under the fallback plane's key is that plane's lane, as the writer laned it"
     );
     assert_eq!(
         busbar_core_admin::v1::service::row_lane(POOLS_MODEL, POOLS_PROVIDER),
