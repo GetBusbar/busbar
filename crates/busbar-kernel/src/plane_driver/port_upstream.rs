@@ -71,7 +71,23 @@ pub struct Need {
     pub at_least: u64,
 }
 
+/// The name a FORWARD's walk is resolved on and the key's grant judged on (Approve): the member or
+/// member group the request names (W_MEMBER), else the one member it pins (W_UPSTREAM). A pinned walk
+/// reaches that member alone, so the grant judged is the member's own, never that of the registration
+/// walk it belongs to (a name no grant of the member's kind states). Neither named: the configured
+/// registration default.
+#[must_use]
+pub fn walk_selector<'a>(member: Option<&'a str>, upstream: Option<&'a str>) -> Option<&'a str> {
+    member.or(upstream)
+}
+
 impl Wants {
+    /// [`walk_selector`] of this FORWARD's wants.
+    #[must_use]
+    pub fn walk_selector(&self) -> Option<&str> {
+        walk_selector(self.member.as_deref(), self.upstream.as_deref())
+    }
+
     #[must_use]
     pub fn from_facts(facts: &[(u32, FactVal)]) -> Self {
         let mut wants = Wants::default();
@@ -169,6 +185,9 @@ pub struct Candidate {
     pub params: Vec<(Box<str>, Box<str>)>,
 }
 
+/// How many of a member's configured parameters one target lends from the call's own frame.
+const PARAMS_INLINE: usize = 8;
+
 impl Candidate {
     /// The walk this candidate came out of, exactly as the admitted walk named it: what a
     /// re-resolution of the same target is asked for beside [`Self::qualified_member`].
@@ -200,14 +219,12 @@ impl Candidate {
             TargetIdentity::Registration => (dialect, model),
             TargetIdentity::Model { dialect, model } => (dialect.as_ref(), model.as_ref()),
         };
-        let params: Vec<Pair<'_>> = self
-            .params
-            .iter()
-            .map(|(k, v)| Pair {
-                name: Str::new(k),
-                value: Bytes::new(v.as_bytes()),
-            })
-            .collect();
+        // The params are lent in this call's frame; a member with more than `PARAMS_INLINE` spills to the heap.
+        let mut params = smallvec::SmallVec::<[Pair<'_>; PARAMS_INLINE]>::new();
+        params.extend(self.params.iter().map(|(k, v)| Pair {
+            name: Str::new(k),
+            value: Bytes::new(v.as_bytes()),
+        }));
         f(&TargetIn {
             attempt,
             flags: self.flags,
