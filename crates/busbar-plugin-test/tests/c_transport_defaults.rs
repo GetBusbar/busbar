@@ -103,7 +103,7 @@ fn the_authority_elides_the_default_port() {
 }
 
 #[test]
-#[ignore = "re-checked 2026-11-16: the transport-grpc, transport-http, transport-ws and auth-sigv4 image arms need those plugin images (repos outside this tree; the sigv4 half goes through the auth port, W2-SW-AUTH !2481) and the connector opening transports through Registry::open_transport, which boot does not do yet (min3_boot configured() has secrets/store/plane only; HOST-LAYERING boot wiring, OUTSTANDING row 7 W2-SW-TRANSPORT)"]
+#[ignore = "re-checked 2026-11-21: the core halves run here (the three arms above) and in the connector (native_dial.rs merges `defaults(ROLE_CLIENT)` into the client head). The image arms need transport-grpc (`offer(ROLE_CLIENT)` = ALPN h2 then `content-type: application/grpc`, `te: trailers`; the sigv4-bound gRPC call whose SignedHeaders hold that `content-type`), which no engine test can load: it is not linked by dist/default (Cargo.toml `min3-images`: http and rtc) nor provisioned by scripts/test-libs.sh (no grpc row). The transport-http half (its wire head carries `accept: */*` once and core's `host` with no default port) can run against the image dist/default links and is not written yet"]
 fn transport_image_arms() {
     todo!("owner: W2-SW-TRANSPORT (C-TRANSPORT-DEFAULTS image arms)")
 }

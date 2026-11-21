@@ -39,7 +39,7 @@ non-whitespace byte, followed by one newline. The retained record digests are:
 
 ## Coverage remains outstanding
 
-`coverage-gaps.tsv` identifies the 13 root and 14 default locked dependency
+`coverage-gaps.tsv` identifies the 12 root and 13 default locked dependency
 identities affected by the removed records that have neither an exact existing
 exemption nor a grandfathered record. The committed import stores contain no
 audit or trusted-publisher records for these package names. This is a static

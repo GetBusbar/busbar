@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE HOST SERVICES (`BUSBAR-1.6.0.md` THE DESIGN, host services): every host service a plugin calls
-//! beyond the connector, in ONE table, [`HostSlots`], on the connector's call shape. This file also
-//! holds the call shape both tables share: [`ServiceFn`], [`ServiceHead`] and [`ServiceOut`].
+//! beyond the connector, numbered by [`op`], on the connector's call shape. This file also
+//! holds the call shape the host and connector services share: [`ServiceFn`], [`ServiceHead`] and [`ServiceOut`].
 //!
 //! THE CALL SHAPE. `svc(ctx, in, out)`, `extern "C"` (a panic escaping it aborts), answering the
 //! mechanism's [`RawOutcome`]. Every `in` leads with a [`ServiceHead`] and its
@@ -170,7 +170,7 @@ impl ServiceBufs {
 /// The most spans one result may carry.
 pub const MAX_SPANS: u64 = 1024;
 
-/// The index of each service in [`HostSlots`], in table order.
+/// The number of each host service.
 pub mod op {
     /// `clock.now`.
     pub const CLOCK_NOW: u32 = 0;
@@ -198,14 +198,11 @@ pub mod op {
     pub const TRUST_SIGHT: u32 = 11;
     /// `trust.due`.
     pub const TRUST_DUE: u32 = 12;
-    /// `verify.lookup`.
+    /// `verify.lookup`: RETIRED. The old service-ABI verdict cache is gone (busbar#268); the number stays reserved and is never reused, so every later op keeps its number.
     pub const VERIFY_LOOKUP: u32 = 13;
-    /// `verify.store`.
+    /// `verify.store`: RETIRED, reserved like [`VERIFY_LOOKUP`].
     pub const VERIFY_STORE: u32 = 14;
-    /// `content.scan`.
-    pub const CONTENT_SCAN: u32 = 15;
-    /// `hook.call`.
-    pub const HOOK_CALL: u32 = 16;
+    // 15 (`content.scan`) and 16 (`hook.call`): RETIRED with the door hook services. The numbers stay reserved and are never reused, so every later op keeps its number.
     /// `random.fill`.
     pub const RANDOM_FILL: u32 = 17;
     /// `need.admit`.
@@ -262,7 +259,7 @@ pub mod op {
     pub const MIGRATE_ADMIT: u32 = 43;
 }
 
-/// How many services [`HostSlots`] holds.
+/// How many host services [`op`] numbers.
 pub const SERVICES: u32 = 44;
 
 /// Whether a service may answer PENDING, and so is callable only inside a ticketed op. `false` for a service that always answers at once.
@@ -316,9 +313,9 @@ pub const DEST_REFUSE_PRIVATE: u32 = 2;
 pub const DEST_EXPLAIN: u32 = 4;
 /// [`DestJudgeIn::flags`] (appended in 1.6.0): judge only THE PLAINTEXT RULE for `dest`, the
 /// destination a plugin is about to reach WITHOUT TLS (a `postgres://` URL with
-/// `sslmode=disable`, a `redis://` URL, an `ldap://` URL without StartTLS): [`DEST_ALLOWED`] when
-/// it is loopback (a loopback literal or `localhost`) or an exact `advanced.tls.destinations` entry
-/// admits plaintext to it, else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
+/// `sslmode=disable`, a `redis://` URL, an `ldap://` URL without StartTLS): [`DEST_ALLOWED`] only
+/// when an exact `advanced.tls.destinations` entry admits plaintext to that host or IP (no loopback
+/// address or name is exempt), else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
 /// destination itself is judged again at the dial. A plugin refuses its setting on
 /// [`DEST_PLAINTEXT`] (a dial that went ahead would be refused, BUSBAR-5051 verdict `plaintext`).
 /// A host from before this flag answers FAULT (an unknown flag bit), so a plugin that needs the
@@ -433,7 +430,7 @@ pub const SIGNED_NOT_BY_ROOT: u64 = 7;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
 pub const SIGNED_MALFORMED_ROOT: u64 = 8;
 
-/// `verify.lookup`: a cached entry.
+/// `verify.lookup` (RETIRED op, value reserved): a cached entry.
 pub const VERIFY_HIT: u64 = 1;
 /// `verify.lookup`: the caller leads.
 pub const VERIFY_LEAD: u64 = 2;
@@ -601,102 +598,3 @@ pub const OUTBOUND_REVOKE: u32 = 3;
 pub const OUTBOUND_PREPARE: u32 = 4;
 /// Publish a reusable sealed request body in host-held connection custody.
 pub const OUTBOUND_PUBLISH_BODY: u32 = 5;
-
-/// THE HOST SERVICES TABLE: one [`ServiceFn`] per [`op`], in index order. A NULL slot is a service
-/// this host does not offer, and a plugin that needs it refuses to open.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct HostSlots {
-    /// `size_of::<HostSlots>()`.
-    pub size: u32,
-    /// [`SERVICES`].
-    pub slots: u32,
-    /// [`op::CLOCK_NOW`], in `ClockNowIn`.
-    pub clock_now: Option<ServiceFn>,
-    /// [`op::RECORDS_GET`], in `RecordsGetIn`.
-    pub records_get: Option<ServiceFn>,
-    /// [`op::RECORDS_LIST`], in `RecordsListIn`.
-    pub records_list: Option<ServiceFn>,
-    /// [`op::RECORDS_CLAIM`], in `RecordsClaimIn`.
-    pub records_claim: Option<ServiceFn>,
-    /// [`op::DEST_JUDGE`], in `DestJudgeIn`.
-    pub dest_judge: Option<ServiceFn>,
-    /// [`op::SIGN`], in `SignIn`.
-    pub sign: Option<ServiceFn>,
-    /// [`op::UNIT_NEST`], in `UnitNestIn`.
-    pub unit_nest: Option<ServiceFn>,
-    /// [`op::WORK_OPEN`], in `WorkOpenIn`.
-    pub work_open: Option<ServiceFn>,
-    /// [`op::WORK_FIND`], in `WorkFindIn`.
-    pub work_find: Option<ServiceFn>,
-    /// [`op::WORK_SETTLE`], in `WorkSettleIn`.
-    pub work_settle: Option<ServiceFn>,
-    /// [`op::WORK_RESUME`], in `WorkResumeIn`.
-    pub work_resume: Option<ServiceFn>,
-    /// [`op::TRUST_SIGHT`], in `TrustSightIn`.
-    pub trust_sight: Option<ServiceFn>,
-    /// [`op::TRUST_DUE`], in `TrustDueIn`.
-    pub trust_due: Option<ServiceFn>,
-    /// [`op::VERIFY_LOOKUP`], in `VerifyLookupIn`.
-    pub verify_lookup: Option<ServiceFn>,
-    /// [`op::VERIFY_STORE`], in `VerifyStoreIn`.
-    pub verify_store: Option<ServiceFn>,
-    /// [`op::CONTENT_SCAN`], in `ContentScanIn`.
-    pub content_scan: Option<ServiceFn>,
-    /// [`op::HOOK_CALL`], in `HookCallIn`.
-    pub hook_call: Option<ServiceFn>,
-    /// [`op::RANDOM_FILL`], in `RandomFillIn`.
-    pub random_fill: Option<ServiceFn>,
-    /// [`op::NEED_ADMIT`], in `NeedAdmitIn`.
-    pub need_admit: Option<ServiceFn>,
-    /// [`op::TRUST_VERIFY`], in `TrustVerifyIn`.
-    pub trust_verify: Option<ServiceFn>,
-    /// [`op::RECORDS_SECRET`], in `RecordsSecretIn`.
-    pub records_secret: Option<ServiceFn>,
-    /// [`op::DISK_APPEND`], in `DiskAppendIn`.
-    pub disk_append: Option<ServiceFn>,
-    /// [`op::SNAPSHOT_READ`], in `SnapshotReadIn`.
-    pub snapshot_read: Option<ServiceFn>,
-    /// [`op::TRUST_SIGHT_ITEM`], in `TrustSightItemIn`. A tail addition.
-    pub trust_sight_item: Option<ServiceFn>,
-    /// [`op::TRUST_SERVES`], in `TrustServesIn`. A tail addition.
-    pub trust_serves: Option<ServiceFn>,
-    /// [`op::TRUST_DECIDE`], in `TrustDecideIn`. A tail addition.
-    pub trust_decide: Option<ServiceFn>,
-    /// [`op::TRUST_STATE`], in `TrustStateIn`. A tail addition.
-    pub trust_state: Option<ServiceFn>,
-    /// [`op::SESSION_EMIT`], in `SessionEmitIn`.
-    pub session_emit: Option<ServiceFn>,
-    /// [`op::AUTH_CALL`], in `AuthCallIn`.
-    pub auth_call: Option<ServiceFn>,
-    /// [`op::UNIT_HAND_IN`], in `UnitHandInIn`.
-    pub unit_hand_in: Option<ServiceFn>,
-    /// [`op::UNIT_REFUSE`], in `UnitRefuseIn`.
-    pub unit_refuse: Option<ServiceFn>,
-    /// [`op::TICKET_MINT`], in `TicketMintIn`. A tail addition.
-    pub ticket_mint: Option<ServiceFn>,
-    /// [`op::TICKET_TAKE`], in `TicketTakeIn`. A tail addition.
-    pub ticket_take: Option<ServiceFn>,
-    /// [`op::WORK_STATUS`], in `WorkStatusIn`. Optional size-checked tail addition.
-    pub work_status: Option<ServiceFn>,
-    /// [`op::OUTBOUND_AUTHORIZE`]. Optional size-checked tail addition.
-    pub outbound_authorize: Option<ServiceFn>,
-    /// [`op::HOOK_CHILD`], optional size-checked tail.
-    pub hook_child: Option<ServiceFn>,
-    /// [`op::DIRECTORY_GET`], in `super::directory::DirectoryGetIn`. A tail addition (1.6.0).
-    pub directory_get: Option<ServiceFn>,
-    /// [`op::DIRECTORY_LOOKUP`], in `super::directory::DirectoryLookupIn`. A tail addition.
-    pub directory_lookup: Option<ServiceFn>,
-    /// [`op::DIRECTORY_SCAN`], in `super::directory::DirectoryScanIn`. A tail addition.
-    pub directory_scan: Option<ServiceFn>,
-    /// [`op::DIRECTORY_COUNT`], in `super::directory::DirectoryCountIn`. A tail addition.
-    pub directory_count: Option<ServiceFn>,
-    /// [`op::DIRECTORY_CREATE`], in `super::directory::DirectoryCreateIn`. A tail addition.
-    pub directory_create: Option<ServiceFn>,
-    /// [`op::DIRECTORY_APPLY`], in `super::directory::DirectoryApplyIn`. A tail addition.
-    pub directory_apply: Option<ServiceFn>,
-    /// [`op::DIRECTORY_DELETE`], in `super::directory::DirectoryDeleteIn`. A tail addition.
-    pub directory_delete: Option<ServiceFn>,
-    /// [`op::MIGRATE_ADMIT`], in `MigrateAdmitIn`. A tail addition (MIGRATE-ON-BOOT r34).
-    pub migrate_admit: Option<ServiceFn>,
-}

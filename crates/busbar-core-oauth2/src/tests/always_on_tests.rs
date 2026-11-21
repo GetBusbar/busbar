@@ -133,7 +133,8 @@ async fn no_public_url_serves_nothing() {
         "no key is generated and no row is written"
     );
 
-    // A 1.6-dev block naming its own issuer does not stand in for public_url.
+    // A 1.6-dev block naming its own issuer does not stand in for public_url: the operator wrote
+    // an identity that cannot be served, so the block is refused, naming the key.
     let legacy = crate::config::OauthAsCfg {
         issuer: Some(PUBLIC_URL.to_string()),
         ..Default::default()
@@ -147,7 +148,13 @@ async fn no_public_url_serves_nothing() {
             memory_store().await,
         )
     };
-    serves_nothing(&generation(build).await).await;
+    let Err(refused) = crate::testkit::built(build).await else {
+        panic!("an oauth_as.issuer with no public_url refuses the block");
+    };
+    assert!(
+        refused.contains("oauth_as.issuer") && refused.contains("public_url"),
+        "{refused}"
+    );
 }
 
 #[tokio::test]
@@ -208,19 +215,138 @@ async fn no_block_serves_metadata_under_public_url() {
     .await;
     assert_eq!(serving_of(&handle).identity().issuer(), PUBLIC_URL);
 
-    // A block naming ANOTHER issuer never moves the identity: it serves nothing.
+    // A block naming ANOTHER issuer never moves the identity: it is refused, naming the key.
     let moved = crate::config::OauthAsCfg {
         issuer: Some("https://old-as.example.com".to_string()),
         ..Default::default()
     };
-    let handle = generation(awake(
+    let Err(refused) = crate::testkit::built(awake(
         Some(&moved),
         vec![RESOURCE.to_string()],
         None,
         memory_store().await,
     ))
-    .await;
-    serves_nothing(&handle).await;
+    .await
+    else {
+        panic!("an oauth_as.issuer other than public_url refuses the block");
+    };
+    assert!(
+        refused.contains("oauth_as.issuer") && refused.contains("old-as.example.com"),
+        "{refused}"
+    );
+}
+
+/// The block from its JSON spelling, exactly as core hands it over.
+fn block_of(block: busbar_contract::json::Value) -> busbar_contract::yaml::Value {
+    let bytes = busbar_contract::json::to_vec(&block).expect("plain JSON");
+    busbar_contract::yaml::from_slice(&bytes).expect("JSON is YAML")
+}
+
+/// A written `oauth_as:` block that cannot be built refuses the generation, so boot and apply are
+/// refused, naming the key: never a dormant issuer and a warning. Checked before any precondition,
+/// so a deployment that does not issue yet still learns its block is wrong.
+#[tokio::test]
+async fn a_written_block_that_cannot_be_built_refuses_naming_the_key() {
+    use base64::Engine as _;
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let keyed = block_of(busbar_contract::json::json!({
+        "signing_key": { "module": "fixture-source", "settings": { "slot": "AS_SIGNING_KEY" } },
+    }));
+    let with_key = |resources: Vec<String>, secrets: Vec<(String, &str)>, store| IssuerBuild {
+        block: Some(keyed.clone()),
+        secrets: secrets
+            .into_iter()
+            .map(|(path, value)| (path, busbar_contract::secure::SecureString::from(value)))
+            .collect(),
+        ..awake(None, resources, None, store)
+    };
+    let refused_naming = |refused: Result<IssuerHandle, String>, key: &str, case: &str| {
+        let Err(refused) = refused else {
+            panic!("{case}: a written block that cannot be built must not build");
+        };
+        assert!(refused.contains(key), "{case}: names {key}: {refused}");
+    };
+    let path = crate::config::SIGNING_KEY_PATH.to_string();
+    let not_a_key = base64::engine::general_purpose::STANDARD.encode(b"not a PKCS#8 key");
+
+    refused_naming(
+        crate::testkit::built(with_key(
+            vec![RESOURCE.to_string()],
+            Vec::new(),
+            memory_store().await,
+        ))
+        .await,
+        "oauth_as.signing_key",
+        "an unresolved signing_key reference",
+    );
+    refused_naming(
+        crate::testkit::built(with_key(
+            vec![RESOURCE.to_string()],
+            vec![(path.clone(), "not base64 !!")],
+            memory_store().await,
+        ))
+        .await,
+        "oauth_as.signing_key",
+        "a signing_key that is not base64",
+    );
+    refused_naming(
+        crate::testkit::built(with_key(
+            vec![RESOURCE.to_string()],
+            vec![(path.clone(), not_a_key.as_str())],
+            memory_store().await,
+        ))
+        .await,
+        "oauth_as.signing_key",
+        "a signing_key that is not a P-256 key",
+    );
+    // A precondition unmet (no route admits what it issues) does not hide a bad key.
+    refused_naming(
+        crate::testkit::built(with_key(
+            Vec::new(),
+            vec![(path.clone(), not_a_key.as_str())],
+            memory_store().await,
+        ))
+        .await,
+        "oauth_as.signing_key",
+        "a bad signing_key with no protected resource",
+    );
+    // A block that is not the owner's settings.
+    refused_naming(
+        crate::testkit::built(IssuerBuild {
+            block: Some(block_of(busbar_contract::json::json!(["not", "a", "map"]))),
+            ..awake(None, vec![RESOURCE.to_string()], None, memory_store().await)
+        })
+        .await,
+        "oauth_as",
+        "a block that is not a mapping",
+    );
+    // A written block with no signing_key and no at-rest key in core custody to seal one.
+    refused_naming(
+        crate::testkit::built_in(
+            awake(
+                Some(&crate::config::OauthAsCfg::default()),
+                vec![RESOURCE.to_string()],
+                None,
+                memory_store().await,
+            ),
+            None,
+        )
+        .await,
+        "oauth_as.signing_key",
+        "a written block nothing can sign for",
+    );
+
+    // The same block with a good key builds and serves.
+    let der = crate::signer::Es256Key::generate_pkcs8().expect("generate a key");
+    let good = base64::engine::general_purpose::STANDARD.encode(&der);
+    let handle = crate::testkit::built(with_key(
+        vec![RESOURCE.to_string()],
+        vec![(path, good.as_str())],
+        memory_store().await,
+    ))
+    .await
+    .expect("a block with a good signing key builds");
+    serving_of(&handle);
 }
 
 #[tokio::test]
@@ -368,21 +494,23 @@ async fn generated_key_is_store_kept_and_never_read_back() {
     let stranger: Arc<crate::issuer::KeyCustody> = Arc::new(
         busbar_kernel::governance::at_rest::AtRestKeys::new(&[9_u8; 32], None),
     );
-    let refused = crate::issuer::generation::<crate::NoConnections>(
+    let refused = crate::testkit::built_in(
         awake(None, vec![RESOURCE.to_string()], None, Arc::clone(&store)),
         Some(stranger),
     )
-    .await;
-    assert!(crate::issuer::serving(&(Arc::new(refused) as IssuerHandle)).is_none());
+    .await
+    .expect("with no block written, a key it cannot open leaves it dormant");
+    assert!(crate::issuer::serving(&refused).is_none());
 
     // No at-rest key in core custody and no signing_key: nothing is generated, nothing kept.
     let bare = memory_store().await;
-    let custodyless = crate::issuer::generation::<crate::NoConnections>(
+    let custodyless = crate::testkit::built_in(
         awake(None, vec![RESOURCE.to_string()], None, Arc::clone(&bare)),
         None,
     )
-    .await;
-    serves_nothing(&(Arc::new(custodyless) as IssuerHandle)).await;
+    .await
+    .expect("with no block written, no custody leaves it dormant");
+    serves_nothing(&custodyless).await;
     assert_eq!(kept_key_row(bare).await, None);
 
     // A key an earlier build kept in the clear is sealed where it lies, and still signs.

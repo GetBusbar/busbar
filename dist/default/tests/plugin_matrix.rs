@@ -13,7 +13,7 @@
 //! 2. `/healthz` answers 200;
 //! 3. the served set is exactly the routes the loaded planes register: read from the engine's own
 //!    route listing (the admin discovery, `GET /api/v1/admin/kinds?category=plane` and each plane
-//!    instance's `runtime.plane.routes`), the case serves exactly its own planes and each with the
+//!    instance's `runtime.plane.data_routes`), the case serves exactly its own planes and each with the
 //!    routes the same plane registers in the all-five deployment. No route is written down here;
 //! 4. one probe of every route of every ABSENT plane (the routes the all-five deployment lists for
 //!    it) is answered the router's one not-found, byte for byte as an unknown path is: never a 5xx
@@ -307,7 +307,7 @@ fn listing(node: &Node) -> Listing {
                 .as_str()
                 .unwrap_or_else(|| panic!("an instance row names its id: {instance}"));
             let described = read(node, &format!("/api/v1/admin/kinds/{name}/instances/{id}"));
-            let listed = described["runtime"]["plane"]["routes"]
+            let listed = described["runtime"]["plane"]["data_routes"]
                 .as_array()
                 .unwrap_or_else(|| panic!("a plane instance lists its routes: {described}"))
                 .iter()
