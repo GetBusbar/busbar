@@ -281,97 +281,98 @@ async fn invoke(
     let mut tags = smallvec::SmallVec::<[Tags<'_>; CANDIDATES_INLINE]>::new();
     let mut costs = smallvec::SmallVec::<[Terms<'_>; CANDIDATES_INLINE]>::new();
     for candidate in input.candidates.iter() {
-        let own: Tags<'_> = candidate.facts.tags.iter().map(String::as_str).collect();
+        let mut own = Tags::new();
+        own.extend(candidate.facts.tags.iter().map(String::as_str));
         tags.push(own);
         // No term at all for a call that did not ask for the route cost.
-        let terms: Terms<'_> = input
-            .quantities
-            .iter()
-            .filter(|_| priced)
-            .map(|(class, expected_units)| CostTermIn {
-                class,
-                expected_units: *expected_units,
-                price_per_unit: input.selected.cost.routing_price(&candidate.lane, class),
-            })
-            .collect();
+        let mut terms = Terms::new();
+        terms.extend(
+            input
+                .quantities
+                .iter()
+                .filter(|_| priced)
+                .map(|(class, expected_units)| CostTermIn {
+                    class,
+                    expected_units: *expected_units,
+                    price_per_unit: input.selected.cost.routing_price(&candidate.lane, class),
+                }),
+        );
         costs.push(terms);
     }
-    let candidates: smallvec::SmallVec<[CandidateIn<'_>; CANDIDATES_INLINE]> = input
-        .candidates
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| {
-            let facts = &candidate.facts;
-            let mut rec = abi::CandidateRec {
-                index: u32::try_from(facts.idx).unwrap_or(u32::MAX),
-                flags: 0,
-                context_max: 0,
-                cost_per_mtok_micros: 0,
-                latency_ms: 0,
-                budget_remaining_micros: 0,
-                error_rate_ppm: 0,
-                breaker: 0,
-                rate_headroom_ppm: 0,
-                latency_p95_ms: 0,
-                weight: facts.weight,
-                available_concurrency: u32::try_from(facts.available_concurrency)
-                    .unwrap_or(u32::MAX),
-            };
-            if let Some(value) = facts.context_max {
-                rec.flags |= abi::C_HAS_CONTEXT_MAX;
-                rec.context_max = value as u64;
-            }
-            if let Some(value) = facts.cost_per_mtok {
-                rec.flags |= abi::C_HAS_COST;
-                rec.cost_per_mtok_micros = (value.max(0.0) * 1_000_000.0).round() as u64;
-            }
-            if let Some(value) = facts.latency_ms {
-                rec.flags |= abi::C_HAS_LATENCY;
-                rec.latency_ms = value.max(0.0).round() as u64;
-            }
-            if let Some(value) = facts.budget_remaining {
-                rec.flags |= abi::C_HAS_BUDGET;
-                rec.budget_remaining_micros = value;
-            }
-            // The error rate core's breaker holds for this member (the one reading the candidate
-            // list took), only for a hook that asked for it; no outcome yet = no sample.
-            if error_rate_wanted {
-                if let Some(value) = facts.error_rate {
-                    rec.flags |= C_HAS_ERROR_RATE;
-                    rec.error_rate_ppm = ppm(value);
+    let mut candidates = smallvec::SmallVec::<[CandidateIn<'_>; CANDIDATES_INLINE]>::new();
+    candidates.extend(
+        input
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| {
+                let facts = &candidate.facts;
+                let mut rec = abi::CandidateRec {
+                    index: u32::try_from(facts.idx).unwrap_or(u32::MAX),
+                    flags: 0,
+                    context_max: 0,
+                    cost_per_mtok_micros: 0,
+                    latency_ms: 0,
+                    budget_remaining_micros: 0,
+                    error_rate_ppm: 0,
+                    breaker: 0,
+                    rate_headroom_ppm: 0,
+                    latency_p95_ms: 0,
+                    weight: facts.weight,
+                    available_concurrency: u32::try_from(facts.available_concurrency)
+                        .unwrap_or(u32::MAX),
+                };
+                if let Some(value) = facts.context_max {
+                    rec.flags |= abi::C_HAS_CONTEXT_MAX;
+                    rec.context_max = value as u64;
                 }
-            }
-            if let Some(value) = input.selected.rate_headroom {
-                rec.flags |= abi::C_HAS_RATE_HEADROOM;
-                rec.rate_headroom_ppm = ppm(value);
-            }
-            CandidateIn {
-                rec,
-                model: &facts.model,
-                provider: &facts.provider,
-                tier: facts.tier.as_deref(),
-                tags: &tags[index],
-                cost_terms: &costs[index],
-            }
-        })
-        .collect();
+                if let Some(value) = facts.cost_per_mtok {
+                    rec.flags |= abi::C_HAS_COST;
+                    rec.cost_per_mtok_micros = (value.max(0.0) * 1_000_000.0).round() as u64;
+                }
+                if let Some(value) = facts.latency_ms {
+                    rec.flags |= abi::C_HAS_LATENCY;
+                    rec.latency_ms = value.max(0.0).round() as u64;
+                }
+                if let Some(value) = facts.budget_remaining {
+                    rec.flags |= abi::C_HAS_BUDGET;
+                    rec.budget_remaining_micros = value;
+                }
+                // The error rate core's breaker holds for this member (the one reading the candidate
+                // list took), only for a hook that asked for it; no outcome yet = no sample.
+                if error_rate_wanted {
+                    if let Some(value) = facts.error_rate {
+                        rec.flags |= C_HAS_ERROR_RATE;
+                        rec.error_rate_ppm = ppm(value);
+                    }
+                }
+                if let Some(value) = input.selected.rate_headroom {
+                    rec.flags |= abi::C_HAS_RATE_HEADROOM;
+                    rec.rate_headroom_ppm = ppm(value);
+                }
+                CandidateIn {
+                    rec,
+                    model: &facts.model,
+                    provider: &facts.provider,
+                    tier: facts.tier.as_deref(),
+                    tags: &tags[index],
+                    cost_terms: &costs[index],
+                }
+            }),
+    );
     // An uncapped bucket has no finite remaining balance; never turn absence into zero.
-    let budgets: smallvec::SmallVec<[BudgetIn<'_>; BUDGETS_INLINE]> = input
-        .selected
-        .budget
-        .iter()
-        .filter_map(|bucket| {
-            Some(BudgetIn {
-                id: &bucket.bucket_id,
-                period: &bucket.budget_period,
-                group: bucket.budget_group.as_deref(),
-                pool: bucket.pool.as_deref(),
-                remaining_micros: bucket.remaining_micros?,
-                spend_micros_at_current_rate: Some(bucket.spend_micros_at_current_rate),
-                window_start_s: bucket.window_start,
-            })
+    let mut budgets = smallvec::SmallVec::<[BudgetIn<'_>; BUDGETS_INLINE]>::new();
+    budgets.extend(input.selected.budget.iter().filter_map(|bucket| {
+        Some(BudgetIn {
+            id: &bucket.bucket_id,
+            period: &bucket.budget_period,
+            group: bucket.budget_group.as_deref(),
+            pool: bucket.pool.as_deref(),
+            remaining_micros: bucket.remaining_micros?,
+            spend_micros_at_current_rate: Some(bucket.spend_micros_at_current_rate),
+            window_start_s: bucket.window_start,
         })
-        .collect();
+    }));
     let view = HookView {
         signals: &signals,
         fields: &fields,
