@@ -10,13 +10,6 @@ mod linked {
         install();
         busbar_kernel::plane_driver::registry::plane_decls()
     }
-    pub(super) fn fallback() -> &'static PlaneDecl {
-        planes()
-            .iter()
-            .copied()
-            .find(|decl| decl.fallback)
-            .expect("the actual distribution declares its fallback")
-    }
 }
 
 use crate::root::test_plugins as plugins;
@@ -38,11 +31,11 @@ fn resolved(sections: &str) -> RootCfg {
     let mut defs = std::collections::HashMap::new();
     defs.insert(
         "acme".to_string(),
+        // A plane row's hooks are inert (R19): the protocol is a word the admitted plane images
+        // declare (`D_DIALECT`), as the configuration fixtures read it.
         busbar_contract::yaml::from_str(&format!(
             "protocol: {}\nbase_url: https://api.example.com\n",
-            (linked::fallback().provider_dialects)(linked::fallback())
-                .first()
-                .expect("the actual fallback declares provider dialects")
+            crate::distribution::config_validation_application::proto_a()
         ))
         .expect("provider def"),
     );
