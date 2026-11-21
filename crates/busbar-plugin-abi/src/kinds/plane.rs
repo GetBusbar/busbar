@@ -533,6 +533,12 @@ crate::kind! {
             pub route: u32,
             pub class: u32,
         }
+        /// 1.6 growth, HS_ROUTE (nested in D_HEAD_SPAN): a declared route the head rule is read on, and
+        /// `own` = 1 when the rule's decision there is the route's own D_ROUTE_SPAN (0: the rule's HS_SPAN).
+        pub struct HeadRouteRec {
+            pub route: u32,
+            pub own: u32,
+        }
         /// 1.6 growth, D_FACT_KEY head: the fact key (FACT_KEY_FIRST..=FACT_KEY_LAST) and FK_* flags.
         pub struct KeyDeclRec {
             pub key: u32,
@@ -885,6 +891,22 @@ crate::kind! {
             /// first (the number the plane's own documentation states). Absent: an LK_RETAIN STORE fails. A
             /// describe written without it still loads.
             D_RETAIN_MAX = 0x01AC;
+            /// 1.6 growth (OBS-HEADER-ENTRY), describe: one head-field rule of the entry-span choice, which
+            /// reads head fields first, then the path (docs/observability.md). Nested, in order: HS_FIELD
+            /// (TEXT: a head field name, `[a-z0-9-]`, 1..=128 bytes), HS_PREFIX? (TEXT, 1..=128 bytes: the
+            /// field value's first bytes, exactly; absent = any value), HS_SPAN? (TEXT, D_ROUTE_SPAN's grammar:
+            /// the entry span the rule opens; absent = the arrival opens none) and HS_ROUTE+ (HeadRouteRec:
+            /// each declared route the rule is read on, at most once). On an arrival core reads the rules
+            /// stated for its route in describe order: the first whose field the arrival carries (its first
+            /// value starting with HS_PREFIX) decides, HS_SPAN or, where `own` = 1, the route's own
+            /// D_ROUTE_SPAN; no rule deciding, the route's D_ROUTE_SPAN. Core reads no word of a name, field
+            /// or prefix, and records no field of a rule's span. At most 64. A describe written without it
+            /// still loads, and its routes open their D_ROUTE_SPAN alone.
+            D_HEAD_SPAN = 0x01AD;
+            HS_FIELD = 0x01AE;
+            HS_PREFIX = 0x01AF;
+            HS_SPAN = 0x01B0;
+            HS_ROUTE = 0x01B1;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1492,9 +1514,10 @@ crate::kind! {
             /// method takes `&mut self`, and its `Drop` is the only cancel (busbar-ffi's `Session`), so a cancel cannot
             /// race a method and two entries on one token need two `&mut` borrows, which the borrow checker refuses (I6).
             #[cfg(feature = "host")]
+            /// Field order is drop order: the session cancels while `inst` still holds its instance and slot.
             pub struct SessionHandle {
-                inst: std::sync::Arc<crate::host_side::driver::Instance>,
                 session: busbar_ffi::host::Session<Marker>,
+                inst: std::sync::Arc<crate::host_side::driver::Instance>,
             }
 
             #[cfg(feature = "host")]

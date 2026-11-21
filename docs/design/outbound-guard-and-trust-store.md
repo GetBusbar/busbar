@@ -154,13 +154,9 @@ outbound:
   CA (`basicConstraints CA:TRUE`, and `keyCertSign` when `keyUsage` is present), be within its
   validity window (`notBefore` with five minutes' tolerance) and be accepted by rustls; otherwise
   the boot is refused (BUSBAR-3137). A malformed entry is BUSBAR-3148.
-* **Fingerprints and audit.** Each accepted anchor logs one BUSBAR-3138 line (SHA-256 of the DER,
-  subject, issuer, `notAfter`, scope) and writes one `config.tls_trust_anchor` audit record; the
-  base set logs its count and a SHA-256 over the sorted set.
-* **Runtime.** The store is boot-time. An hourly sweep withdraws an anchor past `notAfter` from new
-  connections (BUSBAR-5048, audited `egress.tls_anchor_withdrawn`), repeats the 30-day expiry
-  warning daily (BUSBAR-3139), and warns once per change when an anchor file's contents differ from
-  what was loaded (BUSBAR-5049, audited; restart to apply).
+* **Fingerprints, audit and runtime sweep.** Anchor fingerprint logging (BUSBAR-3138), the hourly
+  expiry sweep (BUSBAR-5048, BUSBAR-3139) and changed-file warnings (BUSBAR-5049) are specified in
+  [the configuration reference](../configuration.md#outboundtls).
 * **Failures.** A verification failure logs BUSBAR-5047 and writes an
   `egress.tls_verification_failed` record naming the host, the matching entries and the anchor
   fingerprints, never certificate bodies.
