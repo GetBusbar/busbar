@@ -151,8 +151,8 @@ pub fn mount(router: CoreRouter) -> CoreRouter {
 
 /// The exact paths the installed owner's public routes take on the data listener, read from what
 /// [`IssuerSeam::mount`] actually mounts (so the reservation can never disagree with the mount).
-/// Every one is core's on every boot, dormant or serving: a plane route on one of them is refused
-/// (`plane_driver::port_routes::plan`), whatever its method. Empty when this build links no owner.
+/// Every one is core's on every boot, dormant or serving: a driver-declared route on one of them is
+/// refused (the port-route planner), whatever its method. Empty when this build links no owner.
 pub fn public_paths() -> Vec<String> {
     let Some(seam) = SEAM.get() else {
         return Vec::new();
