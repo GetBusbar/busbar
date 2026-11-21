@@ -1001,7 +1001,19 @@ pub fn sign(key: &SigningKey, mut manifest: Manifest, artifact: &[u8]) -> Manife
 
 /// Make a real release chain for test fixtures; no admission bypass is involved.
 #[cfg(any(test, feature = "test-support"))]
-pub fn seal_test_artifact(root: &SigningKey, mut manifest: Manifest, artifact: &[u8]) -> Manifest {
+pub fn seal_test_artifact(root: &SigningKey, manifest: Manifest, artifact: &[u8]) -> Manifest {
+    seal_test_artifact_at_keys_version(root, manifest, artifact, 1)
+}
+
+/// [`seal_test_artifact`] whose keys document carries `keys_version`, for a fixture that runs under a
+/// non-zero `release_keys_floor`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seal_test_artifact_at_keys_version(
+    root: &SigningKey,
+    mut manifest: Manifest,
+    artifact: &[u8],
+    keys_version: u64,
+) -> Manifest {
     use crate::release_trust::{
         wire, KeysDoc, Role, Target, TargetsDoc, PLUGINS_ROLE, PLUGIN_TARGET,
     };
@@ -1011,7 +1023,7 @@ pub fn seal_test_artifact(root: &SigningKey, mut manifest: Manifest, artifact: &
     let signer_id = wire::key_id(&signing_key);
     let expires = wire::parse_time("2100-01-01T00:00:00Z").expect("test expiry is valid");
     let keys = KeysDoc {
-        version: 1,
+        version: keys_version,
         expires,
         keys: [(signer_id.clone(), signing_key)].into_iter().collect(),
         roles: [(
