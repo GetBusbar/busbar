@@ -147,6 +147,15 @@ pub struct SessionFacts {
     pub subject: Option<Arc<str>>,
 }
 
+/// A seat's lane health ([`PortUpstream::usable`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneHealth {
+    /// A member is one its breaker does not suppress.
+    Usable,
+    /// Every member is suppressed; the last of them since this Unix second (0 = unknown start).
+    DownSince(u64),
+}
+
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this
 /// is where a session crosses from dynamic to static dispatch, once: `walk` makes the walk's members and carrier
 /// (concrete types) and awaits `run` over them, monomorphised for them. Its future is boxed: one allocation per
@@ -157,10 +166,11 @@ pub trait PortUpstream: Send + Sync {
         None
     }
     /// THE SEAT'S LANE HEALTH at `now` (whole wall seconds, the breaker's scale), as the live
-    /// generation reads it: `None` = this walk has no member; `Some(true)` = one of its members is
-    /// one its breaker does not suppress (probes and traffic record into that breaker);
-    /// `Some(false)` = the breaker holds every member off. Reads only; admits nothing.
-    fn usable(&self, _now: u64) -> Option<bool> {
+    /// generation reads it: `None` = this walk has no member; `Some(LaneHealth::Usable)` = one of
+    /// its members is one its breaker does not suppress (probes and traffic record into that
+    /// breaker); `Some(LaneHealth::DownSince(s))` = the breaker holds every member off, the last
+    /// of them since Unix second `s` (0 when every start is unknown). Reads only; admits nothing.
+    fn usable(&self, _now: u64) -> Option<LaneHealth> {
         None
     }
     fn walk<'a>(
@@ -1478,16 +1488,21 @@ impl PortUpstream for PortEgress {
         (self.targets)(pool, qualified_member)
     }
 
-    fn usable(&self, now: u64) -> Option<bool> {
+    fn usable(&self, now: u64) -> Option<LaneHealth> {
         let breaker = (self.egress.breaker)();
-        let mut members = self
+        let mut down = None;
+        for member in self
             .egress
             .pools
             .values()
             .flat_map(|pool| pool.members.iter())
-            .peekable();
-        members.peek()?;
-        Some(members.any(|member| !breaker.suppressing(member.destination, now)))
+        {
+            match breaker.suppressed_since(member.destination, now) {
+                None => return Some(LaneHealth::Usable),
+                Some(since) => down = Some(down.map_or(since, |last: u64| last.max(since))),
+            }
+        }
+        down.map(LaneHealth::DownSince)
     }
 
     fn walk<'a>(
