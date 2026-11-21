@@ -4,3 +4,8 @@ env:
   SSO_SECRET: "corpus-sso-secret"
   ANTHROPIC_KEY: "corpus-anthropic-key"
   BUSBAR_ADMIN_TOKEN: corpus-admin-token
+# 1.5.5 refused this document too: every non-built-in identity-providers entry with a `browser_login`
+# block is a hosted-login method, and a method with no top-level `public_url:` is a boot and --validate
+# error (v1.5.5 crates/busbar/src/config_validate/mod.rs:1098). The upgrade writes no public_url it
+# cannot know; the shipped binary refuses it in the same words.
+real_binary_refuses: [BUSBAR-3113]
