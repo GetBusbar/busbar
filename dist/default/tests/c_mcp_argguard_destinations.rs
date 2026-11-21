@@ -335,6 +335,17 @@ impl Node {
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("busbar.log")).unwrap_or_default()
     }
+
+    /// The log's last ERROR line (else its last line), so a failed assertion's first line names it.
+    fn last_error(&self) -> String {
+        let log = self.log();
+        let lines = || log.lines().map(str::trim).filter(|line| !line.is_empty());
+        lines()
+            .rfind(|line| line.contains("ERROR"))
+            .or_else(|| lines().next_back())
+            .unwrap_or("<empty log>")
+            .to_string()
+    }
 }
 
 fn client() -> reqwest::Client {
@@ -454,8 +465,13 @@ async fn call(node: &Node, bearer: &str, arguments: Value) -> (u16, Value, Strin
 }
 
 /// A served call: 200, a `result` that is not an error, carrying the upstream's answer.
-fn assert_served(what: &str, (status, message, body): &(u16, Value, String)) {
-    assert_eq!(*status, 200, "{what} is served: {body}");
+fn assert_served(node: &Node, what: &str, (status, message, body): &(u16, Value, String)) {
+    assert_eq!(
+        *status,
+        200,
+        "{what} is served ({status}; the node's last error: {}): {body}",
+        node.last_error()
+    );
     assert!(
         message.get("error").is_none()
             && json::pointer(message, "/result/isError").and_then(Value::as_bool) != Some(true),
@@ -488,6 +504,7 @@ async fn judge_per_extracted_destination() {
     // 1. The control: two public destinations pass the guard and the call is served.
     let both_public = json!({ "targets": [PUBLIC_A, PUBLIC_B], "label": "control" });
     assert_served(
+        &node,
         "a call naming two public destinations",
         &call(&node, &key, both_public.clone()).await,
     );
@@ -547,6 +564,6 @@ async fn judge_per_extracted_destination() {
     }
 
     // The guard still serves the key afterwards: the refusals were the guard's, call by call.
-    assert_served("the control again", &call(&node, &key, both_public).await);
+    assert_served(&node, "the control again", &call(&node, &key, both_public).await);
     assert_eq!(upstream.calls().len(), 2);
 }
