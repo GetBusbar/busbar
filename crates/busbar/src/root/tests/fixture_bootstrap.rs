@@ -110,6 +110,18 @@ pub(crate) async fn open(
     plugins: &PluginsCfg,
     policy: Arc<dyn RootRules>,
 ) -> Result<Fixture, String> {
+    open_reader(cfg, plugins, policy)
+        .await
+        .map(|(fixture, _)| fixture)
+}
+
+/// `open`, also returning the typed reader that `Fixture::rules` is, so a test can compare the
+/// policy it wraps with the rules the caller passed.
+pub(crate) async fn open_reader(
+    cfg: &RootCfg,
+    plugins: &PluginsCfg,
+    policy: Arc<dyn RootRules>,
+) -> Result<(Fixture, Arc<Reader>), String> {
     let process = process()?;
     let images = super::super::boot::images::fixture(&process.resources, plugins)?;
     let protected = images.protect(cfg)?;
@@ -180,17 +192,21 @@ pub(crate) async fn open(
         instances: crate::root::boot::inputs::BootInstances::capture(cfg),
         images: protected,
     });
-    Ok(Fixture {
-        owners: Arc::clone(&owners),
-        backend: Arc::new(Backend {
-            inner: backend,
-            _owners: Arc::clone(&owners),
-        }),
-        rules: Arc::new(Reader {
-            owner: ReaderOwner::Boot(owners),
-            policy,
-        }),
-    })
+    let reader = Arc::new(Reader {
+        owner: ReaderOwner::Boot(Arc::clone(&owners)),
+        policy,
+    });
+    Ok((
+        Fixture {
+            owners: Arc::clone(&owners),
+            backend: Arc::new(Backend {
+                inner: backend,
+                _owners: owners,
+            }),
+            rules: reader.clone(),
+        },
+        reader,
+    ))
 }
 
 enum ReaderOwner {
@@ -198,9 +214,16 @@ enum ReaderOwner {
     Carried(Arc<dyn RootRules>),
 }
 
-struct Reader {
+pub(crate) struct Reader {
     owner: ReaderOwner,
     policy: Arc<dyn RootRules>,
+}
+
+impl Reader {
+    /// The caller's rules this reader applies as policy.
+    pub(crate) fn policy(&self) -> &Arc<dyn RootRules> {
+        &self.policy
+    }
 }
 
 /// Carry a prior fixture's opened secret view while applying the candidate's explicit policy.
