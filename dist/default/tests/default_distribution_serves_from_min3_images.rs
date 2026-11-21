@@ -155,7 +155,9 @@ impl Node {
     }
 
     /// Mint a data-plane key through the admin API (the `keys` verifier's credential). `audience`: a plane that binds
-    /// one (MCP, its `canonical_uri`) admits only a key minted for exactly that audience.
+    /// one (MCP, its `canonical_uri`) admits only a key minted for exactly that audience. Grants are deny by default
+    /// (docs/configuration.md, the grant rule): the key is granted every kind of every linked plane, so a request
+    /// proves the plane's answer and, at MCP, the audience, never a missing grant.
     fn mint(&self, name: &str, audience: Option<&str>) -> String {
         let audience = audience
             .map(|uri| format!(r#","audience":"{uri}""#))
@@ -165,7 +167,10 @@ impl Node {
             "POST",
             "/api/v1/admin/keys",
             &format!("Authorization: Bearer {ADMIN_TOKEN}\r\n"),
-            format!(r#"{{"name":"{name}"{audience}}}"#).as_bytes(),
+            format!(
+                r#"{{"name":"{name}","allowed_pools":["*"],"allowed_tools":["*"],"allowed_agents":["*"],"allowed_decisions":["*"],"allowed_streams":["*"]{audience}}}"#
+            )
+            .as_bytes(),
         );
         assert!(
             (200..300).contains(&status),
