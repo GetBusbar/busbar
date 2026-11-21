@@ -744,7 +744,7 @@ metrics-util = { version = "0.20.4", default-features = false }
 #                      0.9.0 split the seam, the signer/verifier TRAITS with NO curve implementation
 #                      behind them (`JwsSigner`/`JwsVerifier` since 0.10.0, which generalised the
 #                      ES256-only `Es256Signer`/`Es256Verifier`). `jwt-p256` is deliberately ABSENT: busbar
-#                      already links `ring` through rustls and implements both traits over it
+#                      already links AWS-LC through busbar-crypto and implements both traits over it
 #                      (`oauth_as::signer`), so the RustCrypto P-256 stack — twenty packages, a
 #                      complete second elliptic-curve implementation — never enters the tree.
 #   consent            the consent seam and RFC 9470 step-up. An authorization endpoint that does
@@ -755,8 +755,8 @@ metrics-util = { version = "0.20.4", default-features = false }
 # RE-DERIVED at 1.0.0 against that release's own feature table (`cargo info oauth-as@1.0.0`), not
 # carried across. 0.9.3 → 1.0.0 renamed and split NONE of these four; it ADDED `jwt-rsa`,
 # `jwt-ed25519` and `jwt-ed25519-pkcs8` (off-by-default RS256/PS256 and EdDSA backends). They stay
-# off in 1.0.1: busbar signs and verifies ES256 only, over `ring`, and `jwt-rsa` would pull the `rsa` crate
-# with its RUSTSEC-2023-0071 signing advisory into a tree that has no use for it. `test-util` (the
+# off in 1.0.1: busbar signs and verifies ES256 only, over AWS-LC through busbar-crypto, and `jwt-rsa` would
+# pull the `rsa` crate with its RUSTSEC-2023-0071 signing advisory into a tree that has no use for it. `test-util` (the
 # signer/storage conformance harnesses, dev-dependencies only) is likewise unrenamed. The 1.0.1
 # patch retains these features and adds RFC 8252 loopback-port handling and dependency updates.
 #
@@ -767,7 +767,7 @@ metrics-util = { version = "0.20.4", default-features = false }
 #   par                RFC 9126 pushed authorization requests: the `/par` endpoint and the
 #                      `require_pushed_authorization_requests` flag FAPI 2.0 s5.3.2.2-3 mandates.
 #   dpop               RFC 9449 sender-constrained tokens (`cnf.jkt`), FAPI 2.0 s5.3.4-2. Verified
-#                      by the ES256 verifier busbar already installs over `ring`.
+#                      by the ES256 verifier busbar already installs over AWS-LC (busbar-crypto).
 #   client-assertion   RFC 7523 `private_key_jwt`, the profile's client authentication.
 #
 # The plain posture's RFC 8414 document stays the bytes it was: the server serves it with the
