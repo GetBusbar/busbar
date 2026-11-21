@@ -114,6 +114,30 @@ pub struct Restrict {
     pub on_empty: PolicyOnError,
     /// The deciding hook.
     pub name: std::sync::Arc<str>,
+    /// Whether the pool's routing policy decided it (else a decision gate): which code its empty
+    /// intersection reports under (BUSBAR-5023/5024 for a policy, 5020/5021 for a gate).
+    pub by_policy: bool,
+}
+
+/// A restrict that left no member: passed over (`Weighted`, BUSBAR-5020/5023) or failing the walk
+/// (BUSBAR-5021/5024). Per request, so at debug; the route-policy counters carry the volume.
+fn restrict_left_none(r: &Restrict, escaped: bool) {
+    use crate::diagnostics::{
+        DECISION_GATE_RESTRICT_REJECT, DECISION_GATE_RESTRICT_WEIGHTED_ESCAPE,
+        ROUTING_POLICY_RESTRICT_REJECT, ROUTING_POLICY_RESTRICT_WEIGHTED_ESCAPE,
+    };
+    let diagnostic = match (r.by_policy, escaped) {
+        (false, true) => &DECISION_GATE_RESTRICT_WEIGHTED_ESCAPE,
+        (false, false) => &DECISION_GATE_RESTRICT_REJECT,
+        (true, true) => &ROUTING_POLICY_RESTRICT_WEIGHTED_ESCAPE,
+        (true, false) => &ROUTING_POLICY_RESTRICT_REJECT,
+    };
+    crate::diag_debug!(
+        diagnostic,
+        hook = &*r.name,
+        escaped,
+        "a restrict left no eligible member"
+    );
 }
 
 /// Whether a member carrying `tags` is admitted by `r`: it carries one of the restrict's tags.
@@ -144,6 +168,18 @@ impl Constraint {
         &self,
         members: impl IntoIterator<Item = (usize, &'m [String])> + Clone,
     ) -> Result<Vec<usize>, &Restrict> {
+        let mut kept = Vec::new();
+        self.enforce_into(members, &mut kept)?;
+        Ok(kept)
+    }
+
+    /// [`Constraint::enforce`] into the caller's own `kept` (cleared first), so a caller that
+    /// enforces more than once reuses one list.
+    pub fn enforce_into<'m>(
+        &self,
+        members: impl IntoIterator<Item = (usize, &'m [String])> + Clone,
+        kept: &mut Vec<usize>,
+    ) -> Result<(), &Restrict> {
         // The restricts that narrow the members, in the order they were decided: a member is
         // kept when every one of them admits it. A restrict that would leave no member either
         // fails the walk or (`Weighted`) is passed over. No narrowed list is built on the way:
@@ -155,15 +191,21 @@ impl Constraint {
             });
             if leaves_one {
                 narrowing.push(r);
-            } else if !matches!(r.on_empty, PolicyOnError::Weighted) {
+            } else if matches!(r.on_empty, PolicyOnError::Weighted) {
+                restrict_left_none(r, true);
+            } else {
+                restrict_left_none(r, false);
                 return Err(r);
             }
         }
-        Ok(members
-            .into_iter()
-            .filter(|(_, tags)| narrowing.iter().all(|held| admits(held, tags)))
-            .map(|(idx, _)| idx)
-            .collect())
+        kept.clear();
+        kept.extend(
+            members
+                .into_iter()
+                .filter(|(_, tags)| narrowing.iter().all(|held| admits(held, tags)))
+                .map(|(idx, _)| idx),
+        );
+        Ok(())
     }
 }
 
@@ -200,6 +242,7 @@ mod tests {
             tags_any: tags.iter().map(|tag| (*tag).into()).collect(),
             on_empty,
             name: "hook".into(),
+            by_policy: false,
         }
     }
 
