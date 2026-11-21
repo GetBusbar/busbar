@@ -647,6 +647,16 @@ pub trait ClientSink: Send + Sync {
     /// the walk (refused at admission, or answered by its plane alone) tells nothing. Default: not
     /// kept.
     fn routed(&self, _member: Option<&str>) {}
+
+    /// THE CORE-DECIDED END of this client side, where it has one: fired when core ends the
+    /// request itself (its key revoked, disabled, rotated or expired, a drain, a deadline, its
+    /// connection gone). A session waiting on its far end lets the far end go when it fires, as
+    /// when the client went away, so the unit settles at the cut, billed the usage its plane
+    /// stated before it, and not when the far end next speaks. Default: none (the session learns
+    /// the client is gone only at its next item).
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        None
+    }
 }
 
 /// A running session goes on only while its unit is within budget: once the money cut the unit at its spend
@@ -1450,6 +1460,8 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// What the resolver reads from the host for this session's intents (a LOOKUP's hits, a TRUST_STATE's
     /// items, a TRUST_VERIFY's named member), reused intent to intent; empty until the first such intent.
     pub(super) reads: super::port_intents::Reads,
+    /// The request answer's label facts, until the session's [`super::port_serve::Ran`] takes them.
+    labels: super::port_serve::Labels,
 }
 
 impl<'k, K: Calls + ?Sized> Task<'k, K> {
@@ -1486,24 +1498,25 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if req.identity != data.identity().identity_records() {
                 return Err(not_driven("the plane input carries another identity"));
             }
-            if req.method != data.snapshot().method()
-                || req.path != data.snapshot().path()
-                || req.query != data.snapshot().query()
-            {
-                return Err(not_driven("the plane input names another method or target"));
-            }
-            if body != data.snapshot().body() {
-                return Err(not_driven("the plane input carries another body"));
-            }
-            // The plane is lent the snapshot's fields by the one rule that lends them (`HttpIn::each_header`):
-            // never a client credential field nor a declared carrier, whatever the route's chain read, and never
-            // the route's withheld carriers. No credential is ever lent to make the two heads equal.
+            // The plane is lent the snapshot's query and fields by the one rule that lends them (`HttpIn::query`,
+            // `HttpIn::each_header`): never a client credential field nor a declared carrier, whatever the
+            // route's chain read, and never the route's withheld carriers. No credential is ever lent to make
+            // the two heads equal.
             let mut admitted = super::port::HttpIn::new(
                 super::port::HttpHead::Snapshot(Arc::clone(data.snapshot())),
                 bytes::Bytes::new(),
                 req.request_id,
             );
             admitted.withhold(Arc::clone(data.withheld()));
+            if req.method != data.snapshot().method()
+                || req.path != data.snapshot().path()
+                || req.query != &*admitted.query()
+            {
+                return Err(not_driven("the plane input names another method or target"));
+            }
+            if body != data.snapshot().body() {
+                return Err(not_driven("the plane input carries another body"));
+            }
             let mut lent = req.headers.iter();
             let mut same = true;
             admitted.each_header(|name, value| {
@@ -1556,6 +1569,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             .map_err(SessionError::Port)?;
         // The request answer's label facts, onto the session's `forward` span.
         super::timing::record_labels(calls.fact_keys(), &answer.facts);
+        // The same facts, kept for the unit's records (`port_serve::Ran::labels`).
+        let labels = super::port_serve::labels_of(calls.fact_keys(), &answer.facts);
         let mut task = Self {
             command_called: false,
             active_attempt: None,
@@ -1570,9 +1585,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
-            held: Channels::new(),
+            held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
+            labels,
         };
         let answer = task.checked(answer)?;
         buffered.release();
@@ -1611,13 +1627,19 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
-            held: Channels::new(),
+            held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
+            labels: super::port_serve::Labels::new(),
         };
         let answer = task.checked(answer)?;
         buffered.release();
         Ok((task, answer))
+    }
+
+    /// The request answer's label facts, taken once by the session's [`super::port_serve::Ran`].
+    pub(crate) fn take_labels(&mut self) -> super::port_serve::Labels {
+        std::mem::take(&mut self.labels)
     }
 
     /// The admitted generation remains owned through asynchronous and detached work.
@@ -1930,10 +1952,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 Some("the answer EMITs to a carrier")
             } else if !answer.ex_msgs.is_empty() {
                 Some("the answer writes messages to another exchange")
-            } else if answer.detach.is_some() {
-                Some("the answer DETACHes the session")
-            } else if !messages && answer.wake_at.is_some() {
-                Some("the answer asks a WAKE_AT")
+            // DETACH and WAKE_AT are driven for a DATA unit: a held stream (the MCP 2024-11-05
+            // HTTP+SSE GET) outlives its response under the unit's own admitted generation, is
+            // registered under the verified subject (`PortCarrier::register`), and is woken by the
+            // carrier's pump; the admission lease stays owned through it (`Self::invocation`).
             } else if !messages
                 && answer
                     .client
@@ -2068,14 +2090,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     answer.audits.push(AuditRow {
                         verdict: AUDIT_DEGRADED,
                         action: super::port_money::ACTION_ROUNDED.into(),
-                        resource: format!(
-                            "unit:{} class:{class}",
+                        resource: crate::cold::plane_driver::rounded_class_resource(
                             self.invocation
                                 .as_ref()
                                 .expect("committed task has invocation")
-                                .unit()
-                        )
-                        .into(),
+                                .unit(),
+                            class,
+                        ),
                     });
                 }
             }
@@ -2098,14 +2119,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.audits.push(AuditRow {
                     verdict: AUDIT_DEGRADED,
                     action: super::port_money::ACTION_ROUNDED.into(),
-                    resource: format!(
-                        "unit:{} class:{class}",
+                    resource: crate::cold::plane_driver::rounded_class_resource(
                         self.invocation
                             .as_ref()
                             .expect("selected task has invocation")
-                            .unit()
-                    )
-                    .into(),
+                            .unit(),
+                        class,
+                    ),
                 });
             }
         }

@@ -14,6 +14,7 @@ use busbar_contract::yaml::{Pairs, Value, ValueExt};
 
 use crate::change::{shown, Action, Change, Owner};
 use crate::moves::{lookup, relocate, take};
+use crate::version::Grammar;
 use crate::Refusal;
 
 /// One row of a step's table.
@@ -42,11 +43,11 @@ pub(crate) enum Op {
 }
 
 /// The segments of `path`, and where its one `*` is.
-fn segments(path: &str, step: u64) -> Result<(Vec<&str>, Option<usize>), Refusal> {
+fn segments(path: &str, step: Grammar) -> Result<(Vec<&str>, Option<usize>), Refusal> {
     let parts: Vec<&str> = path.split('.').collect();
     let malformed = || {
         Refusal::Authored(format!(
-            "the upgrade step from format {step} holds the op path `{}`, which is not dotted keys \
+            "the upgrade step from {step} holds the op path `{}`, which is not dotted keys \
              with at most one `*`; nothing was written",
             escape(path)
         ))
@@ -112,7 +113,7 @@ fn at<'a>(root: &'a Pairs, path: &[String]) -> Option<&'a Value> {
     lookup(root, &path)
 }
 
-/// Apply `ops` (the table of the step from format `step`) to `root`, in order, recording one
+/// Apply `ops` (the table of the step from `step` to `next`) to `root`, in order, recording one
 /// change per entry an op applied to.
 ///
 /// # Errors
@@ -120,7 +121,8 @@ fn at<'a>(root: &'a Pairs, path: &[String]) -> Option<&'a Value> {
 pub(crate) fn apply(
     root: &mut Pairs,
     ops: &[Op],
-    step: u64,
+    step: Grammar,
+    next: Grammar,
     record: &mut dyn FnMut(Change),
 ) -> Result<(), Refusal> {
     let change = |path: Vec<String>, action, to, note: String| Change {
@@ -138,7 +140,7 @@ pub(crate) fn apply(
                 let (target, target_star) = segments(to, step)?;
                 if star.is_some() != target_star.is_some() {
                     return Err(Refusal::Authored(format!(
-                        "the upgrade step from format {step} moves `{}` to `{}`: both paths or \
+                        "the upgrade step from {step} moves `{}` to `{}`: both paths or \
                          neither must hold a `*`; nothing was written",
                         escape(from),
                         escape(to)
@@ -151,11 +153,10 @@ pub(crate) fn apply(
                     let dest = bind(&target, target_star, key.as_deref());
                     if at(root, &dest).is_some_and(|value| !value.is_null()) {
                         return Err(Refusal::Config(format!(
-                            "`{}` already holds a value, and the upgrade to format {} moves `{}` \
+                            "`{}` already holds a value, and the upgrade to {next} moves `{}` \
                              there; rename or remove the entry at `{}`, then boot again; nothing \
                              was written",
                             shown(&dest),
-                            step + 1,
                             shown(&path),
                             shown(&dest)
                         )));
@@ -165,7 +166,7 @@ pub(crate) fn apply(
                         path,
                         Action::Move,
                         Some(dest),
-                        format!("as written, by the upgrade to format {}", step + 1),
+                        format!("as written, by the upgrade to {next}"),
                     ));
                 }
             }

@@ -374,7 +374,7 @@ pub struct ClientAddressCfg {
 
 /// The `advanced` keys that moved to their own section: the old key (under `advanced`) and its new
 /// home. The one place a move is worded ([`moved_advanced_line`]).
-pub const MOVED_ADVANCED: [(&str, &str); 9] = [
+const MOVED_ADVANCED: [(&str, &str); 9] = [
     ("shutdown.deregister_delay", "shutdown.deregister_delay"),
     ("trusted_proxies", "client_address.trusted_proxies"),
     ("forwarded_header", "client_address.header"),
@@ -617,7 +617,7 @@ impl<'de> serde::de::Visitor<'de> for WorkerThreadsCount {
 /// The `advanced` keys that are no longer settings, each with what the engine does instead: the
 /// one place that is worded. An old configuration carrying one still loads (the configuration
 /// file, a settings patch, a document edit), and `config::resolve` says this line once per key.
-pub const REMOVED_ADVANCED: [(&str, &str); 2] = [
+const REMOVED_ADVANCED: [(&str, &str); 2] = [
     (
         "allow_destinations",
         "a private address is reached only by a registration that sets its own allow_private, \
@@ -705,8 +705,8 @@ pub fn default_response_headers_server_timing() -> bool {
 
 /// `x-busbar-route-policy` / `x-busbar-route-target` are suppressed by default (the same
 /// fingerprinting concern as `server_timing`); operators opt in.
-pub const DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY: bool = false;
-pub fn default_response_headers_route_policy() -> bool {
+const DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY: bool = false;
+fn default_response_headers_route_policy() -> bool {
     DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY
 }
 
@@ -725,14 +725,8 @@ pub struct ConfigMgmtCfg {
 pub const RECORDS_LABELS_MAX: usize = 8;
 
 /// Request headers that carry a credential: never a label, since a label is sealed into the audit
-/// chain and published with it.
-const RECORDS_LABELS_REFUSED: &[&str] = &[
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-api-key",
-    "x-admin-token",
-];
+/// chain and published with it. The one list of core's client credential fields, never a copy.
+const RECORDS_LABELS_REFUSED: &[&str] = &crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS;
 
 /// `records.user` (ADMIN-API-1.6 §3.5): what a unit's record keeps of the end user the plane
 /// projected. `off` (the default) keeps nothing.
@@ -1029,7 +1023,61 @@ pub struct ExportDefCfg {
     /// and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// `uninstalled:` — the operator's explicit, reasoned acceptance that no installed export plugin
+    /// may answer to this instance's `module:` (UD-36, UD-64). With it, such an instance is skipped
+    /// with a warning at every resolve (it exports nothing) instead of refusing the configuration;
+    /// once a plugin answers to the word the instance loads and the acceptance is inert. Without it
+    /// an unanswered word stays a refusal. The 1.6.0 upgrade writes it on each instance of a 1.5.5
+    /// exporter this distribution ships as a separately installed plugin.
+    #[serde(default)]
+    pub uninstalled: Option<UninstalledCfg>,
 }
+
+/// `export.<name>.uninstalled: { accept: skip, reason: "<why>" }` as written ([`ExportDefCfg::uninstalled`]).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UninstalledCfg {
+    /// What is accepted while no installed plugin answers to the word: the instance is skipped.
+    pub accept: UninstalledAccept,
+    /// The human's reason, required ([`UninstalledCfg::reason_at`]).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// The one `uninstalled.accept` word.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UninstalledAccept {
+    /// The instance is not opened and exports nothing until a plugin answers to its word.
+    Skip,
+}
+
+impl UninstalledCfg {
+    /// The reason of the acceptance written at `at` (its full key): present, 1..=256 characters
+    /// (the reason bound of every acceptance, TRANSPORT-SECURITY-POLICY §4) and no control character.
+    /// `Err` names `<at>.reason`.
+    pub fn reason_at(&self, at: &str) -> Result<&str, String> {
+        let reason = self.reason.as_deref().map_or("", str::trim);
+        if reason.is_empty() {
+            return Err(format!(
+                "{at}.reason is required: say why this instance may run without its plugin"
+            ));
+        }
+        if reason.chars().count() > super::min3::MAX_REASON_CHARS {
+            return Err(format!(
+                "{at}.reason is longer than {} characters",
+                super::min3::MAX_REASON_CHARS
+            ));
+        }
+        if reason.chars().any(char::is_control) {
+            return Err(format!(
+                "{at}.reason must be one line with no control character"
+            ));
+        }
+        Ok(reason)
+    }
+}
+
 impl ExportDefCfg {
     /// Borrow the exact authoring representation under concrete kernel authority.
     pub fn authoring<'a>(
@@ -1045,6 +1093,8 @@ impl ExportDefCfg {
             settings: F0,
             #[serde(skip_serializing_if = "Option::is_none")]
             insecure_transport: Option<&'a busbar_contract::yaml::Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            uninstalled: Option<&'a UninstalledCfg>,
         }
         View {
             module: &self.module,
@@ -1053,6 +1103,7 @@ impl ExportDefCfg {
             durable: &self.durable,
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
+            uninstalled: self.uninstalled.as_ref(),
         }
     }
 }
