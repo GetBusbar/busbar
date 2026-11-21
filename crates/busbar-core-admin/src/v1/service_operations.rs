@@ -19,6 +19,15 @@ pub(super) fn resolve_admission(
         .ok_or_else(|| "no plugin trust policy is installed (the composition root's)".to_string())
 }
 
+/// An upload's admission refusal. An archive that does not unpack, or states no complete manifest,
+/// is the declared `not_loadable`; any other refusal keeps its own reason.
+fn upload_refused(refusal: Refusal) -> AdminError {
+    match refusal {
+        Refusal::Validation(m) => AdminError::Validation(m).declared(Cond::NotLoadable),
+        other => refused(other),
+    }
+}
+
 pub(crate) fn refused(refusal: Refusal) -> AdminError {
     match refusal {
         Refusal::Validation(m) => AdminError::Validation(m),
@@ -167,6 +176,7 @@ impl AdminService {
                 .app
                 .config_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             warnings,
             crypto: InfoCrypto {
                 validated_mode: busbar_contract::crypto::VALIDATED_MODE,
@@ -174,27 +184,6 @@ impl AdminService {
             },
             engine_identity,
         })
-    }
-
-    pub(crate) async fn list_pools(&self) -> Result<Page<PoolView>, AdminError> {
-        let view = self.app.engine_tables_view();
-        let mut pool_views: Vec<PoolView> = view
-            .pools()
-            .iter()
-            .map(|(name, _)| PoolView {
-                name: name.to_string(),
-                members: view
-                    .pool_members(name)
-                    .iter()
-                    .map(|&(idx, weight)| PoolMemberView {
-                        model: lane_model(view, idx),
-                        weight,
-                    })
-                    .collect(),
-            })
-            .collect();
-        pool_views.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Page::single(pool_views))
     }
 
     fn pool_detail(&self, name: &str, members: &[(usize, u32)]) -> PoolDetailView {
@@ -247,20 +236,6 @@ impl AdminService {
             .collect();
         pool_views.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Page::single(pool_views))
-    }
-
-    pub(crate) async fn list_models(&self) -> Result<Page<ModelView>, AdminError> {
-        let view = self.app.engine_tables_view();
-        let mut models: Vec<ModelView> = (0..view.lane_count())
-            .filter_map(|i| {
-                view.lane_view(i).map(|l| ModelView {
-                    model: l.model.to_string(),
-                    upstream: l.provider.to_string(),
-                })
-            })
-            .collect();
-        models.sort_by(|a, b| a.model.cmp(&b.model));
-        Ok(Page::single(models))
     }
 
     pub(crate) async fn list_providers(&self) -> Result<Page<ProviderView>, AdminError> {
@@ -867,7 +842,7 @@ impl AdminService {
         let admission = admission(&self.app).map_err(AdminError::Validation)?;
         let admitted = admission
             .admit_upload(&self.app.plugins_dir, &file, tarball, &self.app.plugins_cfg)
-            .map_err(refused)?;
+            .map_err(upload_refused)?;
         let manifest = &admitted.stated;
         let (verdict, publisher) = match &admitted.judged {
             Judged::Trusted { publisher } => ("trusted", Some(publisher.clone())),
@@ -876,7 +851,8 @@ impl AdminService {
             Judged::Rejected { reason } => {
                 return Err(AdminError::Conflict(format!(
                     "plugin rejected by the trust policy: {reason}"
-                )));
+                ))
+                .declared(Cond::UntrustedUpload));
             }
         };
         let trust = crate::v1::contract::PluginTrustView::from_verification(
@@ -1071,6 +1047,7 @@ impl AdminService {
                    transports are serving with no restart, and the prior shared libraries unmap once \
                    in-flight requests drain. A `store` MODULE change still lands on a dedicated store \
                    swap (the token ledger cannot be re-hydrated under load), not this reload.",
+            operation_key: None,
         })
     }
 
@@ -1142,7 +1119,6 @@ impl AdminService {
         let data_dir = busbar_kernel::preflight::fleet_data_dir();
         let rows = build(
             busbar_kernel::preflight::RegistryIn {
-                linked: busbar_kernel::preflight::linked_rows(),
                 plugins: Some(&loaded.deploy.plugins),
                 data_dir: data_dir.as_deref(),
 
@@ -1199,9 +1175,9 @@ impl AdminService {
                 .app
                 .config_generation
                 .load(std::sync::atomic::Ordering::Acquire),
+            config_digest: busbar_kernel::config::readback::config_digest(&self.app),
             auth: self.get_auth().await?,
-            pools: self.list_pools().await?.items,
-            models: self.list_models().await?.items,
+            planes: crate::v1::json::kinds::plane_configs(&self.app)?,
             providers: self.list_providers().await?.items,
             hooks: self.list_hooks().await?.items,
             global_hooks: self.app.global_hooks.clone(),
@@ -2601,6 +2577,7 @@ fn read_guarded_archive(
     let missing = || {
         if expected.is_some() {
             AdminError::Conflict("plugin archive preimage changed or is missing".into())
+                .declared(Cond::ArchiveChanged)
         } else {
             AdminError::not_found(format!("plugin `{file}`"))
         }
@@ -2638,9 +2615,10 @@ fn plugin_path_refused(file: &str, error: ConfinedPathError) -> AdminError {
 
 fn check_archive_preimage(expected: Option<&str>, bytes: &[u8]) -> Result<(), AdminError> {
     if expected.is_some_and(|expected| expected != busbar_contract::redacted::sha256_hex(bytes)) {
-        return Err(AdminError::Conflict(
-            "plugin archive preimage changed or is missing".into(),
-        ));
+        return Err(
+            AdminError::Conflict("plugin archive preimage changed or is missing".into())
+                .declared(Cond::ArchiveChanged),
+        );
     }
     Ok(())
 }

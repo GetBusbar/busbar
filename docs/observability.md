@@ -158,6 +158,9 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 | `busbar_plugin_inspect_cap_refusals_total` | counter | none | Plugin inspections (`POST /plugins/inspect`, `GET /plugins/{file}/schema`) refused with 503 because this process already opened its cap of 32 distinct images (or 4 GiB of them) for inspection. Each is also an audit row `plugin.inspect` (`refused`, reason `inspect-cap`), and a WARN `plugin.inspect.cap_reached` logs at most once an hour. The cap never evicts; a restart clears it. |
 | `busbar_plugin_inspect_slot_held_seconds` | gauge | none | How long the one plugin inspection slot has been held, in seconds (0 when free), as of the last inspection request. Past 10 s the inspected image's initializer or describe has not returned: every uncached inspection answers 503 and a WARN `plugin.inspect.slot_held` logs once a minute until it returns or busbar restarts. |
 | `busbar_tap_notifications_dropped_total` | counter | none | A fire-and-forget tap notification dropped because the in-flight cap was reached (slow or unreachable tap endpoint). Global backpressure, not per-request. Alert on a non-zero rate. |
+| `busbar_hook_calls_total` | counter | `hook`, `point` | Calls made to a hook, by the hook name you configured and the call point (`route`, `rewrite` or `notify`). Every attempt counts, so a fallback that runs counts under its own name. |
+| `busbar_hook_call_failures_total` | counter | `hook`, `point`, `reason` | Hook calls that produced no answer: `port` (the hook failed, was refused or timed out), `unconfirmed` (the request content could not be confirmed for the hook) or `unprojected` (the host could not build the hook its view). A failure also counts in `busbar_hook_calls_total`. |
+| `busbar_hook_call_duration_seconds` | histogram | `hook`, `point` | How long each hook call took, in seconds, from the moment the host began it to its answer or failure. |
 | `busbar_hook_project_over_cap_total` | counter | `part` | A plane asked the host for more room to project a hooked request than the request it was given can need, so the host refused the projection instead of growing its buffers: `part` is `arena` (more than 8 times the body and rewrite, plus the configured arena), `messages` (more turns than the input can spell out) or `signals` (more signal entries than the catalog has ids). The request is refused (`400`, or the shared `500` when it carried a rewrite) and a warning names the sizes. Any non-zero value means a plane is misreporting what it needs. |
 | `busbar_audit_stage_failures_total` | counter | none | Terminal audit originals refused before native confirmation. The request fails or its stream terminates with an error; an upstream side effect may already have occurred. See BUSBAR-2051. |
 | `busbar_journal_quarantined_total` | counter | none | Journal segments whose damaged remainder boot recovery moved into a quarantine file because a record failed its checksum with valid records after it. Incremented once per quarantine, at boot. Any non-zero value is an incident: acknowledged postings and holds are off the book, so this node's figures read lower than what it served. A torn tail after a crash is not counted. |
@@ -166,7 +169,7 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 
 **Mint labels.** Key labels attached at mint (`labels: {"team": "growth"}`) are echoed verbatim onto that key's gauge series, so Grafana can `sum by (team)` and Alertmanager can fire per team without Busbar knowing what a team is. Label keys are operator-chosen at mint (admin-plane bounded), never request bytes.
 
-**Spend is derived, and the hard cap is per node.** Every spend gauge above is recomputed on each scrape from ledger quantities and dated rates ([how spend is derived](admin-api.md#keys)), so a rate correction shows on the next scrape. When N Busbar nodes share a durable store, each node scrapes its own in-memory window counters and enforces the budget hard cap per node (fleet-wide the effective ceiling is up to ~N times a configured cap between flushes; see [operations.md](operations.md)).
+**Spend is derived; the hard cap holds fleet-wide.** Every spend gauge above is recomputed on each scrape from ledger quantities and dated rates ([how spend is derived](admin-api.md#keys)), so a rate correction shows on the next scrape. When N Busbar nodes share a durable store, each node scrapes its own in-memory window counters, while the budget hard cap is enforced against credit each node reserved from the shared store, so the fleet never admits past it (see [operations.md](operations.md)).
 
 The `pool` label is always a configured pool name or the sentinel `unresolved` (for routes that did not resolve to a pool). It is never a raw client-supplied model string, which would create unbounded label cardinality.
 
@@ -202,6 +205,9 @@ operator-chosen and not listed.
 | `busbar_failovers_total` | counter | `pool`, `reason` | none | Failover events, by pool and reason |
 | `busbar_file_logs_dropped_total` | counter | none | none | Request-log file appends shed because the sink's bounded in-flight append pool was saturated |
 | `busbar_governed_admissions_live` | gauge | none | count | Governed admissions alive: released only after the unit's terminal checkpoint is staged (scrape-time) |
+| `busbar_hook_call_duration_seconds` | histogram | `hook`, `point` | seconds | Hook call duration in seconds, by hook name and call point |
+| `busbar_hook_call_failures_total` | counter | `hook`, `point`, `reason` | none | Hook calls that produced no answer, by hook name, call point and reason (unconfirmed, unprojected, port) |
+| `busbar_hook_calls_total` | counter | `hook`, `point` | none | Calls made to a hook, by hook name and call point (route, rewrite, notify); every attempt counts, fallbacks included |
 | `busbar_hook_project_over_cap_total` | counter | `part` | none | Hooked-request projections the host refused because a plane asked for more room than the request can need, by part (arena, messages, signals) |
 | `busbar_insecure_transport_admitted_total` | counter | `kind`, `instance`, `accept` | none | Needs (OPEN, STARTTLS, FETCH) admitted under an instance's insecure_transport acceptance, by kind, instance and accept; pooled reuse included, not TCP dials |
 | `busbar_journal_quarantined_total` | counter | none | none | Journal segments whose damaged remainder boot recovery moved into a quarantine file |
@@ -310,8 +316,10 @@ The entry is chosen by head fields first (`authorization` with SigV4, then
 as Anthropic opens no entry span. An arrival whose credential is refused (`401`/`403`)
 opens no entry span either: as in 1.5.5, where the entry span was the handler's and
 authentication ran before it. The kernel names no dialect: each entry span's name and the
-request shape that opens it are data the plane states as `D_ROUTE_SPAN`: one name per route, the
-route's pattern the shape. An entry span carries no field: a route's `{placeholder}` names are not the
+request shape that opens it are data the plane states: its head rules as `D_HEAD_SPAN` (a head
+field, the first bytes of its value, the span it opens or none, and the routes it is read on, some of
+which keep their own span), read in order first, the first whose field the arrival carries deciding;
+then `D_ROUTE_SPAN`, one name per route, the route's pattern the shape. An entry span carries no field: a route's `{placeholder}` names are not the
 span's (a plane-stated field list is a later interface addition). The kernel builds one callsite per name when it binds the routes
 and opens the span around the arrival. `forward` and `forward_once` are the kernel's own. A field
 keeps the type tracing-opentelemetry 0.33 gave it: an `i64`, `bool` or `f64` field is typed, and a

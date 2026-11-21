@@ -88,7 +88,12 @@ fn planes() -> &'static PlaneKeys {
     })
 }
 
-async fn app(cost: CostModel) -> busbar_kernel::state::App {
+async fn app(
+    cost: CostModel,
+) -> (
+    busbar_kernel::state::App,
+    crate::distribution::rig::native_admin::Prepared,
+) {
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -109,41 +114,26 @@ async fn app(cost: CostModel) -> busbar_kernel::state::App {
     .unwrap();
     let settings = crate::root::test_plugins::application_store_settings(&directory);
     assert!(settings.is_object());
-    let operator = crate::root::test_plugins::bind_operator();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "providers": {},
-            "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-            "auth": {"chain": [], "admin_auth": [operator]},
-            "store": {"module": module, "settings": settings},
-            "advanced": {},
-        }),
-        &crate::root::boot::axis_test_grammar(),
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
+    let document = serde_json::json!({
+        "providers": {},
+        "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
+        "auth": {"chain": [], "admin_auth": [operator]},
+        "store": {"module": module, "settings": settings},
+        "advanced": {},
+    });
+    // Served on the native admin listener, where the operator credential is judged (a plain
+    // `axum::serve` of `build_router` has no native admin authority and answers it 401). The
+    // test binds the rate-card history itself ([`read`]), as the previous fixture left it unbound.
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config)
+            .without_overlay()
+            .without_book(),
     )
-    .expect("the actual usage deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual root builds the Store and admin application");
-
-    limits.stage_boot();
-    drop(limits);
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     app.cost = Arc::new(cost);
-    app
+    (app, prepared)
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -203,12 +193,20 @@ struct UsageRead {
     rate_card_version: Option<String>,
 }
 
-async fn read(app: busbar_kernel::state::App, bucket: Option<u64>) -> UsageRead {
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+async fn read(
+    app: busbar_kernel::state::App,
+    prepared: crate::distribution::rig::native_admin::Prepared,
+    bucket: Option<u64>,
+) -> UsageRead {
+    // The served money book binds over the rate-card history the test keeps: the Store is bound
+    // for it and nothing is booted into it, as the previous fixture left the history unbooted.
+    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+        crate::root::kernel::ROOT_CARD
+            .keep_in_store(prepared.core(), busbar_kernel::door::op_id().counter())
+            .expect("the actual Store binds the rate-card history");
+    }
+    let served = prepared.serve(app).await;
+    let addr = served.addr;
     let query = bucket
         .map(|bucket| format!("?window={bucket}"))
         .unwrap_or_default();
@@ -220,7 +218,7 @@ async fn read(app: busbar_kernel::state::App, bucket: Option<u64>) -> UsageRead 
     assert_eq!(response.status().as_u16(), 200);
     let bytes = response.bytes().await.unwrap();
     let wire = json::parse_value(&bytes).unwrap();
-    server.abort();
+    drop(served);
     let mut view: UsageRead = json::parse_foreign(&bytes).expect("the actual usage response");
     view.total.wire = wire["total"].clone();
     for (row, wire) in view
@@ -279,7 +277,7 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
             ..Default::default()
         },
     )]);
-    let app = app(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
+    let (app, prepared) = app(CostModel::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
     assert!(crate::root::kernel::ROOT_CARD.history().is_none());
     let gov = app.governance.as_ref().unwrap();
     let now = busbar_kernel::store::now();
@@ -292,7 +290,7 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
         gov.record_metering(KEY, LANE, PROVIDER, Some(&usage), now);
     }
     gov.flush_metering().await;
-    let view = read(app, None).await;
+    let view = read(app, prepared, None).await;
     assert_eq!(
         view.total.spend_micros, 750_090_000,
         "with no history installed the read is the published 1.5.5 figure"
@@ -318,7 +316,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
     let activated = (bucket - day / 2) * 1_000;
     let old_cost = carded_cost(OLD_CALL_MICROS, OLD_REQUEST_MINOR, 0);
     let new_cost = carded_cost(NEW_CALL_MICROS, NEW_REQUEST_MINOR, 0);
-    let app = app(new_cost).await;
+    let (app, prepared) = app(new_cost).await;
     assert!(crate::root::kernel::ROOT_CARD.history().is_none());
     crate::root::kernel::ROOT_CARD.apply(app.cost.card().clone(), 0);
     crate::root::kernel::ROOT_CARD.apply(old_cost.card().clone(), old_era);
@@ -352,7 +350,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
         })
         .await
         .unwrap();
-    let view = read(app, Some(bucket)).await;
+    let view = read(app, prepared, Some(bucket)).await;
     let call_count = i64::try_from(CALLS).unwrap();
     let class_cost = call_count * i64::try_from(OLD_CALL_MICROS).unwrap();
     let request_cost = call_count * OLD_REQUEST_MINOR * MICROS_PER_MINOR;
@@ -363,7 +361,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
 }
 
 async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
-    let app = app(cost()).await;
+    let (app, prepared) = app(cost()).await;
     let gov = app
         .governance
         .as_ref()
@@ -397,7 +395,7 @@ async fn serve(pool_calls: usize, plane: &str, calls: usize) -> (i64, i64) {
         .unwrap()
         .expect("the key's usage")
         .spend_cents;
-    let view = read(app, None).await;
+    let view = read(app, prepared, None).await;
     (book, view.total.spend_micros)
 }
 
@@ -457,7 +455,7 @@ async fn serve_calls(cost: fn() -> CostModel, calls: &[Call]) -> (i64, i64) {
 async fn serve_calls_view(cost: fn() -> CostModel, calls: &[Call]) -> (i64, UsageRead) {
     use busbar_kernel::cost::{plane_fee_lane, PER_SESSION};
     let fee_plane = planes().fee;
-    let app = app(cost()).await;
+    let (app, prepared) = app(cost()).await;
     let gov = app
         .governance
         .as_ref()
@@ -540,7 +538,7 @@ async fn serve_calls_view(cost: fn() -> CostModel, calls: &[Call]) -> (i64, Usag
         .unwrap()
         .expect("the key's usage")
         .spend_cents;
-    let view = read(app, None).await;
+    let view = read(app, prepared, None).await;
     (book, view)
 }
 

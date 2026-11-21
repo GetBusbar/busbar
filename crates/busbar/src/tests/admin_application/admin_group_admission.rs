@@ -235,12 +235,15 @@ async fn test_mint_auto_provisions_leaf_from_child_default() {
         .send()
         .await
         .unwrap();
+    let status = resp.status().as_u16();
+    let bytes = resp.bytes().await.unwrap();
     assert_eq!(
-        resp.status().as_u16(),
+        status,
         201,
-        "auto-provision + mint succeeds"
+        "auto-provision + mint succeeds: {}",
+        String::from_utf8_lossy(&bytes)
     );
-    let body = json::parse_value(&resp.bytes().await.unwrap()).unwrap();
+    let body = json::parse_value(&bytes).unwrap();
     assert_eq!(body["group"], "user:alice", "key bound to the new leaf");
     assert_eq!(
         body["group_provisioned"], true,

@@ -140,6 +140,11 @@ pub(crate) struct SeatShared {
     /// Each instance's registration auth bindings, by the registration's destination: the binding
     /// its `auth:` names, opened in this generation's auth set. A registration with none is absent.
     pub(crate) registration_auth: BTreeMap<String, Arc<RegistrationAuth>>,
+    /// The seat's caller-mode presentation over its own caller connections (`SeatGrants`): what each
+    /// caller-mode registration's route asks for the walk's verified subject's own grant. `None` = the
+    /// seat holds no caller connections (no `public_url`, signing key or auth set): such a registration's
+    /// route presents nothing and is never dialled.
+    pub(crate) caller_grants: Option<Arc<dyn busbar_kernel::connections::CallerGrants>>,
 }
 
 /// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
@@ -960,66 +965,21 @@ fn breaker_of(
     }
 }
 
-/// A section pool's core-owned `breaker:` block (the top-level pools' key), lifted off before the
-/// plane sees its section ([`plane_section`]).
+/// A section pool's core-owned `breaker:` block (the section pools' key): read for its walk, and
+/// never handed to the plane (the section's `pools` are core's words, [`plane_section`]).
 const SECTION_POOL_BREAKER_KEY: &str = "breaker";
 
-/// A section's top-level words only core reads (G1: a plane's bag is its block, core's words
-/// lifted): the all-section `hooks:` attach list (core attaches it and judges its references from
-/// its own view of the section) and `usage_observations:` (core's accounting policy). The third
-/// reserved section word, `upstream_credentials:`, stays: it is the section's credential default
-/// a plane's own grammar applies to its registrations (plane-mcp refuses `passthrough` with it).
-const CORE_ONLY_SECTION_KEYS: [&str; 2] = [
-    busbar_contract::section::REGISTRATION_HOOKS_KEY,
-    busbar_contract::section::USAGE_OBSERVATIONS_KEY,
-];
-
-/// The section a plane is handed: as written, with core's own words lifted off: its
-/// [`CORE_ONLY_SECTION_KEYS`], and each section pool's core-owned words. A pool's `breaker:` block
-/// goes to its walk, never to the plane; each member reaches the plane as its bare name (its tier
-/// is the walk's). Core keeps reading every lifted word from the section it holds.
+/// The section a plane is handed: its block as written under `section_key`, less core's own words
+/// (G1, ARCH-PLAN D1: `busbar_kernel::config::prepass::plane_bag`): the section's `hooks`,
+/// `upstream_credentials`, `usage_observations`, `pools` and `work`, beside the card, fees,
+/// transport acceptance and routes the read already lifted. The same bag the document read carries
+/// (`DeployCfg::door_sections`); each plane key reaches the plane as written, in its order. Core
+/// keeps reading every lifted word from its own view of the section.
 pub(crate) fn plane_section(
+    section_key: &str,
     section: &busbar_contract::yaml::Value,
 ) -> busbar_contract::yaml::Value {
-    use busbar_contract::section::{
-        POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY, RESERVED_POOLS_KEY,
-    };
-    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
-    let mut handed = section.clone();
-    if let Some(block) = handed.as_mapping_mut() {
-        for key in CORE_ONLY_SECTION_KEYS {
-            block.remove_key(key);
-        }
-    }
-    let Some(pools) = handed
-        .get_mut(RESERVED_POOLS_KEY)
-        .and_then(|pools| pools.as_mapping_mut())
-    else {
-        return handed;
-    };
-    for pool in pools.values_mut() {
-        let Some(fields) = pool.as_mapping_mut() else {
-            continue;
-        };
-        fields.remove_key(SECTION_POOL_BREAKER_KEY);
-        let Some(members) = fields
-            .get_key_mut(POOL_MEMBERS_KEY)
-            .and_then(|members| members.as_sequence_mut())
-        else {
-            continue;
-        };
-        for member in members.iter_mut() {
-            let bare = member
-                .get(POOL_MEMBER_NAME_KEY)
-                .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            if let Some(bare) = bare {
-                *member = Value::from(bare);
-            }
-        }
-    }
-    handed
+    busbar_kernel::config::prepass::plane_bag(section_key, section)
 }
 
 /// The section pools this seat walks: each pool keeps only its members that are walked URL
@@ -1667,6 +1627,29 @@ pub(crate) fn compose(
             })?
             .auth = Some(binding.clone());
     }
+    // Each caller-mode registration (its style is STYLE_CALLER) presents the walk's verified
+    // subject's own connection through this seat's caller connections, never a shared credential;
+    // with none held the exchange fails connect-required with core's consent address.
+    if let Some(grants) = &shared.caller_grants {
+        for member in &registration.members {
+            let caller = upstreams
+                .get(&member.upstream)
+                .and_then(|def| def.auth.clone())
+                .is_some_and(|auth| auth.caller);
+            if let Some(route) = registration
+                .routes
+                .get_mut(&member.destination)
+                .filter(|_| caller)
+            {
+                route.auth = Some(busbar_kernel::plane_driver::AuthBinding::Caller(
+                    busbar_kernel::auth_bindings::native::CallerRouteBinding {
+                        upstream: member.upstream.clone(),
+                        grants: Arc::clone(grants),
+                    },
+                ));
+            }
+        }
+    }
     for member in &registration.members {
         let shared_binding = upstreams
             .get(&member.upstream)
@@ -1744,6 +1727,18 @@ pub(crate) fn compose(
         .iter()
         .map(|member| (member.upstream.clone(), member.need))
         .collect();
+    // PV-2: each registration stating its own acceptance is that connection's, audited beside the seat's.
+    for member in &pool.members {
+        if let Some(own) = upstreams
+            .get(&member.upstream)
+            .and_then(|def| def.insecure_transport.clone())
+        {
+            busbar_kernel::upstreams::audit_connection_acceptance(
+                &format!("{instance}:{}", member.upstream),
+                &own,
+            );
+        }
+    }
     if let Some(catalog) = catalog {
         extend_catalog(instance, &mut pool, catalog)?;
     }

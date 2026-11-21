@@ -1072,6 +1072,7 @@ static TOKEN_FAMILY_PLANE: crate::plane_driver::registry::PlaneDecl =
             required_config_sections: &[],
             trust_keys: &[],
             served_op_classes: &[],
+            record_attributes: &[],
             caller_credential_refusal: None,
         },
         wire_format_names: |_| &[],
@@ -1542,6 +1543,9 @@ async fn an_adjust_naming_no_pool_moves_no_pool_bucket() {
 
 #[path = "ledger_ownership_cases.rs"]
 mod ledger_ownership_cases;
+
+#[path = "fleet_cap_cases.rs"]
+mod fleet_cap_cases;
 
 #[path = "ledger_correction_cases.rs"]
 mod ledger_correction_cases;
@@ -2105,6 +2109,7 @@ static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
             required_config_sections: &[],
             trust_keys: &[],
             served_op_classes: &[],
+            record_attributes: &[],
             caller_credential_refusal: None,
         },
         wire_format_names: |_| &[],
