@@ -117,6 +117,9 @@ crate::kind! {
             STREAM_DECISIONS: u32 = 4;
             STREAM_EVENTS: u32 = 5;
             STREAM_IDENTITY: u32 = 6;
+        /// Reserved (superseded by STREAM_CONTENT, still in the 1.6.0 interface): never produced and never routed;
+        /// an image may still name 7 or 8 in D_STREAMS, a subscription to either is refused at config load. The
+        /// numbers are never renumbered or reused.
             STREAM_PROMPTS: u32 = 7;
             STREAM_COMPLETIONS: u32 = 8;
             STREAM_CONTENT: u32 = 9;

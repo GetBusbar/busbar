@@ -84,8 +84,9 @@ pub struct What {
     /// What kind of operation, as the caller names it.
     pub op_class: OpClassId,
     /// Where it went, once the trust unit had judged the destination. Absent when the unit never
-    /// left the node.
-    pub destination: Option<String>,
+    /// left the node. A live record borrows the lane's declared name (`LaneId` words are static);
+    /// a record read back from the journal owns its text.
+    pub destination: Option<std::borrow::Cow<'static, str>>,
     /// The unit that caused this one, if any.
     pub parent: Option<UnitKey>,
     /// The digest of the hook chain as it stood before the unit ran.
@@ -794,6 +795,15 @@ impl AuditChain {
     /// The anchors this node has published. See [`crate::heads`].
     pub fn heads(&self) -> &crate::heads::HeadHistory {
         &self.heads
+    }
+
+    /// CARRY THE ANCHORS THE STORE RETAINED (audit-chain-digest-v4 §6) in place of the ones this
+    /// chain rebuilt from its records: an anchor outlives a record that no longer decodes or was
+    /// cut. Later lines sample on from them.
+    #[must_use]
+    pub fn with_heads(mut self, heads: crate::heads::HeadHistory) -> Self {
+        self.heads = heads;
+        self
     }
 
     /// Check one record's signature against one key.
