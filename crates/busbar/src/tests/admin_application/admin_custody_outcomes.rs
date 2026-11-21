@@ -458,6 +458,21 @@ async fn body(response: axum::response::Response) -> Value {
     .unwrap()
 }
 
+/// Assert the status and carry the body in the failure, so a refusal names its own cause.
+async fn body_with_status(response: axum::response::Response, want: StatusCode) -> Value {
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        want,
+        "response body: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    busbar_contract::json::parse_value(&bytes).unwrap()
+}
+
 async fn signal(notify: &Notify) {
     tokio::time::timeout(Duration::from_secs(10), notify.notified())
         .await
@@ -780,7 +795,7 @@ async fn lost_mint_reply_does_not_release_a_committed_claim() {
     let (store, _handle, router, _book) = app().await;
     store.lose_write_reply.store(true, Ordering::SeqCst);
     let first = mint(router.clone(), "custody:lost-mint", "lost").await;
-    assert_eq!(first.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    body_with_status(first, StatusCode::INTERNAL_SERVER_ERROR).await;
     let deferred = store
         .core
         .get()
@@ -919,8 +934,7 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
     let (store, _handle, router, _book) = app().await;
     store.fail_refresh_after_write.store(true, Ordering::SeqCst);
     let response = mint(router.clone(), "custody:applied-refresh", "applied-refresh").await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let answer = body(response).await;
+    let answer = body_with_status(response, StatusCode::CREATED).await;
     let id = answer["id"].as_str().unwrap().to_string();
     assert!(answer["token"].is_str());
     // Applied carries the exact committed rows into governance's cache. A failed
@@ -992,8 +1006,7 @@ async fn a_store_error_cannot_spoof_the_typed_committed_mint_outcome() {
     let (store, _handle, router, _book) = app().await;
     store.refuse_write.store(true, Ordering::SeqCst);
     let response = mint(router.clone(), "custody:spoofed-applied", "spoofed-applied").await;
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let answer = body(response).await;
+    let answer = body_with_status(response, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert!(!answer.to_string().contains("MINT APPLIED"));
     assert!(store
         .core
