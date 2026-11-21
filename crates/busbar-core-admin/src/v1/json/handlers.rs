@@ -373,7 +373,7 @@ pub(crate) async fn reload_plugins(
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
 ) -> Response {
     let actor = principal.actor_id().to_string();
-    let operation_key = super::generation::operation_key(headers.headers());
+    let operation_key = super::generation::operation_key(&headers);
     let card_origin = format!("plugins/reload by {actor}");
 
     let out = busbar_kernel::config::transaction::config_reload_transaction(&handle, |txn| {
@@ -2670,7 +2670,7 @@ pub(crate) async fn restart(
 ) -> Response {
     let actor = principal.actor_id().to_string();
     let expected = ok_or_respond!(boxed RestartIfMatch::read(&headers));
-    let operation_key = super::generation::operation_key(headers.headers());
+    let operation_key = super::generation::operation_key(&headers);
     let req: RestartReq = if body.is_empty() {
         RestartReq::default()
     } else {
