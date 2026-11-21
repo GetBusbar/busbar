@@ -817,6 +817,10 @@ pub struct GovState {
     /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
     fee_debt: fee_debt::FeeDebtProducer,
 
+    /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
+    /// would keep a record past the process answers its refusal naming `store:`.
+    storeless: bool,
+
     pub(crate) deleting_budget_buckets: std::sync::Mutex<std::collections::BTreeSet<String>>,
 
     pub(crate) pending_metering: PendingMetering,
