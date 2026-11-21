@@ -1243,7 +1243,10 @@ impl Steps<'_> {
         let approvals = self.trust_approvals.get(section);
         let counterparties = match self.seat.upstreams.get(instance) {
             Some(upstreams) => {
-                super::min3_trust::counterparties(section, upstreams.names(), approvals)?
+                let parties =
+                    super::min3_trust::counterparties(section, upstreams.names(), approvals)?;
+                super::min3_trust::unrooted_items(section, &**upstreams, approvals)?;
+                parties
             }
             None => super::min3_trust::counterparties(section, std::iter::empty(), approvals)?,
         };
@@ -3503,11 +3506,13 @@ impl ValidateOpened {
         // plane does not configure refuses here as it refuses the boot.
         for (name, split) in &declared {
             let section = section_of(name);
-            if let Err(refused) = super::min3_trust::counterparties(
-                &section,
-                split.definitions.names(),
-                cfg.min3.trust.get(&section),
-            ) {
+            let approvals = cfg.min3.trust.get(&section);
+            if let Err(refused) =
+                super::min3_trust::counterparties(&section, split.definitions.names(), approvals)
+                    .and_then(|_| {
+                        super::min3_trust::unrooted_items(&section, &split.definitions, approvals)
+                    })
+            {
                 refusals.push(refused);
             }
         }
