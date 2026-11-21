@@ -67,6 +67,41 @@ pub(crate) async fn report_operator_breaks(book: &Durability) {
     }
 }
 
+pub(crate) const STORE_RESTORE_TAG: &str = "store-restore";
+
+/// The restore a boot detected (#331), sealed once on this node's chain by the node that bumped the
+/// restore epoch: the epoch, the store second it was detected at, the witness's sequence and epoch
+/// and what the restored Store held for them. The records the restore removed are not on any chain
+/// the Store keeps; this record is where the chain says so.
+pub(crate) async fn record_store_restore(
+    book: &Durability,
+    check: busbar_kernel::persistence::restore::RestoreCheck,
+    rewind: busbar_kernel::persistence::restore::Rewind,
+) -> Result<u64, String> {
+    let wall = now_secs();
+    let mut body = BodyWriter::new();
+    body.text(STORE_RESTORE_TAG)
+        .num(check.band.epoch)
+        .num(check.band.at)
+        .num(rewind.witnessed_seq)
+        .num(rewind.witnessed_epoch)
+        .num(rewind.stored_seq)
+        .num(rewind.stored_epoch);
+    let entry = Entry::new(RecordClass::StoreRestore, body.finish()).at(wall, 0);
+    let run = book
+        .journal
+        .stage_run(&[entry])
+        .map_err(|error| format!("the StoreRestore record was not sealed: {error:?}"))?;
+    book.journal
+        .confirm(&run)
+        .await
+        .map_err(|error| format!("the StoreRestore record was not confirmed: {error:?}"))?;
+    run.records()
+        .last()
+        .map(|record| record.node_seq)
+        .ok_or_else(|| "the StoreRestore record was sealed with no original".to_string())
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

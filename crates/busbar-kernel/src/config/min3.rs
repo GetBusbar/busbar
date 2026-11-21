@@ -13,8 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::config::UpstreamCreds;
 use busbar_contract::json::{
-    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map as JsonMap,
-    Value as JsonValue,
+    self, JsonContainerTrait as _, JsonValueTrait as _, Map as JsonMap, Value as JsonValue,
 };
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::yaml::{Value as YamlValue, ValueExt};
@@ -1025,22 +1024,120 @@ impl InsecureTransport {
     }
 }
 
+/// One instance acceptance as a generation build announces it (policy §4 "Visibility"): its BUSBAR-3162 line
+/// and the resource of its `config.insecure_transport_accepted` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announced {
+    /// `<kind>:<instance>:accept=<words>`, as a plane seat's row is `plane:<instance>:accept=<words>`.
+    pub resource: String,
+    /// The BUSBAR-3162 warning line ([`InsecureTransport::warning_line`]).
+    pub line: String,
+}
+
+/// The section words whose acceptances [`instance_acceptances`] announces, each with the kind word its audit
+/// row names. A plane's section word is its instance name, so a plane is never one of these: its seat
+/// announces it with the upstreams it dials (`plane_seats::audit_acceptance`).
+const ANNOUNCED_SECTIONS: [(&str, &str); 6] = [
+    ("store", "store"),
+    ("secrets", "secret"),
+    ("identity-providers", "identity-provider"),
+    ("hooks", "hook"),
+    ("export", "export"),
+    (PROVIDERS_SECTION, "provider"),
+];
+
+/// Every acceptance of a store, secret, identity-provider, hook, export or provider instance in `cfg`, in key
+/// order. The destinations are what the instance declares at check (its ENDPOINT records, judged there); a
+/// provider's is its token endpoint, never printed as a URL.
+#[must_use]
+pub fn instance_acceptances(cfg: &super::RootCfg) -> Vec<Announced> {
+    const DECLARED: &str = "every destination the instance declares";
+    const UNKNOWN: &str = "unknown";
+    cfg.min3
+        .insecure_transport
+        .iter()
+        .filter_map(|((section, name), accepted)| {
+            let (_, kind) = ANNOUNCED_SECTIONS
+                .iter()
+                .find(|(word, _)| *word == &**section)?;
+            let name = &**name;
+            let (path, module, dests) = match *kind {
+                "store" => (
+                    "store".to_owned(),
+                    cfg.store.as_ref().map(|store| store.module.as_str()),
+                    DECLARED,
+                ),
+                "secret" => (
+                    format!("secrets.{name}"),
+                    cfg.secrets.get(name).map(|secret| secret.module.as_str()),
+                    DECLARED,
+                ),
+                "identity-provider" => (
+                    format!("identity-providers.{name}"),
+                    cfg.identity_providers
+                        .get(name)
+                        .map(|provider| provider.module.as_str()),
+                    DECLARED,
+                ),
+                "hook" => (
+                    format!("hooks.{name}"),
+                    cfg.hooks.get(name).map(|hook| hook.plugin.as_str()),
+                    DECLARED,
+                ),
+                "export" => (
+                    format!("export.{name}"),
+                    cfg.export_defs.get(name).map(|def| def.module.as_str()),
+                    DECLARED,
+                ),
+                _ => (
+                    format!("providers.{name}"),
+                    cfg.providers
+                        .get(name)
+                        .and_then(|provider| provider.auth.as_ref())
+                        .map(super::providers::ProviderAuth::as_str),
+                    "the provider's token endpoint (token_url)",
+                ),
+            };
+            Some(Announced {
+                resource: format!("{kind}:{name}:accept={}", accepted.accept_words().join(",")),
+                line: accepted.warning_line(&path, module.unwrap_or(UNKNOWN), &[dests.to_owned()]),
+            })
+        })
+        .collect()
+}
+
+/// A generation build (every boot and every kept reload): each [`instance_acceptances`] row is logged as its
+/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is.
+pub fn announce_instances(cfg: &super::RootCfg) {
+    for one in instance_acceptances(cfg) {
+        tracing::warn!("{}", one.line);
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_ACCEPTED,
+            &one.resource,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+}
+
 /// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook
 /// attachment table (DESIGN-REVIEW M4).
 pub type RegistrationHooks = BTreeMap<String, Vec<String>>;
 
-/// Take each registration's own `hooks:` off a plane's bag, at every member of the plane's declared
-/// registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`), before the plane's schema,
-/// `check` and `open` see the bag. A list of bare hook names is returned keyed `<term>/<member>`; any
-/// other shape, an empty name, a dotted name or a name reaching onto another section (`sections`)
-/// is refused, never dropped. A member writing no `hooks` attaches nothing.
+/// Take each registration's own `hooks:` off a plane's block, at every member of the plane's
+/// declared registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`), as the document is
+/// read and so before the plane's schema, `check` and `open` see the block. A list of bare hook
+/// names is returned keyed `<term>/<member>`; any other shape, an empty name, a dotted name or a
+/// name reaching onto another section (`sections`) is refused, never dropped. A member writing no
+/// `hooks` attaches nothing.
 pub fn lift_registration_hooks(
     term: &str,
-    bag: &mut JsonValue,
+    bag: &mut YamlValue,
     pointers: &[&str],
     sections: &[&'static str],
 ) -> Result<RegistrationHooks, Vec<String>> {
     use busbar_contract::section::REGISTRATION_HOOKS_KEY as HOOKS;
+    use busbar_contract::yaml::MappingExt as _;
     let mut attached = RegistrationHooks::new();
     let mut refused = Vec::new();
     for pointer in pointers {
@@ -1052,19 +1149,20 @@ pub fn lift_registration_hooks(
         };
         let Some(members) = parent
             .iter()
-            .try_fold(&mut *bag, |node, token| {
-                node.as_object_mut()?.get_mut(&token.as_str())
-            })
-            .and_then(|node| node.as_object_mut())
+            .try_fold(&mut *bag, |node, token| node.get_mut(token.as_str()))
+            .and_then(ValueExt::as_mapping_mut)
         else {
             continue;
         };
         for (member, entry) in members.iter_mut() {
-            let at = format!("{term}{}/{}", parent_text(&parent), escaped(member));
-            let Some(written) = entry.as_object_mut().and_then(|e| e.remove(&HOOKS)) else {
+            let Some(member) = member.as_str() else {
                 continue;
             };
-            let names = match written.as_array() {
+            let at = format!("{term}{}/{}", parent_text(&parent), escaped(member));
+            let Some(written) = entry.as_mapping_mut().and_then(|e| e.remove_key(HOOKS)) else {
+                continue;
+            };
+            let names = match written.as_sequence() {
                 Some(list) => list
                     .iter()
                     .map(|name| name.as_str().map(str::to_owned))
@@ -1087,10 +1185,15 @@ pub fn lift_registration_hooks(
                 }
             }
             let key = format!("{term}/{member}");
-            if attached.contains_key(&key) {
-                refused.push(format!("{at}: `{member}` is registered twice in `{term}`"));
-            } else if ok && !names.is_empty() {
-                attached.insert(key, names);
+            match attached.entry(key) {
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    refused.push(format!("{at}: `{member}` is registered twice in `{term}`"));
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    if ok && !names.is_empty() {
+                        slot.insert(names);
+                    }
+                }
             }
         }
     }

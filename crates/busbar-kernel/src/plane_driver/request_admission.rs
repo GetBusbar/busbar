@@ -24,7 +24,10 @@ mod registration;
 use registration::SelectedCommand;
 #[path = "request_section_pools.rs"]
 mod sections;
-pub use sections::{declared_groups, group_entries, member_entries, DeclaredGroup, SectionPool};
+pub use crate::off_path::plane_request_admission::{
+    declared_groups, group_entries, member_entries,
+};
+pub use sections::{DeclaredGroup, SectionPool};
 #[path = "request_current.rs"]
 mod current;
 
@@ -116,19 +119,7 @@ impl RequestDomain {
 pub type MemberGrants = BTreeMap<Text, Arc<[Text]>>;
 
 /// One walk's key and its members' qualified names, in configured order.
-type WalkLanes = (Text, Arc<[Text]>);
-
-/// A configured name as shared text: made once, as the routes are built.
-fn shared(name: &str) -> Text {
-    Text::from(Arc::<str>::from(name))
-}
-
-/// `members` of `instance` by their qualified names, in order: made once, as the routes are built.
-fn lanes_of<'m>(instance: &str, members: impl Iterator<Item = &'m str>) -> Arc<[Text]> {
-    members
-        .map(|member| shared(&format!("{instance}{PLANE_LANE_SEP}{member}")))
-        .collect()
-}
+pub(crate) type WalkLanes = (Text, Arc<[Text]>);
 
 /// `lanes` less the ones `keep` drops, in order. When none is dropped it is the routes' own
 /// list, shared: an unnarrowed grant builds nothing.
@@ -191,38 +182,12 @@ impl RequestRoutes {
         catalog: Option<Arc<CatalogPlan>>,
         registration: Option<Arc<SeatPool>>,
     ) -> Result<Self, AdmissionError> {
-        if instance.is_empty()
-            || instance.chars().any(char::is_control)
-            || catalog.as_ref().is_some_and(|p| p.instance != instance)
-            || registration
-                .as_ref()
-                .is_some_and(|r| r.pool != instance || !r.pools.contains_key(r.pool.as_str()))
-        {
-            return Err(AdmissionError::Route);
-        }
-        if let (Some(catalog), Some(registration)) = (&catalog, &registration) {
-            if catalog.select(&registration.pool).is_some() {
-                return Err(AdmissionError::Route);
-            }
-        }
-        let catalog_lanes = catalog.as_ref().map_or_else(Vec::new, |plan| {
-            plan.pools()
-                .iter()
-                .map(|(walk, pool)| {
-                    let members = pool.config.members.iter().map(|member| member.name());
-                    (shared(walk), lanes_of(instance, members))
-                })
-                .collect()
-        });
-        let registration_lanes = registration.as_ref().map(|seat| {
-            let members = seat.members.iter().map(|member| &*member.upstream);
-            (shared(&seat.pool), lanes_of(instance, members))
-        });
-        let member_lanes = registration_lanes
-            .as_ref()
-            .map_or_else(Vec::new, |(_, lanes)| {
-                lanes.iter().map(|lane| Arc::from([lane.clone()])).collect()
-            });
+        let (catalog_lanes, registration_lanes, member_lanes) =
+            crate::off_path::plane_request_admission::route_lanes(
+                instance,
+                catalog.as_deref(),
+                registration.as_deref(),
+            )?;
         Ok(Self {
             identity: Arc::new(()),
             instance: instance.into(),
@@ -603,32 +568,39 @@ impl RequestAllocation {
     ) -> Option<(RequestDomain, String)> {
         let governance = self.downgrades.as_ref()?;
         let selection = self.selection.as_deref();
-        let mut walked = vec![asked.name().to_owned()];
-        let mut moved: Option<(RequestDomain, String)> = None;
+        // The hops taken, in order: the chain has walked the asked pool and each of theirs, and
+        // the last is where the unit moves. Each pool's qualified name is spelled in one buffer.
+        let mut hops = smallvec::SmallVec::<[(RequestDomain, String); 4]>::new();
+        let mut pool = String::new();
         loop {
-            let at = moved.as_ref().map_or(asked, |(domain, _)| domain);
-            let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, at.name());
+            let at = hops.last().map_or(asked, |(domain, _)| domain);
+            pool.clear();
+            pool.push_str(&routes.instance);
+            pool.push(PLANE_LANE_SEP);
+            pool.push_str(at.name());
             let Some(to) = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)
             else {
                 break;
             };
-            if walked.iter().any(|name| *name == to) {
+            let walked = |name: &str| {
+                asked.name() == name || hops.iter().any(|(domain, _)| domain.name() == name)
+            };
+            if walked(&to) {
                 break;
             }
             let Ok((next, next_walk)) = routes.resolve(Some(&to)) else {
                 break;
             };
-            if walked.iter().any(|name| name == next.name())
+            if walked(next.name())
                 || !routes
                     .walk_grants(&self.key, selection, &next)
                     .contains_key(next_walk.as_str())
             {
                 break;
             }
-            walked.push(next.name().to_owned());
-            moved = Some((next, next_walk));
+            hops.push((next, next_walk));
         }
-        moved
+        hops.pop()
     }
 }
 impl Drop for RequestAllocation {
@@ -901,6 +873,17 @@ impl AdmittedRequest {
     }
     pub fn walk_key(&self) -> Option<&str> {
         self.walk.as_ref().map(|(_, key)| key.as_str())
+    }
+    /// The pool name a budget downgrade moved the walk to (`on_exhaust: downgrade`), if one did.
+    pub fn downgraded(&self) -> Option<&str> {
+        self.asked.as_ref().map(|_| self.domain.name())
+    }
+    /// The walk the request named: the one it asked for when a budget downgrade moved it off it.
+    pub fn requested(&self) -> Option<&str> {
+        self.asked
+            .as_ref()
+            .map(|(_, key)| key.as_str())
+            .or_else(|| self.walk_key())
     }
     /// A later FORWARD may only reuse the same frozen route; Local never acquires a route later.
     /// A unit a budget downgrade moved also accepts the route its FORWARD asked for: the plane

@@ -51,7 +51,9 @@ impl DataPreparation {
         if *phase != Phase::Completing {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         let mut preparation = self
@@ -117,8 +119,6 @@ enum RefusalProvenance {
     /// No route of this listener matched the head: answered as an unauthenticated request is, so
     /// the answer does not tell a caller whether a route exists.
     Unrouted,
-    /// Durability is unavailable (design 2, A8): refused before any preparation.
-    Unavailable,
 }
 impl PhysicalRefusal {
     pub fn binding(&self) -> &Arc<RequestBinding> {
@@ -143,9 +143,6 @@ impl PhysicalRefusal {
                 Some((StepName::Decode, ReasonCode::MethodNotAllowed))
             }
             RefusalProvenance::Unrouted => Some((StepName::Route, ReasonCode::NoDestination)),
-            RefusalProvenance::Unavailable => {
-                Some((StepName::Arrival, ReasonCode::DurabilityUnavailable))
-            }
             RefusalProvenance::Admin { .. } | RefusalProvenance::Allocated { .. } => None,
         }
     }
@@ -156,8 +153,7 @@ impl PhysicalRefusal {
             | RefusalProvenance::Data { .. }
             | RefusalProvenance::Upgrade { .. }
             | RefusalProvenance::UpgradeDenied { .. }
-            | RefusalProvenance::Unrouted
-            | RefusalProvenance::Unavailable => None,
+            | RefusalProvenance::Unrouted => None,
         }
     }
 }
@@ -208,7 +204,9 @@ impl CompletingPhysicalRequest {
         if *phase != Phase::Completing {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         let mut preparation = self
@@ -266,17 +264,6 @@ impl CompletingPhysicalRequest {
         })
     }
 
-    /// Durability is unavailable (design 2, A8): refuse a request that would create a record
-    /// before any preparation, so it is answered with the catalogue's refusal, never closed.
-    pub fn refuse_unavailable(mut self) -> Result<PhysicalRefusal, ArrivalRefusal> {
-        self.enter_refusal(Some(PreparationState::Unused))?;
-        self.cancel_on_drop = false;
-        Ok(PhysicalRefusal {
-            binding: self.binding.clone(),
-            _provenance: RefusalProvenance::Unavailable,
-        })
-    }
-
     /// Core's answer before any 101 on this exact upgrade request (a 400 for a request that does not
     /// ask for the route's upgrade, a 501 when no admitted transport can carry it). Only an
     /// authorization of this same request can produce it: no upgrade refusal is written before the
@@ -324,7 +311,9 @@ impl CompletingPhysicalRequest {
             {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -399,7 +388,9 @@ impl CompletingPhysicalRequest {
         if *phase != Phase::Completing {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         if expected.is_some_and(|expected| {
@@ -459,7 +450,9 @@ impl PhysicalExecutionOwner {
             if *phase != Phase::Admitted {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Refusing;

@@ -6,7 +6,7 @@
 # certificate variant (ecdsa, rsa) it:
 #   1. obtains a public Let's Encrypt certificate by HTTP-01 on port 80 (lego, pinned by sha256).
 #      No DNS API key exists anywhere in this flow.
-#   2. runs ghcr.io/getbusbar/busbar@<digest> (the released image, by digest) terminating TLS itself
+#   2. runs getbusbar/busbar@<digest> (the released image, by digest) terminating TLS itself
 #      on 443 with that certificate (scripts/release/tls-lab-config.yaml);
 #   3. runs scripts/release/tls_assess.py (testssl.sh 3.2.0, named assertions, never a grade);
 #   4. stops the container.
@@ -18,7 +18,7 @@ cd "$(dirname "$0")/../.."
 V="${1:?usage: tls-lab.sh <version> <sha256:digest>}"; D="${2:?usage: tls-lab.sh <version> <sha256:digest>}"
 [[ "$D" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "tls-lab: $D is not an image digest"; exit 2; }
 HOST=tls-lab.getbusbar.com
-IMAGE="ghcr.io/getbusbar/busbar@$D"
+IMAGE="getbusbar/busbar@$D"
 C="${MODERNCI_CACHE_DIR:-$HOME/.cache}/busbar-tls-lab"; mkdir -p "$C"
 
 LEGO_VER=v5.5.2

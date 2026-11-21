@@ -3,7 +3,7 @@
 An auth plugin that declares a changed principal format requires an explicit
 Store-backed continuity receipt before ordinary serving starts. A retained 1.5.5 Store needs a
 cold operator transition. A genuinely new namespace needs a creation receipt. An empty key scan,
-an ephemeral Store, or a successful the first-boot migration is not creation evidence.
+an ephemeral Store, or a successful first-boot migration is not creation evidence.
 
 Principal strings are identity, not display names. Establish each old-to-new mapping from the
 historical provider and its actual new output; do not derive it from a username, email address,
@@ -62,6 +62,14 @@ The specification has `version: 1`, an operator `id`, `bindings`, optional `rota
 `store_config_sha256`, `effective_config_sha256`, the namespace `witness`, and a nonzero `cutover`
 Unix time in seconds. Evidence digests refer to real retained operator evidence; filling in a
 syntactically valid digest does not establish its truth.
+
+A witness row that is one of busbar's compiled core record schemas (`busbar.node.v1`,
+`busbar.keyset.v1`, `busbar.plugin_floor.v1`, `busbar.release_keys_floor.v1`,
+`busbar.config.overlay.v1`, `busbar.usage-recovery-head.v1`) needs nothing more. Any other row
+must name its owner: write `version: 2` and `witness_binding: { instance, private, source_scope }`
+(`source_scope` is `unscoped` or `instance`; with `instance`, the key starts with the
+length-prefixed instance name). `version: 1` refuses a `witness_binding` and `version: 2`
+requires one. The same rule applies to the creation and `reauthorize` receipts below.
 
 Each binding contains `old_principal`, `new_principal`, `provider`,
 `historical_provenance_sha256` and `old_product_sha256`. Sources and destinations must be unique
