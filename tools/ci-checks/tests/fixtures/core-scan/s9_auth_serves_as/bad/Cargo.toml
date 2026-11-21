@@ -1,0 +1,3 @@
+[package]
+name = "busbar-auth-header-oauth-as"
+version = "1.6.0"

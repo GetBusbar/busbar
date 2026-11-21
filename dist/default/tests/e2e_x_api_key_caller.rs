@@ -26,9 +26,8 @@ mod e2e_support;
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::json::json as mint_spec;
+use busbar_contract::json::{json, json as mint_spec};
 use e2e_support::{send, Deployment, Key, Node, Reply};
-use serde_json::json;
 
 /// The model the granted pool routes, and the model only the other pool routes.
 const MODEL: &str = "xkey-model";

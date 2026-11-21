@@ -23,3 +23,7 @@ plugins:
     kind: store
     alias: sqlite
     vocabulary: [sqlite]
+  - repo: busbar-auth-oauth
+    kind: auth
+    alias: oauth
+    vocabulary: [oauth, dpop, cimd]

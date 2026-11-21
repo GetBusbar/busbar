@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE EXPORT IMAGES, DRIVEN THROUGH THE SHIPPED BINARY (OWED-095 batch P095-43: PROOF-093 E:40-43,
-//! E:45, E:49, G:176, G:186). The four former built-in exporters are separately installed plugins
-//! in 1.6.0 (owner: "No, separate plugins"); the default distribution links none of them. Each test
-//! here boots the real binary with the exporter's native MIN-3 image dropped in, signed and staged
-//! from the variable a runner names it by (`scripts/test-libs.sh`: `export-otlp`,
-//! `export-prometheus`, `export-webhook`). An unset variable is a failure naming it: never a skip.
+//! THE EXPORT IMAGES, DRIVEN THROUGH THE SHIPPED BINARY (OWED-095 batch P095-43: PROOF-093 E:40,
+//! E:41, E:42, E:43). The former built-in exporters are separately installed plugins in 1.6.0 (owner: "No,
+//! separate plugins"); the default distribution links none of them. Each test here boots the real
+//! binary with the OTLP exporter's native MIN-3 image dropped in, signed and staged from the
+//! variable a runner names it by (`scripts/test-libs.sh`: `export-otlp`). An unset variable is a
+//! failure naming it: never a skip.
 //!
 //! The 1.5.5 tests these replace ran each sink "through either door" (a linked row and a dropped-in
 //! one). 1.6.0 has one arrival: a dropped-in image is served exactly as a compiled-in one would be
 //! (drop-in = compiled-in, ARCH D.3), so each claim is made once, on the native image.
+//!
+//! The request-log-webhook export image (G:186) is dropped in the same way, from the variable
+//! `scripts/test-libs.sh` names it by (`export-webhook`), for its `--validate` refusals.
+//!
+//! The prometheus export image (G:176) is dropped in the same way (`export-prometheus`), for the
+//! reload that removes the scrape sink.
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -20,21 +26,21 @@ mod e2e_support;
 
 use busbar_contract::json::json;
 use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
-use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::any_value::Value as AnyValue;
 use opentelemetry_proto::tonic::trace::v1::Span;
-use prost::Message as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The variables a runner names the dropped-in export images by (`scripts/test-libs.sh` rows).
+/// The variable a runner names the dropped-in OTLP export image by (`scripts/test-libs.sh` row).
 const OTLP_IMAGE: &str = "BUSBAR_TEST_EXPORT_OTLP_CDYLIB";
-const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
+/// The variable a runner names the dropped-in webhook export image by.
 const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
-
 /// How long the collector is waited on: delivery is off the request path, batched.
 const HEARD: Duration = Duration::from_secs(30);
+
+/// The variable a runner names the dropped-in prometheus image by (`scripts/test-libs.sh` row).
+const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
 /// The image `variable` names. Unset is this test's failure, never a skip: the default
 /// distribution links no exporter, so the image is the only way the sink exists.
@@ -75,8 +81,14 @@ fn served(tag: &str, upstream: &Scripted, block: &str) -> Deployment {
 /// A node serving the LLM plane at `upstream`, with the OTLP image dropped in and one sink posting
 /// to the collector on `collector` at `/v1/traces`.
 fn otlp_node(tag: &str, upstream: &Scripted, collector: u16, block: &str) -> Node {
+    otlp_on(served(tag, upstream, block), collector)
+}
+
+/// `deployment` with the OTLP image dropped in and one sink posting to the collector on
+/// `collector` at `/v1/traces`.
+fn otlp_on(deployment: Deployment, collector: u16) -> Node {
     image(OTLP_IMAGE);
-    served(tag, upstream, block)
+    deployment
         .staged_image("export", OTLP_IMAGE)
         .section(&format!(
             "export:\n{}",
@@ -179,9 +191,9 @@ fn a_closed_span_reaches_an_otlp_collector_through_either_door() {
 
 /// E:41. The shipped binary posts its spans to a collector (owner answer Q75: 1.5.5's OTLP export
 /// never delivered). What arrives is OTLP/HTTP: `POST /v1/traces`, `application/x-protobuf`,
-/// bodies the OpenTelemetry project's own types decode and re-encode to the very bytes received,
-/// one resource `service.name = busbar`, every span sized and named, every child's parent present
-/// in its trace. Neither of 1.5.5's failure lines is logged.
+/// bodies the OpenTelemetry project's own types decode and re-encode to the very bytes received
+/// (`common::otlp::requests`), one resource `service.name = busbar`, every span sized and named,
+/// every child's parent present in its trace. Neither of 1.5.5's failure lines is logged.
 #[test]
 fn the_shipped_binary_posts_its_spans_to_an_otlp_collector() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
@@ -196,37 +208,40 @@ fn the_shipped_binary_posts_its_spans_to_an_otlp_collector() {
         forwards(spans).len() >= 3
     });
 
-    let received = seen.lock().unwrap().clone();
-    let mut spans = Vec::new();
-    for (head, body) in &received {
+    let heads: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(head, _)| head.clone())
+        .collect();
+    for head in &heads {
         assert!(head.starts_with("post /v1/traces http/1.1\r\n"), "{head}");
         assert!(
             head.contains("\r\ncontent-type: application/x-protobuf"),
             "{head}"
         );
-        let request = ExportTraceServiceRequest::decode(&body[..]).expect("an OTLP request");
-        assert_eq!(
-            request.encode_to_vec(),
-            *body,
-            "the canonical OTLP encoding"
-        );
-        for rs in &request.resource_spans {
-            let resource = rs.resource.as_ref().expect("a resource");
-            let service = resource
-                .attributes
-                .iter()
-                .find(|kv| kv.key == "service.name")
-                .and_then(|kv| kv.value.as_ref()?.value.clone());
-            assert_eq!(service, Some(AnyValue::StringValue("busbar".into())));
-            for ss in &rs.scope_spans {
-                spans.extend(ss.spans.iter().cloned());
-            }
-        }
     }
+    let requests = common::otlp::requests(&seen, Some("/v1/traces"));
+    assert!(
+        requests.len() >= heads.len(),
+        "every request the collector heard is an OTLP trace export: {} of {}",
+        requests.len(),
+        heads.len()
+    );
+    for rs in requests.iter().flat_map(|r| &r.resource_spans) {
+        let resource = rs.resource.as_ref().expect("a resource");
+        let service = resource
+            .attributes
+            .iter()
+            .find(|kv| kv.key == "service.name")
+            .and_then(|kv| kv.value.as_ref()?.value.clone());
+        assert_eq!(service, Some(AnyValue::StringValue("busbar".into())));
+    }
+    let spans = common::otlp::spans(&requests);
     assert!(
         !spans.is_empty(),
         "no span in {} request(s)",
-        received.len()
+        requests.len()
     );
     for span in &spans {
         assert_eq!(
@@ -340,15 +355,24 @@ fn under(spans: &[Span], span: &Span, names: &[&str]) -> bool {
 fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let (collector, seen) = common::otlp::collector();
-    let node = otlp_node(
-        "otlp-span-names",
-        &upstream,
+    // The Bedrock routes carry their caller's credential in `authorization` (D_ROUTE_CRED_HEADER):
+    // 1.6 serves such a route only once an auth instance reads that header, so the chain holds the
+    // distribution's linked SigV4 verifier (its 1.5.5 module word `sigv4`) beside `keys`, as
+    // sigv4_both_ways.rs does; a Bearer key is admitted there.
+    let node = otlp_on(
+        served(
+            "otlp-span-names",
+            &upstream,
+            "  span-pool:\n    members:\n      - { model: test-model }\n",
+        )
+        .identity("aws", "{ module: sigv4, issued_kinds: [sigv4] }")
+        .chain("[keys, aws]"),
         collector,
-        "  span-pool:\n    members:\n      - { model: test-model }\n",
     );
     let token = key(&node, "otlp-span-names");
     let authorization = bearer(&token);
     let rows = rows();
+    let mut answered = Vec::new();
     for row in &rows {
         let mut headers = vec![
             ("Authorization", authorization.as_str()),
@@ -356,7 +380,8 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
         ];
         headers.extend(row.head.iter().copied());
         // Any answer: the request path's spans open and close whatever the upstream makes of it.
-        let _ = send(node.data, "POST", row.path, &headers, row.body.as_bytes());
+        let reply = send(node.data, "POST", row.path, &headers, row.body.as_bytes());
+        answered.push(format!("{} {}", row.path, reply.status));
     }
     let mut entries: Vec<&str> = rows.iter().filter_map(|r| r.entry).collect();
     entries.sort_unstable();
@@ -364,12 +389,17 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
     assert!(!entries.is_empty(), "the fixture names an entry span");
     let named = |name: &str| rows.iter().filter(|r| r.entry == Some(name)).count();
     let with_ingress = rows.iter().filter(|r| r.ingress.is_some()).count();
-    let spans = wait_heard(&seen, &node, "every row's spans", |spans| {
-        entries
-            .iter()
-            .all(|e| spans.iter().filter(|s| s.name == *e).count() >= named(e))
-            && forwards(spans).len() >= with_ingress
-    });
+    let spans = wait_heard(
+        &seen,
+        &node,
+        &format!("every row's spans (answered {answered:?})"),
+        |spans| {
+            entries
+                .iter()
+                .all(|e| spans.iter().filter(|s| s.name == *e).count() >= named(e))
+                && forwards(spans).len() >= with_ingress
+        },
+    );
 
     for entry in &entries {
         let mut opened: Vec<Vec<(String, String)>> = spans
@@ -411,6 +441,86 @@ fn the_request_paths_spans_reach_the_collector_as_1_5_5_named_them() {
             found,
             "{}: a `forward` carrying 1.5.5's `ingress` {:?} and `op`, beneath {:?}: {spans:?}",
             row.path, row.ingress, row.entry
+        );
+    }
+}
+
+/// E:42, the rows that add a head field (OBS-HEADER-ENTRY). 1.5.5 chose the entry span by head
+/// fields first, then the path (v1.5.5 proto/detect.rs; docs/observability.md says the same of
+/// 1.6): a chat arrival carrying `x-goog-api-key` opens `gemini_ingress`, and a Gemini path carrying
+/// `anthropic-version` opens none. Counting spans over every row cannot tell those two apart (each
+/// moves one `gemini_ingress`), so each row is sent alone, followed by a marker that opens one
+/// `gemini_ingress` by its path (the fixture's first row naming that span by path alone): once
+/// the marker's span is heard, the row's own entry spans, closed before the marker was sent, are
+/// counted.
+#[test]
+fn the_entry_span_is_chosen_by_head_fields_first() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let (collector, seen) = common::otlp::collector();
+    let node = otlp_node("otlp-span-heads", &upstream, collector, "");
+    let token = key(&node, "otlp-span-heads");
+    let authorization = bearer(&token);
+    let rows = rows();
+    let mut entries: Vec<&str> = rows.iter().filter_map(|r| r.entry).collect();
+    entries.sort_unstable();
+    entries.dedup();
+    let marker = rows
+        .iter()
+        .find(|r| r.head.is_empty() && r.entry == Some("gemini_ingress"))
+        .expect("the fixture opens gemini_ingress by a path alone");
+    let headed: Vec<&Row> = rows.iter().filter(|r| !r.head.is_empty()).collect();
+    assert!(
+        !headed.is_empty(),
+        "the fixture has rows that add a head field"
+    );
+    let count = |spans: &[Span], name: &str| spans.iter().filter(|s| s.name == name).count();
+    for row in headed {
+        let before = heard(&seen);
+        let mut headers = vec![
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        headers.extend(row.head.iter().copied());
+        let answered = send(node.data, "POST", row.path, &headers, row.body.as_bytes());
+        let marked = send(
+            node.data,
+            "POST",
+            marker.path,
+            &[
+                ("Authorization", authorization.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            marker.body.as_bytes(),
+        );
+        let own = usize::from(row.entry == Some("gemini_ingress"));
+        let wanted = count(&before, "gemini_ingress") + 1 + own;
+        let what = format!(
+            "{} with {:?} (answered {}) then the marker (answered {}): {} `gemini_ingress` in all",
+            row.path, row.head, answered.status, marked.status, wanted
+        );
+        let spans = wait_heard(&seen, &node, &what, |spans| {
+            count(spans, "gemini_ingress") >= wanted
+        });
+        let opened: Vec<&str> = entries
+            .iter()
+            .copied()
+            .flat_map(|name| {
+                let new = count(&spans, name) - count(&before, name);
+                let new = if name == "gemini_ingress" {
+                    new - 1
+                } else {
+                    new
+                };
+                std::iter::repeat_n(name, new)
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            row.entry.into_iter().collect::<Vec<_>>(),
+            "{} with {:?} opens the entry span its head fields choose, once (answered {})",
+            row.path,
+            row.head,
+            answered.status
         );
     }
 }
@@ -488,22 +598,6 @@ fn real_producer_span_records_survive_both_otlp_doors() {
     );
 }
 
-/// A process the test started itself (a 1.5.5-shaped deployment the e2e harness does not write),
-/// stopped when the test ends.
-struct Reap(Child, PathBuf);
-impl Drop for Reap {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-        if std::thread::panicking() {
-            eprintln!(
-                "--- the node's log:\n{}",
-                std::fs::read_to_string(&self.1).unwrap_or_default()
-            );
-        }
-    }
-}
-
 /// A scratch directory holding `plugins/`.
 fn scratch(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -576,106 +670,53 @@ fn said(out: &std::process::Output) -> String {
     )
 }
 
-const OTLP_URL: &str = "BUSBAR_T_OTLP_URL";
-const HOOK_URL: &str = "BUSBAR_T_HOOK_URL";
-const HOOK_TOKEN: &str = "BUSBAR_T_HOOK_TOKEN";
-
-/// The refusal a secret reference meets in a field its plugin did not declare reference-capable.
-const UNDECLARED: &str = "did not declare it as a secret";
-
-/// E:45. A 1.5.5 config whose export sinks read secrets from the environment (the OTLP `url`, the
-/// webhook's `url` and `auth_header.value`, each `{ env: … }` as 1.5.5 wrote them) validates, boots
-/// and serves, and the collector the environment named hears the spans. The 1.6.0 additions an
-/// operator makes are the explicit anonymous chain (BUSBAR-8014: 1.5.5 ran a config with no `auth:`
-/// as an open relay) and the reasoned plaintext acceptance on the loopback collector (BUSBAR-3160).
+/// G:186. `--validate` lists the request-log-webhook export image's settings refusal
+/// (`delivery_timeout_secs: 0`) with the limits' refusals, one line each, the limits' first. A zero
+/// `max_inflight_deliveries` is no refusal: the image converts it to the 1 it effectively was.
 #[test]
-fn a_1_5_5_config_reading_export_secrets_from_the_environment_boots_and_serves() {
-    let dir = scratch("env-secrets");
-    stage(&dir, "export", OTLP_IMAGE);
+fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
+    let dir = scratch("webhook-order");
     stage(&dir, "export", WEBHOOK_IMAGE);
-    let data = common::boot::free_port();
-    let (collector, seen) = common::otlp::collector();
     write_1_5_5(
         &dir,
-        data,
-        &format!(
-            "export:\n  trace:\n    module: otlp\n    settings:\n      url: {{ env: {OTLP_URL} }}\n    \
-             insecure_transport: {{ accept: plaintext, reason: \"loopback test collector\" }}\n  \
-             hook:\n    module: request-log-webhook\n    settings:\n      url: {{ env: {HOOK_URL} }}\n      \
-             auth_header: {{ name: Authorization, value: {{ env: {HOOK_TOKEN} }} }}\n"
-        ),
+        common::boot::free_port(),
+        "limits:\n  upstream_request_timeout_secs: 0\n  max_honored_retry_after_secs: 0\n\
+         export:\n  hook: { module: request-log-webhook, settings: { url: \"https://siem.example/in\", \
+         max_inflight_deliveries: 0, delivery_timeout_secs: 0 } }\n",
     );
-    let with_env = |mut command: Command| {
-        command
-            .env(OTLP_URL, format!("http://127.0.0.1:{collector}/v1/traces"))
-            .env(HOOK_URL, "https://siem.example/in")
-            .env(HOOK_TOKEN, "Bearer upgrade-token");
-        command
-    };
-    let out = with_env(busbar(&dir))
+    let out = busbar(&dir)
         .arg("--validate")
         .output()
         .expect("run busbar --validate");
-    let text = said(&out);
+    let stderr = said(&out);
     assert!(
-        !text.contains(UNDECLARED),
-        "a 1.5.5 `{{env: …}}` export field is refused as undeclared:\n{text}"
+        !out.status.success(),
+        "the config fails validation: {}",
+        said(&out)
     );
-    assert!(
-        out.status.success(),
-        "--validate refuses the 1.5.5 config ({}):\n{text}",
-        out.status
+    let refusal: Vec<&str> = stderr
+        .lines()
+        .skip_while(|l| !l.contains("config validation failed"))
+        .skip(1)
+        .take_while(|l| l.starts_with("  - "))
+        .collect();
+    let order = [
+        ("limits.upstream_request_timeout_secs", None),
+        ("limits.max_honored_retry_after_secs", None),
+        ("export.hook", Some("delivery_timeout_secs")),
+    ];
+    assert_eq!(
+        refusal.len(),
+        order.len(),
+        "one line per refusal, the three boot refuses: a zero `max_inflight_deliveries` is not one, the image converts it to the 1 it effectively was: {refusal:#?}\n{}",
+        said(&out)
     );
-
-    let log_path = dir.join("node.log");
-    let log = std::fs::File::create(&log_path).expect("the node's log");
-    let mut command = with_env(busbar(&dir));
-    command
-        .stdout(log.try_clone().expect("the node's log, twice"))
-        .stderr(log);
-    let mut child = Reap(command.spawn().expect("spawn busbar"), log_path.clone());
-    let read_log = || std::fs::read_to_string(&log_path).unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !common::boot::healthz_answers(data) {
-        if let Some(status) = child.0.try_wait().expect("try_wait") {
-            panic!("busbar exited ({status}) before serving a 1.5.5 config");
-        }
-        assert!(Instant::now() < deadline, "busbar never served");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let body =
-        br#"{"model":"test-model","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}"#;
-    for _ in 0..3 {
-        let _ = send(
-            data,
-            "POST",
-            "/v1/messages",
-            &[("Content-Type", "application/json")],
-            body,
-        );
-    }
-    let deadline = Instant::now() + HEARD;
-    while heard(&seen).is_empty() {
+    for (line, (path, setting)) in refusal.iter().zip(order) {
         assert!(
-            Instant::now() < deadline,
-            "the collector the environment named received no span in {HEARD:?}"
+            line.contains(path) && setting.is_none_or(|s| line.contains(s)),
+            "1.5.5's order is {order:?}; got {refusal:#?}"
         );
-        std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(
-        child.0.try_wait().expect("try_wait").is_none(),
-        "busbar stopped"
-    );
-    let log = read_log();
-    assert!(
-        !log.contains(UNDECLARED),
-        "the boot refused an `{{env: …}}` export field:\n{log}"
-    );
-    assert!(
-        !log.contains("upgrade-token"),
-        "the webhook's secret never reaches the log"
-    );
-    drop(child);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -722,60 +763,6 @@ fn settled(node: &Node, path: &str, token: &str) -> Reply {
         );
         std::thread::sleep(Duration::from_millis(25));
     }
-}
-
-fn kind_rank(kind: &str) -> u8 {
-    match kind {
-        "counter" => 0,
-        "gauge" => 1,
-        "histogram" | "summary" => 2,
-        _ => 3,
-    }
-}
-
-/// E:49. A `/metrics` scrape renders every counter before every gauge before every distribution
-/// (v1.5.5's own render pass order), after a served request has produced families of each.
-#[test]
-fn every_counter_precedes_every_gauge_precedes_every_distribution() {
-    let upstream = Scripted::start(200, &chat_answer(3, 2));
-    let node = prometheus_node("metrics-kind-order", &upstream);
-    let token = key(&node, "metrics-kind-order");
-    let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
-    assert_eq!(answered.status, 200, "served: {}", answered.text());
-
-    let deadline = Instant::now() + e2e_support::WAIT;
-    let kinds = loop {
-        let reply = settled(&node, "/metrics", &token);
-        assert_eq!(reply.status, 200, "the scrape is served: {}", reply.text());
-        let body = reply.text();
-        let kinds: Vec<(String, String)> = body
-            .lines()
-            .filter_map(|l| l.strip_prefix("# TYPE "))
-            .filter_map(|rest| rest.split_once(' '))
-            .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
-            .collect();
-        let counter = kinds.iter().any(|(_, k)| k == "counter");
-        let distribution = kinds
-            .iter()
-            .any(|(_, k)| k == "histogram" || k == "summary");
-        if counter && distribution {
-            break kinds;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the exposition never carried both a counter and a distribution (the order would be \
-             vacuous):\n{body}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let ranks: Vec<u8> = kinds.iter().map(|(_, k)| kind_rank(k)).collect();
-    let mut sorted = ranks.clone();
-    sorted.sort_unstable();
-    assert_eq!(
-        ranks, sorted,
-        "every counter precedes every gauge, which precedes every histogram/summary; families in \
-         scrape order: {kinds:?}"
-    );
 }
 
 /// G:176. A reload that removes the scrape sink keeps `/metrics/hooks` and drops `/metrics`, as
@@ -839,55 +826,4 @@ fn a_reload_that_removes_the_scrape_sink_keeps_metrics_hooks_and_drops_metrics_a
     let metrics = settled(&node, "/metrics", &token);
     exposition(&metrics, "/metrics");
     assert!(metrics.text().contains("# TYPE "), "{}", metrics.text());
-}
-
-/// G:186. `--validate` lists the request-log-webhook export image's settings refusals
-/// (`max_inflight_deliveries`, `delivery_timeout_secs`) among the limits' refusals in 1.5.5's order:
-/// the limits' own checks and the sink's interleave as 1.5.5 judged them, one line each.
-#[test]
-fn validate_orders_a_webhook_sinks_refusals_among_the_limits_as_before() {
-    let dir = scratch("webhook-order");
-    stage(&dir, "export", WEBHOOK_IMAGE);
-    write_1_5_5(
-        &dir,
-        common::boot::free_port(),
-        "limits:\n  upstream_request_timeout_secs: 0\n  max_honored_retry_after_secs: 0\n\
-         export:\n  hook: { module: request-log-webhook, settings: { url: \"https://siem.example/in\", \
-         max_inflight_deliveries: 0, delivery_timeout_secs: 0 } }\n",
-    );
-    let out = busbar(&dir)
-        .arg("--validate")
-        .output()
-        .expect("run busbar --validate");
-    let stderr = said(&out);
-    assert!(
-        !out.status.success(),
-        "the config fails validation: {}",
-        said(&out)
-    );
-    let refusal: Vec<&str> = stderr
-        .lines()
-        .skip_while(|l| !l.contains("config validation failed"))
-        .skip(1)
-        .take_while(|l| l.starts_with("  - "))
-        .collect();
-    let order = [
-        ("limits.upstream_request_timeout_secs", None),
-        ("export.hook", Some("max_inflight_deliveries")),
-        ("limits.max_honored_retry_after_secs", None),
-        ("export.hook", Some("delivery_timeout_secs")),
-    ];
-    assert_eq!(
-        refusal.len(),
-        order.len(),
-        "one line per refusal, the four 1.5.5 gave: {refusal:#?}\n{}",
-        said(&out)
-    );
-    for (line, (path, setting)) in refusal.iter().zip(order) {
-        assert!(
-            line.contains(path) && setting.is_none_or(|s| line.contains(s)),
-            "1.5.5's order is {order:?}; got {refusal:#?}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
 }

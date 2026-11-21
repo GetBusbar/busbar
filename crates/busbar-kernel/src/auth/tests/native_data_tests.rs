@@ -285,6 +285,17 @@ fn fixture_of(
     limits: Vec<crate::config::groups::LimitCfg>,
     open: bool,
 ) -> Fixture {
+    fixture_editing(allowed, selects, limits, open, |_| {})
+}
+
+/// [`fixture_of`] whose deployment `edit` changes before it serves.
+fn fixture_editing(
+    allowed: bool,
+    selects: bool,
+    limits: Vec<crate::config::groups::LimitCfg>,
+    open: bool,
+    edit: impl FnOnce(&mut crate::state::App),
+) -> Fixture {
     let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
     let core = Arc::new(KernelServices::new());
     let native = core.admit_native_invocation(&caller).unwrap();
@@ -331,6 +342,7 @@ fn fixture_of(
             },
         )]),
     ));
+    edit(&mut app);
     let app = Arc::new(app);
     // The fixture's route as its plane states it: a principal data route that opens a unit, and
     // selects `pool` when the fixture has an inventory. The mounted route and the bound route
@@ -2353,6 +2365,10 @@ mod client_credentials_never_forwarded;
 /// An audience-bound plane on the native data path: its own token admitted, every other refused.
 #[path = "native_data_audience_bound_tests.rs"]
 mod audience_bound;
+
+/// OAUTH-CORE section 3 (OAC-3): a credential core's issuer issued is judged by core alone.
+#[path = "issued_by_core.rs"]
+mod issued_by_core;
 
 /// KA-F9/F45 (E02): the challenge an auth instance states (`D_CHALLENGE`) is written for the route:
 /// `{public_url}` is core's public base URL, `{mount}` the route's plane mount below it. A text that
