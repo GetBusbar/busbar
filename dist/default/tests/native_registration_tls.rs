@@ -394,7 +394,7 @@ impl Seat {
             match piece {
                 Err(error) => {
                     let cause = DeclaredConns::cause(&self.connector, self.owner, conn)
-                        .map(|c| c.text)
+                        .map(|c| c.text.into_owned())
                         .unwrap_or_default();
                     return Ended::Failed(error, cause.to_string());
                 }
