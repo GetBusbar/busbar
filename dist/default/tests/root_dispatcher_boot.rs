@@ -140,43 +140,20 @@ fn the_binary_boots_with_the_root_dispatcher_installed() {
 }
 
 #[test]
-fn the_worker_count_warnings_print_as_before_and_the_dispatcher_is_full_size() {
-    let (threads, out) = boot("invalid-env", &[("TOKIO_WORKER_THREADS", "0")], None);
-    assert_eq!(
-        threads,
-        std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(128)
-            + 1,
-        "invalid Tokio fallback uses the current capped available-worker count and watchdog"
-    );
-    let line = out
-        .lines()
-        .find(|l| l.contains("TOKIO_WORKER_THREADS=\"0\""))
-        .unwrap_or_else(|| panic!("the invalid-count warning: {out}"));
-    assert!(
-        line.starts_with("[warn] BUSBAR-")
-            && line.ends_with(
-                ": TOKIO_WORKER_THREADS=\"0\" is not a positive integer; ignoring it and using \
-                 the default worker-thread count"
-            ),
-        "{line}"
-    );
-    let at = out.find(line).unwrap();
-    assert!(
-        out.find("busbar listening").is_none_or(|l| at < l),
-        "the warning prints before the boot's own lines: {out}"
-    );
-    let (threads, out) = boot("supported-env", &[("TOKIO_WORKER_THREADS", "2")], None);
-    assert_eq!(
-        threads,
-        2 + 1,
-        "the supported Tokio fallback sizes the dispatcher when config leaves it unset"
-    );
-    assert!(
-        !out.contains("DEPRECATED"),
-        "the Tokio fallback is supported: {out}"
-    );
+fn the_worker_variables_are_ignored_and_the_dispatcher_is_full_size() {
+    let cores = busbar_kernel::config::sections::data_workers();
+    for (tag, value) in [("invalid-env", "0"), ("supported-env", "2")] {
+        let (threads, out) = boot(tag, &[("TOKIO_WORKER_THREADS", value)], None);
+        assert_eq!(
+            threads,
+            cores + 1,
+            "TOKIO_WORKER_THREADS={value} does not size the dispatcher: the cores and the watchdog"
+        );
+        assert!(
+            !out.contains("is not a positive integer"),
+            "no worker-count warning: {out}"
+        );
+    }
 }
 
 #[test]

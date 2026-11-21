@@ -128,6 +128,18 @@ mod tests {
         }
     }
 
+    /// The worker variables are ignored: the data-plane count is `data_workers()` with both set.
+    #[test]
+    fn the_worker_variables_do_not_change_the_data_worker_count() {
+        let before = busbar_kernel::config::sections::data_workers();
+        let lines = check_launch_env(env_of(&[
+            ("BUSBAR_WORKER_THREADS", "4"),
+            ("TOKIO_WORKER_THREADS", "3"),
+        ]));
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert_eq!(busbar_kernel::config::sections::data_workers(), before);
+    }
+
     /// The owner's rule: an old launcher is converted, never refused. Every retired variable set
     /// is said once, in table order, never echoing its value, and the start goes on.
     #[test]
