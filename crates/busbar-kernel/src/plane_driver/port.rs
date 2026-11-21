@@ -498,9 +498,10 @@ impl PortDriver {
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
     ) -> Result<Served, ServeError> {
-        // The entry span the route states (D_ROUTE_SPAN), around the whole arrival: its admission
-        // and its session, whose `forward` opens beneath it.
-        let entry = self.spans.entry(input.route);
+        // The arrival's entry span, chosen by its head fields first (D_HEAD_SPAN), then its route
+        // (D_ROUTE_SPAN), around the whole arrival: its admission and its session, whose `forward`
+        // opens beneath it.
+        let entry = self.spans.entry(input.route, |name| input.http.field(name));
         Box::pin(self.serve_entered(input, data, ticket))
             .instrument(entry)
             .await
@@ -1350,6 +1351,18 @@ impl HttpIn {
         });
     }
 
+    /// The first value of head field `name` (ASCII case-insensitive) as it arrived, a carrier
+    /// included: core's own read, never lent to a plane.
+    fn field(&self, name: &str) -> Option<&[u8]> {
+        let mut first = None;
+        self.each_field(|field, value| {
+            if first.is_none() && field.eq_ignore_ascii_case(name) {
+                first = Some(value);
+            }
+        });
+        first
+    }
+
     /// Every header field as it arrived, carriers included: core's own reads, never lent to a plane.
     fn each_field<'a>(&'a self, mut field: impl FnMut(&'a str, &'a [u8])) {
         match &self.head {
@@ -2110,7 +2123,7 @@ mod forward_span {
     use busbar_plugin_abi::host_side::caller::BoxFut;
     use busbar_plugin_abi::plane::AUTH_PUBLIC;
     use busbar_ports::plane::{
-        PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+        HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
     use busbar_ports::{CallCx, PortError};
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -2131,11 +2144,12 @@ mod forward_span {
         }
     }
 
-    /// A plane with one public route, the entry span it states for it (if any) and the fact keys
-    /// it declares; it refuses every request, which it renders.
+    /// A plane with one public route, the entry span it states for it (if any), the head-field
+    /// rules it states and the fact keys it declares; it refuses every request, which it renders.
     struct Stub {
         routes: [RouteInfo; 1],
         span: Option<Box<str>>,
+        heads: Vec<HeadSpan>,
         fact_keys: Vec<(u32, u32, Box<str>)>,
     }
 
@@ -2152,6 +2166,7 @@ mod forward_span {
                     resource_kinds: Default::default(),
                 }],
                 span: None,
+                heads: Vec::new(),
                 fact_keys: Vec::new(),
             }
         }
@@ -2164,6 +2179,9 @@ mod forward_span {
         }
         fn route_span(&self, route: u32) -> Option<&str> {
             (route == 1).then_some(self.span.as_deref()).flatten()
+        }
+        fn head_spans(&self) -> &[HeadSpan] {
+            &self.heads
         }
         fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
             &self.fact_keys
@@ -2349,16 +2367,26 @@ mod forward_span {
     /// Serves one public request (`request_id` 7) to `path` on route 1 of `plane` with `seen` the
     /// default subscriber, on one current-thread core as the data listener runs it.
     fn serve_seen(plane: Arc<dyn PlanePort>, path: &str, seen: &Seen) {
+        serve_headed(plane, path, &[], seen);
+    }
+
+    /// [`serve_seen`], the request carrying `headers` (name, value), in order.
+    fn serve_headed(plane: Arc<dyn PlanePort>, path: &str, headers: &[(&str, &str)], seen: &Seen) {
         serve_under(
             plane,
             path,
+            headers,
             tracing_subscriber::registry().with(seen.clone()),
         );
     }
 
-    /// [`serve_seen`] with `subscriber` the default.
-    fn serve_under<S>(plane: Arc<dyn PlanePort>, path: &str, subscriber: S)
-    where
+    /// [`serve_headed`] with `subscriber` the default.
+    fn serve_under<S>(
+        plane: Arc<dyn PlanePort>,
+        path: &str,
+        headers: &[(&str, &str)],
+        subscriber: S,
+    ) where
         S: tracing::Subscriber + Send + Sync + 'static,
     {
         let driver = driver_of(plane);
@@ -2373,7 +2401,10 @@ mod forward_span {
                     method: "POST".into(),
                     path: path.into(),
                     query: String::new(),
-                    headers: Vec::new(),
+                    headers: headers
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), value.as_bytes().to_vec()))
+                        .collect(),
                 },
                 bytes::Bytes::new(),
                 7,
@@ -2427,6 +2458,148 @@ mod forward_span {
             fields.get("pool"),
             None,
             "a session that walked no pool records none"
+        );
+    }
+
+    /// A head-field rule (D_HEAD_SPAN) read on route 1: the field, the value's first bytes, the
+    /// span it opens, and whether route 1 keeps its own span under it.
+    fn head(field: &str, prefix: Option<&str>, span: Option<&str>, own: bool) -> HeadSpan {
+        HeadSpan {
+            field: field.into(),
+            prefix: prefix.map(Into::into),
+            span: span.map(Into::into),
+            routes: vec![(1, own)].into(),
+        }
+    }
+
+    /// The names of the closed spans that are not core's own, and the name of `forward`'s parent.
+    fn entry_and_parent(closed: &[Closed]) -> (Vec<String>, Option<String>) {
+        let entries = closed
+            .iter()
+            .filter(|(name, ..)| !["forward", "forward_once"].contains(&name.as_str()))
+            .map(|(name, ..)| name.clone())
+            .collect();
+        let forward = named(closed, "forward");
+        assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
+        (entries, forward[0].1.clone())
+    }
+
+    /// OBS-HEADER-ENTRY (docs/observability.md, the request path's spans: "the entry is chosen by
+    /// head fields first, then the path"; PROOF-093 E:42, an `x-goog-api-key` chat arrival): a head
+    /// field the plane's rule names opens that rule's span on a route that states none, with no
+    /// field and `forward` beneath it; the same arrival without the field opens none.
+    #[test]
+    fn a_head_field_opens_its_rules_span_on_a_route_that_states_none() {
+        let mut stub = Stub::on("/v1/chat/completions");
+        stub.heads = vec![head("x-goog-api-key", None, Some("gemini_ingress"), false)];
+        let plane: Arc<dyn PlanePort> = Arc::new(stub);
+        let seen = Seen::default();
+        serve_headed(
+            Arc::clone(&plane),
+            "/v1/chat/completions",
+            &[("X-Goog-Api-Key", "k")],
+            &seen,
+        );
+        {
+            let closed = seen.0.lock().unwrap();
+            assert_eq!(
+                entry_and_parent(&closed),
+                (
+                    vec!["gemini_ingress".to_owned()],
+                    Some("gemini_ingress".into())
+                ),
+                "the head field decides the entry span, and forward opens beneath it"
+            );
+            let (_, _, fields, declared) = named(&closed, "gemini_ingress")[0];
+            assert!(
+                declared.is_empty() && fields.is_empty(),
+                "a head rule's span records no field: {closed:?}"
+            );
+        }
+        let seen = Seen::default();
+        serve_seen(plane, "/v1/chat/completions", &seen);
+        let closed = seen.0.lock().unwrap();
+        assert_eq!(entry_and_parent(&closed), (Vec::new(), None));
+    }
+
+    /// OBS-HEADER-ENTRY (PROOF-093 E:42, an `anthropic-version` arrival on a Gemini path): a head
+    /// field whose rule names no span opens none, over the span the route states; without the
+    /// field the route's own span opens.
+    #[test]
+    fn a_head_field_whose_rule_names_no_span_opens_none_over_the_routes_own() {
+        let mut stub = Stub::on("/v1beta/models/{*rest}");
+        stub.span = Some("gemini_ingress".into());
+        stub.heads = vec![head("anthropic-version", None, None, false)];
+        let plane: Arc<dyn PlanePort> = Arc::new(stub);
+        let path = "/v1beta/models/m:generateContent";
+        let seen = Seen::default();
+        serve_headed(
+            Arc::clone(&plane),
+            path,
+            &[("anthropic-version", "2023-06-01")],
+            &seen,
+        );
+        assert_eq!(
+            entry_and_parent(&seen.0.lock().unwrap()),
+            (Vec::new(), None),
+            "the head field decides: no entry span, forward the root"
+        );
+        let seen = Seen::default();
+        serve_seen(plane, path, &seen);
+        let closed = seen.0.lock().unwrap();
+        assert_eq!(
+            entry_and_parent(&closed).0,
+            ["gemini_ingress"],
+            "no head rule deciding, the route's own span: {closed:?}"
+        );
+    }
+
+    /// OBS-HEADER-ENTRY: the rules are read in order and the first whose field the arrival carries,
+    /// its value starting with the rule's prefix, decides; a rule that keeps the route's own span
+    /// decides that span (a SigV4 `authorization` on a Converse route before `anthropic-version`),
+    /// and a value off the prefix leaves the next rule to decide.
+    #[test]
+    fn the_first_rule_whose_field_and_prefix_match_decides_and_may_keep_the_routes_own() {
+        let mut stub = Stub::on("/model/{model}/converse");
+        stub.span = Some("bedrock_converse".into());
+        stub.heads = vec![
+            head("authorization", Some("AWS4-HMAC-SHA256"), None, true),
+            head("anthropic-version", None, None, false),
+        ];
+        let plane: Arc<dyn PlanePort> = Arc::new(stub);
+        let path = "/model/m/converse";
+        let seen = Seen::default();
+        serve_headed(
+            Arc::clone(&plane),
+            path,
+            &[
+                ("anthropic-version", "2023-06-01"),
+                ("authorization", "AWS4-HMAC-SHA256 Credential=x"),
+            ],
+            &seen,
+        );
+        assert_eq!(
+            entry_and_parent(&seen.0.lock().unwrap()),
+            (
+                vec!["bedrock_converse".to_owned()],
+                Some("bedrock_converse".into())
+            ),
+            "the first rule decides, keeping the route's own span"
+        );
+        let seen = Seen::default();
+        serve_headed(
+            plane,
+            path,
+            &[
+                ("authorization", "Bearer k"),
+                ("anthropic-version", "2023-06-01"),
+            ],
+            &seen,
+        );
+        assert_eq!(
+            entry_and_parent(&seen.0.lock().unwrap()),
+            (Vec::new(), None),
+            "a value off the prefix: the next rule decides, no entry span"
         );
     }
 
@@ -2534,7 +2707,7 @@ mod forward_span {
                 .with_filter(tracing::level_filters::LevelFilter::INFO),
         );
         tracing::subscriber::with_default(subscriber, || {
-            assert!(driver.spans.entry(1).is_disabled());
+            assert!(driver.spans.entry(1, |_| None).is_disabled());
             assert!(driver.spans.forward(7).is_disabled());
         });
         assert!(seen.0.lock().unwrap().is_empty());
@@ -2570,6 +2743,7 @@ mod forward_span {
         serve_under(
             Arc::new(Stub::on("/forward")),
             "/forward",
+            &[],
             tracing_subscriber::registry().with(summaries.clone()),
         );
         let seen = summaries.0.lock().unwrap();
@@ -2632,6 +2806,7 @@ mod forward_span {
         serve_under(
             Arc::new(Stub::on("/forward")),
             "/forward",
+            &[],
             tracing_subscriber::registry().with(
                 summaries
                     .clone()
