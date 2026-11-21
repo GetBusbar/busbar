@@ -231,12 +231,16 @@ fn trust_book_boot_an_unpinned_agent_is_registrable_and_never_approvable() {
         after, before,
         "an unpinned agent's connect and approve leave the book as it was"
     );
-    let keys = after["keys"]
+    // The book is paged like every admin list (`{items, next_cursor}`): a configured member is
+    // listed, but nothing of the unpinned agent is sighted, approved or held at an item.
+    let keys = after["items"]
         .as_array()
         .unwrap_or_else(|| panic!("the book lists its keys: {after}"));
     assert!(
-        keys.iter().all(|row| row["counterparty"] != UNPINNED),
-        "the book holds no key of an unpinned agent: {after}"
+        keys.iter()
+            .filter(|row| row["counterparty"] == UNPINNED)
+            .all(|row| row["item"].is_null() && row["seen"].is_null() && row["approved"].is_null()),
+        "the book holds no sighted or approved key of an unpinned agent: {after}"
     );
 }
 
