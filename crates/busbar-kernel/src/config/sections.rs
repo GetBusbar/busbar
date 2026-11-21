@@ -40,9 +40,9 @@ pub struct SecurityCfg {
 /// The top-level `store:` block: the durable store as `{ module, settings }` - the same
 /// module/settings shape as every other plugin instance. `settings` is the store module's OWN
 /// config, passed through verbatim (each store module declares and judges its own keys).
-/// Required: exactly one store resolves
-/// from config — a config with no `store:` block is refused
-/// with [`store_required`], and no linked row stands in as a default.
+/// Optional and literal (UD-09): a config with no `store:` block has no store and boots without
+/// one; each feature that keeps records is then refused by name
+/// (`config_validate::storeless_refusals`), and no linked row stands in as a default.
 ///
 /// Read as the map form or the positional `[module, settings]` ([`positional`]); `insecure_transport`
 /// is only ever a key beside `module` (TRANSPORT-SECURITY-POLICY §4), never a third position.
@@ -87,14 +87,13 @@ impl StoreCfg {
     }
 }
 
-/// The refusal of a config with no `store:` block (BUSBAR-3120). 1.6.0 has no absent-store default
-/// (AGREED QM2, owner 2026-11-15T20:54Z): every config names its store. A 1.5.5 config with no block
-/// ran on the store built into 1.5.5, and the one-time upgrade writes that block into it, so only a
-/// config already stamped for 1.6.0 reaches this refusal.
+/// The refusal of a step that opens the configured store when the config names none. Config is literal
+/// (UD-09, owner; RULES D12, G): a config with no `store:` block has no store and boots without one,
+/// so only a caller that must open a store reaches this. A 1.5.5 config with no block ran on the store
+/// built into 1.5.5, and the one-time upgrade writes that block (`store: { module: memory }`) into it.
 pub fn store_required() -> String {
-    "store is required; add a `store:` block with the configured Store module and settings. 1.6.0 \
-     has no default store: a 1.5.5 config.yaml with no `store:` block is upgraded once with the \
-     block 1.5.5 implied, and a config.yaml stamped `config_version: 1` must name its store itself"
+    "this config names no `store:`, so there is no store to open; add a `store:` block with the \
+     Store module and its settings"
         .into()
 }
 
@@ -725,14 +724,8 @@ pub struct ConfigMgmtCfg {
 pub const RECORDS_LABELS_MAX: usize = 8;
 
 /// Request headers that carry a credential: never a label, since a label is sealed into the audit
-/// chain and published with it.
-const RECORDS_LABELS_REFUSED: &[&str] = &[
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-api-key",
-    "x-admin-token",
-];
+/// chain and published with it. The one list of core's client credential fields, never a copy.
+const RECORDS_LABELS_REFUSED: &[&str] = &crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS;
 
 /// `records.user` (ADMIN-API-1.6 §3.5): what a unit's record keeps of the end user the plane
 /// projected. `off` (the default) keeps nothing.
@@ -1029,7 +1022,61 @@ pub struct ExportDefCfg {
     /// and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// `uninstalled:` — the operator's explicit, reasoned acceptance that no installed export plugin
+    /// may answer to this instance's `module:` (UD-36, UD-64). With it, such an instance is skipped
+    /// with a warning at every resolve (it exports nothing) instead of refusing the configuration;
+    /// once a plugin answers to the word the instance loads and the acceptance is inert. Without it
+    /// an unanswered word stays a refusal. The 1.6.0 upgrade writes it on each instance of a 1.5.5
+    /// exporter this distribution ships as a separately installed plugin.
+    #[serde(default)]
+    pub uninstalled: Option<UninstalledCfg>,
 }
+
+/// `export.<name>.uninstalled: { accept: skip, reason: "<why>" }` as written ([`ExportDefCfg::uninstalled`]).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UninstalledCfg {
+    /// What is accepted while no installed plugin answers to the word: the instance is skipped.
+    pub accept: UninstalledAccept,
+    /// The human's reason, required ([`UninstalledCfg::reason_at`]).
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// The one `uninstalled.accept` word.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UninstalledAccept {
+    /// The instance is not opened and exports nothing until a plugin answers to its word.
+    Skip,
+}
+
+impl UninstalledCfg {
+    /// The reason of the acceptance written at `at` (its full key): present, 1..=256 characters
+    /// (the reason bound of every acceptance, TRANSPORT-SECURITY-POLICY §4) and no control character.
+    /// `Err` names `<at>.reason`.
+    pub fn reason_at(&self, at: &str) -> Result<&str, String> {
+        let reason = self.reason.as_deref().map_or("", str::trim);
+        if reason.is_empty() {
+            return Err(format!(
+                "{at}.reason is required: say why this instance may run without its plugin"
+            ));
+        }
+        if reason.chars().count() > super::min3::MAX_REASON_CHARS {
+            return Err(format!(
+                "{at}.reason is longer than {} characters",
+                super::min3::MAX_REASON_CHARS
+            ));
+        }
+        if reason.chars().any(char::is_control) {
+            return Err(format!(
+                "{at}.reason must be one line with no control character"
+            ));
+        }
+        Ok(reason)
+    }
+}
+
 impl ExportDefCfg {
     /// Borrow the exact authoring representation under concrete kernel authority.
     pub fn authoring<'a>(
@@ -1045,6 +1092,8 @@ impl ExportDefCfg {
             settings: F0,
             #[serde(skip_serializing_if = "Option::is_none")]
             insecure_transport: Option<&'a busbar_contract::yaml::Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            uninstalled: Option<&'a UninstalledCfg>,
         }
         View {
             module: &self.module,
@@ -1053,6 +1102,7 @@ impl ExportDefCfg {
             durable: &self.durable,
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
+            uninstalled: self.uninstalled.as_ref(),
         }
     }
 }

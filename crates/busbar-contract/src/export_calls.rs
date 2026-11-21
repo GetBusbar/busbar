@@ -12,6 +12,10 @@ pub const INFLIGHT_KEY: &str = "max_inflight_deliveries";
 /// The in-flight bound of an export instance whose settings state none: 1.5.5's default for its
 pub const DEFAULT_INFLIGHT: u32 = 64;
 
+/// Lines one export instance holds queued before the next line is shed: the export pump's own bound, and the
+/// kernel's default per-instance delivery admission when a plugin states none.
+pub const MAX_QUEUED_LINES: usize = 4096;
+
 /// One metric family of a host recorder's snapshot, in the recorder's render order. The loader
 /// lowers it to `crate::abi::export::ScrapeFamily` for the `scrape` op.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -305,7 +309,11 @@ impl RecorderRequirements {
             let Some(value) = settings.get(setting) else {
                 continue;
             };
-            let Some(stated) = value.as_u64() else {
+            // A number carried over from the kernel's tree keeps its lexeme, which `as_u64` does
+            // not read; the lexeme as an unsigned integer is the same exact reading either way.
+            let Some(stated) = value.as_u64().or_else(|| {
+                crate::json::number_text(value).and_then(|text| text.parse::<u64>().ok())
+            }) else {
                 return Err(format!(
                     "settings.{setting}: the recorder's {field} is not an unsigned integer"
                 ));
@@ -329,6 +337,23 @@ impl RecorderRequirements {
         }
         Ok(self)
     }
+}
+
+/// The instance's public settings as the facade's object, carried as JSON text. The kernel's
+/// settings tree keeps a number as its lexeme token, which `json::to_value` would rebuild as a
+/// token object rather than a number; written out and parsed back it is the integer the operator
+/// wrote.
+///
+/// # Errors
+/// A value that does not write as a JSON object.
+pub fn stated_settings<T: serde::Serialize>(view: &T) -> Result<crate::json::Map, String> {
+    use crate::json::JsonContainerTrait as _;
+    let text = serde_json::to_string(view).map_err(|e| e.to_string())?;
+    crate::json::parse_str::<crate::json::Value>(&text)
+        .map_err(|e| e.to_string())?
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "settings are not an object".to_owned())
 }
 
 /// Validate the admitted declaration protocol version. Absence opts out.
