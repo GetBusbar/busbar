@@ -4441,10 +4441,16 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
 
     type QueryParam = (&'static str, &'static str, bool);
     const PAGE_PARAMS: &[QueryParam] = &[
-        ("limit", "Page size (default 200, max 1000)", false),
+        (
+            "limit",
+            "Page size (default 200, max 1000). A larger integer is clamped to 1000 and 0 to 1; \
+             a value that is not a decimal integer is 400 `invalid_query_value`",
+            false,
+        ),
         (
             "cursor",
-            "Opaque continuation cursor from `next_cursor`",
+            "Opaque continuation cursor from `next_cursor`, bound to this list and its filters: \
+             sent to another list or with other filters it is 400 `cursor_mismatch`",
             false,
         ),
     ];
@@ -4590,6 +4596,20 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 .map(|(name, desc, required)| {
                     let schema = if *path == "/usage" && *name == "as_of" {
                         json!({"type": "string", "pattern": "^[0-9a-fA-F]{40}$"})
+                    } else if *name == "limit" {
+                        // One rule (v1/json/cursor.rs `limit`): a decimal integer, clamped to
+                        // 1..=LIST_LIMIT_MAX; anything else is 400 `invalid_query_value`. The
+                        // default is the one the list's handler passes to `cursor::window`.
+                        use crate::v1::contract::{
+                            LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, VERSIONS_LIMIT_DEFAULT,
+                        };
+                        let default = if *path == "/config/versions" {
+                            VERSIONS_LIMIT_DEFAULT
+                        } else {
+                            LIST_LIMIT_DEFAULT
+                        };
+                        json!({"type": "integer", "default": default, "minimum": 1,
+                               "maximum": LIST_LIMIT_MAX})
                     } else {
                         json!({"type": "string"})
                     };

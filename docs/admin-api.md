@@ -128,31 +128,41 @@ The top-level `code` is the diagnostic banner for the error (one per `error.code
 
 ## Pagination
 
-Every list endpoint speaks one envelope: `{ "items": [...], "next_cursor": "..." }`. `next_cursor` is nullable: a string means more rows, null means the observed end; round-trip it verbatim into `?cursor=`. It is **opaque** by contract (never parse it). A malformed cursor is `400 invalid_request`. The legacy offset cursor is not bound to an operation or filter, so a syntactically valid token from another legacy list may be accepted. Lists are live observations: insertion/removal between pages may duplicate or skip rows; deduplicate identities and do not claim snapshot completeness. `?limit=` bounds the page:
+Every list endpoint speaks one envelope: `{ "items": [...], "next_cursor": "..." }`. `next_cursor` is nullable: a string means more rows, null means the end; round-trip it verbatim into `?cursor=`. It is **opaque** by contract (never parse it or build one).
+
+**Keyset cursors, bound to their query.** A cursor names the last row a page served, and the next page resumes strictly after it in the list's order. A row added or removed between pages therefore never makes a page repeat a row already served or skip a row that was there when the walk began; a row added behind the cursor is seen by the next walk. Each cursor is bound to the operation that issued it and to that read's filters (every query parameter except `limit` and `cursor`; `/audit` filters include `chain=`). Sent to another list, or to the same list with any filter changed, it is `400 invalid_request` with `error.reason: cursor_mismatch` and nothing is read: restart the walk without `cursor`. A cursor that is not one this engine issues is `400 invalid_request`, `malformed_cursor`. A `/audit` ascending feed cursor behind the retained rows is `410 cursor_expired` with `details.oldest_available`.
+
+**One `limit` rule.** `?limit=` bounds the page on every list. Absent, the list's default applies. A decimal integer is clamped to 1..cap (`0` reads one row, `5000` reads the cap). Anything else (`abc`, `-1`, `2.5`, `+5`, an empty value) is `400 invalid_request` with `error.reason: invalid_query_value`, on every list: a malformed limit is never silently replaced by the default.
 
 | List | Default limit | Cap |
 |---|---|---|
 | `GET /keys` | 200 | 1000 |
+| `GET /groups` | 200 | 1000 |
 | `GET /audit` | 200 | 1000 |
 | `GET /config/versions` | 100 | 1000 |
-| `GET /groups` | 200 | 1000 |
+| `GET /hooks` | 200 | 1000 |
+| `GET /plugins?type=` | 200 | 1000 |
+| `GET /trust` | 200 | 1000 |
+| `GET /kinds`, `/kinds/{kind}/instances`, instance views | 200 | 1000 |
+| `GET /usage` (range mode), `/audit/keys`, `/ledger/rate-history`, named-map lists | 200 | 1000 |
 
-The topology reads (`GET /hooks`, `GET /plugins`) are cursor-paginated the same way (default 200, cap 1000). `/groups` is paginated because `plan_mint_group` auto-provisions a leaf group per self-service key mint, so the group tree grows at runtime and is not safe to return unbounded.
+`/groups` is paginated because `plan_mint_group` auto-provisions a leaf group per self-service key mint, so the group tree grows at runtime and is not safe to return unbounded. `GET /trust` pages the kernel's trust keys in instance, counterparty and item order, each counterparty directly before its own items.
 
-Numeric limits on legacy keys/groups/audit/versions lists are clamped to 1–1000. Groups/audit/versions use their default for malformed values; keys refuses malformed values. These existing parser differences remain part of v1.
+**Changed at revision 13** (nothing is migrated: a client re-reads from the first page). Before it, `/groups`, `/audit`, `/config/versions`, `/hooks` and `/plugins` answered a malformed `limit` with their default page instead of refusing it, only `/keys` refused it; the OpenAPI document described the `/groups` cursor as an unbound live offset; and `GET /trust` returned every key at once as `{keys}`. A cursor issued by an earlier engine for a list whose binding differs is refused with `cursor_mismatch` or `malformed_cursor`; restart that walk.
 
 ### Audit coverage and bounded range retrieval
 
-`GET /audit` remains the newest-first, filtered live offset inventory of the admin
-mutation ring (at most 1000 retained entries). Its additive `returned_from` and
+`GET /audit` is the newest-first (or, with `order=asc`, oldest-first feed), filtered
+keyset list of the admin audit (`semantics: "keyset"`). Its `returned_from` and
 `returned_to` identify the actual page bounds; `retained_from`, `retained_to` and
-`retention_limit` describe the unfiltered ring captured under the same lock.
-All these new exact quantities are decimal strings, with null bounds for empty sets.
-`semantics: "live_offset"` and `complete: false` explicitly prohibit treating a
-finished traversal as a complete audit. `truncated` means matching rows remained
-in that observation. Concurrent appends and evictions can duplicate or skip rows;
-a null `next_cursor` is only the observed end. A syntactically valid legacy offset
-cursor is not bound to its list or filters; foreign-token rejection is not promised.
+`retention_limit` describe the unfiltered view the page was cut from.
+All these exact quantities are decimal strings, with null bounds for empty sets.
+`truncated` means matching rows remained in that observation. A page resumes
+strictly after the last row's position, so concurrent appends never make a page
+repeat or skip a retained row; a null `next_cursor` ends a newest-first list.
+The cursor is bound to `/audit` and to the filters it was issued under (see
+Pagination above). `complete` is true only on an ascending read that caught up,
+and only for one chain.
 
 Every node writes its admin audit to a chain of its own (`chain` on each row: the
 node id, or `admin` for the single chain a 1.5.5 store carried); `seq` and
@@ -286,6 +296,7 @@ What a client does with it:
 | 11 | `engine_identity` on `GET /info` (`{identity, public_key, observed_at_ms, signature}`): proof of the identity the engine holds across restarts, under a key derived from `auth.signing_key`; see `GET /info` below |
 | 12 | The reason `config_candidate_refused` (400 `invalid_request`, `details: {cause, detail}`): a hook write (`POST /hooks`, `PUT` and `DELETE /hooks/{name}`, `PATCH /hooks/{name}/settings`) whose configuration candidate was refused other than by the edited hook's own open; `hook_no_ack` is declared on `POST /hooks` and `PUT /hooks/{name}` |
 | 13 | `GET /records` items name no `model` or `pool` member (RULES D.6: the core admin wire names no plane fact): a record's plane facts are its `attributes`, as its kind's `/kinds` `record_attributes` declare them (the llm plane: `model`, `pool`), and `attr.<name>=<value>` replaces the `model` filter (pre-release removal, like revisions 1 to 8) |
+| 13 | Every list is a keyset list bound to its query: `cursor_mismatch` (400) is declared on every paged list, `limit` is an integer parameter refused when malformed on every list, and `GET /trust` takes `cursor` and `limit` and answers `{items, next_cursor}` (replacing `{keys}`). See Pagination |
 
 ### Configuration form schemas
 
@@ -362,7 +373,7 @@ The 1.6.0 kernel verbs (each is served; every mutation is audited and spends the
 | `commit_upgrade` | `POST /api/v1/admin/commit-upgrade` | `full` | Commit the fleet to the release this node runs; a release this node does not run is refused. Honors `Idempotency-Key` |
 | `chain_break` | `POST /api/v1/admin/chain-break` | `full` | Deliberately break the journal chain (disaster recovery). `204` |
 | `store_restore` | `POST /api/v1/admin/store-restore` | `full` | Always refused: the configured store has no restore operation (a body without `backup_ref` is `400`; an admitted call is `503 unavailable`). Restore off-node with the store's own tooling |
-| `get_trust` | `GET /api/v1/admin/trust` | `read-only` | Every trust key in the kernel's trust book and its state: what it is approved at and what it was last sighted at |
+| `get_trust` | `GET /api/v1/admin/trust` | `read-only` | Every trust key in the kernel's trust book and its state: what it is approved at and what it was last sighted at. Paged like every list (`{items, next_cursor}`, `cursor`, `limit`; see Pagination) |
 | `trust_approve` | `POST /api/v1/admin/trust/approve` | `full` | Approve one trust key at what it was last sighted at. Durable across restart; idempotent with the optional `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`, declared on the operation in the OpenAPI document) |
 | `trust_revoke` | `POST /api/v1/admin/trust/revoke` | `full` | Revoke one trust key: refused until approved again. Durable across restart; idempotent with the optional `Idempotency-Key` header (as approve) |
 
