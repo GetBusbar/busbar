@@ -48,7 +48,7 @@ What stays per node:
 - **Circuit-breaker and target health.** Each node learns upstream health from its own traffic, on
   every plane. A new node re-learns within seconds; nothing needs sharing.
 - **Governance state in `store: memory` is per-instance; enforcement is per-node either
-  way.** The `store:` block is required in 1.6.0 (the first 1.6.0 boot of a 1.5.5 config inserts `store: {module: memory}`); `memory` is ephemeral RAM per instance. A cluster-shared
+  way.** The `store:` block is optional and literal in 1.6.0: absent means no store, and features that keep records are refused by name (BUSBAR-3120); the first 1.6.0 boot of a 1.5.5 config inserts `store: {module: memory}`; `memory` is ephemeral RAM per instance. A cluster-shared
   store plugin genuinely shares keys and the token ledger across N nodes (but
   NOT the durable audit log - see below), and each node's write-behind flush ships
   ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
