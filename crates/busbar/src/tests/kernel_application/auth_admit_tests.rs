@@ -226,34 +226,25 @@ async fn a_deployment_with_no_data_chain_admits_no_session() {
 /// The native auth owners a deployment's data chain verifies with, held for as long as its app
 /// is used.
 pub(super) struct NativeAuth {
-    _store: crate::root::min3_boot::fixture::Admitted,
     _serving: crate::root::min3_boot::fixture::ServingFixture,
     _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
 }
 
 /// `app` with the data chain over `names` installed as `App::native_data`, as root installs it:
 /// the `identity-providers` instances `cfg` configures, opened as serving opens them
-/// (`ServingFixture::auth`) through the images staged in `directory`.
+/// (`ServingFixture::auth`) through `serving`: the one open of the Store `app` holds (a second
+/// open of that Store never admits while its writer is live).
 pub(super) async fn with_native_data(
     app: busbar_kernel::state::App,
     cfg: &busbar_kernel::config::RootCfg,
-    directory: &std::path::Path,
+    serving: crate::root::min3_boot::fixture::ServingFixture,
     names: &[&str],
 ) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
-    let (store, serving) = crate::root::min3_boot::fixture::open(
-        cfg,
-        &crate::root::test_plugins::trusted_config(directory),
-        Arc::new(crate::root::door_steps::Rules::default())
-            as Arc<dyn busbar_kernel::appbuild::RootRules>,
-    )
-    .await
-    .expect("the actual root admits the configured auth products")
-    .admit_serving()
-    .await;
     let auth = serving
         .auth(cfg, &app)
         .await
         .expect("every configured identity provider opens as serving opens it");
+    auth.warm(names).await;
     let mut app = app;
     let epoch = app
         .config_generation
@@ -267,7 +258,6 @@ pub(super) async fn with_native_data(
     (
         Arc::new(app),
         NativeAuth {
-            _store: store,
             _serving: serving,
             _auth: auth,
         },
