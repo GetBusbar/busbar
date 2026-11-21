@@ -221,6 +221,7 @@ auth-admin-tokens = "busbar-auth-admin-tokens"
 auth-header = "busbar-auth-header"
 auth-sigv4 = "busbar-auth-sigv4"
 auth-oauth = "busbar-auth-oauth"
+hooks-ranking = "busbar-hook-ranking"
 
 # Core's source, which this distribution compiles: build.rs, src/main.rs and the root modules.
 [package.metadata.busbar.core]
@@ -267,6 +268,11 @@ plane-llm-door = "busbar-plane-llm"
 plane-mcp-door = "busbar-plane-mcp"
 plane-streaming = "busbar-plane-streaming"
 plane-a2a-door = "busbar-plane-a2a"
+# THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
+# crate's `PLUGIN` header) linked in every build on `min3-images`, the same image a dropped-in hook-ranking admits.
+# 044034749a dropped its door-era row with the `hooks` axis and nothing replaced it, so the default binary admitted
+# no ranking hook and refused every 1.5.5 pool naming a built-in strategy (BUSBAR-3111) that 1.5.5 routed by.
+hooks-ranking = "busbar-hook-ranking"
 
 # What each linked feature's crate registers (keyed by the feature, as the linked row is), axis by axis: `plane` (PLANE_DECLARATION + PLANE_HOOKS, joined
 # kernel-side), `protocols`, `protocol-seams`, `diagnostics`,
@@ -296,6 +302,7 @@ plane-a2a-door = "min3-images"
 secret-env = "min3-images"
 secret-file = "min3-images"
 store-memory = "min3-images"
+hooks-ranking = "min3-images"
 
 # A linked crate whose entry module is not `<crate>::linked`.
 [package.metadata.busbar.linked-entry]
@@ -578,6 +585,12 @@ path = "tests/apply_serves_the_new_providers_and_pools.rs"
 name = "e2e_1_5_5_fee_migrates"
 path = "tests/e2e_1_5_5_fee_migrates.rs"
 
+# Boots the real binary on a 1.5.5 document with root `models:` and no `pools:`, and reads the
+# config.yaml the first boot's upgrade writes.
+[[test]]
+name = "a_1_5_5_root_models_upgrade_is_written"
+path = "tests/a_1_5_5_root_models_upgrade_is_written.rs"
+
 # Boots the image's shipped default, which names the operator credential (`admin-tokens`).
 [[test]]
 name = "default_config_no_outbound"
@@ -592,10 +605,10 @@ members = ["."]
 
 [workspace.dependencies]
 busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "5e0afcdeaf1a8e5fd218e1ae122f08e17d5dc3cc" }
-busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "af810f4ab8152068aedfc4608f5207aaa826d618" }
+busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "866ba48118354123b06be367e9fc470b82dd94e0" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "ada0133f45a9a69a71a15615441aa0092038eb29" }
+busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "b150e3437f77d2910c53235bce448cc90aa071b5" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
@@ -664,12 +677,12 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9325a2fda51411ff2773af17fb89c8981fc0fc6e" }
-# Published MIN-3 MCP implementation, linked through its PLUGIN header. 1b41db8 (card/A2A-SIGHT-REBASE on
-# the line pin aca323b) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "1b41db8137f05c00e5b4ffce59945113300e848f" }
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. bbaca1a (card/A2A-SIGHT-REBASE on
+# the line pin c283684) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the server's tools/list.
+busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "bbaca1afc829418a4cb5e361c0a6b2407d16d55b" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
-busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "602b6d65796b9451c7afde32d5a75365b9f38583" }
+busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "2c8bb0839f676c9921c9a5ee802ac026e552b4ba" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. 1cf5f98 (card/A2A-CONNECT-SIGHT on
 # the line pin 51d391a) states W_SIGHT on its connect FORWARD: the operator's sighting fetch of the agent's card.
 busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "1cf5f9894f42f0f539d869238add3d29d36aea1c" }
@@ -746,7 +759,7 @@ metrics-util = { version = "0.20.4", default-features = false }
 #                      0.9.0 split the seam, the signer/verifier TRAITS with NO curve implementation
 #                      behind them (`JwsSigner`/`JwsVerifier` since 0.10.0, which generalised the
 #                      ES256-only `Es256Signer`/`Es256Verifier`). `jwt-p256` is deliberately ABSENT: busbar
-#                      already links `ring` through rustls and implements both traits over it
+#                      already links AWS-LC through busbar-crypto and implements both traits over it
 #                      (`oauth_as::signer`), so the RustCrypto P-256 stack — twenty packages, a
 #                      complete second elliptic-curve implementation — never enters the tree.
 #   consent            the consent seam and RFC 9470 step-up. An authorization endpoint that does
@@ -757,8 +770,8 @@ metrics-util = { version = "0.20.4", default-features = false }
 # RE-DERIVED at 1.0.0 against that release's own feature table (`cargo info oauth-as@1.0.0`), not
 # carried across. 0.9.3 → 1.0.0 renamed and split NONE of these four; it ADDED `jwt-rsa`,
 # `jwt-ed25519` and `jwt-ed25519-pkcs8` (off-by-default RS256/PS256 and EdDSA backends). They stay
-# off in 1.0.1: busbar signs and verifies ES256 only, over `ring`, and `jwt-rsa` would pull the `rsa` crate
-# with its RUSTSEC-2023-0071 signing advisory into a tree that has no use for it. `test-util` (the
+# off in 1.0.1: busbar signs and verifies ES256 only, over AWS-LC through busbar-crypto, and `jwt-rsa` would
+# pull the `rsa` crate with its RUSTSEC-2023-0071 signing advisory into a tree that has no use for it. `test-util` (the
 # signer/storage conformance harnesses, dev-dependencies only) is likewise unrenamed. The 1.0.1
 # patch retains these features and adds RFC 8252 loopback-port handling and dependency updates.
 #
@@ -769,7 +782,7 @@ metrics-util = { version = "0.20.4", default-features = false }
 #   par                RFC 9126 pushed authorization requests: the `/par` endpoint and the
 #                      `require_pushed_authorization_requests` flag FAPI 2.0 s5.3.2.2-3 mandates.
 #   dpop               RFC 9449 sender-constrained tokens (`cnf.jkt`), FAPI 2.0 s5.3.4-2. Verified
-#                      by the ES256 verifier busbar already installs over `ring`.
+#                      by the ES256 verifier busbar already installs over AWS-LC (busbar-crypto).
 #   client-assertion   RFC 7523 `private_key_jwt`, the profile's client authentication.
 #
 # The plain posture's RFC 8414 document stays the bytes it was: the server serves it with the
@@ -909,8 +922,6 @@ busbar-plugin-abi = { path = "../../crates/busbar-plugin-abi" }
 [patch.crates-io]
 # Adopted funded TLS output/ticket storage and actual wire provenance.
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "02181ad51e81f9cb33a0648117b03039274716a3" }
-# Dependency patches are effective only at the consuming workspace root.
-postgres-protocol = { git = "https://github.com/MattJackson/rust-postgres", rev = "247b38d60748e6b6157cdd3a8d9ee271fed6b16c" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
 h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
