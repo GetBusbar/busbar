@@ -169,6 +169,7 @@ static FACTS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         fee_units: &["per_request"],
         metric_families: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         record_kinds: &["note"],
         required_config_sections: &[],
         trust_keys: &[],

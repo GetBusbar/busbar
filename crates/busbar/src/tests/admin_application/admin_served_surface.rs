@@ -28,6 +28,12 @@ const BAD_ETAG: &str = "not-an-etag";
 const MISSING_KEY: &str = "vk_0000000000000000";
 /// A section key no core section and no other plane takes: the fixture plane's.
 const PROBE_SECTION: &str = "p095-probe";
+/// Well-formed keyset cursors (`k1.<op>.<filter digest>.<hex last key>`, key `a`) issued for
+/// another list, or under other filters, than the one each case sends them to.
+const GROUPS_CURSOR: &str = "k1.groups..61";
+const KEYS_CURSOR: &str = "k1.keys.0000000000000000.61";
+const AUDIT_CURSOR: &str = "k1.audit.0000000000000000.61";
+const PLUGINS_CURSOR: &str = "k1.plugins.0000000000000000.61";
 
 // ---------------------------------------------------------------------------------------------
 // The served actual root.
@@ -335,6 +341,8 @@ fn surface_cases() -> Vec<Case> {
     vec![
         // groups
         c!("groups_list_bad_cursor", "GET", "/groups", "/groups?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("groups_list_bad_limit", "GET", "/groups", "/groups?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("groups_list_foreign_cursor", "GET", "/groups", format!("/groups?cursor={KEYS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("groups_post_bad_body", "POST", "/groups", "/groups", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("groups_post_invalid_tree", "POST", "/groups", "/groups", None, Some(r#"{"name":"x","config":{"parent":"ghost"}}"#), BAD, INVALID, "invalid_tree"),
         c!("groups_post_base_defined", "POST", "/groups", "/groups", None, Some(r#"{"name":"team","config":{}}"#), CONFLICT, TERMINAL, "base_defined"),
@@ -361,6 +369,9 @@ fn surface_cases() -> Vec<Case> {
         c!("groups_delete_bound_keys", "DELETE", "/groups/{name}", "/groups/bound", None, None, CONFLICT, TERMINAL, "bound_keys"),
         c!("groups_delete_stale", "DELETE", "/groups/{name}", "/groups/og", Some(STALE), None, CONFLICT, VERSION, "stale_if_match"),
         // hooks (no hook is defined: every named hook is unknown)
+        c!("hooks_list_bad_limit", "GET", "/hooks", "/hooks?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("hooks_list_bad_cursor", "GET", "/hooks", "/hooks?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("hooks_list_foreign_cursor", "GET", "/hooks", format!("/hooks?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("hooks_post_bad_body", "POST", "/hooks", "/hooks", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("hooks_post_bad_if_match", "POST", "/hooks", "/hooks", Some(BAD_ETAG), Some(r#"{"name":"h","config":{}}"#), BAD, INVALID, "malformed_if_match"),
         c!("hooks_post_stale", "POST", "/hooks", "/hooks", Some(STALE), Some(r#"{"name":"h","config":{}}"#), CONFLICT, VERSION, "stale_if_match"),
@@ -401,6 +412,8 @@ fn surface_cases() -> Vec<Case> {
         c!("diff_missing_query", "GET", "/config/diff", "/config/diff", None, None, BAD, INVALID, "missing_required_query"),
         c!("diff_unknown", "GET", "/config/diff", "/config/diff?from=900&to=901", None, None, MISSING, NOT_FOUND, "unknown_resource"),
         c!("versions_bad_cursor", "GET", "/config/versions", "/config/versions?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("versions_bad_limit", "GET", "/config/versions", "/config/versions?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("versions_foreign_cursor", "GET", "/config/versions", format!("/config/versions?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("version_non_numeric", "GET", "/config/versions/{v}", "/config/versions/abc", None, None, BAD, INVALID, "non_numeric_path"),
         c!("version_unknown", "GET", "/config/versions/{v}", "/config/versions/424242", None, None, MISSING, NOT_FOUND, "unknown_resource"),
         c!("admin_auth_bad_body", "PUT", "/admin-auth", "/admin-auth", None, Some("{"), BAD, INVALID, "malformed_body"),
@@ -420,16 +433,39 @@ fn surface_cases() -> Vec<Case> {
         c!("audit_bad_cursor", "GET", "/audit", "/audit?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
         c!("audit_keys_bad_cursor", "GET", "/audit/keys", "/audit/keys?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
         c!("rate_history_bad_cursor", "GET", "/ledger/rate-history", "/ledger/rate-history?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("audit_bad_limit", "GET", "/audit", "/audit?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        // An `/audit` cursor bound to other filters than `action=hook`.
+        c!("audit_refiltered_cursor", "GET", "/audit", format!("/audit?action=hook&cursor={AUDIT_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
+        c!("audit_keys_bad_limit", "GET", "/audit/keys", "/audit/keys?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("audit_keys_foreign_cursor", "GET", "/audit/keys", format!("/audit/keys?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
+        c!("rate_history_bad_limit", "GET", "/ledger/rate-history", "/ledger/rate-history?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("rate_history_foreign_cursor", "GET", "/ledger/rate-history", format!("/ledger/rate-history?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
+        c!("trust_list_bad_limit", "GET", "/trust", "/trust?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("trust_list_bad_cursor", "GET", "/trust", "/trust?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("trust_list_foreign_cursor", "GET", "/trust", format!("/trust?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("kinds_bad_category", "GET", "/kinds", "/kinds?category=maybe", None, None, BAD, INVALID, "invalid_query_value"),
         c!("kinds_bad_cursor", "GET", "/kinds", "/kinds?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("kinds_foreign_cursor", "GET", "/kinds", format!("/kinds?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
+        c!("instances_bad_limit", "GET", "/kinds/{kind}/instances", "/kinds/core/instances?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("instances_bad_cursor", "GET", "/kinds/{kind}/instances", "/kinds/core/instances?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("instances_foreign_cursor", "GET", "/kinds/{kind}/instances", format!("/kinds/core/instances?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("kind_unknown", "GET", "/kinds/{kind}/instances", "/kinds/nosuch/instances", None, None, MISSING, NOT_FOUND, "unknown_resource"),
         c!("instance_unknown", "GET", "/kinds/{kind}/instances/{id}", "/kinds/core/instances/ghost", None, None, MISSING, NOT_FOUND, "unknown_resource"),
         c!("view_unknown", "GET", "/kinds/{kind}/instances/{id}/views/{view}", "/kinds/core/instances/ghost/views/nosuch", None, None, MISSING, NOT_FOUND, "unknown_resource"),
+        c!("view_bad_limit", "GET", "/kinds/{kind}/instances/{id}/views/{view}", "/kinds/core/instances/ghost/views/nosuch?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("view_bad_cursor", "GET", "/kinds/{kind}/instances/{id}/views/{view}", "/kinds/core/instances/ghost/views/nosuch?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("view_foreign_cursor", "GET", "/kinds/{kind}/instances/{id}/views/{view}", format!("/kinds/core/instances/ghost/views/nosuch?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("usage_bad_window", "GET", "/usage", "/usage?window=soon", None, None, BAD, INVALID, "invalid_query_value"),
         c!("usage_bad_cursor", "GET", "/usage", "/usage?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("usage_bad_limit", "GET", "/usage", "/usage?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("usage_foreign_cursor", "GET", "/usage", format!("/usage?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("operation_unknown", "GET", "/operations/{key}", "/operations/no-such-operation", None, None, MISSING, NOT_FOUND, "unknown_resource"),
         // plugins
         c!("plugins_missing_type", "GET", "/plugins", "/plugins", None, None, BAD, INVALID, "missing_required_query"),
+        c!("plugins_list_bad_limit", "GET", "/plugins", "/plugins?type=auth&limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("plugins_list_bad_cursor", "GET", "/plugins", "/plugins?type=auth&cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        // A `/plugins` cursor bound to other filters than `type=hooks`.
+        c!("plugins_list_refiltered_cursor", "GET", "/plugins", format!("/plugins?type=hooks&cursor={PLUGINS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("plugins_post_bad_body", "POST", "/plugins", "/plugins", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("plugins_inspect_bad_body", "POST", "/plugins/inspect", "/plugins/inspect", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("plugin_schema_bad_source", "GET", "/plugins/{file}/schema", "/plugins/ghost.tar.gz/schema?source=unknown", None, None, BAD, INVALID, "invalid_query_value"),
@@ -443,6 +479,8 @@ fn surface_cases() -> Vec<Case> {
         c!("recovery_resolve_bad_body", "POST", "/ledger/recovery/resolve", "/ledger/recovery/resolve", None, Some("{"), BAD, INVALID, "malformed_body"),
         // keys
         c!("keys_list_bad_cursor", "GET", "/keys", "/keys?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
+        c!("keys_list_bad_limit", "GET", "/keys", "/keys?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
+        c!("keys_list_foreign_cursor", "GET", "/keys", format!("/keys?cursor={GROUPS_CURSOR}"), None, None, BAD, INVALID, "cursor_mismatch"),
         c!("keys_list_bad_enabled", "GET", "/keys", "/keys?enabled=maybe", None, None, BAD, INVALID, "invalid_query_value"),
         c!("mint_bad_body", "POST", "/keys", "/keys", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("mint_overlong_name", "POST", "/keys", "/keys", None, Some(format!(r#"{{"name":"{}"}}"#, "n".repeat(4096)).as_str()), BAD, INVALID, "overlong"),
@@ -1122,6 +1160,7 @@ static PROBE: PlaneDecl = PlaneDecl {
         required_config_sections: &[],
         trust_keys: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         caller_credential_refusal: None,
     },
     wire_format_names: |_| &["p09542probe"],
