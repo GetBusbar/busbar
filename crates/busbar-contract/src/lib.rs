@@ -2,36 +2,57 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The plugin-visible contract, and nothing else: the traits a plugin implements, the closed
+//!
+//! THE SEAM SURFACE: every module below states its side. `PLUGIN INTERFACE` modules (with `abi/`)
+//! are the seam a plugin builds against. `HOST-SIDE` modules (`auth`, `auth_calls`, `conn`,
+//! `host_records`, `observation`, `services`) are core's own: a plugin-facing module never names
+//! one, so their types may change without touching the seam. `HOST-SIDE RE-EXPORTS` modules
+//! (`digest`, `extensions`, `measurement`, `observe`, `rendering`, `route`) are core's names for
+//! definitions in `abi/` and hold none of their own. The source rule `seam_surface` holds this.
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
 
 #[allow(missing_docs)]
+/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod auth;
+/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod digest;
+/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod extensions;
+/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod measurement;
+/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod observation;
+/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod observe;
+/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod rendering;
+/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod route;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod versions;
 /// The one crypto API (CRYPTO-SEAM): every hash, MAC, key, signature, random draw and TLS config.
 pub use busbar_crypto as crypto;
+/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod auth_calls;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod authz;
 
 #[allow(unsafe_code, missing_docs, missing_debug_implementations)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod abi;
 
 #[cfg(any(test, feature = "test-support"))]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod abi_scan;
 
 /// The Q24 wipe proof (`WipeProof`): the one home of the scan this crate's own wipe tests and the
 /// plugin test facade (`busbar_plugin_test::canary_scan`) both use. Test-only: it rides
 /// `test-support`.
 #[cfg(any(test, feature = "test-support"))]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod canary_scan;
 
 #[cfg(test)]
@@ -42,6 +63,7 @@ mod alloc_counter;
 /// under the test build's counting allocator without allocating.
 #[cfg(feature = "test-support")]
 #[allow(unsafe_code, missing_docs, missing_debug_implementations)]
+/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod size_census {
     use std::alloc::{GlobalAlloc, Layout};
     use std::sync::atomic::{AtomicI64, Ordering};
@@ -61,18 +83,18 @@ pub mod size_census {
         }
     }
 
-    /// Stacks of the 177..=192 B blocks allocated while `TRACE` is set and still live, with their
-    /// live counts: a block freed again leaves its stack's count.
+    /// Stacks of the 225..=240 B and over-8 KiB blocks allocated while `TRACE` is set and still
+    /// live, with their live counts and bytes: a block freed again leaves its stack.
     pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static STACKS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
-    /// The traced blocks still live: address to its stack's index in `STACKS`.
-    static LIVE: std::sync::Mutex<std::collections::BTreeMap<usize, usize>> =
+    static STACKS: std::sync::Mutex<Vec<(String, u32, usize)>> = std::sync::Mutex::new(Vec::new());
+    /// The traced blocks still live: address to its stack's index in `STACKS` and its size.
+    static LIVE: std::sync::Mutex<std::collections::BTreeMap<usize, (usize, usize)>> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
     static TRACKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     thread_local! { static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
     fn traced(size: usize) -> bool {
-        (177..=192).contains(&size)
+        (225..=240).contains(&size) || size > 8192
     }
 
     /// Runs `step` unless this thread is already inside the census (its own allocations).
@@ -103,17 +125,18 @@ pub mod size_census {
             let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
                 return;
             };
-            let at = match stacks.iter().position(|(seen, _)| *seen == key) {
+            let at = match stacks.iter().position(|(seen, _, _)| *seen == key) {
                 Some(at) => at,
                 None => {
-                    stacks.push((key, 0));
+                    stacks.push((key, 0, 0));
                     stacks.len() - 1
                 }
             };
             if let Some(row) = stacks.get_mut(at) {
                 row.1 += 1;
+                row.2 += size;
             }
-            if live.insert(block, at).is_none() {
+            if live.insert(block, (at, size)).is_none() {
                 TRACKED.fetch_add(1, Ordering::Relaxed);
             }
         });
@@ -127,17 +150,19 @@ pub mod size_census {
             let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
                 return;
             };
-            if let Some(at) = live.remove(&block) {
+            if let Some((at, size)) = live.remove(&block) {
                 TRACKED.fetch_sub(1, Ordering::Relaxed);
                 if let Some(row) = stacks.get_mut(at) {
                     row.1 = row.1.saturating_sub(1);
+                    row.2 = row.2.saturating_sub(size);
                 }
             }
         });
     }
 
-    /// The stacks of the traced blocks still live, most first; clears the census.
-    pub fn take_stacks() -> Vec<(String, u32)> {
+    /// The stacks of the traced blocks still live (count, bytes), most bytes first; clears the
+    /// census.
+    pub fn take_stacks() -> Vec<(String, u32, usize)> {
         let mut rows = Vec::new();
         outside(|| {
             let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
@@ -148,7 +173,7 @@ pub mod size_census {
             TRACKED.store(0, Ordering::Relaxed);
         });
         rows.retain(|row| row.1 > 0);
-        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
         rows
     }
 
@@ -263,93 +288,155 @@ pub mod size_census {
 mod support;
 
 #[allow(missing_docs, missing_debug_implementations)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod billing;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod bounded;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod caps;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod civil;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod clock;
 #[allow(missing_docs, missing_debug_implementations)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod codec;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod config;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod config_time;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod confined_path;
+/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod conn;
 pub use busbar_count::count;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod dest;
 
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod diagnostic;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod duration;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod export_calls;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod export_stream;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod framing_scope;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod grammar;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod header;
 
 #[allow(missing_docs, missing_debug_implementations)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod hook_wire;
 #[allow(missing_docs)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod hooks;
+/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod host_records;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod ids;
 
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod json;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod jsonrpc;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod kept;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod kinds;
 
 #[allow(missing_docs, missing_debug_implementations)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod media;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod mono_instant;
 
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod net;
 #[allow(missing_docs)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod operation;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod persistence;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod plane;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod plane_calls;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod plugin;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod plugin_rows;
 #[allow(missing_docs, missing_debug_implementations)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod protocol;
 
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod provider_keys;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod redacted;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod response_delivery;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod retry;
 
 #[allow(missing_docs)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod records;
 #[allow(missing_docs)]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secret;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secure;
 
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secret_ref;
 /// Settings sensitivity: every plugin setting is sensitive unless its schema declares it public.
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod settings_public;
 
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod plugin_settings;
 
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secret_fields;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod section;
 /// SemVer 2.0 precedence for plugin version floors (#359 SEC-L11); owned by the artifact metadata
 /// crate so the standalone artifact verifier compares floors with the same one comparator.
 pub use busbar_artifact_metadata::semver;
+/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod services;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod signal;
 
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod spans;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod stage_probe;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod storage;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod surface;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod transport;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod unit;
 /// The config stamp and the one upgrade line for a refused pre-1.6.0 config (MIGRATE-ON-BOOT).
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod upgrade;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod upstream;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod vocab;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod wire;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod work_count;
 /// YAML: serde-saphyr pinned to 1.5.5's meaning, with ciborium's ordered `Value` as the tree.
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod yaml;
 
 /// THE HEADER VOCABULARY the protocol-seam shapes name (`HeaderMap`, `HeaderName`, `HeaderValue`,

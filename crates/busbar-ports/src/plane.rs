@@ -390,6 +390,14 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         None
     }
+    /// The money units `route` may charge (D_ROUTE_CHARGES), if it states them: a subset of the
+    /// plane's declared usage classes, empty for a counted unit (grant, limits and audit, no money).
+    /// `None` is "not stated": the route charges every declared class (fails closed), so no route
+    /// written before the item moves less money than it did.
+    fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
+        let _ = route;
+        None
+    }
     /// The `WWW-Authenticate` text `route` states for its refusal (D_ROUTE_CHALLENGE), if any.
     fn route_challenge(&self, route: u32) -> Option<&str> {
         let _ = route;
@@ -472,6 +480,13 @@ pub trait PlanePort: Send + Sync + 'static {
     /// Additive: a port that predates the item states none.
     fn checked_kinds(&self) -> &[Box<str>] {
         &[]
+    }
+    /// D_MOUNT: the path below core's `public_url` at which the plane instance is one protected
+    /// resource. Core binds the instance's routes to `<public_url><mount>` unless the operator wrote
+    /// its audience, and mounts no route that reads a caller's credential where it cannot name that
+    /// resource. Additive: a port that predates the item states none.
+    fn mount(&self) -> Option<&str> {
+        None
     }
     /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its dialect, those
     /// core decides before any caller is verified included. Additive: a port that predates the item

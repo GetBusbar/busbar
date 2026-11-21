@@ -107,7 +107,14 @@ pub(crate) async fn open(
         images.images.clone(),
     )?;
     let configured = configured(cfg, &[])?;
-    let specs = specifications(&configured, cfg.public_url.as_deref(), false);
+    // No plane opens here with route auth facts written.
+    let no_route_auth = std::collections::BTreeMap::new();
+    let specs = specifications(
+        &configured,
+        cfg.public_url.as_deref(),
+        &no_route_auth,
+        false,
+    );
     let mut core_modules = busbar_kernel::appbuild::core_secret_modules(cfg);
     core_modules.extend(
         configured
