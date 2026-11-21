@@ -723,3 +723,54 @@ fn native_cached_config_cannot_survive_operator_anchor_withdrawal() {
         Some(busbar_plugin_abi::host_side::needs::NeedErr::Tls)
     );
 }
+
+// ---- rule 37: a Need carrying its own CA is a pinned destination -----------------------------
+
+/// Rule 37 (the OIDC issuer egress class): a Need that carries the instance's own CA (auth-oidc's issuer documents
+/// when `ca_cert_pem` is set) names a pinned destination of the operator's own, trusted with that CA alone. The
+/// policy roots beside it (the bundled public roots, the global `trust_anchors`, a matched entry's anchors even with
+/// `include_roots`) verify nothing on that dial. The same store, dialled by a Need with no CA of its own, keeps the
+/// policy roots and refuses the private CA. `Public` stands in for a public root: it is a global anchor, which the
+/// store composes in the same step as the bundled roots.
+#[test]
+fn a_need_carrying_its_own_ca_trusts_that_ca_alone() {
+    let public = ca("Stand-in Public Root");
+    let operator = ca("Operator Destination CA");
+    let issuer = ca("Issuer CA");
+    let s = build(&format!(
+        "trust_anchors: [{}]\ndestinations:\n  - match: idp.corp.example\n    trust_anchors: [{}]\n    include_roots: true\n",
+        inline(&public.pem()),
+        inline(&operator.pem()),
+    ))
+    .expect("store");
+    let pinned = need_plan(Some(&issuer));
+    for host in ["login.example.com", "idp.corp.example"] {
+        let c = s
+            .config_for_need(host, &pinned, &[])
+            .expect("the Need's CA composes");
+        handshake(c.clone(), host, issuer.issue(host))
+            .expect("a server chaining to the Need's own CA verifies");
+        assert!(
+            handshake(c.clone(), host, public.issue(host)).is_err(),
+            "{host}: a chain to a policy root is refused when the Need carries its own CA"
+        );
+        assert!(
+            handshake(c, host, operator.issue(host)).is_err(),
+            "{host}: a matched entry's anchors are not the Need's CA"
+        );
+    }
+    let open = need_plan(None);
+    let c = s
+        .config_for_need("login.example.com", &open, &[])
+        .expect("policy roots");
+    handshake(
+        c.clone(),
+        "login.example.com",
+        public.issue("login.example.com"),
+    )
+    .expect("without a CA of its own the Need keeps the policy roots");
+    assert!(
+        handshake(c, "login.example.com", issuer.issue("login.example.com")).is_err(),
+        "without a CA of its own the private CA verifies nothing"
+    );
+}

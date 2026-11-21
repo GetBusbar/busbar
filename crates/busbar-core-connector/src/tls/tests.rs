@@ -9,6 +9,7 @@ use busbar_kernel::config::secret::SecretResolver;
 use busbar_kernel::config::SecretRef;
 use rustls::pki_types::pem::PemObject;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::compat::TokioAsyncReadCompatExt;
 
 /// Generate a self-signed server cert for `localhost`. Returns (cert_pem, key_pem).
 fn gen_self_signed() -> (String, String) {
