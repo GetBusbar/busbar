@@ -591,12 +591,21 @@ impl Arena {
 
 // ---- instances ----
 
+/// How the host runs the cancel a dropped [`Session`] makes (IF §10.4): `scope(owner, cancel)` calls `cancel`
+/// exactly once, inside the host's entry scope for `owner` (its owner slot and watchdog word, as a chain's
+/// cancel runs), and handles the status it answers (FAULT or an unknown status is the instance's fault).
+/// This crate knows no owner, watchdog or fault sink, so the host hands them in once per instance
+/// ([`Instance::with_cancel_scope`]); an instance without one cancels plainly and drops the status.
+pub type CancelScope = fn(owner: u32, cancel: &mut dyn FnMut() -> Status);
+
 /// A live plugin instance (IF §10.4). Built only from the INSTANCE record of an `open` answer this crate
 /// made; calls take `&self`, and `Drop` is the only `close`, so a close never overlaps a call.
 pub struct Instance<K: Kind> {
     inst: usize,
     host: &'static Host,
     image: Admitted,
+    /// The owner and scope every session of this instance cancels under (see [`CancelScope`]).
+    cancel_scope: Option<(u32, CancelScope)>,
     _k: PhantomData<fn() -> K>,
 }
 
@@ -640,8 +649,18 @@ impl<K: Kind> Instance<K> {
             inst,
             host,
             image,
+            cancel_scope: None,
             _k: PhantomData,
         })
+    }
+
+    /// The owner and scope every session of this instance cancels under when its handle is dropped (see
+    /// [`CancelScope`]). The host sets it once, when it takes the instance from the `open` answer, before any
+    /// session exists.
+    #[must_use]
+    pub fn with_cancel_scope(mut self, owner: u32, scope: CancelScope) -> Self {
+        self.cancel_scope = Some((owner, scope));
+        self
     }
 
     /// The image this instance runs in.
@@ -764,9 +783,21 @@ impl<K: Kind> Session<K> {
 }
 
 impl<K: Kind> Drop for Session<K> {
+    /// Cancels the session (unless `end` consumed it) inside the host's [`CancelScope`] for its instance, so
+    /// the plugin's `cancel` runs as its owner and watched, and a FAULT it answers (a panicking session
+    /// `Drop`) reaches the host's fault sink instead of being dropped here.
     fn drop(&mut self) {
-        if self.tok != 0 {
-            let _ = cancel_raw(self.inst.image.header(), self.inst.ptr(), self.tok);
+        let tok = core::mem::replace(&mut self.tok, 0);
+        if tok == 0 {
+            return;
+        }
+        let (header, inst) = (self.inst.image.header(), self.inst.ptr());
+        let mut cancel = || cancel_raw(header, inst, tok);
+        match self.inst.cancel_scope {
+            Some((owner, scope)) => scope(owner, &mut cancel),
+            None => {
+                let _ = cancel();
+            }
         }
     }
 }
@@ -1526,5 +1557,45 @@ mod call_tests {
             (sessions + 1, chains + 2),
             "its own cancel drops it, once"
         );
+    }
+
+    std::thread_local! {
+        /// What [`record_scope`] saw: (owner, the status `cancel` answered).
+        static SCOPED: RefCell<Vec<(u32, Status)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn record_scope(owner: u32, cancel: &mut dyn FnMut() -> Status) {
+        let status = cancel();
+        SCOPED.with_borrow_mut(|seen| seen.push((owner, status)));
+    }
+
+    /// GetBusbar/busbar#271 (busbar-ffi half): a dropped session's cancel runs once, inside the scope its
+    /// instance was given, as that scope's owner, and the scope gets the status the plugin answered (so the
+    /// host can report a FAULT); `end` leaves nothing to cancel; an instance without a scope still cancels.
+    #[test]
+    fn a_dropped_session_cancels_inside_its_instances_scope() {
+        let inst = Arc::new(opened().with_cancel_scope(7, record_scope));
+        let (sessions, chains) = drops();
+        let session = open_session(&inst, 0);
+        drop(session);
+        assert_eq!(drops(), (sessions + 1, chains), "the cancel dropped it");
+        assert_eq!(
+            SCOPED.with_borrow_mut(core::mem::take),
+            [(7, Status::OK)],
+            "one cancel, through the scope, with its status"
+        );
+
+        let session = open_session(&inst, 0);
+        assert_eq!(session.end(ENDS, &Call::EMPTY, &mut lease()), Status::OK);
+        assert_eq!(drops(), (sessions + 2, chains));
+        assert!(
+            SCOPED.with_borrow_mut(core::mem::take).is_empty(),
+            "an ended session is not cancelled"
+        );
+
+        let plain = instance();
+        drop(open_session(&plain, 0));
+        assert_eq!(drops(), (sessions + 3, chains), "no scope: a plain cancel");
+        assert!(SCOPED.with_borrow_mut(core::mem::take).is_empty());
     }
 }
