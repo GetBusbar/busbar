@@ -136,6 +136,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_fees: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
+        plane_reserved: Default::default(),
         plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
         store: None,
@@ -3011,6 +3012,25 @@ fn records_refuse_unknown_fields_and_bad_names() {
         "proxy-authorization",
         "x-api-key",
     ] {
+        let refused = parse_records(&format!("records:\n  labels: [{credential}]\n"))
+            .expect_err("a credential header is never sealed");
+        assert!(
+            refused.contains("records.labels"),
+            "{credential}: {refused}"
+        );
+    }
+}
+
+/// C18: a record label is sealed into the audit chain and published, so it never names any head
+/// field core treats as a client's credential: every `CLIENT_CREDENTIAL_FIELDS` name (the one
+/// list), vendor key fields and the DPoP proof included, not a narrower copy of it.
+#[test]
+fn records_labels_refuse_every_client_credential_field() {
+    for credential in crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS
+        .iter()
+        .copied()
+        .chain(["X-Goog-Api-Key", "DPoP"])
+    {
         let refused = parse_records(&format!("records:\n  labels: [{credential}]\n"))
             .expect_err("a credential header is never sealed");
         assert!(
