@@ -44,7 +44,11 @@ until it reaches `Format(target)`. When no step reads the current grammar, the c
    `CONFIG_FORMAT`). In `ops` (`ops::Op`), plain moves, removals, refusals and reports go in the
    table. Anything that needs a condition goes in `run`, a typed pass that edits the template tree
    and writes through `Work::rewrite`. That is the patch writer under proof four, so every edit
-   must be claimed by a `Change` the step recorded (`Work::record`).
+   must be claimed by a `Change` the step recorded (`Work::record`). In 1.6.0 the only step,
+   `STEPS[0]`, has an empty op table and does its whole conversion in `run` (writing through
+   `patch::rewrite`), so `Step::ops`, `Step::apply_ops`, `Work::record` and `Work::rewrite` are
+   compiled only under `#[cfg(test)]`: the first step that uses them must lift that gate, or its
+   op table runs in tests and is skipped in a release build.
 3. Pin the new grammar: `BLESS_FORMAT_PIN=1 cargo test -p busbar-migrate --test release_table`
    (run it in CI), then review `formats/2/grammar.txt`.
 4. Add fixtures and tests: a format-1 fixture beside the existing ones under `src/tests/golden/`,
