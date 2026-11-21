@@ -206,6 +206,12 @@ Most secrets never need `${VAR}` interpolation at all: credential fields are sec
 (`{ env: VAR }` / `{ file: /path }` / `{ module: <secret-plugin> }`) resolved by the secret
 subsystem at boot. Interpolation remains for non-secret values (hosts, paths, names).
 
+While busbar runs, every secret a plugin reads through its secret handle is re-read every 30
+seconds (a leased value renews at its lease end instead): a rotated `{ file: }` secret reaches the
+plugin's next read with no reload, and the value it replaced stays masked in the plugin's logs. A
+re-read that fails keeps the old value and reports
+[BUSBAR-8028](diagnostics.md#plugin-credential-rotation-failed).
+
 ### Error cases
 
 | Situation | Behavior |
