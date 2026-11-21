@@ -81,9 +81,10 @@ async fn a_stuck_mint_or_rotate_is_refused_in_flight_however_old_its_sentinel() 
         .as_ref()
         .expect("the actual Store governance is present")
         .clone();
-    let cache = Arc::new(busbar_core_admin::keys::KeyReplayCache::new());
     let served = prepared.serve(app).await;
-    let (addr, handle, _book) = served.into_parts();
+    let (addr, handle, kept) = served.into_parts();
+    // The served surface answers from this very cache, so the sentinels below are the ones it meets.
+    let cache = Arc::clone(kept.replays());
     let client = reqwest::Client::new();
     let keys_url = format!("http://{addr}/api/v1/admin/keys");
 
