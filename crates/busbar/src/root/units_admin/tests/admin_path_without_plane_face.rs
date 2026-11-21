@@ -46,6 +46,10 @@ impl busbar_kernel_identity::RevocationView for ADirectoryThatMintedIt {
 }
 
 fn a_door_that_identifies_the_operator() -> crate::root::units_admin::AdminDoorFn {
+    // The door names the operator by the bound principal id, so the operator binds first: read
+    // before the binding, the id is not the one the door later compares against and it grants
+    // nothing.
+    crate::root::test_plugins::bind_operator();
     crate::root::units_admin::door_identifying(
         THE_OPERATORS_CREDENTIAL,
         busbar_kernel::config::operator_principal_id(),
