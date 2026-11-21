@@ -367,3 +367,38 @@ fn an_auth_verify_that_macs_its_body_over_parts_adds_no_heap_call() {
         "auth verify with an HMAC over parts of a 64 KiB body: the Identity's records and Arc, nothing else"
     );
 }
+
+/// C-VERDICT-CACHE (a): a hit answers the cached identity with no heap call (one `Arc` clone under the
+/// instance's read lock), so a cached bearer costs the request nothing on the heap.
+#[test]
+fn a_verdict_cache_hit_makes_no_heap_call() {
+    use busbar_kernel::auth::chain_run::Verdict;
+    use busbar_kernel::auth::verdicts::{
+        CredentialHash, VerdictCache, VerdictGet, VerdictKey, VerdictPolicy, Verdicts,
+    };
+    use busbar_ports::auth::Identity;
+
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cache = Verdicts::new(VerdictPolicy::default());
+    let key = VerdictKey {
+        auth_instance: 7,
+        policy_epoch: 1,
+        credential: CredentialHash([0x5a; 32]),
+    };
+    match cache.begin(key, 1_000) {
+        VerdictGet::Lead(lead) => {
+            lead.settle(&Ok(Verdict::Identity(Identity::of_subject("ada"))), 1_000)
+        }
+        _ => panic!("a cold key leads"),
+    }
+    assert_eq!(cache.keys(7), 1, "the identity filled");
+    let hit = heap_calls(|| match cache.begin(black_box(key), 1_100) {
+        VerdictGet::Hit(identity) => {
+            black_box(identity);
+        }
+        _ => panic!("a fresh entry is a hit"),
+    });
+    assert_eq!(hit, 0, "a verdict cache hit makes no heap call");
+}
