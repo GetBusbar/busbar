@@ -715,6 +715,7 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
 async fn connect_refused<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     url: &str,
+    resolver: &Resolver<'_>,
     effects: &dyn Effects,
 ) -> Result<Option<Vec<ToClient>>, SessionError> {
     let refusal = crate::refusal::ClientRefusal {
@@ -726,7 +727,15 @@ async fn connect_refused<K: Calls + ?Sized>(
     crate::connections::connect_required(&mut bytes, &refusal, url)
         .map_err(|_| SessionError::Encode)?;
     let mut fed = Fed::default();
-    step(task, &mut fed, P_ERROR, bytes.as_bytes(), effects).await?;
+    step(
+        task,
+        &mut fed,
+        P_ERROR,
+        bytes.as_bytes(),
+        Some(resolver),
+        effects,
+    )
+    .await?;
     let answered = fed.began || !fed.client.is_empty() || fed.gone;
     Ok((answered && !failing(fed.attempt.as_ref())).then_some(fed.client))
 }
@@ -842,7 +851,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 Err(_) => {
                     task.finish_attempt()?;
                     if let Some(url) = members.connect_required() {
-                        if let Some(client) = connect_refused(task, &url, effects).await? {
+                        if let Some(client) = connect_refused(task, &url, resolver, effects).await?
+                        {
                             return Ok(Attempted::Refused { client, attempts });
                         }
                     }
@@ -865,7 +875,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             effects.dialled();
             let Ok(reply) = send.open(&member, exchange).await else {
                 if let Some(url) = members.connect_required() {
-                    if let Some(client) = connect_refused(task, &url, effects).await? {
+                    if let Some(client) = connect_refused(task, &url, resolver, effects).await? {
                         return Ok(Attempted::Refused { client, attempts });
                     }
                 }
