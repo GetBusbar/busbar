@@ -312,7 +312,7 @@ async fn invoke(
                 error_rate_ppm: 0,
                 breaker: 0,
                 rate_headroom_ppm: 0,
-                _r: 0,
+                latency_p95_ms: 0,
                 weight: facts.weight,
                 available_concurrency: u32::try_from(facts.available_concurrency)
                     .unwrap_or(u32::MAX),
