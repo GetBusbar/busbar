@@ -11,7 +11,7 @@
 //!   `conns::framed_stream::session::tests::core_refuses_a_stream_with_e_refuse_status_and_the_head_sent_flag`
 //!   (`emit(stream, E_REFUSE, 429 | E_REFUSE_HEAD_SENT, "budget")` after the head, `503` with no flag before it, a
 //!   status outside 400..=599 never sent) and `a_held_stream_takes_no_emit_but_a_reset_or_a_refusal`.
-//! - `pre_101_refusals_on_an_upgrade_route`: busbar (root) `root::listener_native_upgrade::tests::`
+//! - `pre_101_refusals_on_an_upgrade_route`: busbar (root) `root::listener_native::upgrade::tests::`
 //!   `a_request_that_does_not_ask_to_switch_is_refused_400_whatever_the_listener_has`,
 //!   `with_no_websocket_transport_an_upgrade_is_refused_501` and
 //!   `an_upgrade_on_a_later_request_of_its_connection_is_refused_before_any_101`, and busbar-default

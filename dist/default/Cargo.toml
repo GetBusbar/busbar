@@ -221,6 +221,7 @@ auth-admin-tokens = "busbar-auth-admin-tokens"
 auth-header = "busbar-auth-header"
 auth-sigv4 = "busbar-auth-sigv4"
 auth-oauth = "busbar-auth-oauth"
+hooks-ranking = "busbar-hook-ranking"
 
 # Core's source, which this distribution compiles: build.rs, src/main.rs and the root modules.
 [package.metadata.busbar.core]
@@ -267,6 +268,11 @@ plane-llm-door = "busbar-plane-llm"
 plane-mcp-door = "busbar-plane-mcp"
 plane-streaming = "busbar-plane-streaming"
 plane-a2a-door = "busbar-plane-a2a"
+# THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
+# crate's `PLUGIN` header) linked in every build on `min3-images`, the same image a dropped-in hook-ranking admits.
+# 044034749a dropped its door-era row with the `hooks` axis and nothing replaced it, so the default binary admitted
+# no ranking hook and refused every 1.5.5 pool naming a built-in strategy (BUSBAR-3111) that 1.5.5 routed by.
+hooks-ranking = "busbar-hook-ranking"
 
 # What each linked feature's crate registers (keyed by the feature, as the linked row is), axis by axis: `plane` (PLANE_DECLARATION + PLANE_HOOKS, joined
 # kernel-side), `protocols`, `protocol-seams`, `diagnostics`,
@@ -296,6 +302,7 @@ plane-a2a-door = "min3-images"
 secret-env = "min3-images"
 secret-file = "min3-images"
 store-memory = "min3-images"
+hooks-ranking = "min3-images"
 
 # A linked crate whose entry module is not `<crate>::linked`.
 [package.metadata.busbar.linked-entry]
