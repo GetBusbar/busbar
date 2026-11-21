@@ -22,7 +22,6 @@ use super::HostBuf;
 use crate::abi::mechanism::call::{Blob, InHead, Op, OutHead};
 use crate::abi::mechanism::decl::abi_struct;
 use crate::abi::mechanism::lifecycle::{OpsHead, LIFECYCLE_SLOTS};
-use crate::abi::mechanism::ticket::HostTables;
 
 /// Primitive Store ABI: one increment from the version 2 released with v1.5.5.
 /// Admission also requires this table's independent layout fingerprint.
@@ -349,8 +348,6 @@ abi_struct! {
     pub struct BootstrapIn {
         /// Shared call head.
         pub head: InHead,
-        /// Host-owned services retained with the native session.
-        pub host: *const HostTables,
         /// Borrowed settings for the retained session.
         pub settings: Blob,
         /// Borrowed secret array; NULL only when empty.
