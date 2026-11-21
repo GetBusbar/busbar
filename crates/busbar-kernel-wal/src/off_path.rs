@@ -16,6 +16,16 @@ use crate::note::{Bridge, QuarantineNote};
 use crate::record::Record;
 
 impl JournalRecord {
+    /// The bytes of this record: the fixed header, then the body, in a fresh buffer. Read-back
+    /// only: a recovery hands a record back in these bytes (`busbar_kernel`'s journal recovery);
+    /// a caller with a buffer of its own uses [`JournalRecord::encode_into`].
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = vec![0u8; JOURNAL_HEADER_BYTES + self.body.len()];
+        self.encode_onto(&mut bytes);
+        bytes
+    }
+
     /// Read one record back out of its bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, JournalBreak> {
         if bytes.len() < JOURNAL_HEADER_BYTES {

@@ -6,8 +6,7 @@ use busbar_contract::json;
 #[test]
 fn an_absent_block_is_every_default() {
     let deploy: busbar_kernel::config::DeployCfg =
-        json::from_value(&json::json!({"providers": {}, "models": {}}))
-            .expect("a minimal deploy config parses");
+        json::from_value(&json::json!({"providers": {}})).expect("a minimal deploy config parses");
     busbar_kernel::config::resolve(&deploy, &std::collections::HashMap::new())
         .expect("a minimal config resolves");
     assert_eq!(

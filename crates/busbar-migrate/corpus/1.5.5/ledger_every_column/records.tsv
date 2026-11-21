@@ -1,0 +1,16 @@
+# A 1.5.5 SQLite ledger (the released 1.0.6 schema): every column of keys, usage_windows and
+# usage_metering, as busbar-store-sqlite emits it (R0_HEAD per table, then R0_ROW per row).
+head	keys	1	id	id,name,key_group,allowed_pools,labels,enabled,generation_hash,created_at,updated_at,expires_at,deleted_at,revision
+row	keys	t:vk_team	t:team-growth	t:growth	t:["fast","batch"]	t:{"team":"growth"}	i:1	t:binding:vk_team:0	i:1700000000	i:1700000100	n	n	i:7
+row	keys	t:vk_ops	t:ops	n	n	t:{}	i:1	t:binding:vk_ops:2	i:1700000200	i:1700000300	i:1900000000	n	i:9
+head	usage_windows	5	window_start,bucket_id,model	window_start,bucket_id,model,requests,billable_requests,tokens_input,tokens_output,tokens_cache_read,tokens_cache_write
+row	usage_windows	i:1700000040	t:vk_team	t:	i:12	i:11	i:0	i:0	i:0	i:0
+row	usage_windows	i:1700000040	t:vk_team	t:claude	i:0	i:0	i:1200	i:340	i:5000	i:250
+row	usage_windows	i:1700000040	t:vk_team	t:gpt-4o	i:0	i:0	i:800	i:120	i:0	i:0
+row	usage_windows	i:1700000100	t:growth	t:claude	i:0	i:0	i:-5	i:90	i:0	i:12
+row	usage_windows	i:1700000160	t:vk_ops	t:	i:-3	i:2	i:0	i:0	i:0	i:0
+row	usage_windows	i:1700000160	t:vk_ops	t:gpt-4o	i:0	i:0	i:4000000000	i:1	i:7	i:0
+head	usage_metering	6	bucket,key_id,provider,model	bucket,key_id,provider,model,key_group_at_use,pricing_version,requests,billable_requests,tokens_input,tokens_output,tokens_cache_read,tokens_cache_write
+row	usage_metering	t:19675	t:vk_team	t:anthropic	t:claude	t:growth	t:v3	i:7	i:7	i:1200	i:340	i:5000	i:250
+row	usage_metering	t:19675	t:vk_team	t:openai	t:gpt-4o	t:growth	t:v3	i:5	i:4	i:800	i:120	i:0	i:0
+row	usage_metering	t:19676	t:vk_ops	t:openai	t:gpt-4o	t:	t:v3	i:2	i:0	i:4000000000	i:1	i:7	i:-4

@@ -16,7 +16,7 @@ use busbar_kernel::plane_driver::port_duplex::{ClientEvent, ClientMessages, Endi
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
 use busbar_plugin_abi::transport::{MSG_BINARY, MSG_FIN, MSG_TEXT};
 
-use super::{event_of, handed_on, UpgradePipe, ADOPTED_STREAM};
+use super::{event_of, handed_on, handed_target, UpgradePipe, ADOPTED_STREAM};
 
 /// The data path's sink, as the pipe sees it: it takes every item (or none more, once `full`).
 #[derive(Default)]
@@ -342,6 +342,33 @@ async fn an_http_answer_before_any_101_is_not_cut_by_the_sessions_limit() {
     assert_eq!(http.taken(), answer);
 }
 
+/// AFTER THE HAND-OVER the session's limit is the connection's supervisor's, which ends the
+/// adopted session as timed out (CR_TIMEOUT: transport-ws 1013, RFC 6455 §7.4.1). The pipe hands
+/// its plane's ceiling over once and no longer cuts at it itself: that cut left the answer
+/// without its END, which the adopted transport wrote as a failure's close (E_REFUSE: 1011).
+#[tokio::test(start_paused = true)]
+async fn a_handed_over_session_leaves_its_limit_to_the_connections_supervisor() {
+    let (http, pipe, until) = bounded();
+    let caller = pipe.caller();
+    assert_eq!(hand(&pipe, vec![head(101)]), Poll::Ready(true));
+    assert_eq!(
+        pipe.limit.hand_over(),
+        Some(until),
+        "the supervisor is handed the plane's stated ceiling"
+    );
+    assert_eq!(pipe.limit.hand_over(), None, "it is handed over once");
+    tokio::time::advance(LIMIT + LIMIT).await;
+    assert_eq!(
+        hand(&pipe, vec![msg(MSG_TEXT | MSG_FIN, b"x")]),
+        Poll::Ready(true),
+        "the pipe does not cut a session whose limit its supervisor holds"
+    );
+    assert!(!pipe.limited());
+    caller.try_send(ClientEvent::Closed).unwrap();
+    assert_eq!(next_event(&pipe).await, ClientEvent::Closed);
+    assert_eq!(http.taken(), vec![head(101), ToClient::Body(b"x".to_vec())]);
+}
+
 /// A pipe with no limit (no connection stands behind it) is never cut by one.
 #[tokio::test(start_paused = true)]
 async fn a_pipe_no_connection_stands_behind_has_no_limit() {
@@ -440,4 +467,24 @@ fn client_credentials_never_forwarded_to_the_adopting_transport_on_an_anonymous_
         .map(|(name, _)| name)
         .collect();
     assert_eq!(handed, ["sec-websocket-key", "upgrade"]);
+}
+
+/// C18: a query parameter an admitted auth instance declares a carrier (`CF_QUERY`) is the
+/// caller's credential: the adopting transport builds the upstream upgrade from the target it is
+/// handed, so the target carries every parameter but that one, raw or form-encoded.
+#[test]
+fn a_declared_query_carrier_is_never_handed_to_the_adopting_transport() {
+    busbar_kernel::plane_driver::port::declare_query_carriers(["x_handover_query_token"]);
+    assert_eq!(
+        handed_target(
+            "/v1/realtime",
+            Some("model=m&x_handover_query_token=secret&x%5Fhandover_query_token=coded")
+        ),
+        "/v1/realtime?model=m"
+    );
+    assert_eq!(
+        handed_target("/v1/realtime", Some("model=m")),
+        "/v1/realtime?model=m"
+    );
+    assert_eq!(handed_target("/v1/realtime", None), "/v1/realtime");
 }

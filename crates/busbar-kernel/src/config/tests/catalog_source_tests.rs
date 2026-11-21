@@ -121,7 +121,7 @@ fn no_shipped_catalog_entry_names_a_type_plane_or_kind_key() {
     let text = shipped_catalog_text();
     let raw: std::collections::HashMap<
         String,
-        std::collections::HashMap<String, serde_json::Value>,
+        std::collections::HashMap<String, busbar_contract::json::Value>,
     > = busbar_contract::yaml::with_deserializer(&text, |d| {
         <_ as serde::Deserialize>::deserialize(d)
     })
