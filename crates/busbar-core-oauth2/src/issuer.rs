@@ -127,7 +127,7 @@ struct RegistrationWindow {
 
 impl super::shared::Shared {
     /// Every schema the issuer's store scope holds: named once, when the scope is opened.
-    pub(crate) fn schemas() -> Vec<String> {
+    pub(crate) fn schemas() -> Vec<&'static str> {
         [
             "bucket", "family", "uc", "key", "ix.tok", "ix.rt", "ix.code", "ix.par", "ix.dev",
             "ix.cons", "ix.fam", "ix.subj", "session", "stake", "replay",
@@ -234,7 +234,7 @@ impl super::shared::Shared {
             .map_err(|_| super::cold::signing_key_undecodable())?;
         let sealed = seal_signing_key(custody, text.as_bytes())?;
         self.submit(Self::candidate(
-            &super::shared::atomic_schema("key"),
+            super::shared::atomic_schema("key"),
             "signing",
             Some(body),
             sealed.into_bytes(),
@@ -267,7 +267,7 @@ impl super::shared::Shared {
 
         match self
             .submit(Self::candidate(
-                &super::shared::atomic_schema("key"),
+                super::shared::atomic_schema("key"),
                 "signing",
                 None,
                 sealed.into_bytes(),
