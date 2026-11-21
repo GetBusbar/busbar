@@ -12,8 +12,8 @@
 //!   half its `lease_ttl_ms`; a source that answers not-found twice drops it (BUSBAR-8027
 //!   revoked-at-source) and the hop is refused. Driven live: served, source removed, the refused
 //!   hop's whole answer scanned.
-//! - `pools`, `decisions`, `streams` (a provider's `api_key`) and `tools` (a stdio server's `env`
-//!   secret): resolved when the registration loads and fail-closed, so a reference that does not
+//! - `pools`, `decisions`, `streams` (a provider's `api_key`) and `tools` (a server registration's
+//!   core `auth: { bearer: <reference> }`): resolved when the registration loads and fail-closed, so a reference that does not
 //!   resolve refuses boot and no caller is ever answered. Driven as a pair: the same deployment
 //!   serves with the source present (so the refusal is the secret's), and with it absent the node
 //!   exits before its data listener answers anything.
@@ -384,20 +384,44 @@ fn member_of(section: &str, path: &str, data: u16, admin: u16) -> (String, Strin
                 ingress = common::boot::free_port(),
             ),
         ),
-        "tools" => (
-            "{}\n".to_owned(),
-            format!(
-                "providers: {{}}\ntools:\n  format: 2\n  \
-                 canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  \
-                 resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\n  \
-                 servers:\n    s1:\n      transport: stdio\n      pin: {{ mechanism: local_program, key: /bin/cat }}\n      \
-                 command:\n        argv: [/bin/cat]\n        \
-                 cwd: /tmp\n        pin: {{ mechanism: local_program, key: /bin/cat }}\n        \
-                 env: {{ TOKEN: {{ module: file, settings: {{ path: \"{path}\" }} }} }}\n"
-            ),
-        ),
+        "tools" => {
+            // A tool server's credential is core's `auth: { bearer: <reference> }` on its
+            // registration (the mcp plane declares no secret path of its own; e2e_mcp_upstream_auth
+            // writes it so): an https server pinned to a CA and SPKI made here. Nothing listens on
+            // its port, and nothing needs to: the reference resolves when the registration loads.
+            let (ca_pem, pin) = tool_server_trust();
+            (
+                "{}\n".to_owned(),
+                format!(
+                    "providers: {{}}\ntools:\n  format: 2\n  \
+                     canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n  \
+                     resource: {{ authorization_servers: [\"http://127.0.0.1:{admin}\"] }}\n  \
+                     servers:\n    s1:\n      url: \"https://127.0.0.1:9/mcp\"\n      \
+                     tls:\n        trust: {ca_pem}\n        pin_spki: [\"{pin}\"]\n      \
+                     auth:\n        bearer: {{ module: file, settings: {{ path: \"{path}\" }} }}\n      \
+                     core_upstream: true\n      allow_private: true\n      \
+                     pin:\n        mechanism: cert_spki\n",
+                    ca_pem = busbar_contract::json::to_string(&ca_pem)
+                        .expect("a YAML-compatible PEM string"),
+                ),
+            )
+        }
         other => unreachable!("no member fixture for `{other}`"),
     }
+}
+
+/// A CA certificate (PEM) and the hex SHA-256 SPKI pin of a leaf key it would sign: the trust a
+/// tool server's https registration states.
+fn tool_server_trust() -> (String, String) {
+    use busbar_contract::crypto::testing::rcgen::{self, PublicKeyData as _};
+    let ca_key = rcgen::KeyPair::generate().expect("a CA key");
+    let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).expect("the CA certificate");
+    let leaf_key = rcgen::KeyPair::generate().expect("a tool server key");
+    let mut h = busbar_contract::crypto::Sha256::new();
+    h.update(&leaf_key.subject_public_key_info());
+    (ca.pem(), hex::encode(h.finish()))
 }
 
 enum Outcome {
