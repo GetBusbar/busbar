@@ -34,7 +34,7 @@ pub struct HookView<'a> {
 /// `rec.flags` carries the C_HAS_* bits; K8 sets a bit exactly when today's projection would include the field.
 pub struct CandidateIn<'a> {
     pub rec: CandidateRec,
-    /// The member's name: written as C_MEMBER, and as C_MODEL until E01 phase 2 retires it.
+    /// The member.s name, written as C_MEMBER.
     pub model: &'a str,
     pub provider: &'a str,
     pub tier: Option<&'a str>,
@@ -46,7 +46,6 @@ pub struct BudgetIn<'a> {
     pub id: &'a str,
     pub period: &'a str,
     pub group: Option<&'a str>,
-    pub pool: Option<&'a str>,
     pub remaining_micros: i64,
     pub spend_micros_at_current_rate: Option<i64>,
     pub window_start_s: u64,
