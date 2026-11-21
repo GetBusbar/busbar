@@ -17,6 +17,8 @@ pub type IssuerHandle = Arc<dyn Any + Send + Sync>;
 
 /// Everything the owner is built from on a boot or a reload. Building never fails for a missing
 /// precondition: the owner answers with a handle that serves nothing until its preconditions hold.
+/// It fails for what the operator wrote and the owner cannot serve (a settings block that cannot be
+/// built, a reload it cannot apply): the refusal names the key, and boot or the apply is refused.
 pub struct IssuerBuild {
     /// The optional settings block, exactly as the operator wrote it. Core reads no key in it;
     /// it was accepted by [`IssuerSeam::check`] before it got here.
@@ -40,7 +42,8 @@ pub struct IssuerBuild {
     pub custody: Option<Arc<crate::governance::at_rest::AtRestKeys>>,
 }
 
-type IssuerBuildFn = fn(IssuerBuild) -> Pin<Box<dyn Future<Output = IssuerHandle> + Send>>;
+type IssuerBuildFn =
+    fn(IssuerBuild) -> Pin<Box<dyn Future<Output = Result<IssuerHandle, String>> + Send>>;
 
 type IssuerCheckFn = fn(&busbar_contract::yaml::Value) -> Result<Vec<(String, SecretRef)>, String>;
 
@@ -99,6 +102,8 @@ pub struct IssuerSeam {
     /// Accept or refuse the optional settings block, listing the secret references it holds.
     pub check: IssuerCheckFn,
 
+    /// Build one generation ([`IssuerBuild`]): a handle, or why what was written cannot be served,
+    /// naming the key. A refusal refuses boot or the apply; it is never a dormant handle.
     pub build: IssuerBuildFn,
 
     /// The owner's public routes on the data listener. Mounted at fixed paths on every boot; each

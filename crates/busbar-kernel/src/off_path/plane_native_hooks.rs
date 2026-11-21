@@ -74,7 +74,7 @@ pub fn implicit_strategies(
             continue;
         }
         let mut seen = BTreeSet::from([name]);
-        let mut current = hook.on_error.as_str();
+        let mut current = hook.on_error();
         while crate::config::on_error_terminal(current).is_none() {
             if !seen.insert(current) {
                 return Err(format!(
@@ -95,7 +95,7 @@ pub fn implicit_strategies(
                     "hook attachment `{name}` fallback `{current}` is not a gate"
                 ));
             }
-            current = &fallback.on_error;
+            current = fallback.on_error();
         }
     }
     let mut implicit = BTreeMap::new();
@@ -536,7 +536,7 @@ impl Calls<'_> {
             return Ok(Arc::new(call));
         }
         let mut seen = BTreeSet::from([name]);
-        let mut current = hook.on_error.as_str();
+        let mut current = hook.on_error();
         loop {
             if let Some(terminal) = crate::config::on_error_terminal(current) {
                 call.on_error = terminal;
@@ -566,7 +566,7 @@ impl Calls<'_> {
             }
             call.fallbacks
                 .push(Arc::new(self.one(current, fallback, point)?));
-            current = &fallback.on_error;
+            current = fallback.on_error();
         }
     }
 
