@@ -257,6 +257,13 @@ of the removed paths is written once the upgrade completes. No configuration adm
 cloud-metadata destinations. `security.blocked_metadata_hosts` still extends the denylist;
 entries that name no usable host are removed and reported.
 
+The LLM provider keys `max_output_key`, `anthropic_adaptive_thinking`, `native_structured_output` and
+`model_capabilities` (on a providers catalog entry, a `providers.<name>` deployment entry, and inside
+an entry) need no edit. 1.5.5 typed them in the core provider grammar; 1.6.0 has the llm plane own
+them. Core keeps them verbatim in the entry's options and hands them, unchanged and in order, to the
+plane whose schema declares them, which validates the values as 1.5.5 did. The upgrade leaves them
+where they are; a plane that does not declare a key refuses it at boot.
+
 ### Recoverable credentials and literal secrets
 
 A Store containing recoverable 1.5.5 credentials, such as SigV4 secret keys, requires a resolved
