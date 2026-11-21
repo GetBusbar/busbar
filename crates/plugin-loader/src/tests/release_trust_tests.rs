@@ -707,9 +707,9 @@ fn canonical_json_is_sorted_compact_and_matches_python() {
     );
 }
 
-/// DEPENDENCY-LADDER C16 (olpc-cjson) pins the canonical bytes before the hand writer goes:
+/// Pins the canonical bytes written by the hand writer:
 /// byte-ordered keys at every depth, empty containers, `u64::MAX`, and `\` and `"` escaped in keys
-/// and values. Green on the hand writer; the crate must give the same bytes.
+/// and values.
 #[test]
 fn canonical_json_bytes_are_pinned_before_the_crate_swap() {
     let v = json::json!({
@@ -726,11 +726,11 @@ fn canonical_json_bytes_are_pinned_before_the_crate_swap() {
     );
 }
 
-/// DEPENDENCY-LADDER C16: olpc-cjson orders keys by their escaped bytes, which differs from the
+/// Escaped-byte order of keys differs from the
 /// Python (securesystemslib) order only for a key holding `"` or a key followed by a longer key
 /// that continues with a space or `!`. So such keys leave the canonical subset: refused and
 /// explained, never signed in an order a Python verifier would not reproduce. Named change, red on
-/// the hand writer, which accepted them.
+/// a writer that sorts raw bytes and accepted them.
 #[test]
 fn canonical_json_refuses_keys_whose_byte_order_differs_from_python() {
     for key in ["a b", "a!", "a\"", " ", "!"] {
@@ -1003,7 +1003,7 @@ fn a_clock_before_the_epoch_reads_as_the_far_future_so_expiry_fails_closed() {
 }
 
 /// SERDE-JSON-EXIT r2 (DEP-3, ARC-6): release trust reads its documents through
-/// `busbar_contract::json` and writes the canonical form with olpc-cjson's sonic-rs formatter, so
+/// `busbar_contract::json` and writes the canonical form by hand, so
 /// neither file of the module names serde_json. The same bytes stay signed: every canonical-form
 /// and signature test above runs unchanged on the new reader and writer.
 #[test]
