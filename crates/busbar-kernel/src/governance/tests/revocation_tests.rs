@@ -298,16 +298,17 @@ async fn a_revocation_cuts_only_the_connections_watching_its_subject() {
         Arc::new(RevocationCut::default()),
         Arc::new(RevocationCut::default()),
     );
-    let _revoked_watch = rev.watch("vk_revoked", &revoked);
-    let _kept_watch = rev.watch("vk_kept", &kept);
-    drop(rev.watch("vk_revoked", &ended));
+    let _revoked_watch = rev.watch("vk_revoked", None, None, &revoked);
+    let _kept_watch = rev.watch("vk_kept", None, None, &kept);
+    drop(rev.watch("vk_revoked", None, None, &ended));
 
     rev.insert("vk_revoked");
 
-    let subject = tokio::time::timeout(Duration::from_secs(5), revoked.revoked())
+    let (subject, why) = tokio::time::timeout(Duration::from_secs(5), revoked.revoked())
         .await
         .expect("the watching connection is cut");
     assert_eq!(subject, "vk_revoked");
+    assert_eq!(why, CutReason::Revoked);
     assert_eq!(kept.revoked_subject(), None, "another subject's connection");
     assert_eq!(
         ended.revoked_subject(),
@@ -323,10 +324,46 @@ async fn a_revocation_cuts_only_the_connections_watching_its_subject() {
     );
 
     let late = Arc::new(RevocationCut::default());
-    let _late_watch = rev.watch("vk_revoked", &late);
+    let _late_watch = rev.watch("vk_revoked", None, None, &late);
     assert_eq!(
         late.revoked_subject(),
         Some("vk_revoked"),
         "a request admitted on an already revoked subject is cut at once"
+    );
+}
+
+/// THE HELD WAIT: a connection's supervisor holds ONE wait on its cut across its loop passes, so
+/// the timer for the earliest admitted expiry is armed once, not on every pass. A request that
+/// ends while the wait is armed for its expiry takes that expiry with it: when its moment comes
+/// the connection is not cut for it, and the same wait goes on to the next live request's expiry
+/// and cuts there, as expired.
+#[tokio::test]
+async fn a_held_wait_cuts_only_at_an_expiry_still_listed() {
+    let cut = RevocationCut::default();
+    let now = crate::store::now();
+    // Unix seconds: at least one whole second ahead for the request that ends, three for the
+    // one that stays.
+    cut.expire_at(1, "vk_ended", now + 2);
+    cut.expire_at(2, "vk_live", now + 4);
+    let mut wait = std::pin::pin!(cut.revoked());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), wait.as_mut())
+            .await
+            .is_err(),
+        "nothing is cut before any expiry"
+    );
+    // The first request ends (its watch is dropped) while the wait is armed for its expiry.
+    cut.forget_expiry(1);
+    let (subject, why) = tokio::time::timeout(Duration::from_secs(8), wait.as_mut())
+        .await
+        .expect("the live request's expiry cuts the connection");
+    assert_eq!(
+        (subject, why),
+        ("vk_live", CutReason::Expired),
+        "the connection was cut for an expiry whose request had already ended"
+    );
+    assert!(
+        crate::store::now() >= now + 3,
+        "cut at the live request's expiry, not before it"
     );
 }

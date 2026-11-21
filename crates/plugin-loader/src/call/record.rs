@@ -242,6 +242,9 @@ struct Planted {
     owners: Vec<Box<str>>,
 }
 
+/// One slot seen: the slot, its kind, its plugin, then its instance name.
+type SeenSlot = (u32, KindCode, Box<str>, Box<str>);
+
 /// The scanning recorder.
 #[derive(Default)]
 pub struct Crossings {
@@ -250,7 +253,7 @@ pub struct Crossings {
     /// Calls that were not the call their row of the method table states.
     drifts: Mutex<Vec<Drift>>,
     /// The instance name of each slot seen, so a resume (which names only the slot) is attributed.
-    slots: Mutex<Vec<(u32, KindCode, Box<str>, Box<str>)>>,
+    slots: Mutex<Vec<SeenSlot>>,
     crossings: AtomicU64,
     /// Calls toward each kind, index `KindCode as usize - 1`.
     by_kind: [AtomicU64; 7],
@@ -465,7 +468,7 @@ const B64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy
 /// with `bytes` begins with, whatever follows it and however it is padded.
 fn base64_stem(bytes: &[u8], alphabet: &[u8; 64]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() / 3 * 4);
-    for group in bytes.chunks_exact(3) {
+    for group in bytes.as_chunks::<3>().0 {
         let word = u32::from(group[0]) << 16 | u32::from(group[1]) << 8 | u32::from(group[2]);
         for shift in [18, 12, 6, 0] {
             out.push(alphabet[((word >> shift) & 63) as usize]);

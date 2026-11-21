@@ -132,7 +132,7 @@ pub struct TlsPlan<'a> {
     pub sni: &'a str,
     /// The ALPN to offer (empty = none).
     pub alpn: &'a str,
-    /// The instance's own trust anchor, added to the class's roots.
+    /// The instance's own trust anchor (an operator CA): when set, the only root the dial trusts (rule 37).
     pub trust: Option<Arc<TrustAnchor>>,
     /// The client certificate chain and key, as custody resolved them.
     pub cert: Option<Arc<SecureVec>>,
@@ -167,7 +167,7 @@ pub struct Dialled<C> {
     pub resumed: bool,
     /// The far end's channel binding (RFC 5929 section 4.1 `tls-server-end-point`: its leaf
     /// certificate hashed with the certificate's signature hash); empty in the clear.
-    pub channel_binding: Box<[u8]>,
+    pub channel_binding: crate::tls::client::EndPointBinding,
 }
 
 /// A FETCH, decided and judged by the handler; the transport only carries it.
@@ -1208,7 +1208,8 @@ pub(crate) async fn child_answer(
             parent.route.nest_child(
                 nest,
                 Box::new(move |reply| {
-                    settled.settle(hook_child::outcome(reply, max_output));
+                    // The first outcome stands; the owner reads it through `slot.outcome()`.
+                    let _ = settled.settle(hook_child::outcome(reply, max_output));
                 }),
             );
             deadline

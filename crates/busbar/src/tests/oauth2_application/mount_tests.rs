@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE GATING PROOF: `oauth_as:` absent means the authorization server is not there.
+//! THE GATING PROOF: with `oauth_as:` absent (and no `public_url`) the issuer of core credentials is
+//! built but dormant: it serves no route.
 //!
 //! This plane ships as three things at once — built in, taken as a published crate,
 //! and INERT unless the operator's config asks for it — and only the third is a claim about running
@@ -112,8 +113,9 @@ async fn without_the_config_block_the_plane_serves_nothing() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let app = application(None, None).await;
     assert!(
-        app.oauth_as_any().is_none(),
-        "the unconfigured product must not be an authorization server"
+        app.issuer().is_some(),
+        "the issuer is always built (OAUTH-CORE section 2); with no block and no public_url it \
+         is dormant, and the checks below prove it serves nothing"
     );
     let served = served_paths(&app);
 
@@ -142,10 +144,7 @@ async fn the_inventory_is_exactly_what_the_mount_registers() {
 
     let block = cfg();
     let app = application(Some(deployed(&block)), Some(&baseline)).await;
-    assert!(
-        app.oauth_as_any().is_some(),
-        "the config block was given, so the plane must exist"
-    );
+    assert!(app.issuer().is_some(), "the issuer is always built");
     let with = served_paths(&app);
 
     let added: std::collections::BTreeSet<String> = with.difference(&without).cloned().collect();
@@ -213,7 +212,7 @@ async fn the_fapi2_posture_adds_exactly_the_par_endpoint() {
 async fn the_mounted_surface_and_the_app_state_cannot_disagree() {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let app = application(Some(deployed(&cfg())), None).await;
-    assert!(app.oauth_as_any().is_some(), "configured, so present");
+    assert!(app.issuer().is_some(), "always built");
     let served = served_paths(&app);
     for path in inventory(&identity(&cfg())) {
         assert!(

@@ -31,14 +31,11 @@ impl Mono {
     pub const NONE: Mono = Mono(0);
 }
 
-/// A method's numbers. Any plain record whose bytes may be lent as they stand: no padding, no pointer,
-/// no interior mutability (zerocopy proves the three at compile time). `()` is the head of a method
-/// with no numbers.
-pub trait Head: IntoBytes + Immutable {}
-impl<T: IntoBytes + Immutable> Head for T {}
-
 /// One call's arguments, laid out for the crossing. `T` texts and `B` blobs, both fixed by the method.
-pub struct Frame<'a, H: Head, const T: usize, const B: usize> {
+/// The head `H` is the method's numbers: any plain record whose bytes may be lent as they stand (no
+/// padding, no pointer, no interior mutability; zerocopy's `IntoBytes + Immutable` prove the three at
+/// compile time). `()` is the head of a method with no numbers.
+pub struct Frame<'a, H: IntoBytes + Immutable, const T: usize, const B: usize> {
     head: H,
     texts: [Str<'a>; T],
     blobs: [Bytes<'a>; B],
@@ -48,7 +45,7 @@ pub struct Frame<'a, H: Head, const T: usize, const B: usize> {
     head_known: usize,
 }
 
-impl<'a, H: Head, const T: usize, const B: usize> Frame<'a, H, T, B> {
+impl<'a, H: IntoBytes + Immutable, const T: usize, const B: usize> Frame<'a, H, T, B> {
     /// Every position sent, the whole head sent.
     pub fn new(head: H, texts: [&'a str; T], blobs: [&'a [u8]; B]) -> Self {
         Frame {

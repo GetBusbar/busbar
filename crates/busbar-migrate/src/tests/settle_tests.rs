@@ -513,6 +513,65 @@ fn a_settled_trust_approval_is_filed_at_trust_instance_upstream() {
     );
 }
 
+/// A stamped document whose plane section is still the older shape that held the operator's root inline is
+/// migrated, never refused (RULES A6): the plane converts its section and hands the root back, and core files it
+/// at `trust.<section>.<upstream>` beside the converted section, the stamp kept.
+#[test]
+fn a_stamped_trust_approval_beside_its_sections_conversion_is_filed() {
+    let text = "config_version: 1\nplane:\n  old: true\nstore: {module: m}\n";
+    let value = approval(ROOT_KEY);
+    let applied = apply(
+        text,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &value,
+        )])],
+        true,
+    )
+    .unwrap();
+    let doc = tree(&applied);
+    assert!(
+        yaml::same_tree(doc.at("trust").at("plane").at("billing"), &json(&value)),
+        "the approval is filed verbatim:\n{}",
+        applied.text()
+    );
+    assert_eq!(doc.at("plane").at("format").as_u64(), Some(2));
+    assert!(doc.at("plane").get("old").is_none(), "{}", applied.text());
+    assert!(applied.text().starts_with("config_version: 1\n"));
+}
+
+/// On a stamped document an approval never stands alone: a plane whose section is already canonical (its answer
+/// converts nothing) and still hands back an approval is refused, nothing written; any other section stays refused
+/// beside a conversion.
+#[test]
+fn a_stamped_trust_approval_without_a_conversion_or_beside_another_section_is_refused() {
+    let canonical = "config_version: 1\nplane:\n  format: 2\nstore: {module: m}\n";
+    let refused = apply(
+        canonical,
+        &[plane_approving(vec![cfg(
+            section::TRUST_APPROVAL,
+            "billing",
+            &approval(ROOT_KEY),
+        )])],
+        true,
+    )
+    .expect_err("a canonical section hands back no approval");
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(refused.to_string().contains("instance 2"), "{refused}");
+    let older = "config_version: 1\nplane:\n  old: true\nstore: {module: m}\n";
+    let refused = apply(
+        older,
+        &[plane_approving(vec![
+            cfg(section::TRUST_APPROVAL, "billing", &approval(ROOT_KEY)),
+            cfg(section::LIMITS, "", r#"{"timeout_ms": 1}"#),
+        ])],
+        true,
+    )
+    .expect_err("a current config moves nothing but the approval");
+    assert_eq!(refused.word(), "CONFIG");
+}
+
 /// An approval the operator already holds is never overwritten by a settled one that differs: refused, nothing
 /// written. The same approval again moves nothing.
 #[test]
