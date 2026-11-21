@@ -657,11 +657,17 @@ fn the_c_header_scan_skips_plain_comments_and_reads_doc_comments_and_code() {
     assert_eq!(lines, [4, 5], "{lines:?}");
 }
 
-/// A fresh scratch tree for the tree-wide licence scan, removed first if a previous run left it.
+/// A fresh scratch tree for the tree-wide licence scan, removed first if a previous run left it. It
+/// holds a clean plugin-facing ABI crate, as every engine tree does: the guard refuses a tree without one.
 fn licence_scratch(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("busbar-no-licence-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch tree");
+    plant(
+        &dir,
+        "crates/busbar-plugin-abi/src/lib.rs",
+        "pub fn abi() {}\n",
+    );
     dir
 }
 
