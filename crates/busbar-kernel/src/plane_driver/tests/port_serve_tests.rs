@@ -1676,6 +1676,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
         fallbacks: Vec::new(),
         strategy: Some(Arc::from("cheapest")),
         child_dispatch: None,
+        meter: Default::default(),
     });
     let base = fixture.selected.clone();
     let context = fixture.context.clone();

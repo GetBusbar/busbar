@@ -26,7 +26,7 @@ use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
     P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY,
-    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
+    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -59,6 +59,10 @@ pub struct Wants {
     pub upstream: Option<Box<str>>,
     /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
     pub sticky: Option<Box<str>>,
+    /// W_SIGHT: the FORWARD is the operator's sighting fetch of its W_UPSTREAM member, never a
+    /// forwarded request. Only an operator egress walks it (`port_egress`); every other walk that
+    /// reads it reaches no member.
+    pub sight: bool,
     /// W_NEEDS: the capacities a member must carry to be walked, one per name, in the order first stated.
     pub needs: Vec<Need>,
 }
@@ -101,6 +105,7 @@ impl Wants {
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
+                (W_SIGHT, FactVal::U(n)) => wants.sight = *n != 0,
                 (W_NEEDS, FactVal::Text(t)) => {
                     if let Some(need) = Need::read(t) {
                         wants.raise(need);
