@@ -3173,8 +3173,8 @@ pub(super) async fn finish_with_store(
     }
     let queue: Arc<StorePushQueue> = shared.push.clone();
     // PUSH-DELIVERY: one delivery worker per seat, woken by its own enqueues, over core's one guarded fetch.
-    let fetch: Arc<dyn busbar_kernel::plane_driver::port_fetch::PlaneFetch> =
-        Arc::new(super::push_fetch::ConnectorPlaneFetch::root());
+    let fetch: Arc<busbar_kernel::plane_driver::port_fetch::PlaneFetch> =
+        Arc::new(Arc::new(super::push_fetch::ConnectorPlaneFetch::root()).plane_fetch());
     let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
         Arc::new(RetryPolicyImpl::default());
     for seat in ticking {
