@@ -307,7 +307,7 @@ fn judge_with_plugins(
 
     for (hook_name, hook) in &cfg.hooks {
         let mut visited: Vec<&str> = vec![hook_name.as_str()];
-        let mut current: &str = hook.on_error.as_str();
+        let mut current: &str = hook.on_error();
         loop {
             if crate::config::on_error_terminal(current).is_some() {
                 break;
@@ -353,7 +353,7 @@ fn judge_with_plugins(
                 break;
             }
             visited.push(current);
-            current = next.on_error.as_str();
+            current = next.on_error();
         }
     }
 

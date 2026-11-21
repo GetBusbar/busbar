@@ -203,6 +203,57 @@ fn wrong_store_namespace_and_missing_quiescence_do_not_consume_receipt() {
     fixture.arm(&host).unwrap();
 }
 
+/// The runbook's only shipped source of the store binding is `--transition-action inspect`, which
+/// prints the canonical principal-transition digest of the typed effective Store. The cold
+/// receipt must bind that exact value, from the typed view or any key order of its JSON, and
+/// the runbook must tell the operator to take it from that command.
+#[test]
+fn cold_receipt_binds_the_store_config_sha256_printed_by_inspect() {
+    let settings: serde_json::Value = serde_json::from_str(
+        r#"{"module":"opaque-store","settings":{"z":1,"nested":{"b":2,"a":1}}}"#,
+    )
+    .unwrap();
+    let reordered: serde_json::Value = serde_json::from_str(
+        r#"{"settings":{"nested":{"a":1,"b":2},"z":1},"module":"opaque-store"}"#,
+    )
+    .unwrap();
+    let seal = crate::seal::acquire();
+    let typed: Option<crate::config::StoreCfg> =
+        Some(serde_json::from_value(settings.clone()).unwrap());
+    let typed = typed.as_ref().map(|store| store.authoring(&seal));
+    // The exact value `inspect` prints, and the Value startup fingerprints (main.rs).
+    let inspected = crate::governance::principal_transition::store_fingerprint(&typed).unwrap();
+    let effective = serde_json::to_value(&typed).unwrap();
+    assert_eq!(store_fingerprint(&effective), inspected);
+    let mut unordered = serde_json::Map::new();
+    unordered.insert("settings".into(), reordered["settings"].clone());
+    unordered.insert("module".into(), reordered["module"].clone());
+    assert_eq!(
+        store_fingerprint(&serde_json::Value::Object(unordered)),
+        inspected
+    );
+    assert_eq!(store_fingerprint(&settings), inspected);
+
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    let mut receipt = fixture.receipt();
+    receipt.store_config_sha256 = inspected;
+    fixture
+        .arm_receipt(&host, receipt, &store_fingerprint(&effective))
+        .unwrap();
+
+    // An operator cannot call a Rust function: the runbook names the shipped command and field.
+    const RUNBOOK: &str = include_str!("../../../../docs/operations/cold-record-bootstrap.md");
+    assert!(
+        RUNBOOK.contains("--principal-transition - --transition-action inspect"),
+        "cold-record runbook must name the shipped command that prints store_config_sha256"
+    );
+    assert!(
+        !RUNBOOK.contains("host_record_bootstrap::store_fingerprint"),
+        "cold-record runbook must not ask the operator to run an internal function"
+    );
+}
+
 #[test]
 fn consumed_epoch_cannot_be_reused_after_restart_or_under_another_instance() {
     let fixture = Fixture::new();
