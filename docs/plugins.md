@@ -454,7 +454,7 @@ schema, and no single fleet member's `describe`, could ever enumerate the valid 
 fleet at template-authoring time. A fleet template using `x-busbar-ref` is validated per-member, at
 apply time, against that member's own admin API listing.
 
-### `x-busbar-restart-required`: restart scoping
+### Restart scoping
 
 Whether a settings change needs a process restart to take effect is a property of the ENGINE's
 binding lifecycle for that plugin `kind`, not something a plugin author has visibility into:
@@ -478,13 +478,6 @@ same module are offered through live refresh; a refused refresh retains its prio
 instance membership, module and streams/fields projections remain restart-to-apply for push delivery;
 the named-map admin response reports pending changes through `reload_to_apply` and `note`.
 
-A per-field `x-busbar-restart-required` overrides the kind default, but only in ONE direction
-without qualification: `true` (more restart-cautious than the kind default) is always honored. The
-safe direction to be wrong in is an unnecessary restart. `false` against a kind default of `true`
-(claiming a `store`/`secret` field is hot-appliable) is honored ONLY when the manifest's trust
-verdict is `trusted` AND `publisher == "busbar"`. That is the same trust+publisher gate
-`schema_derived` uses, for the same reason: a third-party claim in the direction that could cause a silently-dropped
-setting is not trusted; a claim in the fail-safe direction is.
 
 ## Signing and packaging
 
