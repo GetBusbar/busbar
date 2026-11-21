@@ -127,13 +127,15 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
         return Err(Failed::Unprojected);
     }
     if content || identity {
+        // The record names what crosses, each on its own: a call shown the caller and not lent
+        // the conversation is recorded as having read the identity only.
         tokio::time::timeout_at(
             deadline.into(),
             (input.selected.reads)(
                 &[&call.name],
                 input.principal.map(Subject::as_str),
                 input.dialect,
-                identity,
+                crate::audit::amend::HookAccess { content, identity },
             ),
         )
         .await
