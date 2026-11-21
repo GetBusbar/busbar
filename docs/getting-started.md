@@ -14,7 +14,7 @@ cat > config.yaml <<'EOF'
 listen: "127.0.0.1:8080"          # loopback: serves without TLS (one boot warning)
 store: { module: memory }
 identity-providers:               # the admin credential: SHA-256 of your admin token
-  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${ADMIN_TOKEN_SHA256}" } }
 auth:
   chain: [anonymous]              # an explicit open relay for this trial
   admin_auth: [admin-tokens]
@@ -33,7 +33,7 @@ EOF
 
 export ANTHROPIC_KEY=sk-ant-...
 export BUSBAR_ADMIN_TOKEN=$(openssl rand -base64 32)   # send as Authorization: Bearer
-export BUSBAR_ADMIN_TOKEN_SHA256=$(printf %s "$BUSBAR_ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+export ADMIN_TOKEN_SHA256=$(printf %s "$BUSBAR_ADMIN_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
 ./busbar --config ./config.yaml --validate
 ./busbar --config ./config.yaml &
 
@@ -44,10 +44,10 @@ curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
 Or run the container, which ships a bootable default configuration:
 
 ```bash
-docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar
+docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e ADMIN_TOKEN_SHA256 getbusbar/busbar
 ```
 
-`BUSBAR_ADMIN_TOKEN_SHA256` is the SHA-256 (64 lower-case hex) of your admin token, computed as
+`ADMIN_TOKEN_SHA256` is the SHA-256 (64 lower-case hex) of your admin token, computed as
 above. A configuration with no `auth:` block, or `auth: { chain: [] }`, is refused: name
 `anonymous` explicitly for an open relay, or use `chain: [keys]` and mint virtual keys through the
 admin API. A listener bound to anything but loopback needs `tls:` or an explicit
