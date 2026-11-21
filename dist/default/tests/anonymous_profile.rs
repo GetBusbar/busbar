@@ -253,12 +253,11 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
         format!(
             r#"  {name}:
     url: "https://127.0.0.1:{port}/mcp"
-    verify_ttl: "0s"
-    pin:
-      mechanism: cert_spki
-      key: "{pin}"
     tls:
-      ca_cert_pem: {ca}
+      pin_spki: ["{pin}"]
+      trust: {ca}
+    pin: {{ mechanism: cert_spki }}
+    verify_ttl: "0s"
     tools_allow:
       {TOOL}:
         description: "{TOOL_DESCRIPTION}"

@@ -20,6 +20,7 @@ pub mod pkce {
 // The 401 challenge of a route whose chain admits core-issued credentials.
 mod challenge;
 mod cold;
+mod confusables;
 mod hosted_login;
 // Core's issuer of OAuth grants: its build, generation hand-over and sweep; its request path is
 // the marked `issuer::serve`.

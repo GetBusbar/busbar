@@ -1330,6 +1330,7 @@ async fn physical_admin_router_on_book(
         inner,
         crate::root::kernel::new_kernel(),
         1024,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin = AdminBinding::new(dispatch, door);
             units
