@@ -236,9 +236,11 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     if plane.member_paths.is_empty() {
         return Ok(own);
     }
-    let Some(block) = deploy.instance_sections.get(plane.instance.as_str()) else {
+    // Core's words (`hooks`, `upstream_credentials`, `pools`) are off the plane's bag: core's view.
+    let Some(block) = deploy.core_section(plane.instance.as_str()) else {
         return Ok(own);
     };
+    let block = &block;
     let key = section_key(deploy, plane);
     let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
     let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
