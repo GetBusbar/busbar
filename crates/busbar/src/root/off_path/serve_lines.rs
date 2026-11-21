@@ -125,13 +125,24 @@ pub(crate) async fn session(
             };
             Err(refusal)
         }
+        // Owner rule 42: a verified credential that earns no key holds no grant, and over HTTP
+        // it is answered 403 `insufficient_scope` (refusal row 10). The anonymous principal
+        // presented nothing, so over HTTP it is the one 401.
         Err(busbar_kernel::auth::IdentityRefusal::NoGrant) => {
-            let refusal = format!(
-            "the credential in {env} authenticated (or the session presented none and the chain \
-             admits `anonymous`), but no valid enforcement key is earned under `role_bindings`, \
-             and an ungoverned admission would widen its access. The same request over HTTP is \
-             refused."
-            );
+            let refusal = if presented {
+                format!(
+                    "the credential in {env} authenticated, but its roles earned no enforcement \
+                     key under `role_bindings`, and an ungoverned admission would widen its \
+                     access. The same request over HTTP answers `insufficient_scope`."
+                )
+            } else {
+                format!(
+                    "the session presented no credential and the chain admits `anonymous`, but \
+                     `role_bindings.anonymous` earns no enforcement key, and an ungoverned \
+                     admission would widen its access. The same request over HTTP is refused \
+                     as unauthenticated."
+                )
+            };
             Err(refusal)
         }
     }
