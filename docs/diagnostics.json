@@ -100,12 +100,12 @@
     "number": 1009,
     "class": "durability",
     "slug": "usage-blocking-task-join-failed",
-    "title": "Admin /usage blocking task failed to join (cancelled or panicked)",
+    "title": "Admin /usage blocking task failed to join (cancelled or panicked) — RETIRED",
     "severity": "actionable",
-    "summary": "The admin /usage read ran on a `spawn_blocking` task that failed to join (cancelled or panicked), so busbar answers the request with a generic 500. Distinct from a store error returned by the read itself (BUSBAR-1006): here the blocking task did not complete at all.",
-    "action": "Investigate the logged context and store backend — a blocking-task panic is a bug or a resource failure. Capture the error and file a bug if it recurs; the request was safely failed.",
+    "summary": "RETIRED. Nothing emits this code: the admin /usage read runs on the async path with no `spawn_blocking` task, so there is no task join that can fail. A store error returned by the read itself still reports as BUSBAR-1006.",
+    "action": "Nothing emits this code. See BUSBAR-1006.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-1010",
@@ -415,7 +415,7 @@
     "title": "Config overlay unreadable/corrupt on apply (refusing to overwrite)",
     "severity": "actionable",
     "summary": "An admin apply tried to read-modify-write the config overlay but found the existing overlay present yet unreadable/corrupt, so busbar REFUSED to overwrite it — a blind overwrite would drop the hook AND group deletion tombstones every section carries and could resurrect a deleted item. This apply was NOT persisted.",
-    "action": "Fix or remove the corrupt overlay file to restore durability, then re-apply. Until then admin config mutations cannot be persisted (they are refused, not silently lost).",
+    "action": "Fix or remove the corrupt Store overlay (or restore it from backup) to restore durability, then re-apply. Until then admin config mutations cannot be persisted (they are refused, not silently lost).",
     "since": "1.6.0",
     "retired": false
   },
@@ -436,12 +436,12 @@
     "number": 3005,
     "class": "config",
     "slug": "config-overlay-corrupt-base-only",
-    "title": "Config overlay corrupt at boot (starting on base config.yaml alone)",
+    "title": "Config overlay corrupt at boot (starting on base config.yaml alone) — RETIRED",
     "severity": "actionable",
-    "summary": "At boot the config overlay is present but unreadable/corrupt, so busbar fails soft and starts on the base config.yaml ALONE — API-applied hooks (INCLUDING security GATES that enforce admission control), groups, and plugin version pins are NOT restored. Any gate registered only via the admin API is now ABSENT until re-applied. busbar never bricks boot on a corrupt overlay, but it must not disarm those gates silently.",
-    "action": "Fix or remove the corrupt overlay file to restore durability, then restart so the API-applied hooks and gates are re-loaded. Until then, re-apply any admin-API gates the deployment depends on, or run on base config.yaml deliberately.",
+    "summary": "RETIRED. Nothing emits this code: busbar no longer fails soft onto base config.yaml when the config overlay is unreadable. An unreadable Store overlay refuses the boot or reload (`config overlay in Store is unreadable`), so no API-applied gate is ever disarmed silently.",
+    "action": "Nothing emits this code. Fix, remove or restore the Store overlay, or boot once with `--config-only` to start on config.yaml without it.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-3006",
@@ -450,8 +450,8 @@
     "slug": "config-overlay-version-too-new",
     "title": "Config overlay written by a newer busbar (boot refuses to start)",
     "severity": "fatal",
-    "summary": "At boot the config overlay is intact and meaningful but was written by a NEWER busbar than this one. Ignoring it would run without hooks and groups the operator believes are persisted — security gates included — so the boot caller REFUSES to start rather than silently disarm them.",
-    "action": "Boot a busbar at least as new as the one that wrote the overlay, or roll the overlay back to a version this binary understands. This is a deliberate boot refusal, not a crash — resolve the version mismatch and restart.",
+    "summary": "At boot the config overlay is intact and meaningful but was written by a NEWER busbar than this one. Ignoring it would run without hooks and groups the operator believes are persisted — security gates included — so the boot REFUSES to start rather than silently disarm them. A reload that meets it is refused the same way.",
+    "action": "Boot a busbar at least as new as the one that wrote the overlay, or roll the overlay back to a version this binary understands; `--config-only` boots on config.yaml without it. This is a deliberate boot refusal, not a crash — resolve the version mismatch and restart.",
     "since": "1.6.0",
     "retired": false
   },
@@ -604,12 +604,12 @@
     "number": 3019,
     "class": "config",
     "slug": "config-settings-read-task-join-failed",
-    "title": "Config-settings overlay read task failed to join (500 rather than a fabricated 200)",
+    "title": "Config-settings overlay read task failed to join (500 rather than a fabricated 200) — RETIRED",
     "severity": "actionable",
-    "summary": "The blocking task that reads the config overlay for `GET /config/settings` failed to join — it panicked, or the runtime is shutting down — so busbar returns 500 rather than a fabricated empty-settings 200 that would misreport \"no overrides set\" when the read never completed. A panic here is a bug.",
-    "action": "Retry the request; a shutdown-race clears on its own. A repeatable failure is a panic in the overlay read path — capture the logged join error and file a bug.",
+    "summary": "RETIRED. Nothing emits this code: `GET /config/settings` reads the Store overlay on the async path with no `spawn_blocking` task, so there is no task join that can fail. An overlay that is unreadable or from a newer busbar when the settings are read reports as BUSBAR-3017 or BUSBAR-3018.",
+    "action": "Nothing emits this code. See BUSBAR-3017.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-3020",
@@ -642,8 +642,8 @@
     "slug": "config-overlay-rejected",
     "title": "Config overlay rejected at read (the reason, naming the key and the file) — RETIRED",
     "severity": "actionable",
-    "summary": "RETIRED. Nothing emits this code: an unreadable overlay reports as BUSBAR-3005 at boot and BUSBAR-3017 on the settings read.",
-    "action": "Nothing emits this code. See BUSBAR-3005 and BUSBAR-3017.",
+    "summary": "RETIRED. Nothing emits this code: an unreadable overlay refuses the boot or reload, and reports as BUSBAR-3017 on the settings read.",
+    "action": "Nothing emits this code. See BUSBAR-3017.",
     "since": "1.6.0",
     "retired": true
   },
@@ -1216,24 +1216,24 @@
     "number": 3141,
     "class": "config",
     "slug": "config-plaintext-not-admitted",
-    "title": "Plaintext is not admitted to this destination",
+    "title": "Plaintext is not admitted to this destination — RETIRED",
     "severity": "actionable",
-    "summary": "A plugin's connection to a destination wrote application bytes in cleartext, and the destination is neither loopback nor an exact `outbound.tls.destinations` entry with `plaintext: true`. busbar refuses the write and closes the connection: a connection that must be secured carries only a short negotiation request (at most 64 bytes) before it is. The refusal names the destination class, never the bytes.",
-    "action": "Secure the connection (turn on the plugin's TLS setting and make the server's certificate verifiable), or, if the destination must stay cleartext, add it as an exact host or IP under `outbound.tls.destinations` with `plaintext: true`.",
+    "summary": "RETIRED. Nothing emits this code: plaintext is no longer admitted by a `plaintext: true` destination entry, and a cleartext dial to a destination that is neither loopback nor covered by the instance's `insecure_transport: { accept: plaintext }` is refused at the dial as BUSBAR-5051 (verdict `plaintext`). A declared endpoint that needs plaintext without that acceptance is refused at load as BUSBAR-3160.",
+    "action": "Nothing emits this code. See BUSBAR-5051 and BUSBAR-3160.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-3144",
     "number": 3144,
     "class": "config",
     "slug": "config-plaintext-entry-not-exact",
-    "title": "A plaintext destination entry is not an exact host or IP",
+    "title": "A plaintext destination entry is not an exact host or IP — RETIRED",
     "severity": "fatal",
-    "summary": "`plaintext: true` on an `outbound.tls.destinations` entry is accepted only on an exact host name or an exact IP. A wildcard or a CIDR would admit cleartext to destinations nobody named.",
-    "action": "Write one entry per host or IP that must be reached in clear.",
+    "summary": "RETIRED. Nothing emits this code: `plaintext: true` on an `outbound.tls.destinations` entry is refused on every entry, an exact host or IP included, naming its replacement: the instance's `insecure_transport: { accept: plaintext, reason: \"...\" }`.",
+    "action": "Nothing emits this code. Remove `plaintext` from the destination entry and set `insecure_transport` on the instance that needs cleartext. See BUSBAR-3163.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-3145",
@@ -1408,36 +1408,36 @@
     "number": 3405,
     "class": "config",
     "slug": "migrate-refresh-ttl-meaning-changed",
-    "title": "Migration carried refresh_ttl over to verify_ttl, whose meaning differs",
+    "title": "Migration carried refresh_ttl over to verify_ttl, whose meaning differs — RETIRED",
     "severity": "actionable",
-    "summary": "1.5's `refresh_ttl` was a background sweep cadence (default 6h). Its replacement `verify_ttl` is the longest a cached tool listing may be served before a `tools/call` re-verifies the upstream live (default 5s). The migration carried your value over unchanged, which can leave a long drift-serving window on the request path.",
-    "action": "Review the migrated `verify_ttl`: a few seconds is the default, `0` is strict-live, and a large value is an explicit security downgrade.",
+    "summary": "RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite an MCP server's `refresh_ttl` into `verify_ttl`. MCP tool-listing settings belong to the MCP plane plugin, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.",
+    "action": "Nothing emits this code. Set the MCP plane's settings as its own documentation describes.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-3406",
     "number": 3406,
     "class": "config",
     "slug": "migrate-admin-scope-widened",
-    "title": "Migration widened a retired delegated admin scope to full",
+    "title": "Migration widened a retired delegated admin scope to full — RETIRED",
     "severity": "actionable",
-    "summary": "1.5.2 retired the delegated admin scopes. An auth chain entry or role binding that granted one is migrated to `full`, the nearest scope that keeps every call it allowed working, which may be broader than intended.",
-    "action": "Review the named entry and tighten it to `read-only` if `full` is too broad.",
+    "summary": "RETIRED. Nothing emits this code: the 1.6 migration does not widen a retired delegated admin scope to `full`. A `max_admin_scope` other than `read-only` or `full` is refused by the config parse, naming the identity source, so nothing is silently broadened.",
+    "action": "Nothing emits this code. Write `read-only` or `full` (or omit the key for the default) where the refusal names it.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-3407",
     "number": 3407,
     "class": "config",
-    "slug": "migrate-empty-allowed-pools-flipped",
-    "title": "An empty allowed_pools list now means no pools",
+    "slug": "migrate-empty-grant-list-flipped",
+    "title": "An empty grant list on a role binding changed meaning — RETIRED",
     "severity": "actionable",
-    "summary": "Before 1.5.0 an empty `allowed_pools: []` on a role binding meant every pool; since 1.5.0 it means no pool. The migration keeps the list as written, so the role now reaches nothing.",
-    "action": "If the role should reach every pool, delete the `allowed_pools` line (omitted means all). If it should reach none, keep `[]`.",
+    "summary": "RETIRED. Nothing emits this code. Key access is deny by default: a key or role binding reaches only the kinds it is granted, and an empty or absent grant list grants nothing. The migration keeps each 1.5.5 grant list as written and writes `[\"*\"]` where 1.5.5 had no list, so no binding changes reach.",
+    "action": "Nothing emits this code. See docs/migration-1.6.md.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-3408",
@@ -1636,48 +1636,48 @@
     "number": 4013,
     "class": "auth",
     "slug": "egress-apikey-invalid-bytes",
-    "title": "Egress API key contains invalid header bytes (auth header omitted)",
+    "title": "Egress API key contains invalid header bytes (auth header omitted) — RETIRED",
     "severity": "actionable",
-    "summary": "A configured static egress credential contains bytes that are invalid in a header value (an ASCII control character, such as a trailing newline), so the auth plugin omits the auth header and the upstream rejects the request with 401. It is raised on each request that would have carried the header.",
-    "action": "Fix the credential's configured value: strip the control character (often a trailing newline in the secret's source). Egress to that upstream 401s until it is fixed.",
+    "summary": "RETIRED. Nothing emits this code: a static egress credential is presented by the header auth plugin, which reports a credential with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code (the plugin raised this core number before 1.6.0).",
+    "action": "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4014",
     "number": 4014,
     "class": "auth",
     "slug": "egress-credential-invalid-bytes",
-    "title": "Minted egress credential contains invalid header bytes (auth header omitted)",
+    "title": "Minted egress credential contains invalid header bytes (auth header omitted) — RETIRED",
     "severity": "actionable",
-    "summary": "A credential minted for egress contains bytes invalid in a header value, so the auth header is omitted and the upstream rejects the request with 401. It is raised when such a credential is minted.",
-    "action": "Investigate the credential source: a minted credential with a control character in it is malformed. Egress to that upstream 401s until a well-formed credential is minted.",
+    "summary": "RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a minted token with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code.",
+    "action": "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4015",
     "number": 4015,
     "class": "auth",
     "slug": "egress-credential-empty",
-    "title": "Credential source returned a 200 with an empty credential",
+    "title": "Credential source returned a 200 with an empty credential — RETIRED",
     "severity": "actionable",
-    "summary": "The upstream credential source answered 200 but with an EMPTY credential. busbar treats it as a (retryable) mint failure rather than storing it, because an empty credential collides with the pre-first-mint sentinel and would wedge the lane permanently. It retries on the refresh cadence.",
-    "action": "Investigate the credential source configuration — a 200 with no credential usually means a misconfigured client, scope, or audience. Egress to that upstream 401s until a non-empty credential is minted.",
+    "summary": "RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a token endpoint answering 200 with an empty `access_token` under its own `BUSBAR-<plugin>-NNNN` code.",
+    "action": "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4016",
     "number": 4016,
     "class": "auth",
     "slug": "egress-credential-mint-failed",
-    "title": "Credential mint (refresh) failed; retrying",
+    "title": "Credential mint (refresh) failed; retrying — RETIRED",
     "severity": "actionable",
-    "summary": "The background credential refresh failed to mint a new credential. busbar keeps serving the current credential and retries soon; if retries keep failing past expiry, egress requests carry a stale/empty credential and the upstream 401s. Fires on the refresh cadence, not per request.",
-    "action": "Investigate the credential source — a transient outage self-heals on the next retry; sustained failures mean a credential/endpoint/network problem that will 401 egress once the current credential expires.",
+    "summary": "RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a failed mint under its own `BUSBAR-<plugin>-NNNN` code.",
+    "action": "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4017",
@@ -1816,12 +1816,12 @@
     "number": 4028,
     "class": "auth",
     "slug": "createkey-unknown-pool",
-    "title": "create_key allowed_pools names an unconfigured pool (key still created)",
+    "title": "create_key allowed_pools names an unconfigured pool (key still created) — RETIRED",
     "severity": "benign_recurring",
-    "summary": "A create_key request listed an `allowed_pools` entry that names no configured pool — a likely typo. The key is still created (the entry activates if the pool is configured later), so this is a non-fatal advisory. It is a per-request, caller-side signal, so it is emitted at debug.",
-    "action": "None required — the key was created. If the pool name was a typo, correct it or configure the named pool so the allowed_pools entry takes effect.",
+    "summary": "RETIRED. Nothing emits this code: create_key stores each `allowed_pools` name as given and does not look it up among the configured pools, so a name that matches no pool is not reported. It grants nothing until a pool of that name exists.",
+    "action": "Nothing emits this code. Check the key's `allowed_pools` against the pools a plane serves when a key is refused a pool it should reach.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4029",
@@ -1915,7 +1915,7 @@
     "title": "Admin door: a source's refused-credential budget is spent",
     "severity": "benign_recurring",
     "summary": "A source presented `auth.login_limits.admin.max_failures` admin credentials that were refused inside the window. Further admin requests from it get 429 `rate_limited` (BUSBAR-8108) with the real Retry-After, before any credential is judged. Requests that present no credential are never counted. Logged at warn and audited (`admin.auth_throttled`) once per source and window.",
-    "action": "Check who is guessing the admin credential from that source. Use a long random operator token (see BUSBAR-4042).",
+    "action": "Check who is guessing the admin credential from that source. Use a long random operator token: at least 32 random bytes (for example `openssl rand -hex 32`).",
     "since": "1.6.0",
     "retired": false
   },
@@ -1960,12 +1960,12 @@
     "number": 4042,
     "class": "auth",
     "slug": "admin-operator-token-short",
-    "title": "Operator token is shorter than 32 bytes",
+    "title": "Operator token is shorter than 32 bytes — RETIRED",
     "severity": "actionable",
-    "summary": "The admin operator token is operator-chosen and compared by digest, so its entropy is the only thing between an online guesser and the admin API. A token shorter than 32 bytes is warned at every boot and reload in 1.6 and will be refused in 1.7.",
-    "action": "Replace it with at least 32 random bytes (for example `openssl rand -hex 32`).",
+    "summary": "RETIRED. Nothing emits this code: in 1.6 config.yaml holds the operator token's SHA-256 (`settings: {sha256: ...}`), never the token, so busbar cannot see the token's length at boot or reload. Its entropy is still the only thing between an online guesser and the admin API.",
+    "action": "Nothing emits this code. Use at least 32 random bytes for the operator token (for example `openssl rand -hex 32`) and configure its SHA-256.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-4043",
@@ -2010,7 +2010,7 @@
     "slug": "routing-policy-failed-on-error-fallback",
     "title": "Routing policy failed; on_error fallback applied",
     "severity": "actionable",
-    "summary": "A routing-policy hook returned an ERROR while deciding a request, so busbar applied the pool's configured `on_error` fallback. A hook binary that is down, crashing, or returning garbage degrades every request in the pool to the fallback. Warned once per fault window; continued failures log at debug.",
+    "summary": "A routing hook (a decision gate or the pool's routing policy) returned an ERROR while deciding a request, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A hook binary that is down, crashing, or returning garbage degrades every request in the pool to the fallback. Warned once per fault window (until the hook answers again); continued failures log at debug.",
     "action": "Fix the routing-policy hook — check that its process is running, reachable, and returning a valid decision. The pool serves via `on_error` until it recovers.",
     "since": "1.6.0",
     "retired": false
@@ -2022,7 +2022,7 @@
     "slug": "routing-policy-deadline-exceeded",
     "title": "Routing policy deadline exceeded; on_error fallback applied",
     "severity": "actionable",
-    "summary": "A routing-policy hook did not answer within the seam's hard wall-clock deadline, so busbar applied the pool's `on_error` fallback. A slow hook adds latency to every request in the pool. Warned once per fault window; continued timeouts log at debug.",
+    "summary": "A routing hook (a decision gate or the pool's routing policy) did not answer within its configured timeout, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A slow hook adds latency to every request in the pool. Warned once per fault window (until the hook answers again); continued timeouts log at debug.",
     "action": "Investigate why the routing-policy hook is slow (overload, blocking I/O, an undersized deadline). Tune the hook or raise its configured timeout if the latency is legitimate.",
     "since": "1.6.0",
     "retired": false
@@ -2238,7 +2238,7 @@
     "slug": "plane-breaker-tripped",
     "title": "Plane breaker tripped (upstream target failing; dispatches fast-fail)",
     "severity": "actionable",
-    "summary": "A plane target's circuit breaker transitioned Closed→Open because the upstream target is failing, so further dispatches fast-fail until the half-open probe recovers it. Names the specific target (every plane target shares one degenerate lane, so without this the operator would not learn WHICH server is down). Emitted once per logical trip, not per failure.",
+    "summary": "A plane target's circuit breaker (a pool member: a model lane, an MCP server, an A2A agent) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.",
     "action": "Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.",
     "since": "1.6.0",
     "retired": false
@@ -2250,7 +2250,7 @@
     "slug": "plane-breaker-hard-down",
     "title": "Plane breaker tripped hard-down (definitive auth/billing failure; sticky cooldown)",
     "severity": "actionable",
-    "summary": "A plane target answered a DEFINITIVE failure (auth/billing), so busbar trips its breaker hard-down: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted per hard-down disposition for the named target.",
+    "summary": "A plane target (a pool member: a model lane, an MCP server, an A2A agent) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.",
     "action": "Fix the named target's credentials or billing/quota with its provider — a hard-down is a definitive rejection, not a transient blip. It recovers via the half-open probe once the underlying auth/billing fault is resolved.",
     "since": "1.6.0",
     "retired": false
@@ -2394,7 +2394,7 @@
     "slug": "egress-dial-refused",
     "title": "An outbound dial was refused",
     "severity": "benign_recurring",
-    "summary": "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (BUSBAR-3141), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; it is rate-limited per host and reason, and each refusal writes one `egress.dial_refused` audit record.",
+    "summary": "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: neither loopback nor covered by the instance's `insecure_transport: { accept: plaintext }`), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; it is rate-limited per host and reason, and each refusal writes one `egress.dial_refused` audit record.",
     "action": "For a private registration target, set allow_private on that declared registration. Configured provider reach applies only to its own selected base/token origins. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.",
     "since": "1.6.0",
     "retired": false
@@ -2476,12 +2476,12 @@
     "number": 6006,
     "class": "plugins",
     "slug": "plugin-catalog-blocking-task-failed",
-    "title": "Plugin catalog blocking task failed to join (fail-soft to the compiled-in row)",
+    "title": "Plugin catalog blocking task failed to join (fail-soft to the compiled-in row) — RETIRED",
     "severity": "actionable",
-    "summary": "The plugin catalog store scan ran on a `spawn_blocking` task that failed to join (cancelled or panicked). busbar fails SOFT to the always-true compiled-in catalog row rather than a 500 — this is just a plugin CATALOG read — the same posture it takes on an unparseable plugins_cfg. Rare.",
-    "action": "Investigate the logged context if it recurs — a blocking-task join failure on the catalog read is unusual. The catalog is served fail-soft in the meantime, so the admin read still returns.",
+    "summary": "RETIRED. Nothing emits this code: the admin plugin catalog no longer fails soft to a compiled-in row. Its scan runs on a blocking worker under the scan gate, and a worker that fails to join answers the read with a 500 and reports as BUSBAR-1007 (operation `plugins.list`).",
+    "action": "Nothing emits this code. See BUSBAR-1007.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-6007",
@@ -2574,7 +2574,7 @@
     "slug": "plugin-call-refused-abi-rule",
     "title": "A plugin call was refused by an ABI rule",
     "severity": "actionable",
-    "summary": "A plugin asked for something the ABI does not allow: `dest.judge` under the operator-infrastructure egress class (content-named hosts are judged in the default or open-web class), `dest.judge` under an egress class outside the defined set (refused with no address returned), or a mid-stream upgrade offering a name that is not the dialled host (only a dial to an IP literal may offer another name). The call is refused; the first refusal per instance is logged and audited.",
+    "summary": "A plugin asked for something the ABI does not allow: `dest.judge` under the operator-infrastructure egress class (content-named hosts are judged in the default or open-web class), or a mid-stream upgrade offering a name that is not the dialled host (only a dial to an IP literal may offer another name). The call is refused; the first refusal per instance is logged and audited.",
     "action": "Upgrade the plugin to a release built against busbar 1.6.0, or report the plugin to its author.",
     "since": "1.6.0",
     "retired": false
@@ -2584,12 +2584,12 @@
     "number": 6015,
     "class": "plugins",
     "slug": "plugin-uses-deprecated-abi-value",
-    "title": "A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused)",
+    "title": "A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused) — RETIRED",
     "severity": "actionable",
-    "summary": "A plugin requested `UPGRADE_VERIFY_OFF` on a connection upgrade. Busbar refuses this flag in 1.6.0: a plugin cannot turn off certificate verification through the upgrade call. The refusal is logged once per instance and audited.",
-    "action": "Upgrade the plugin to a version that uses the core-held transport policy on its declared need. Configure verified TLS; for a server with a private CA, configure `outbound.tls.trust_anchors` and `outbound.tls.destinations`. Any deliberate exception uses the instance's explicit `insecure_transport` policy, never `UPGRADE_VERIFY_OFF`.",
+    "summary": "RETIRED. Nothing emits this code: the 1.6.0 plugin ABI has no `UPGRADE_VERIFY_OFF` flag, so a plugin cannot ask to turn off certificate verification on a connection upgrade at all. Transport security is core-held: verified TLS by default, with any deliberate exception in the instance's `insecure_transport` policy. A plugin that declares a retired ABI value is refused at load (BUSBAR-6017), and a call the ABI does not allow is refused (BUSBAR-6014).",
+    "action": "Nothing emits this code. See BUSBAR-6017 and BUSBAR-6014.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-6017",
@@ -2644,12 +2644,12 @@
     "number": 7087,
     "class": "plane",
     "slug": "proto-auth-invalid-header-bytes",
-    "title": "Egress credential has invalid header bytes (auth header omitted)",
+    "title": "Egress credential has invalid header bytes (auth header omitted) — RETIRED",
     "severity": "actionable",
-    "summary": "An egress authorization credential contains bytes that are not valid in an HTTP header (e.g. an ASCII control character), so the Authorization header is omitted entirely rather than sent malformed — the upstream will reject the request with 401. The key itself is never logged, only the protocol name. It is raised on each request that would have carried the header.",
-    "action": "Fix the misconfigured lane's credential — the configured secret contains invalid header bytes. The protocol name in the log line locates the lane.",
+    "summary": "RETIRED. Nothing emits this code: an egress bearer credential is presented by the header auth plugin, which reports a credential with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code (the plugin raised this core number before 1.6.0).",
+    "action": "Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-7089",
@@ -2716,24 +2716,24 @@
     "number": 7094,
     "class": "plane",
     "slug": "plane-demotion-write-failed",
-    "title": "Durable plane demotion record could not be written",
+    "title": "Durable plane demotion record could not be written — RETIRED",
     "severity": "actionable",
-    "summary": "The durable plane demotion record could NOT be written, so this upstream is demoted only in the current process and a restart will re-open it until the next sweep looks again. Usually a durable store-write outage.",
-    "action": "Restore the durable governance store's write path so demotions persist across restarts.",
+    "summary": "RETIRED. Nothing emits this code: a plane's quarantine of a counterparty is written to the Store before it applies, and a write that fails refuses the decision to the plane, so nothing is ever demoted only in the current process.",
+    "action": "Nothing emits this code. A refused decision names the Store failure to the plane; restore the Store's write path.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-7095",
     "number": 7095,
     "class": "plane",
     "slug": "plane-demotion-clear-failed",
-    "title": "Durable plane demotion record could not be cleared",
+    "title": "Durable plane demotion record could not be cleared — RETIRED",
     "severity": "actionable",
-    "summary": "The durable plane demotion record for an upstream could NOT be cleared even though it is serving again in the current process, so a restart would re-establish a quarantine the operator has already worked. Usually a durable store-write outage.",
-    "action": "Restore the durable governance store's write path so a cleared demotion does not reappear after a restart.",
+    "summary": "RETIRED. Nothing emits this code: clearing a plane's quarantine of a counterparty is written to the Store before it applies, and a write that fails refuses the decision to the plane, so a cleared quarantine never reappears after a restart.",
+    "action": "Nothing emits this code. A refused decision names the Store failure to the plane; restore the Store's write path.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-7096",
@@ -2896,24 +2896,24 @@
     "number": 8005,
     "class": "governance",
     "slug": "refresh-self-inconsistent-binding",
-    "title": "Self-serve refresh left an inconsistent binding (tombstone AND rollback both failed)",
+    "title": "Self-serve refresh left an inconsistent binding (tombstone AND rollback both failed) — RETIRED",
     "severity": "actionable",
-    "summary": "During a self-serve key refresh, tombstoning the prior binding failed and the compensating rollback of the newly-minted binding ALSO failed, so the subject may now have TWO live bindings in the store for one identity. busbar exhausted its best-effort recovery and surfaces the inconsistent state for inspection. Rare.",
-    "action": "Inspect the governance store for the named subject — it may hold two live bindings (old_id and new_id). Tombstone whichever is not intended so the subject has exactly one valid credential.",
+    "summary": "RETIRED. Nothing emits this code: a self-serve key refresh no longer tombstones the prior binding and rolls back on failure as two steps. It writes the new binding over the prior one under the subject's claim in one Store commit, so a failure leaves the prior binding as it was and the subject never holds two live bindings.",
+    "action": "Nothing emits this code. A failed refresh is answered to the caller as an error.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8006",
     "number": 8006,
     "class": "governance",
     "slug": "refresh-self-cache-refresh-failed",
-    "title": "Self-serve refresh: cache reconcile failed after tombstoning the prior binding",
+    "title": "Self-serve refresh: cache reconcile failed after tombstoning the prior binding — RETIRED",
     "severity": "actionable",
-    "summary": "During a self-serve key refresh, the store tombstone of the prior binding committed but the follow-up cache reconcile (a store round-trip) failed. busbar evicted the prior binding directly from the cache so its old token stops verifying immediately; the store is consistent, but the rest of the cache may be stale until the next successful refresh.",
-    "action": "Investigate the governance store's reachability — the durable state is correct and the old credential no longer verifies. The cache self-heals on the next successful reconcile; sustained failures mean the store is unhealthy.",
+    "summary": "RETIRED. Nothing emits this code: a self-serve key refresh publishes the identity commit it made to the in-memory caches directly; there is no follow-up cache reconcile round-trip that can fail.",
+    "action": "Nothing emits this code.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8007",
@@ -2944,24 +2944,24 @@
     "number": 8009,
     "class": "governance",
     "slug": "delete-key-cache-reconcile-failed",
-    "title": "delete_key: tombstone committed and key evicted, but cache reconcile failed",
+    "title": "delete_key: tombstone committed and key evicted, but cache reconcile failed — RETIRED",
     "severity": "actionable",
-    "summary": "An admin key deletion committed the tombstone in the store and evicted the deleted key from the in-memory caches (it no longer authenticates), but the follow-up full cache reconcile failed. The deletion is durable and the key is dead; only OTHER cache entries may be stale until the next successful refresh. Rare admin path.",
-    "action": "Investigate the governance store's reachability — the deletion itself is complete and safe. The cache self-heals on the next successful refresh; sustained failures indicate an unhealthy store.",
+    "summary": "RETIRED. Nothing emits this code: an admin key deletion publishes the identity commit it made and evicts the key from the in-memory caches directly; there is no follow-up full cache reconcile round-trip that can fail.",
+    "action": "Nothing emits this code.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8010",
     "number": 8010,
     "class": "governance",
     "slug": "rotate-key-cache-reconcile-failed",
-    "title": "rotate_key: new generation committed, but cache reconcile failed (new secret not returned)",
+    "title": "rotate_key: new generation committed, but cache reconcile failed (new secret not returned) — RETIRED",
     "severity": "actionable",
-    "summary": "An admin key rotation committed the new generation in the store — so the PREVIOUS credential is permanently dead — and evicted the key from the caches, but the follow-up cache reconcile failed, so the freshly-minted secret could not be returned to the admin. The rotation IS durable; the new secret is simply lost from this response. Rare admin path.",
-    "action": "Re-rotate the key to obtain a fresh secret — the previous credential is already dead and will not come back. Investigate the governance store's reachability, which is why the reconcile failed.",
+    "summary": "RETIRED. Nothing emits this code: an admin key rotation publishes the identity commit it made and mints the new secret from that commit; there is no follow-up cache reconcile that can fail and lose the secret.",
+    "action": "Nothing emits this code.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8011",
@@ -3100,12 +3100,12 @@
     "number": 8022,
     "class": "governance",
     "slug": "meter-class-undeclared",
-    "title": "A unit reported a usage class its plane never declared (the line is refused, not billed)",
+    "title": "A unit reported a usage class its plane never declared (the line is refused, not billed) — RETIRED",
     "severity": "actionable",
-    "summary": "A unit's drained usage report named a class that no installed plane declares as billable, no configured `units:` entry names, and is not one of the reserved four. The unit's one line is still written with every count, but its money is REFUSED rather than priced: a class nobody declared is never billed at zero and never dropped. Every read of the balance the line sits on refuses until it is explained.",
-    "action": "The plane that served the unit reported a class outside its declaration, which is a plugin defect: upgrade or fix the plane so it declares every class it reports, or configure the class under the lane's `units:` if it is an operator-priced open class.",
+    "summary": "RETIRED. Nothing emits this code: a plane's usage under a class its Statement does not declare never reaches the unit's line. It is dropped where the plane reports it, audited, and reported as BUSBAR-7110.",
+    "action": "Nothing emits this code. See BUSBAR-7110.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8023",
@@ -3172,24 +3172,24 @@
     "number": 8028,
     "class": "governance",
     "slug": "plugin-credential-rotation-failed",
-    "title": "A plugin's rotated credential could not be applied",
+    "title": "A plugin's rotated credential could not be applied — RETIRED",
     "severity": "actionable",
-    "summary": "busbar re-reads the secret references a secret or auth plugin instance was opened with every 30 seconds. When one changed (a rotated token file, for example a workload-identity token), busbar hands the new material to the plugin's refresh, or, for a plugin with no refresh, opens a new instance from the same plugin artifact and swaps it in. This failed: the reference could not be re-read (cause unresolvable), the plugin refused the new material (cause refused, at ERROR), or the new instance did not open (cause reopen-failed, at ERROR). The running instance and the credentials it holds are kept and the change is retried on the next poll. Reported at most once a minute per instance and audited as plugin.credential.rotate, degraded; a later success is audited as applied.",
-    "action": "Check the reference and the error field. For refused or reopen-failed, the plugin rejected the rotated material: fix it at the source. If the old material expires first, the plugin's own calls fail until the new material is accepted.",
+    "summary": "RETIRED. Nothing emits this code: busbar does not poll the secret references a secret or auth plugin instance was opened with, so there is no in-place rotation that can fail. A changed reference takes effect when the configuration is reloaded or busbar restarts; a plugin that refreshes its own credential reports its failures under its own `BUSBAR-<plugin>-NNNN` codes.",
+    "action": "Nothing emits this code.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8029",
     "number": 8029,
     "class": "governance",
     "slug": "plugin-tick-failed",
-    "title": "A plugin instance's scheduled tick failed",
+    "title": "A plugin instance's scheduled tick failed — RETIRED",
     "severity": "actionable",
-    "summary": "busbar drives the tick of each secret and auth plugin instance that asks for one (its own token refresh or version watch). A tick answered neither ready nor pending (it failed, faulted or timed out). The schedule does not stop: the tick is retried with a jittered backoff (1 second doubling to 60 seconds) until it succeeds or the instance closes. Reported on the first failure and then at most once a minute per instance.",
-    "action": "Check the plugin's own log lines for the instance named. A tick that keeps failing usually means the plugin cannot reach the service it refreshes against.",
+    "summary": "RETIRED. Nothing emits this code: busbar drives no scheduled tick for a secret or auth plugin instance, so there is no tick that can fail and be retried. A plugin that refreshes its own credential reports its failures in its own log lines, under its own `BUSBAR-<plugin>-NNNN` codes.",
+    "action": "Nothing emits this code. Check the plugin's own log lines for the instance named.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8030",
@@ -3376,12 +3376,12 @@
     "number": 9001,
     "class": "boot",
     "slug": "boot-audit-restore-read-failed",
-    "title": "Durable audit log could not be read at boot (starting with an empty ring)",
+    "title": "Durable audit log could not be read at boot (starting with an empty ring) — RETIRED",
     "severity": "actionable",
-    "summary": "busbar could not READ the durable audit log from the governance store at boot — a store hiccup, not a chain-verification failure — so it started with an empty in-memory audit ring. This is deliberately distinct from BUSBAR-2043 (chain verification failed): here the bytes could not be read at all, so there is no tamper signal, just a store that did not answer.",
-    "action": "Investigate the governance store's reachability at boot. If the store recovers, restart so the durable history is restored into the ring; a transient hiccup needs no action beyond confirming the store is healthy.",
+    "summary": "RETIRED. Nothing emits this code: busbar never starts on an empty audit ring. The admin audit is restored from its native Store records at boot, and a Store read that fails there fails the boot with the error, rather than serve without its history. An unreadable record and a broken chain still report as BUSBAR-2047 and BUSBAR-2043.",
+    "action": "Nothing emits this code. See BUSBAR-2047 and BUSBAR-2043.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-9002",
@@ -3448,12 +3448,12 @@
     "number": 9010,
     "class": "boot",
     "slug": "jemalloc-idle-purge-fallback-unavailable",
-    "title": "jemalloc idle-purge fallback unavailable (idle RSS may not return to the OS)",
+    "title": "jemalloc idle-purge fallback unavailable (idle RSS may not return to the OS) — RETIRED",
     "severity": "actionable",
-    "summary": "The fallback idle-purge helper (for targets where jemalloc's background purge threads are compiled out, e.g. macOS) could not start — its worker thread failed to spawn, or it could not read `opt.dirty_decay_ms`. A fully IDLE process may therefore hold freed-but-unpurged dirty pages and its RSS can ratchet at the last burst's peak until traffic resumes. Request behavior is unaffected.",
-    "action": "Usually benign — RSS is reclaimed the moment traffic resumes, and under load the helper does nothing. If steady idle RSS on a macOS build matters, investigate the logged spawn/mallctl error; the gateway serves normally regardless.",
+    "summary": "RETIRED. Nothing emits this code: busbar starts no idle-purge helper thread on any target, so there is no helper that can fail to start. Freed memory is returned under jemalloc's own decay settings.",
+    "action": "Nothing emits this code.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-9011",
@@ -3472,12 +3472,12 @@
     "number": 9012,
     "class": "boot",
     "slug": "boot-audit-migrate-failed",
-    "title": "Legacy audit table could not be migrated into the durable journal seam at boot",
+    "title": "Legacy audit table could not be migrated into the durable journal seam at boot — RETIRED",
     "severity": "actionable",
-    "summary": "busbar found audit history in the legacy durable table but could not copy it into the neutral `plane_records` the durable audit seam now reads at boot — a store read/write hiccup, not a chain-verification failure. The migration is IDEMPOTENT and is retried on the next boot, so the pre-existing history reappears once the store is healthy; until then the seam-backed audit read (`GET /audit`) reflects only records written since this boot.",
-    "action": "Investigate the governance store's write path at boot (the same store the audit log persists to). Once it accepts writes, restart so the one-time migration completes and the durable history is restored into the seam; a transient hiccup needs no action beyond confirming the store is healthy.",
+    "summary": "RETIRED. Nothing emits this code: serving boots do not copy a legacy audit table. A 1.5 deployment's records, audit history included, are converted once by the 1.6 upgrade, which refuses rather than continue on a partial copy.",
+    "action": "Nothing emits this code. See docs/migration-1.6.md.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-9013",
@@ -3666,7 +3666,7 @@
     "slug": "cli-invalid-arguments",
     "title": "A command's arguments do not fit together",
     "severity": "fatal",
-    "summary": "A command-line command (a principal transition) was given arguments it cannot act on: a missing companion flag, a conflicting pair, or a malformed value. The text after the code names which. Nothing ran; the process exited with the usage status (2).",
+    "summary": "A command-line command (a principal transition) was given arguments it cannot act on: a missing companion flag, a conflicting pair, or a malformed value; or a flag that takes a value (`--config`, `-c`, `--providers`, `--log`, a principal transition flag) was given none, an empty one, or another flag in its place. The text after the code names which. Nothing ran; the process exited with the usage status (2).",
     "action": "Fix the arguments the message names; `busbar --help` lists every command with its flags.",
     "since": "1.6.0",
     "retired": false
@@ -3676,12 +3676,12 @@
     "number": 9103,
     "class": "boot",
     "slug": "cli-flag-requires-value",
-    "title": "A command-line flag is missing its value",
+    "title": "A command-line flag is missing its value — RETIRED",
     "severity": "fatal",
-    "summary": "A flag that takes a value (such as `--config <path>` or `--providers <path>`) was the last argument, so it has nothing to read. Nothing ran; the process exited with the usage status (2).",
-    "action": "Give the flag its value, for example `busbar --config /etc/busbar/config.yaml --validate`.",
+    "summary": "RETIRED. Nothing emits this code: a flag that takes a value and was given none (such as a trailing `--config`) is refused as BUSBAR-9102, whose text names the flags (`configuration path flags require explicit values`, `--log requires a filter value`).",
+    "action": "Nothing emits this code. See BUSBAR-9102.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-9201",

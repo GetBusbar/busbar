@@ -508,6 +508,12 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
             let (called, mut answer) = outcome.map_err(|_| unavailable())?;
             normalize(&mut answer, &stage.candidates);
             if answer.verb == abi::VERB_REJECT {
+                crate::diag_debug!(
+                    crate::diagnostics::DECISION_GATE_REJECTED,
+                    hook = &*called.name,
+                    pool = &*stage.scope.pool,
+                    "a decision gate rejected the request"
+                );
                 return Err(rejected(
                     &called,
                     &answer,
@@ -530,15 +536,19 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.refusals,
                     &stage.candidates,
                     stage.selected.counters.as_deref(),
+                    false,
                 )?;
             }
         }
-        let kept = constraint
-            .enforce(
+        // One kept list for both reconciliations: the second's is the walk's own.
+        let mut kept = Vec::new();
+        constraint
+            .enforce_into(
                 stage
                     .candidates
                     .iter()
                     .map(|c| (c.facts.idx, c.facts.tags.as_slice())),
+                &mut kept,
             )
             .map_err(|_| unavailable())?;
         stage.candidates.keep_only(&kept);
@@ -552,6 +562,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.refusals,
                     &stage.candidates,
                     stage.selected.counters.as_deref(),
+                    false,
                 )?;
             }
         }
@@ -562,6 +573,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     .await
                     .map_err(|_| unavailable())?;
                 normalize(&mut answer, &stage.candidates);
+                unpriced(policy, answer.verb, &stage);
                 apply(
                     &mut constraint,
                     &called,
@@ -570,15 +582,17 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                     drive.refusals,
                     &stage.candidates,
                     stage.selected.counters.as_deref(),
+                    true,
                 )?;
             }
         }
-        let kept = constraint
-            .enforce(
+        constraint
+            .enforce_into(
                 stage
                     .candidates
                     .iter()
                     .map(|c| (c.facts.idx, c.facts.tags.as_slice())),
+                &mut kept,
             )
             .map_err(|_| unavailable())?;
         if !constraint.restricts.is_empty() {
@@ -645,6 +659,43 @@ fn restrict_tags(mut tags: Vec<Box<str>>) -> Vec<Box<str>> {
     tags
 }
 
+/// The pool policies (by `policy@pool`) that made no choice while no member had a known routing
+/// cost (BUSBAR-5050): warned once, until the policy ranks that pool again.
+static UNPRICED: call::Windows = call::Windows::new();
+
+/// The pool's policy answered `verb`. An abstention over members none of which has a known
+/// routing cost opens its window (the walk is weighted round-robin); a ranking closes it.
+fn unpriced(policy: &super::Call, verb: u32, stage: &Stage) {
+    match verb {
+        abi::VERB_ABSTAIN => {
+            let priced = stage.candidates.iter().any(|candidate| {
+                stage.quantities.iter().any(|(class, _)| {
+                    stage
+                        .selected
+                        .cost
+                        .routing_price(&candidate.lane, class)
+                        .is_some()
+                })
+            });
+            if priced {
+                return;
+            }
+            if UNPRICED.open(policy.decider(), &stage.scope.pool) {
+                crate::diag_warn!(
+                    crate::diagnostics::ROUTING_POLICY_ABSTAINED_UNPRICED,
+                    policy = &**policy.decider(),
+                    pool = &*stage.scope.pool,
+                    "the pool's routing policy made no choice and no member has a known routing cost; the pool uses weighted round-robin"
+                );
+            }
+        }
+        abi::VERB_PREFER | abi::VERB_PRIORITIZE => {
+            UNPRICED.close(policy.decider(), &stage.scope.pool);
+        }
+        _ => {}
+    }
+}
+
 fn apply(
     constraint: &mut Constraint,
     call: &super::Call,
@@ -653,14 +704,24 @@ fn apply(
     refusals: &dyn crate::refusal::RefusalMap,
     candidates: &[CandidateView],
     counters: Option<&RouteCounters>,
+    by_policy: bool,
 ) -> Result<(), SessionError> {
     match answer.verb {
-        abi::VERB_REJECT => return Err(rejected(call, answer, route, refusals, counters)),
+        abi::VERB_REJECT => {
+            // Gates' rejections end the stage before any apply: this is the pool policy's.
+            crate::diag_debug!(
+                crate::diagnostics::ROUTING_POLICY_REJECTED,
+                hook = &*call.name,
+                "the pool's routing policy rejected the request"
+            );
+            return Err(rejected(call, answer, route, refusals, counters));
+        }
         abi::VERB_RESTRICT => {
             constraint.restricts.push(Restrict {
                 tags_any: restrict_tags(std::mem::take(&mut answer.restrict)),
                 on_empty: call.on_empty.clone(),
                 name: call.name.clone(),
+                by_policy,
             });
         }
         abi::VERB_PREFER | abi::VERB_PRIORITIZE => {
