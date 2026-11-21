@@ -154,17 +154,18 @@ async fn mint_failure_after_the_provision_commit_still_records_the_committed_gro
         .list(0, busbar_core_admin::v1::contract::LIST_LIMIT_MAX)
         .len();
 
-    let status = client
+    let response = client
         .post(format!("http://{address}/api/v1/admin/keys"))
         .json(&json::json!({"name":"k", "group":PROVISION_FAIL_GROUP,"parent":"team"}))
         .send()
         .await
-        .expect("the actual admin surface answers")
-        .status();
+        .expect("the actual admin surface answers");
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
     assert_eq!(
         status,
         StatusCode::INTERNAL_SERVER_ERROR,
-        "the mint half fails, so the request fails"
+        "the mint half fails, so the request fails (body: {body})"
     );
 
     let live = handle.load();
