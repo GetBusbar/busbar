@@ -468,7 +468,7 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
             Conflict / NameCollision,
         ],
 
-        (Post, "/plugins/reload") => de![Validation / InvalidConfig],
+        (Post, "/plugins/reload") => de![Validation / InvalidConfig, Validation / PluginRejected,],
         (Post, "/plugins/rollback") => de![
             Validation / MalformedBody,
             Validation / MalformedIfMatch,
