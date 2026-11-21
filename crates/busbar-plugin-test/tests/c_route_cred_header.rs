@@ -118,7 +118,7 @@ fn a_route_header_no_instance_reads_refuses_config() {
 }
 
 #[test]
-#[ignore = "re-checked 2026-11-16: arms (a), (b), (f), (g) need the plane-streaming image and the auth-webhook-signature image (plugin repos, not in this tree) and the route-scoped auth chain run through the auth port, which is W2-SW-AUTH (!2481, AGREED 2026-11-16 ~21:30Z); (c), (d), (e) are the live arms. The plane half lands with W2-SW-PLANE (!2480)"]
+#[ignore = "owner: W2-SW-PLANE (#217) images; re-checked 2026-11-20 (NO-SKIP-AUTH): the route-scoped chain now runs on the native data path (busbar-kernel auth/native_chain.rs), and (c), (d), (e) run above; (a), (b), (f), (g) boot a plane declaring D_ROUTE_CRED_HEADER and an auth instance on that header, which are the plane-streaming and auth-webhook-signature images (plugin repos, not in this tree)"]
 fn route_credential_header_core_arms() {
     todo!("owner: W2-SW-PLANE (C-ROUTE-CRED-HEADER image arms)")
 }

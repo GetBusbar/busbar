@@ -35,7 +35,7 @@ use super::{NativeAdmissionError, ParentMoney};
 use crate::config::groups::ExhaustionMode;
 use crate::cost::CostModel;
 use crate::door::UnitKeyMint;
-use crate::governance::{GovState, LimitBlocked, PLANE_LANE_SEP};
+use crate::governance::{GovState, LimitBlocked};
 use crate::registry::Generation;
 use crate::teller::UnitCtx;
 
@@ -247,7 +247,7 @@ impl PortBilling {
             mode,
             arrived,
         } = admit;
-        let pool = format!("{instance}{PLANE_LANE_SEP}");
+        let pool = super::money::instance_lane(instance);
         let grant = self.gov.try_admit(&cost, &key, &pool, arrived)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
@@ -292,6 +292,9 @@ impl PortBilling {
     /// Open an ordinary child under its live parent's actual admission and rate era. The
     /// money book checks the complete verified key and parent provenance before sharing its
     /// fee participation and governor hold. A missing, ended or foreign parent opens nothing.
+    /// A parent that is itself a live child (a grandchild's nest) shares its original's
+    /// admission, which its child rides too: no second admission, fee or hold
+    /// ([`PlaneMoney::lineage_money`]).
     pub fn child(
         &self,
         parent: UnitKey,
@@ -299,7 +302,7 @@ impl PortBilling {
         instance: &str,
         classes: Arc<[String]>,
     ) -> Result<Unit, busbar_contract::caps::ReasonCode> {
-        let admitted = self.money.parent_money(parent, key)?;
+        let admitted = self.money.lineage_money(parent, key)?;
         // v1.5.5: a child nested after its parent's budget is spent is refused and charged
         // nothing. The child shares the parent's admission, so only the budget is read.
         if admitted.budget_spent(&self.gov).is_some() {
@@ -309,7 +312,7 @@ impl PortBilling {
         self.money.open_child(
             &admitted,
             child,
-            format!("{instance}{PLANE_LANE_SEP}"),
+            super::money::instance_lane(instance),
             Arc::clone(&classes),
             FeeRefund::PlaneFeeUnits(Arc::default()),
         )?;
