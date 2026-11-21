@@ -194,6 +194,7 @@ fn kinded_record(grant: RoleBindingCfg, record: RouteRecord, audience: Option<&s
             chain,
             keys: Arc::default(),
             routes: Arc::new(RequestRoutes::new("plane/test", None, None, None).unwrap()),
+            listing_kinds: Arc::default(),
         },
     });
     Fixture {

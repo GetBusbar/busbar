@@ -108,6 +108,10 @@ pub struct DataRouteOwners {
     pub chain: Arc<NativeChain>,
     pub keys: Arc<crate::door::UnitKeyMint>,
     pub routes: Arc<RequestRoutes>,
+    /// On a listing other planes declare too (one line, root's shared listing): the walk kinds of
+    /// those other declarers. A key holding a grant of any of them, or of the route's own kinds,
+    /// passes the kind judgement ([`NativeDataRoute::holds_scope`]); empty everywhere else.
+    pub listing_kinds: Arc<[Box<str>]>,
 }
 
 /// One canonical physical route and its candidate's actual native owners. No App Arc cycle.
@@ -556,6 +560,20 @@ impl NativeDataRoute {
     /// The route's record, as bound.
     pub fn record(&self) -> &RouteRecord {
         &self.record
+    }
+
+    /// Approve's kind half (ARCH-DECISIONS 7, deny by default): whether `key` holds a grant of a
+    /// kind this route names ([`super::native_keys::holds_record_scope`]), or, on a listing other
+    /// planes declare too, of one of their walk kinds (each of them lists that kind's members on
+    /// this one line). One rule for every route, listings included: a key that holds none is
+    /// refused 403 before the plane is asked anything.
+    pub(crate) fn holds_scope(&self, key: &VirtualKey) -> bool {
+        super::native_keys::holds_record_scope(&self.record, key)
+            || self
+                .owners
+                .listing_kinds
+                .iter()
+                .any(|kind| crate::plane_grants::grant::holds_kind(key, kind))
     }
 
     /// The `WWW-Authenticate` text of this route's 401: its record's challenge with the plane
@@ -1248,7 +1266,7 @@ impl PendingData {
                 &self.route.owners.chain,
                 crate::store::now(),
             )
-            .is_ok_and(|key| !super::native_keys::holds_record_scope(&self.route.record, &key))
+            .is_ok_and(|key| !self.route.holds_scope(&key))
         {
             DataRefused::Scope
         } else {
@@ -1303,11 +1321,12 @@ impl PendingData {
                     let resolved = governed_key(app, &self.prepared, &self.route.owners.chain, now)
                         .inspect_err(|reason| refused = *reason)?;
                     // Approve before the plane (ONE-PATH step 3, ARCH-DECISIONS 7): on every
-                    // route whose record names a kind, a key holding no grant of any of those
-                    // kinds is refused here (403), before the plane is asked, whoever minted its
-                    // credential and whatever audience the route is bound to. The names it may
-                    // use are still judged by the selection and the walk.
-                    if !super::native_keys::holds_record_scope(&self.route.record, &resolved) {
+                    // route whose record names a kind, a listing included, a key holding no grant
+                    // of any of those kinds is refused here (403), before the plane is asked (or
+                    // renders an empty list), whoever minted its credential and whatever audience
+                    // the route is bound to. The names it may use are still judged by the
+                    // selection and the walk.
+                    if !self.route.holds_scope(&resolved) {
                         refused = DataRefused::Scope;
                         return Err(DataRefused::Scope);
                     }
