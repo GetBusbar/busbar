@@ -9,8 +9,13 @@
 
 use std::collections::BTreeMap;
 
-use super::min3::{InsecureTransport, InsecureTransportMap};
+use busbar_contract::secret_ref::SecretRef;
+
+use super::min3::{InsecureTransport, InsecureTransportMap, PROVIDERS_SECTION};
 use super::{ProviderDef, ResolvedProvider};
+
+/// The key of an entry's private-reach consent (core's, written in the operator's document only).
+const ALLOW_PRIVATE_KEY: &str = "allow_private";
 
 /// How an entry's credential is bound (D25). Names no reference: an instance is a configured auth
 /// instance's name, never a secret.
@@ -23,6 +28,20 @@ pub enum Credential {
     Inline,
     /// The entry's `auth` names this configured auth instance.
     Instance(Box<str>),
+}
+
+impl Credential {
+    /// D25: an `auth` that names a configured auth instance is that instance; else a reference stated
+    /// in the entry is inline; else none.
+    fn of(auth: Option<&str>, api_key: &SecretRef, is_instance: &impl Fn(&str) -> bool) -> Self {
+        match auth.filter(|name| is_instance(name)) {
+            Some(name) => Self::Instance(name.into()),
+            None => match api_key {
+                SecretRef::Source(_) | SecretRef::Template(_) => Self::Inline,
+                SecretRef::None => Self::None,
+            },
+        }
+    }
 }
 
 /// One library entry. Its name is its key in [`LibraryView::entries`].
@@ -57,8 +76,37 @@ impl LibraryView {
         is_instance: impl Fn(&str) -> bool,
         acceptances: &InsecureTransportMap,
     ) -> Self {
-        let _ = (providers, is_instance, acceptances);
-        Self::default()
+        let mut entries: BTreeMap<String, LibraryEntry> = providers
+            .into_iter()
+            .map(|(name, provider)| {
+                let entry = LibraryEntry {
+                    protocol: provider.dialect().to_owned(),
+                    deployed: true,
+                    credential: Credential::of(
+                        provider.auth.as_ref().map(super::ProviderAuth::as_str),
+                        &provider.api_key,
+                        &is_instance,
+                    ),
+                    allow_private: provider
+                        .table
+                        .get(ALLOW_PRIVATE_KEY)
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    insecure_transport: None,
+                    host: host_of(&provider.base_url),
+                };
+                (name.clone(), entry)
+            })
+            .collect();
+        for ((section, name), accepted) in acceptances {
+            if &**section != PROVIDERS_SECTION {
+                continue;
+            }
+            if let Some(entry) = entries.get_mut(&**name) {
+                entry.insecure_transport = Some(accepted.clone());
+            }
+        }
+        Self { entries }
     }
 
     /// Adds each catalog entry the operator does not state: shipped, not deployed, so it carries no
@@ -67,8 +115,26 @@ impl LibraryView {
         &mut self,
         catalog: impl IntoIterator<Item = (&'a String, &'a ProviderDef)>,
     ) {
-        let _ = catalog;
+        for (name, def) in catalog {
+            self.entries
+                .entry(name.clone())
+                .or_insert_with(|| LibraryEntry {
+                    protocol: def.protocol.clone(),
+                    deployed: false,
+                    credential: Credential::None,
+                    allow_private: false,
+                    insecure_transport: None,
+                    host: host_of(&def.base_url),
+                });
+        }
     }
+}
+
+/// `scheme://host` of `url`; never its userinfo, port, path or query.
+fn host_of(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    Some(format!("{}://{host}", url.scheme()))
 }
 
 #[cfg(test)]
