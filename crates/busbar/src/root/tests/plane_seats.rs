@@ -271,6 +271,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         section_pools: BTreeMap::new(),
         trust: None,
         registration_auth: BTreeMap::new(),
+        caller_grants: None,
     }
 }
 
@@ -554,7 +555,8 @@ async fn catalog_composition_keeps_model_definitions_out_of_channel_registration
             "model destination became a CHANNEL registration"
         );
     }
-    assert_eq!(table.declared.lock().unwrap().len(), 5);
+    // The seat's five network members, each http(s): its own need and its WebSocket spelling's.
+    assert_eq!(table.declared.lock().unwrap().len(), 2 * 5);
 }
 
 #[tokio::test]
@@ -1078,6 +1080,7 @@ fn stdio(argv: &[&str]) -> UpstreamDef {
     UpstreamDef {
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         name: "files".into(),
         url: None,
         command: Some(StdioCommand {
@@ -1134,9 +1137,14 @@ impl CommandAdmission {
             1,
             &caller,
             busbar_kernel::host_units::UnitRecord {
+                // A command is judged by the key's own grant of it in the seat's declared kind
+                // (K2, #462): the fixture key holds this command, by name, in the routes' kind.
                 principal: Some(Arc::new(busbar_contract::records::VirtualKey {
                     id: "command-fixture".into(),
                     enabled: true,
+                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                        definition.name.as_ref(),
+                    )]),
                     ..Default::default()
                 })),
                 depth: 0,
@@ -1152,7 +1160,8 @@ impl CommandAdmission {
         let table = Arc::new(ConfiguredUpstreams::from_definitions(
             [(definition.name.clone(), definition.clone())].into(),
         ));
-        let routes = RequestRoutes::new("mcp", None, None, None)
+        // The seat states its walk kind as the plane's routes do; a seat stating none admits no command.
+        let routes = RequestRoutes::new("mcp", Some(Arc::from("pool")), None, None)
             .unwrap()
             .with_registrations(table)
             .unwrap();
@@ -1911,7 +1920,7 @@ fn a_member_with_a_bad_tier_is_refused_at_the_section_build() {
 }
 
 #[test]
-fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_names() {
+fn named_definition_pools_are_tiered_in_declared_order_and_never_reach_the_plane() {
     let section = "pools:\n  twins:\n    members: [{name: beta}, alpha]\n";
     let read = read_pools("mcp", section).expect("the pool reads");
     assert_eq!(read["mcp"]["twins"].tiers, [0, 1]);
@@ -1922,9 +1931,9 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     );
     let handed = handed_to_plane("mcp", section);
     assert_eq!(
-        handed["pools"]["twins"]["members"],
-        json!(["beta", "alpha"]),
-        "the plane is handed bare names: {handed}"
+        handed["pools"],
+        json!(null),
+        "the section's `pools` are core's words, never the plane's: {handed}"
     );
     let tiered = handed_to_plane(
         "mcp",
@@ -1932,11 +1941,8 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     );
     assert_eq!(
         tiered,
-        json!({
-            "canonical_uri": "https://tools.example",
-            "pools": {"t": {"members": ["beta", "alpha"]}},
-        }),
-        "a member's tier is the walk's, never the plane's; every other key as written"
+        json!({"canonical_uri": "https://tools.example"}),
+        "a pool and its member's tier are the walk's, never the plane's; every other key as written"
     );
 }
 
@@ -1980,19 +1986,21 @@ fn a_sections_core_hooks_and_usage_observations_never_reach_the_plane() {
     // G1: a plane's bag is its root block with core's words lifted. The all-section `hooks:` attach
     // list and `usage_observations:` are core's alone (a plane with a closed grammar, such as
     // plane-streaming's `deny_unknown_fields`, refused the boot on them: BUSBAR-9007). Core still
-    // reads both from its own view of the section; the plane's own keys reach it as written.
+    // reads both from its own view of the section; the plane's own keys reach it as written. The
+    // section's `upstream_credentials` default, `pools` and `work` bounds are core's words too
+    // (ARCH-PLAN D1, `docs/configuration.md` reserved tables): core applies or refuses them.
     let section = "session:\n  model: test-model\nhooks: [gate]\nusage_observations:\n  m1: \
                    { accounting_namespace: ns, classes: [calls], reserve_nanos: 1 }\n\
-                   upstream_credentials: own\ncontext_window_tokens: 16384\n";
+                   upstream_credentials: own\nwork: { max_live: 4 }\n\
+                   context_window_tokens: 16384\n";
     let handed = handed_to_plane("streaming", section);
     assert_eq!(
         handed,
         json!({
             "session": {"model": "test-model"},
-            "upstream_credentials": "own",
             "context_window_tokens": 16384,
         }),
-        "core's `hooks` and `usage_observations` are lifted; every plane key as written: {handed}"
+        "core's section words are lifted; every plane key as written: {handed}"
     );
 }
 

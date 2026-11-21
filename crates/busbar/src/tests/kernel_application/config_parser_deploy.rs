@@ -36,6 +36,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_fees: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
+        plane_reserved: Default::default(),
         plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
         store: None,
@@ -85,7 +86,7 @@ fn admin_require_mtls_defaults_on_and_the_retired_key_loud_fails() {
 fn test_identity_provider_definition_is_referenced_by_name_from_both_planes() {
     crate::dist_root_install::install();
     let op = busbar_kernel::config::operator_provider();
-    let deploy: DeployCfg = yaml::from_str(&format!(
+    let deploy: DeployCfg = parse_deploy_text(&format!(
         "identity-providers:\n  \
            corp-ad: {{ module: ad, max_admin_scope: full, settings: {{ server: \"ldaps://corp\" }} }}\n  \
            {op}: {{ module: {op}, token: {{ env: BUSBAR_T_AD_TOKEN }} }}\n\
@@ -130,7 +131,7 @@ fn test_identity_provider_definition_is_referenced_by_name_from_both_planes() {
 #[test]
 fn test_max_admin_scope_default_is_most_restrictive_except_the_operator_credential() {
     crate::dist_root_install::install();
-    let op = busbar_kernel::config::operator_provider();
+    let op = crate::root::test_plugins::bind_operator();
     let deploy: DeployCfg = yaml::from_str(&format!(
         "identity-providers:\n  corp-ad: {{ module: ad }}\n  {op}: {{ module: {op} }}\n\
          auth:\n  chain: [corp-ad]\n  admin_auth: [{op}, corp-ad]\n\
@@ -177,7 +178,7 @@ fn test_dangling_identity_provider_reference_is_an_error() {
 #[test]
 fn test_token_on_a_non_operator_provider_is_an_error() {
     crate::dist_root_install::install();
-    let deploy: DeployCfg = yaml::from_str(
+    let deploy: DeployCfg = parse_deploy_text(
         "identity-providers:\n  corp-ad: { module: ad, token: { env: X } }\n\
          auth: { chain: [corp-ad] }\nproviders: {}\n",
     )
@@ -349,8 +350,12 @@ fn pools_reserved_section_keys_are_frozen() {
         let msg = refusal_of(&format!(
             "providers: {{}}\npools:\n  {reserved}:\n    members: [ {{ model: a }} ]\n"
         ));
+        // The coded BUSBAR-3101 sentence (`docs/configuration.md`, "Reserved names") names the
+        // word and says it is reserved in `pools:`.
         assert!(
-            msg.contains(reserved) && msg.contains("RESERVED"),
+            msg.contains(&busbar_contract::section::reserved_name_refusal(
+                "pools", "pool", reserved
+            )),
             "the error must name the reserved word and say it is reserved; got: {msg}"
         );
     }
@@ -397,17 +402,22 @@ fn pools_upstream_credentials_is_a_scalar_override() {
     );
 }
 #[test]
-fn secrets_block_stays_module_keyed_by_design() {
+/// IF §8.2 (01149013b8, superseding the 1.5.3 module-keyed freeze): a `secrets:` entry is a named
+/// instance that names its image in `module:`; the 1.5.5 module-keyed shape reaches 1.6.0 only
+/// through the upgrade (busbar-migrate secret_instances), and the reader refuses it pointing there.
+fn secrets_block_is_instance_keyed_and_the_module_keyed_shape_points_at_the_upgrade() {
     crate::dist_root_install::install();
     let deploy: DeployCfg = yaml::from_str(
-        "secrets:\n  vault:\n    settings: { address: \"https://vault.internal\" }\n\
+        "secrets:\n  my-vault:\n    module: vault\n    \
+         settings: { address: \"https://vault.internal\" }\n\
          providers: {}\n",
     )
-    .expect("the module-keyed `secrets:` block parses");
+    .expect("a named secret instance parses");
     let vault = deploy
         .secrets
-        .get("vault")
-        .expect("keyed by the MODULE name, not an instance name");
+        .get("my-vault")
+        .expect("keyed by the INSTANCE name");
+    assert_eq!(vault.module, "vault", "the instance names its image");
     assert_eq!(
         serde_json::to_value(vault.settings.authoring(&busbar_kernel::seal::acquire()))
             .unwrap()
@@ -417,11 +427,17 @@ fn secrets_block_stays_module_keyed_by_design() {
     );
 
     let err = yaml::from_str::<DeployCfg>(
-        "secrets:\n  my-vault:\n    module: vault\n    settings: {}\n\
+        "secrets:\n  vault:\n    settings: { address: \"https://vault.internal\" }\n\
          providers: {}\n",
     )
-    .expect_err("`secrets:` entries take no `module:` — the key IS the module");
-    assert!(err.to_string().contains("unknown field"), "{err}");
+    .expect_err("the 1.5.5 module-keyed shape is converted by the upgrade, never read as is");
+    let text = err.to_string();
+    assert!(
+        text.contains("missing field `module`")
+            && text.contains("1.6.0 upgrade")
+            && text.contains("docs/migration-1.6"),
+        "{text}"
+    );
 }
 
 #[test]

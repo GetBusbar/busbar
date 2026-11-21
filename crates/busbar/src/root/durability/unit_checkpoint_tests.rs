@@ -80,7 +80,7 @@ impl ActualStore {
         .expect("stage the actual Store");
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
-                "providers": {}, "auth": {"chain": []},
+                "providers": {}, "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
                 "store": {"module": module, "settings": {
                     "db_path": self.path.join("application.sqlite"),
                     "input_budget_bytes": 16 * 1024 * 1024,
@@ -472,11 +472,19 @@ async fn recovered_audit_reappend_preserves_wal_custody_position() {
         node_seq, audit.seq,
         "checkpoint records separate WAL and audit positions"
     );
+    // Carried evidence is the WAL original's own chain hash at its node sequence (what
+    // `StagedRun::carried` hands the root), not the audit line's fingerprint inside its body.
+    let original = book
+        .journal
+        .read_records(crate::root::durability::tests::BUDGET)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|record| record.node_seq == node_seq)
+        .expect("the recovered original is on the journal");
     let carried = Carried {
         seq: node_seq,
-        hash: busbar_kernel_audit::Fingerprint::from_hex(&audit.hash)
-            .unwrap()
-            .0,
+        hash: original.hash,
     };
     assert_eq!(book.evidence.find_audit_at(carried).await.unwrap(), audit);
     assert_eq!(book.evidence.append_audit(audit).await.unwrap(), node_seq);
@@ -1455,9 +1463,13 @@ impl PersistenceBackend for AppendDuringReplay {
     }
     fn read(&self, request: Arc<Read>) -> busbar_contract::persistence::Call<'_, ReadResult> {
         Box::pin(async move {
+            // A persist reads the checkpoint's head row on every attempt, and a journal original
+            // only when a revision is selected (it no longer replays the journal: SHUTDOWN-HANG
+            // F1), so either read is a point inside the persist where a request audit appends.
             let original = self.enabled.load(Ordering::SeqCst)
                 && request.addresses.iter().any(|at| {
-                    at.key.starts_with(b"busbar.journal4\0") && at.key.get(24) == Some(&b'R')
+                    (at.key.starts_with(b"busbar.journal4\0") && at.key.get(24) == Some(&b'R'))
+                        || at.key.starts_with(b"busbar.unitcp.v1")
                 });
             if original && !self.busy.swap(true, Ordering::SeqCst) {
                 if let Some(journal) = self.journal.get() {
@@ -1536,13 +1548,18 @@ async fn actual_store_checkpoint_persists_while_request_audits_append() {
 }
 
 /// A slotted key for a raw commit a test sends past the store facade.
+///
+/// The raw commit runs under the facade's own writer, which leases slot 0 first with one rising
+/// sequence (STORE-TRANSACTIONS §2.5), so `(0, 1)` is a slot row it already moved past and the
+/// store answers `Stale`. A slot no fixture leases, with a fresh sequence per call, is the test's.
 fn test_commit_key() -> busbar_contract::persistence::CommitKey {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     busbar_contract::persistence::CommitKey::slotted(
-        0,
-        1,
+        busbar_contract::persistence::MAX_SLOTS - 2,
+        SEQ.fetch_add(1, Ordering::Relaxed),
         &busbar_contract::caps::SlotSeal::acquire_for_tests(),
     )
-    .expect("slot 0, seq 1 is a valid key")
+    .expect("a slot below MAX_SLOTS with a sequence from 1 is a valid key")
 }
 
 #[tokio::test]
@@ -1561,6 +1578,7 @@ async fn selected_recovery_keeps_signed_partition_and_rejects_replayed_attributi
             boot_nonce: [7; 16],
             user: Some("original-user".into()),
             labels: vec![("purpose".into(), "original".into())],
+            minted_via: None,
         }),
         incarnation: 7,
         principal: report.principal.clone(),

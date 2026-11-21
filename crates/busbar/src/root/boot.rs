@@ -334,7 +334,6 @@ pub(crate) fn registry_rows(
     i: RegistryIn<'_>,
     note: &mut dyn FnMut(BuildNote<'_>),
 ) -> Result<Arc<dyn PluginRows>, String> {
-    // The kernel's linked rows are the old interface's linked auth doors: no registry row reads them.
     let registry = registry_with_floor(i.plugins, !i.inventory_only, &mut |n| match n {
         Note::FloorUnreadable(detail) => note(BuildNote::FloorUnreadable(detail)),
         Note::Off => note(BuildNote::Off),
@@ -678,7 +677,10 @@ fn listener_needs_from(
                         || (old.owner != BindOwner::Root || binding.max_conns_explicit)
                             && old.max_conns != bind.max_conns
                     {
-                        return Err(format!("{}: inbound declaration is incompatible with physical listener {}; configure a different listen address or matching TLS and connection limits", bind.at, old.at));
+                        return Err(format!(
+                            "{}: inbound declaration is incompatible with physical listener {}; configure a different listen address or matching TLS and connection limits",
+                            bind.at, old.at
+                        ));
                     }
                     old.at.clone()
                 } else {
@@ -1443,6 +1445,36 @@ fn configured_block() -> Option<PluginsCfg> {
     plugins.enabled.then_some(plugins)
 }
 
+/// What `--list-plugins` inventories when process start refused the plugins directory: the `plugins:`
+/// block (the default block when none is written) and `store.module` of the config at `path`, read
+/// without any module's words (it is manifest-only, docs/plugins.md "Inspecting and validating").
+/// `None` when the file does not read as YAML or its `plugins:` block is not the current shape.
+pub(crate) fn inventory_block(path: &std::path::Path) -> Option<(PluginsCfg, Option<String>)> {
+    use busbar_contract::yaml::ValueExt;
+    // An unstamped config.yaml whose upgrade planned is read as the planned document (UD-66).
+    let raw = match crate::root::migrate::held(path) {
+        Some(held) => String::from(&*held),
+        None => std::fs::read_to_string(path).ok()?,
+    };
+    let text = busbar_kernel::config::interpolate_env_with(
+        &raw,
+        busbar_kernel::config::EnvSubst::Lenient,
+        &mut Vec::new(),
+    )
+    .ok()?;
+    let doc = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(&text).ok()?;
+    let plugins = match doc.get("plugins") {
+        Some(block) => busbar_contract::yaml::from_value::<PluginsCfg>(block.clone()).ok()?,
+        None => PluginsCfg::default(),
+    };
+    let store = doc
+        .get("store")
+        .and_then(|store| store.get("module"))
+        .and_then(|module| module.as_str())
+        .map(str::to_owned);
+    Some((plugins, store))
+}
+
 #[cfg(test)]
 pub(crate) async fn compose_book(
     journal: Arc<busbar_kernel::persistence::journal::RuntimeJournal>,
@@ -1508,6 +1540,9 @@ pub(crate) struct BookPreparation {
     lease_watch: Option<LeaseWatch>,
     node_lease_task: Option<NodeLeaseTask>,
     node_lease: Option<Arc<busbar_kernel::persistence::boot_identity::NodeLease>>,
+    /// Whether this book binds and boots the rate-card history (`ROOT_CARD`) itself: always, but for
+    /// a test that bound that history over its own Store calls first ([`book_over_kept_prices`]).
+    binds_prices: bool,
 }
 struct LeaseWatch {
     stop: tokio::sync::watch::Receiver<bool>,
@@ -1589,6 +1624,7 @@ impl BookPreparation {
             lease_watch: None,
             node_lease_task: None,
             node_lease: None,
+            binds_prices: true,
         })
     }
     async fn finish(
@@ -1663,6 +1699,29 @@ impl BookPreparation {
         busbar_kernel::audit::events::engine_event(busbar_kernel::audit::events::node_boot(
             &posture,
         ));
+        // #331: a Store found behind this node's restore witness was restored to an older backup.
+        let restore = self.taken.as_ref().map(|taken| taken.restore);
+        if let Some(check) = restore {
+            if let Some(rewind) = check.rewind {
+                tracing::error!(
+                    restore_epoch = check.band.epoch,
+                    detected_at = check.band.at,
+                    witnessed_seq = rewind.witnessed_seq,
+                    stored_seq = rewind.stored_seq,
+                    recorded_here = rewind.recorded_here,
+                    "the Store was restored to an older backup: everything it held after the \
+                     backup point is gone. The config generation moves to the restore epoch's \
+                     band and single-use claims issued before now are refused; re-apply the lost \
+                     admin changes from the exported audit stream (operations guide, restoring \
+                     from a backup)"
+                );
+                if rewind.recorded_here {
+                    busbar_kernel::audit::events::engine_event(
+                        busbar_kernel::audit::events::store_restored(check, rewind),
+                    );
+                }
+            }
+        }
         // ADMIN-API-1.6 6.1: boot publishes through the same compare-and-set as every later
         // publication, so a restart never repeats a generation the previous process served.
         if let Some(live) = busbar_kernel::persistence::boot_identity::live() {
@@ -1692,7 +1751,9 @@ impl BookPreparation {
             .map_err(|error| format!("native journal admission refused: {error:?}"))?,
         );
         self.phase = BookPhase::BindPrices;
-        super::kernel::ROOT_CARD.keep_in_store(self.core.clone(), node)?;
+        if self.binds_prices {
+            super::kernel::ROOT_CARD.keep_in_store(self.core.clone(), node)?;
+        }
         self.phase = BookPhase::BuildDurability;
         self.durability = Some(
             super::durability::build_on_store(
@@ -1706,7 +1767,9 @@ impl BookPreparation {
             .map_err(|error| format!("the native boot journal could not be opened: {error}"))?,
         );
         self.phase = BookPhase::BootPrices;
-        super::kernel::ROOT_CARD.boot_bound_store().await?;
+        if self.binds_prices {
+            super::kernel::ROOT_CARD.boot_bound_store().await?;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -1719,13 +1782,15 @@ impl BookPreparation {
         )
         .await?;
         // Preserve the genuinely verified Bootstrap public half before transferring signing
-        // authority. The exact live Notary key selects it; no active-key/cardinality fallback.
+        // authority. The exact Bootstrap signer key selects it; no active-key/cardinality
+        // fallback. The live Notary holds this boot's delegated key, certified by that signer.
         let notary = busbar_kernel_audit::Notary::new(bound.notary);
+        let bootstrap = busbar_kernel_audit::BootstrapSigner::new(bound.bootstrap);
         let trusted_bootstrap_key = bound
             .verification_keys
-            .get(notary.key_id())
+            .get(bootstrap.key_id())
             .cloned()
-            .ok_or("the live Notary has no verified Bootstrap public key")?;
+            .ok_or("the Bootstrap signer has no verified Bootstrap public key")?;
         // Signer threads may serve boot recovery; the live notary baseline is bound only
         // after all recovery appends below and before NodeBook can be published.
         super::durability::response_intent::verify_history(
@@ -1737,7 +1802,7 @@ impl BookPreparation {
             let durability = self.durability.as_ref().unwrap();
             let (services, checkpoint) = super::durability::audit_services::AuditServices::spawn(
                 notary,
-                busbar_kernel_audit::BootstrapSigner::new(bound.bootstrap),
+                bootstrap,
                 durability.record.node(),
                 durability.journal.clone(),
                 Arc::clone(&durability.head),
@@ -1784,6 +1849,18 @@ impl BookPreparation {
             .restore_amendments(&app.amendments, self.token.as_ref().unwrap())
             .await?;
         super::durability::report_operator_breaks(durability).await;
+        if let Some((check, rewind)) = restore
+            .and_then(|check| check.rewind.map(|rewind| (check, rewind)))
+            .filter(|(_, rewind)| rewind.recorded_here)
+        {
+            let node_seq =
+                super::durability::record_store_restore(durability, check, rewind).await?;
+            tracing::warn!(
+                node_seq,
+                restore_epoch = check.band.epoch,
+                "journal carries the StoreRestore record of the detected restore"
+            );
+        }
         self.governance.bind_deployment_caller_ref(bound.caller_ref);
         super::records_capture::warn_unkeyed();
         self.shared = Some(Arc::new(std::sync::Mutex::new(
@@ -1891,6 +1968,27 @@ pub async fn book(
     .map(|(book, _)| book)
 }
 
+/// The boot book over a rate-card history the caller already bound and booted (`ROOT_CARD`, over
+/// its own Store calls, as a test that injects price-history faults does): every other phase is the
+/// production book's, so the node it serves has its journal, response-intent signer and audit. A
+/// history that is not bound yet is refused: a book never serves without one.
+#[cfg(test)]
+pub(crate) async fn book_over_kept_prices(
+    app: &busbar_kernel::state::App,
+    store: &str,
+) -> Result<super::durability::NodeBook, BookFailure> {
+    if !super::kernel::ROOT_CARD.keeps_store() {
+        return Err(BookFailure::unstarted(
+            "the caller has not bound the rate-card history".into(),
+        ));
+    }
+    let mut preparation = BookPreparation::new(app).map_err(BookFailure::unstarted)?;
+    preparation.binds_prices = false;
+    Box::pin(preparation.finish(app, store))
+        .await
+        .map(|(book, _)| book)
+}
+
 /// Start the existing lease watcher before boot recovery, then transfer that
 /// exact task alongside the book into the retained serving candidate.
 pub(crate) async fn book_with_lease_watch(
@@ -1942,10 +2040,11 @@ fn locate_provider_destination_with(
     carriers
         .get(located.carrier)
         .map_err(|refused| format!("the destination's carrier: {refused}"))?;
+    let name = located.name().map(str::to_owned);
     Ok(busbar_kernel::config_validate::ProviderDestination {
-        authority: located.authority,
+        authority: located.authority.as_str().to_owned(),
         secure: located.secure,
-        name: located.name,
+        name,
     })
 }
 

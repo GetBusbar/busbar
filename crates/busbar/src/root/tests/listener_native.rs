@@ -66,9 +66,26 @@ fn native_input_window_is_not_a_total_body_limit_and_replacement_overlaps() {
 }
 
 pub(super) async fn ingress_fixture() -> (NativeIngress, busbar_contract::storage::StorageSource) {
+    ingress_fixture_over(crate::root::min3_auth::tests::physical_app().await).await
+}
+
+/// `ingress_fixture` whose app configures `limits.request_body_max_bytes = cap`.
+pub(super) async fn ingress_fixture_with_body_cap(
+    cap: usize,
+) -> (NativeIngress, busbar_contract::storage::StorageSource) {
+    let mut app = (*crate::root::min3_auth::tests::physical_app().await).clone();
+    app.limits
+        .as_mut()
+        .expect("the fixture app resolves limits")
+        .request_body_max_bytes = cap;
+    ingress_fixture_over(Arc::new(app)).await
+}
+
+async fn ingress_fixture_over(
+    app: Arc<busbar_kernel::state::App>,
+) -> (NativeIngress, busbar_contract::storage::StorageSource) {
     use busbar_kernel::inbound::native::{AcceptedConnection, PhysicalListener};
     busbar_core_admin::install();
-    let app = crate::root::min3_auth::tests::physical_app().await;
     let transport = crate::root::min3_boot::transports::tests::framer(&["http"]);
     let slot =
         crate::root::min3_physical::assemble_admin_slot(&app, "admin_listen", transport.clone())
@@ -372,7 +389,7 @@ fn head_with(
     value: &[u8],
 ) -> Inbound {
     let mut wire = Reply::new();
-    wire.put_text(tag::H_METHOD, "POST").unwrap();
+    wire.put_text(tag::H_METHOD, "GET").unwrap();
     wire.put_text(tag::H_PATH, busbar_kernel::auth::HEALTHZ_PATH)
         .unwrap();
     wire.put_pair(tag::PAIR, name, value).unwrap();
@@ -435,7 +452,7 @@ fn effective_cap(ingress: &NativeIngress, stream: u64) -> usize {
 #[tokio::test]
 async fn a_body_over_the_cap_is_answered_and_nothing_past_the_cap_is_kept() {
     use busbar_kernel::auth::admission_table::Refusal;
-    let (mut ingress, source) = ingress_fixture().await;
+    let (mut ingress, source) = ingress_fixture_with_body_cap(4096).await;
     ingress.body_limit = 8;
     assert!(ingress
         .accept(public_head(&source, 1, false), None)

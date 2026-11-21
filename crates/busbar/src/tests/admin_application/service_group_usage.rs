@@ -217,6 +217,57 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
     assert_eq!(frontier.spend_cents, 100);
     assert_eq!(frontier.budget_cap, Some(500));
     assert_eq!(frontier.budget_remaining_cents, Some(400));
+
+    // `GET /groups?include=usage`: each row carries exactly its `GET /groups/{name}/usage` body
+    // (all but the read instant `as_of`), and a plain list carries no `usage` at all.
+    let read = |path: String| {
+        let client = client.clone();
+        async move {
+            let response = client
+                .get(format!("http://{addr}/api/v1/admin{path}"))
+                .header("authorization", "Bearer admintok")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 200, "GET {path}");
+            response.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+    let mut alone = read("/groups/acme/usage".to_string()).await;
+    let listed = read("/groups?include=usage".to_string()).await;
+    let row = listed["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|g| g["name"] == "acme"))
+        .unwrap_or_else(|| panic!("acme is listed: {listed}"));
+    let mut included = row["usage"].clone();
+    for body in [&mut alone, &mut included] {
+        assert!(body.is_object(), "a usage body is an object: {body}");
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("as_of");
+        }
+    }
+    assert_eq!(
+        included, alone,
+        "include=usage equals GET /groups/acme/usage"
+    );
+    let plain = read("/groups".to_string()).await;
+    assert!(
+        plain["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().all(|g| g.get("usage").is_none())),
+        "a plain list carries no usage: {plain}"
+    );
+    let bogus = client
+        .get(format!("http://{addr}/api/v1/admin/groups?include=bogus"))
+        .header("authorization", "Bearer admintok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        bogus.status().as_u16(),
+        400,
+        "an unknown include is refused"
+    );
     server.abort();
     println!("{WITNESS}");
 }

@@ -37,6 +37,9 @@ struct Seen {
     verifier: Option<String>,
     complete_nonce: Option<String>,
     complete_state: Option<Vec<u8>>,
+    /// The O_CALLER_GRANT of the last `outbound`.
+    outbound_grant: Option<Vec<u8>>,
+    begin_mono_ns: Option<u64>,
 }
 
 /// An `oauth-connection`-style auth instance: BEGIN redirects, COMPLETE answers a GRANT, or SECURITY_CHECK when
@@ -77,7 +80,7 @@ impl AuthPort for FakeOauth {
 
     fn login<'a>(
         &'a self,
-        _cx: CallCx,
+        cx: CallCx,
         step: LoginIn<'a>,
     ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
         let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -90,6 +93,7 @@ impl AuthPort for FakeOauth {
                 connect,
                 ..
             } => {
+                seen.begin_mono_ns = Some(cx.mono_ns);
                 seen.challenge = Some(code_challenge.to_owned());
                 seen.begin_nonce = Some(nonce.to_owned());
                 seen.state_key = Some(state_key.to_owned());
@@ -126,12 +130,37 @@ impl AuthPort for FakeOauth {
         Box::pin(async move { answer })
     }
 
+    /// The caller-mode style's `outbound` (CONNECT-EMIT): a credential only for a grant core passed as
+    /// O_CALLER_GRANT. `refresh-token-1` is refreshed (GRANT_UPDATE `refresh-token-2`), `revoked` is answered
+    /// R_CONNECT_REQUIRED (the server revoked it), and no grant is never answered with a credential.
     fn outbound<'a>(
         &'a self,
         _cx: CallCx,
-        _req: &'a UpstreamIn<'a>,
+        req: &'a UpstreamIn<'a>,
     ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
-        unsupported()
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .outbound_grant = req.caller_grant.map(<[u8]>::to_vec);
+        let bearer = |token: &str| OutboundAnswer {
+            headers: vec![(
+                "authorization".into(),
+                SecureVec::from(format!("Bearer {token}").as_bytes()),
+            )],
+            query: Vec::new(),
+            cache_s: 0,
+            grant_update: None,
+        };
+        let answer = match req.caller_grant {
+            Some(b"refresh-token-1") => Ok(OutboundAnswer {
+                grant_update: Some(SecureVec::from(b"refresh-token-2".as_slice())),
+                ..bearer("access-1")
+            }),
+            Some(b"refresh-token-2") => Ok(bearer("access-2")),
+            Some(b"revoked") => Err(refused(R_CONNECT_REQUIRED)),
+            _ => Err(refused(R_UNSUPPORTED)),
+        };
+        Box::pin(async move { answer })
     }
 
     fn refresh<'a>(&'a self, _cx: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
@@ -160,6 +189,7 @@ fn upstream(name: &str, auth: Option<UpstreamAuth>) -> Arc<UpstreamDef> {
         name: name.into(),
         resource: None,
         allow_private: false,
+        insecure_transport: None,
         url: Some(format!("https://{name}.example").into()),
         command: None,
         tls: UpstreamTls {
@@ -193,6 +223,7 @@ fn plane() -> Caller<'static> {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -546,3 +577,42 @@ fn pkce_challenge_is_s256_of_the_verifier() {
 
 #[path = "connect_url_tests.rs"]
 mod connect_url_tests;
+
+#[path = "present_tests.rs"]
+mod present_tests;
+#[tokio::test]
+async fn caller_reading_is_the_one_clock_reading_begin_hands_the_auth_plugin() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let who = Caller {
+        mono_ns: 777_000_111,
+        ..plane()
+    };
+    conns
+        .begin(&who, "alice", "github", None)
+        .await
+        .expect("BEGIN answers the authorization URL");
+    let seen = rig.seen.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(
+        seen.begin_mono_ns,
+        Some(777_000_111),
+        "BEGIN reuses the caller's reading, no second one"
+    );
+}
+
+#[tokio::test]
+async fn caller_reading_absent_takes_one_fresh_nonzero_reading() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let who = plane();
+    assert_eq!(who.mono_ns, 0);
+    conns
+        .begin(&who, "alice", "github", None)
+        .await
+        .expect("BEGIN answers the authorization URL");
+    let seen = rig.seen.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(
+        seen.begin_mono_ns.is_some_and(|ns| ns != 0),
+        "no caller reading: core takes one, never hands 0 as a time"
+    );
+}
