@@ -67,7 +67,9 @@ async fn proof_role_pool_ceiling_refuses_an_over_ceiling_rotate() {
     let served = prepared.serve(app).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
-    let request = json::json!({"name":"svc"});
+    // Deny by default (ARCH-DECISIONS §7): a mint naming no grant reaches nothing, which any
+    // ceiling admits. The key past the ceiling is one granted every pool.
+    let request = json::json!({"name":"svc","allowed_pools":["*"]});
     let created = json::parse_value(
         &client
             .post(format!("http://{addr}/api/v1/admin/keys"))
@@ -301,7 +303,9 @@ async fn a_past_ceiling_rotate_releases_its_idempotency_claim() {
     let served = prepared.serve(app).await;
     let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
-    let request = json::json!({"name":"svc"});
+    // Deny by default (ARCH-DECISIONS §7): a mint naming no grant reaches nothing, which any
+    // ceiling admits. The key past the ceiling is one granted every pool.
+    let request = json::json!({"name":"svc","allowed_pools":["*"]});
     let created = json::parse_value(
         &client
             .post(format!("http://{addr}/api/v1/admin/keys"))
