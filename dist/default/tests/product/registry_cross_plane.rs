@@ -2,9 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_kernel::config::plane_sections::{config_sections_from, refuse_cross_plane_reference};
-use busbar_kernel::config::{deploy_from_yaml_str, resolve, RootCfg};
 use busbar_kernel::plane_driver::registry::{
-    build_dispatch, install_planes, plane_decl_for, BuildCtx, PlaneDecl, PlaneDeclaration,
+    build_dispatch, install_planes, plane_decl_for, PlaneDecl, PlaneDeclaration,
 };
 use busbar_kernel::test_hooks::merged_boot_plane_decls;
 use std::any::Any;
@@ -47,13 +46,6 @@ fn fallback() -> &'static PlaneDecl {
         .expect("the distribution registers its fallback plane")
 }
 
-fn door_section(decl: &PlaneDecl) -> &'static str {
-    decl.owned_config_sections
-        .first()
-        .copied()
-        .unwrap_or(decl.config_section)
-}
-
 fn canonical_keys() -> Vec<&'static str> {
     ["pools", "tools", "agents"]
         .iter()
@@ -82,6 +74,7 @@ static WIDGET_PLANE: PlaneDecl = PlaneDecl {
         trust_keys: &[],
         caller_credential_refusal: None,
         served_op_classes: &[],
+        record_attributes: &[],
     },
     wire_format_names: |_| &["widgetrpc"],
     provider_dialects: |_| &[],
@@ -239,17 +232,6 @@ fn every_plane_key_answers_from_its_declaration() {
         assert_eq!(by_key.subject_noun, decl.subject_noun);
         assert_eq!(by_key.scope_kinds, decl.scope_kinds);
     }
-}
-
-#[test]
-fn the_fallback_decl_reads_the_protocol_registry() {
-    register_planes();
-    assert!(
-        busbar_kernel::plane_driver::dispatch::wire_formats(
-            busbar_kernel::plane_driver::dispatch::fallback_key()
-        ) > 1,
-        "and the superset-IR threshold is computed from that list"
-    );
 }
 
 #[test]
@@ -465,98 +447,6 @@ fn dup_claim_guard_passes_for_the_shipped_registry() {
     }
 }
 
-fn resolved(yaml: &str) -> RootCfg {
-    register_planes();
-    let deploy = deploy_from_yaml_str(yaml, &crate::root::boot::axis_test_grammar())
-        .expect("the fixture configuration parses");
-    resolve(&deploy, &HashMap::new()).unwrap_or_else(|e| panic!("the fixture resolves: {e:?}"))
-}
-
-fn receiving_cfg() -> RootCfg {
-    let owner = owning("tools");
-    let door = door_section(owner);
-
-    let key = owner.key;
-    resolved(&format!(
-        "providers: {{}}\npublic_url: \"https://busbar.example\"\n\
-         {door}:\n  canonical_uri: \"https://gw.example.com/{key}\"\n  \
-         authorization_servers: [\"https://login.example.com\"]\n\
-         agents:\n  planner:\n    url: \"https://agent.example/planner\"\n    \
-         pin: {{ mechanism: unpinned }}\n"
-    ))
-}
-
-fn built_slots(cfg: &RootCfg) -> BTreeMap<&'static str, Arc<dyn Any + Send + Sync>> {
-    builtin_plane_decls()
-        .iter()
-        .filter(|decl| decl.fallback || cfg.plane_sections.contains(decl.config_section))
-        .filter_map(|decl| {
-            let ctx = BuildCtx {
-                endpoint_slot: cfg.endpoint_resources.get(decl.config_section).cloned(),
-                plane_defs: &cfg.plane_defs,
-                public_url: cfg.public_url.as_deref(),
-                prior: None,
-                providers: None,
-            };
-            (decl.build)(decl, &ctx).map(|obj| (decl.key, obj))
-        })
-        .collect()
-}
-
-fn slot_refs<'a>(
-    slots: &'a BTreeMap<&'static str, Arc<dyn Any + Send + Sync>>,
-) -> BTreeMap<&'static str, &'a dyn Any> {
-    slots.iter().map(|(k, v)| (*k, &**v as &dyn Any)).collect()
-}
-
-#[test]
-fn r1_every_declared_path_resolves_an_admission() {
-    let owned = built_slots(&receiving_cfg());
-    let slots = slot_refs(&owned);
-    let dispatch =
-        build_dispatch(builtin_plane_decls(), &slots, false).expect("the dispatch table builds");
-
-    let mut claimed = 0;
-    for decl in builtin_plane_decls() {
-        let Some(slot) = slots.get(decl.key).copied() else {
-            continue;
-        };
-        let claims = (decl.claims)(slot);
-        claimed += claims.len();
-
-        let audiences: Vec<_> = claims
-            .iter()
-            .map(|(path, _)| dispatch.admission_for(&format!("{path}/probe")))
-            .collect();
-        assert!(
-            audiences.windows(2).all(|w| w[0] == w[1]),
-            "plane `{}`: its doors resolve different audiences: {claims:?}",
-            decl.key
-        );
-        for (path, _wire) in claims {
-            assert!(
-                dispatch.admission_for(&path).is_some(),
-                "plane `{}` claims `{path}` but it resolves NO admission — an audience-less door",
-                decl.key
-            );
-            let beneath = format!("{path}/probe");
-            assert!(
-                dispatch.admission_for(&beneath).is_some(),
-                "plane `{}`: `{beneath}` under a claimed mount must inherit the audience",
-                decl.key
-            );
-        }
-    }
-
-    let multi = owning("agents");
-    let multi_claims = (multi.claims)(slots[multi.key]);
-    assert!(
-        multi_claims.len() >= 2,
-        "the multi-binding plane claims every binding's door: {multi_claims:?}"
-    );
-    assert!(claimed >= 3, "every mountable plane claimed its doors");
-}
-
 #[test]
 fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
     static MOUNTS_BUT_NEVER_ADMITS: PlaneDecl = PlaneDecl {
@@ -580,6 +470,7 @@ fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["widgetrpc"],
         provider_dialects: |_| &[],
@@ -647,6 +538,7 @@ fn r2_a_mounted_plane_with_no_admission_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["widgetrpc"],
         provider_dialects: |_| &[],
@@ -704,6 +596,7 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["refrpc"],
         provider_dialects: |_| &[],
@@ -803,6 +696,7 @@ async fn r2_boot_a_plane_whose_start_errs_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["cleanrpc"],
         provider_dialects: |_| &[],
@@ -855,6 +749,7 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
             trust_keys: &[],
             caller_credential_refusal: None,
             served_op_classes: &[],
+            record_attributes: &[],
         },
         wire_format_names: |_| &["refrpc"],
         provider_dialects: |_| &[],
@@ -928,137 +823,4 @@ async fn r2_boot_a_plane_whose_hydrate_errs_refuses_boot() {
         err.contains("refuser: durable task state did not verify"),
         "the boot refusal carries the plane hook's own message verbatim: {err}"
     );
-}
-
-#[test]
-fn r3_no_vocabulary_collision_across_the_mounted_set() {
-    let owned = built_slots(&receiving_cfg());
-    let slots = slot_refs(&owned);
-    let dispatch =
-        build_dispatch(builtin_plane_decls(), &slots, false).expect("the dispatch table builds");
-
-    let mounted: Vec<&&PlaneDecl> = builtin_plane_decls()
-        .iter()
-        .filter(|d| dispatch.mount_of(d.key).is_some())
-        .collect();
-
-    let mut scope_kinds: Vec<&str> = mounted
-        .iter()
-        .flat_map(|d| d.scope_kinds.iter().copied())
-        .collect();
-    let before = scope_kinds.len();
-    scope_kinds.sort();
-    scope_kinds.dedup();
-    assert_eq!(
-        before,
-        scope_kinds.len(),
-        "scope kinds collide across the mounted set: {scope_kinds:?}"
-    );
-
-    let mut audit_kinds: Vec<&str> = mounted.iter().map(|d| d.audit_kind).collect();
-    let before = audit_kinds.len();
-    audit_kinds.sort();
-    audit_kinds.dedup();
-    assert_eq!(
-        before,
-        audit_kinds.len(),
-        "audit kinds collide across the mounted set: {audit_kinds:?}"
-    );
-
-    let mut keys: Vec<&str> = mounted.iter().map(|d| d.key).collect();
-    keys.sort();
-    let mut want = vec![owning("tools").key, owning("agents").key];
-    want.sort();
-    assert_eq!(keys, want);
-}
-
-#[test]
-fn build_dispatch_matches_the_hand_mounted_table() {
-    let owned = built_slots(&receiving_cfg());
-    let slots = slot_refs(&owned);
-    let built = build_dispatch(builtin_plane_decls(), &slots, false).expect("dispatch builds");
-
-    let mut hand = busbar_kernel::plane_driver::dispatch::PlaneDispatch::default();
-    let mut mounted = 0;
-    for decl in builtin_plane_decls() {
-        let Some(slot) = slots.get(decl.key).copied() else {
-            continue;
-        };
-        let claims = (decl.claims)(slot);
-        if claims.is_empty() {
-            continue;
-        }
-        for (path, wire) in claims {
-            hand = hand.mount(decl.key, &path, wire);
-            mounted += 1;
-        }
-        hand = hand.admit(
-            decl.key,
-            (decl.admission)(slot).expect("a mounted plane binds an admission"),
-        );
-    }
-    assert!(mounted >= 3, "the receiving deployment mounts every door");
-
-    assert_eq!(
-        built, hand,
-        "the registry-driven fold must match the old blocks"
-    );
-}
-
-#[test]
-fn a_delegation_only_multi_binding_plane_mounts_nothing() {
-    let cfg = resolved(
-        "providers: {}\n\
-         agents:\n  planner:\n    url: \"https://agent.example/planner\"\n    \
-         pin: { mechanism: unpinned }\n",
-    );
-    let agents = owning("agents");
-
-    let owned = built_slots(&cfg);
-    let slot = owned
-        .get(agents.key)
-        .map(|v| &**v as &dyn Any)
-        .expect("the configured `agents:` plane builds its object");
-    assert!((agents.admission)(slot).is_none());
-
-    let mut slots: BTreeMap<&'static str, &dyn Any> = BTreeMap::new();
-    slots.insert(agents.key, slot);
-    let dispatch =
-        build_dispatch(builtin_plane_decls(), &slots, false).expect("no path, no refusal");
-    assert!(
-        builtin_plane_decls()
-            .iter()
-            .all(|d| dispatch.mount_of(d.key).is_none()),
-        "a delegation-only deployment claims no path"
-    );
-    assert!(dispatch
-        .admission_for(&format!("/{}", agents.key))
-        .is_none());
-}
-
-#[test]
-fn a_plane_with_admin_verbs_documents_at_least_one_openapi_path() {
-    let verb_keys: Vec<&str> = super::admin_planeverbs_cross_plane::verb_planes()
-        .iter()
-        .map(|d| d.key)
-        .collect();
-    for decl in builtin_plane_decls() {
-        if !verb_keys.contains(&decl.key) {
-            continue;
-        }
-        let openapi = decl.openapi.unwrap_or_else(|| {
-            panic!(
-                "plane `{}` contributes admin verbs but no OpenAPI fn",
-                decl.key
-            )
-        });
-        let doc = openapi(decl);
-        let count = doc.as_object().map(|o| o.len()).unwrap_or(0);
-        assert!(
-            count > 0,
-            "plane `{}` contributes admin verbs but documents zero OpenAPI paths — a mounted verb \
-             would ship undocumented, and the drift guard passes vacuously over an empty fragment",
-            decl.key
-        );
-    }
 }

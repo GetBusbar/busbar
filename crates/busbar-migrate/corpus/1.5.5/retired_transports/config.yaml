@@ -1,0 +1,22 @@
+# 1.5.5: two transport plugin entries (tcp and stdio carriers) beside an ordinary deployment.
+listen: "127.0.0.1:8080"
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+transport:
+  wire: { module: tcp }
+  pipes: { module: stdio }
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+models:
+  claude:
+    provider: anthropic
+pools:
+  default:
+    members:
+      - model: claude
+store: { module: memory }

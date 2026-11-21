@@ -600,7 +600,7 @@ impl<'a> History<'a> {
             .rows
             .into_iter()
             .next()
-            .map(|r| r.meta.record(r.body.expose(&crate::seal::lend()).clone())))
+            .map(|r| r.meta.record(r.body.into_exposed(&crate::seal::lend()))))
     }
     pub(crate) async fn upsert(&self, record: PlaneRecordRef<'_>) -> Result<Outcome> {
         self.write(record, Mode::Upsert, None).await
@@ -768,7 +768,7 @@ impl<'a> History<'a> {
                 PlaneSelector::All => true,
                 PlaneSelector::Parent(p) => r.meta.parent.as_deref() == Some(p.as_ref()),
             })
-            .map(|r| r.meta.record(r.body.expose(&crate::seal::lend()).clone()))
+            .map(|r| r.meta.record(r.body.into_exposed(&crate::seal::lend())))
             .collect())
     }
     pub(crate) async fn parents(&self, kind: &str) -> Result<Vec<String>> {

@@ -1,0 +1,27 @@
+# 1.5.5: Gemini on Vertex AI, with `auth: jwt-bearer` (the template in 1.5.5's providers.yaml),
+# its service account's JSON a secret reference.
+listen: "127.0.0.1:8080"
+identity-providers:
+  admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+providers:
+  gemini-vertex:
+    protocol: gemini
+    base_url: https://us-central1-aiplatform.googleapis.com
+    path_base: /v1/projects/acme-prod/locations/us-central1/publishers/google/models
+    auth: jwt-bearer
+    api_key: { env: VERTEX_SA_KEY }                   # SA JSON (inline) or a path to the key file
+    error_map:
+      RESOURCE_EXHAUSTED: rate_limit
+models:
+  gemini-pro:
+    provider: gemini-vertex
+    upstream_model: gemini-1.5-pro
+pools:
+  vertex:
+    members:
+      - model: gemini-pro
+store: { module: memory }

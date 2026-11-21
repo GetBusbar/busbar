@@ -29,7 +29,7 @@ use crate::tls::client::{BadAnchors, BadClientIdentity, PinnedKeyVerifier};
 use crate::tls::store::{
     Anchor, Base, CacheKey, ConfigCache, Entry, EnvFn, Matcher, TrustRefusal, TrustStore,
 };
-use crate::tls::{FailClosed, Identity, Tls, ALPN_OFFER};
+use crate::tls::{FailClosed, Tls, ALPN_OFFER};
 
 // ---------------------------------------------------------------------------------------------
 // The listener side: a binding's server configuration (`crate::tls`).
@@ -222,8 +222,11 @@ pub(crate) fn prepare_for_alpn(
     transport_capable: bool,
     alpn: &[&[u8]],
 ) -> Result<Arc<dyn ConnectionSecurity>, FailClosed> {
+    // TLS is the default: no config is a refusal, never a plaintext wrap (THREAT_MODEL T13).
     let Some(tls) = tls_cfg else {
-        return Ok(Arc::new(Identity));
+        return Err(FailClosed::NoTls {
+            label: label.to_string(),
+        });
     };
     if !transport_capable {
         return Err(FailClosed::IncapableTransport {
@@ -277,23 +280,18 @@ pub(crate) fn build_client_config(
         .map(Arc::unwrap_or_clone)
         .map_err(refused),
         Some(identity) => {
-            let key = rustls_pki_types::PrivateKeyDer::try_from(
-                identity
-                    .private_key
-                    .expose(&busbar_kernel::seal::lend())
-                    .clone(),
-            )
-            .map_err(|e| BadClientIdentity(format!("private key: {e}")))?;
             let chain: Vec<rustls_pki_types::CertificateDer<'static>> = identity
                 .cert_chain
                 .iter()
                 .cloned()
                 .map(rustls_pki_types::CertificateDer::from)
                 .collect();
+            let certified = identity_key(&identity.private_key, chain)?;
             crypto_tls::client_config(|builder| {
                 select_client_output(
-                    wants_client_cert(builder, roots, verifier)
-                        .with_client_auth_cert(chain, key)?,
+                    wants_client_cert(builder, roots, verifier).with_client_cert_resolver(
+                        Arc::new(rustls::sign::SingleCertAndKey::from(certified)),
+                    ),
                 )
             })
             .map(Arc::unwrap_or_clone)
@@ -414,6 +412,30 @@ pub(crate) fn pinned_key_verifier(
     })
 }
 
+/// The client identity as rustls presents it, built while the private key stays in its wiping holder:
+/// the DER is read through a borrow and loaded straight into the provider's signer
+/// ([`crypto_tls::signing_key`], the one key-load path), never cloned out of the [`Secret`] into a
+/// bare buffer. Key and chain are held to the consistency rustls' `CertifiedKey::from_der` applies.
+///
+/// [`Secret`]: busbar_contract::Secret
+fn identity_key(
+    private_key: &busbar_contract::Secret<Vec<u8>>,
+    chain: Vec<CertificateDer<'static>>,
+) -> Result<rustls::sign::CertifiedKey, BadClientIdentity> {
+    let key = PrivateKeyDer::try_from(private_key.expose(&busbar_kernel::seal::lend()).as_slice())
+        .map_err(|e| BadClientIdentity(format!("private key: {e}")))?;
+    let signing = crypto_tls::signing_key(&key)
+        .map_err(|e| BadClientIdentity(format!("certificate chain: {e}")))?;
+    let certified = rustls::sign::CertifiedKey::new(chain, signing);
+    match certified.keys_match() {
+        // Unknown consistency is not an error, exactly as in `CertifiedKey::from_der`.
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {
+            Ok(certified)
+        }
+        Err(e) => Err(BadClientIdentity(format!("certificate chain: {e}"))),
+    }
+}
+
 /// What sealing `anchors` under `base` yields: the canonical key pin and the identity to present.
 type SealParts = (Option<String>, Option<Arc<rustls::sign::CertifiedKey>>);
 
@@ -434,18 +456,11 @@ pub(crate) fn seal_parts(
     let identity = match &anchors.client_identity {
         None => None,
         Some(identity) => {
-            let base = base.ok_or_else(|| {
+            base.ok_or_else(|| {
                 BadAnchors::Identity(BadClientIdentity(
                     "the connector secures no connection to present it on".into(),
                 ))
             })?;
-            let key = rustls_pki_types::PrivateKeyDer::try_from(
-                identity
-                    .private_key
-                    .expose(&busbar_kernel::seal::lend())
-                    .clone(),
-            )
-            .map_err(|e| BadAnchors::Identity(BadClientIdentity(format!("private key: {e}"))))?;
             let chain: Vec<rustls_pki_types::CertificateDer<'static>> = identity
                 .cert_chain
                 .iter()
@@ -453,9 +468,7 @@ pub(crate) fn seal_parts(
                 .map(rustls_pki_types::CertificateDer::from)
                 .collect();
             let certified =
-                rustls::sign::CertifiedKey::from_der(chain, key, base.crypto_provider()).map_err(
-                    |e| BadAnchors::Identity(BadClientIdentity(format!("certificate chain: {e}"))),
-                )?;
+                identity_key(&identity.private_key, chain).map_err(BadAnchors::Identity)?;
             Some(Arc::new(certified))
         }
     };
@@ -656,8 +669,19 @@ impl TrustStore {
     ) -> Result<rustls::ClientConfig, TrustRefusal<'h>> {
         let withdrawn = self.withdrawn.read().expect("withdrawn").clone();
         let entries: Vec<&Entry> = matched.iter().map(|i| &self.entries[*i]).collect();
+        // `verify: pin` on a matching entry: the far end is trusted by the pins of the matching
+        // entries alone, so no anchor, name or validity window is asked of it (a private or
+        // self-signed peer). The pins are still held, and the handshake signature still proves the
+        // peer holds the pinned key.
+        let pin_only = entries.iter().any(|e| e.pin_only);
         let listed: Vec<&Anchor> = entries.iter().flat_map(|e| e.anchors.iter()).collect();
-        let replaces = !listed.is_empty() && !entries.iter().any(|e| e.include_roots);
+        // A Need carrying the instance's own CA (an operator `ca_cert_pem`) names a pinned destination of the
+        // operator's own: that CA is the only root its dial trusts (rule 37). The bundled roots, the global anchors
+        // and a matched entry's anchors (`include_roots` or not) are left out; the entry's pins, client identity and
+        // withdrawal still hold.
+        let own = need.and_then(|plan| plan.trust.as_ref());
+        let replaces =
+            own.is_some() || (!listed.is_empty() && !entries.iter().any(|e| e.include_roots));
         let mut roots = RootCertStore::empty();
         let mut own_left = 0usize;
         for a in &listed {
@@ -665,11 +689,13 @@ impl TrustStore {
                 continue;
             }
             own_left += 1;
-            roots
-                .add(CertificateDer::from(a.der.clone()))
-                .map_err(|e| TrustRefusal::Build(format!("anchor {}: {e}", a.fingerprint())))?;
+            if own.is_none() {
+                roots
+                    .add(CertificateDer::from(a.der.clone()))
+                    .map_err(|e| TrustRefusal::Build(format!("anchor {}: {e}", a.fingerprint())))?;
+            }
         }
-        if !listed.is_empty() && own_left == 0 {
+        if !pin_only && !listed.is_empty() && own_left == 0 {
             return Err(TrustRefusal::Withdrawn(host));
         }
         if !replaces {
@@ -684,14 +710,14 @@ impl TrustStore {
                 }
             }
         }
-        if let Some(anchor) = need.and_then(|plan| plan.trust.as_ref()) {
+        if let Some(anchor) = own {
             for der in &anchor.der {
                 roots
                     .add(CertificateDer::from(der.clone()))
                     .map_err(|_| TrustRefusal::Build("instance anchor is invalid".into()))?;
             }
         }
-        if roots.is_empty() {
+        if !pin_only && roots.is_empty() {
             return Err(TrustRefusal::NoAnchors(host));
         }
         let pins: Vec<[u8; 32]> = entries
@@ -730,23 +756,26 @@ impl TrustStore {
                 "unverified TLS cannot present a client identity".into(),
             ));
         }
-        let verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>> = if waived {
-            let inner = crate::tls::client::unverified_verifier();
-            Some(if pins.is_empty() {
-                inner
-            } else {
-                Arc::new(PinnedKeyVerifier {
-                    inner,
-                    pins: pins.iter().copied().collect(),
+        let verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>> =
+            if waived || pin_only {
+                // Pin-only (pins never empty: parse refuses `verify: pin` without one) and an explicit
+                // waiver both skip chain and name; a pin, when present, is still held.
+                let inner = crate::tls::client::unverified_verifier();
+                Some(if pins.is_empty() {
+                    inner
+                } else {
+                    Arc::new(PinnedKeyVerifier {
+                        inner,
+                        pins: pins.iter().copied().collect(),
+                    })
                 })
-            })
-        } else if pins.is_empty() {
-            None
-        } else {
-            Some(Arc::new(
-                pinned_key_verifier(roots.clone(), &pins).map_err(TrustRefusal::Build)?,
-            ))
-        };
+            } else if pins.is_empty() {
+                None
+            } else {
+                Some(Arc::new(
+                    pinned_key_verifier(roots.clone(), &pins).map_err(TrustRefusal::Build)?,
+                ))
+            };
         crypto_tls::client_config(|builder| {
             let wants = match verifier {
                 None => builder.with_root_certificates(roots),
@@ -1034,6 +1063,7 @@ fn load_entry(
         anchors,
         include_roots: d.include_roots,
         pins,
+        pin_only: d.verify == Some(busbar_kernel::config::tls::TlsVerify::Pin),
         identity,
         // The `plaintext` row is deleted from `outbound.tls.destinations` (parse refuses it; transport
         // security is `insecure_transport`), so no entry admits plaintext.
