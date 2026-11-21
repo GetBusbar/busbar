@@ -10,15 +10,14 @@ fn mixed_peer_answers_never_replace_their_per_request_verdicts() {
     let request_auths = HashSet::from_iter(["mixed".to_string()]);
     for provisional in [Judged::Identity, Judged::Pass] {
         assert!(
-            inherited_peer_answers(&providers, &request_auths, &[Some(provisional)], &[], &[])
+            inherited_peer_answers(&providers, &request_auths, &[Some(provisional)], &[])
                 .next()
                 .is_none()
         );
     }
     for terminal in [Judged::Denied, Judged::Overloaded] {
         let copied: Vec<_> =
-            inherited_peer_answers(&providers, &request_auths, &[Some(terminal)], &[], &[])
-                .collect();
+            inherited_peer_answers(&providers, &request_auths, &[Some(terminal)], &[]).collect();
         assert_eq!(copied.len(), 1);
         assert_eq!((copied[0].index, copied[0].answer), (0, Some(terminal)));
     }
@@ -40,8 +39,11 @@ fn peer_only_identity_survives_an_earlier_head_pass_and_a_mixed_provisional_iden
             &providers,
             &request_auths,
             &[first, Some(Judged::Identity)],
-            &[None, Some(peer_identity)],
-            &[],
+            &[HeldIdentity {
+                index: 1,
+                identity: peer_identity,
+                replay: None,
+            }],
         )
         .collect();
         let mut request_answers = [None, None];
@@ -102,8 +104,18 @@ async fn inherited_peer_positions_keep_the_exact_replay_authority_and_provider_o
         &providers,
         &HashSet::from_iter(["request".to_string()]),
         &[Some(Judged::Identity), Some(Judged::Identity), None],
-        &[Some(identity.clone()), Some(identity), None],
-        &[Some(replay.clone()), Some(replay.clone())],
+        &[
+            HeldIdentity {
+                index: 0,
+                identity: identity.clone(),
+                replay: Some(replay.clone()),
+            },
+            HeldIdentity {
+                index: 1,
+                identity,
+                replay: Some(replay.clone()),
+            },
+        ],
     )
     .collect();
     assert_eq!(copied.iter().map(|p| p.index).collect::<Vec<_>>(), [1, 2]);
