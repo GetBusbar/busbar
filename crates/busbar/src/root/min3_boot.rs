@@ -1732,7 +1732,8 @@ impl Steps<'_> {
             port,
             Arc::clone(&services),
             caller.clone(),
-            Arc::new(busbar_kernel::refusal::CoreRefusals::new()),
+            // Core's words, and the reject MESSAGE of each hook the operator exposed.
+            Arc::new(hooks.refusals()),
             // The operator's `routes.<id>.auth` choice arrives with the K7 config (slice 9 leaves it unset).
             &|_| None,
         )
@@ -4122,6 +4123,7 @@ impl ValidateOpened {
         let registry = &self.built.registry;
         let seal = busbar_kernel::seal::lend();
         let mut refusals = Vec::new();
+        let refs = self.prefix.refs();
         for (name, def) in &cfg.export_defs {
             let Some(identity) = registry.identity_of(&def.module) else {
                 continue;
@@ -4150,7 +4152,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
                 route_auth: None,
             };
-            if let Err(error) = registry.check(&spec).await {
+            if let Err(error) = registry.check_endpoints_with_refs(&spec, &refs).await {
                 refusals.push(format!(
                     "export.{name}: {}",
                     super::boot::walk::OpenText(&error)
