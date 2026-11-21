@@ -270,8 +270,6 @@ async fn build_application(
         })
     });
     document["store"] = serde_json::json!({"module":module,"settings":settings});
-    // 1.6.0 always needs an admin credential: the linked operator, bound and stated.
-    let mut document = crate::root::test_plugins::with_operator(document);
     if let Some(at) = admin_listen {
         document["admin_listen"] = serde_json::json!(at);
     }
@@ -302,6 +300,9 @@ async fn build_application(
         name
     });
     let plugins = crate::root::test_plugins::trusted_config(&directory);
+    // 1.6.0 always needs an admin credential: the start stage runs over the staged images (so the
+    // dropped-in auth image answers its module word), the operator binds, and it is stated.
+    let mut document = crate::root::test_plugins::with_operator_of(document, &plugins);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
 
