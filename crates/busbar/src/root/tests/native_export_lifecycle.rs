@@ -30,13 +30,9 @@ struct NativeExport {
     directory: PathBuf,
 }
 
-fn stage_image(directory: &Path, kind: &str, path: &Path) -> String {
+fn stage_image(directory: &Path, kind: &str, path: &Path, publisher: &str) -> String {
     // A MIN-3 image is named by its stamp; the root admits no other image.
-    let manifest = crate::root::test_plugins::native_manifest(
-        kind,
-        path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
+    let manifest = crate::root::test_plugins::native_manifest(kind, path, publisher);
     let module = manifest.name.clone();
     let bytes = std::fs::read(path).expect("read the separately built actual image");
     let archive =
@@ -60,6 +56,7 @@ impl NativeExport {
             &directory,
             "store",
             &crate::root::test_plugins::application_store_library(),
+            crate::root::test_plugins::FIXTURE_PUBLISHER,
         );
         let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
             panic!("{variable} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
@@ -69,7 +66,12 @@ impl NativeExport {
             "{variable} must name an existing image file, got {}",
             path.display()
         );
-        let export_module = stage_image(&directory, "export", &path);
+        let export_module = stage_image(
+            &directory,
+            "export",
+            &path,
+            busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER,
+        );
         let plugins = crate::root::test_plugins::trusted_config(&directory);
         // The candidate build needs the node's operator credential, as every booted node has one.
         crate::dist_root_install::install();
