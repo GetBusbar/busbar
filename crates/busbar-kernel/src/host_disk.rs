@@ -109,6 +109,7 @@ struct Destination {
 
 #[derive(Default)]
 struct AppendState {
+    // Keyed by the destination's shared path: entering and leaving a key moves a reference.
     destinations: HashMap<Arc<str>, Destination>,
     ready: VecDeque<Arc<str>>,
     queued: usize,
@@ -150,8 +151,8 @@ impl AppendExecutor {
         {
             return Err(refused(LANE_FULL));
         }
-        let path = job.dest.path.clone();
-        let lane = state.destinations.entry(path.clone()).or_default();
+        let path = Arc::clone(&job.dest.path);
+        let lane = state.destinations.entry(Arc::clone(&path)).or_default();
         let ready = !lane.busy && lane.queued.is_empty();
         lane.queued.push_back(job);
         state.queued += 1;

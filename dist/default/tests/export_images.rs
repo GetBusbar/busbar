@@ -480,6 +480,96 @@ fn real_producer_span_records_survive_both_otlp_doors() {
     );
 }
 
+/// GetBusbar/busbar#461 (DES-454 r3). On a node whose boot opened an export, every config change
+/// applies and the export keeps delivering: a reload of the unchanged file, then a hook created, its
+/// settings patched and the hook deleted through the admin API. After each, one served request's
+/// `forward` record reaches the collector through the boot's OTLP sink, and the unchanged sink never
+/// awaits a restart.
+#[test]
+fn every_config_change_on_an_export_bearing_node_applies_and_the_export_keeps_delivering() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let gate = Scripted::start(200, &e2e_support::abstain());
+    let (collector, seen) = common::otlp::collector();
+    image(e2e_support::WEBREQUEST_HOOK_IMAGE);
+    let node = otlp_on(
+        served("otlp-reload", &upstream, "")
+            .staged_image("hook", e2e_support::WEBREQUEST_HOOK_IMAGE),
+        collector,
+    );
+    let token = key(&node, "otlp-reload");
+    let mut served_so_far = 0;
+    let mut delivers = |after: &str| {
+        let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+        assert_eq!(answered.status, 200, "served {after}: {}", answered.text());
+        served_so_far += 1;
+        wait_heard(
+            &seen,
+            &node,
+            &format!("the `forward` record of the request served {after}"),
+            |spans| forwards(spans).len() >= served_so_far,
+        );
+    };
+    delivers("at boot");
+
+    let applied =
+        |what: &str, method: &str, path: &str, body: Option<&busbar_contract::json::Value>| {
+            let reply = node.operator(method, path, body);
+            assert!(
+                reply.status < 300,
+                "{what} on an export-bearing node applies: {method} {path} -> {} {}\n{}",
+                reply.status,
+                reply.text(),
+                node.log()
+            );
+            reply
+        };
+    let reloaded = applied(
+        "the reload of the unchanged file",
+        "POST",
+        "/api/v1/admin/config/reload",
+        None,
+    );
+    assert!(
+        !reloaded.text().contains("export.traces"),
+        "the unchanged export awaits no restart: {}",
+        reloaded.text()
+    );
+    delivers("after the reload");
+
+    applied(
+        "a hook create",
+        "POST",
+        "/api/v1/admin/hooks",
+        Some(&json!({
+            "name": "reload-gate",
+            "config": {
+                "module": "webrequest",
+                "kind": "gate",
+                "timeout_ms": 2000,
+                "on_error": "reject",
+                "settings": { "url": gate.url("/decide") }
+            }
+        })),
+    );
+    delivers("after the hook create");
+
+    applied(
+        "a hook settings patch",
+        "PATCH",
+        "/api/v1/admin/hooks/reload-gate/settings",
+        Some(&json!({ "settings": { "url": gate.url("/decide-again") } })),
+    );
+    delivers("after the hook settings patch");
+
+    applied(
+        "a hook delete",
+        "DELETE",
+        "/api/v1/admin/hooks/reload-gate",
+        None,
+    );
+    delivers("after the hook delete");
+}
+
 /// A scratch directory holding `plugins/`.
 fn scratch(tag: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

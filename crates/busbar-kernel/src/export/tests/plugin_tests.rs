@@ -63,6 +63,7 @@ fn an_opened_instance_mounts_only_its_non_public_paths_and_the_scrape_sink_its_p
     let run = |paths: &[&str], public: &[&str], persistent: &[&str], scrape: bool, opened: bool| {
         let cfg = ExportCfg {
             read: Default::default(),
+            skipped: Vec::new(),
             plugins: vec![crate::config::PluginExportSettings {
                 name: "tp".into(),
                 def: def("observer"),
@@ -174,6 +175,7 @@ fn replacement_export_cannot_lend_its_grant_to_the_old_named_instance() {
         };
         let cfg = ExportCfg {
             read: Default::default(),
+            skipped: Vec::new(),
             plugins: vec![crate::config::PluginExportSettings {
                 name: "reused-name".into(),
                 def: def("trusted-observer"),
@@ -286,6 +288,7 @@ fn declared_listener_policy_preserves_boot_routes_but_removes_config_routes() {
         };
         let mut cfg = ExportCfg {
             read: Default::default(),
+            skipped: Vec::new(),
             plugins: vec![crate::config::PluginExportSettings {
                 name: "observer".into(),
                 def: def("neutral-observer"),
@@ -1605,4 +1608,69 @@ fn an_unknown_exporter_with_no_export_plugin_installed_names_what_to_install() {
         )
         .to_string()]
     );
+}
+
+/// One instance, `metrics`, of `module`, with `uninstalled` as written.
+fn uninstalled(module: &str, acceptance: serde_json::Value) -> crate::config::ExportDefs {
+    let def: ExportDefCfg =
+        serde_json::from_value(serde_json::json!({ "module": module, "uninstalled": acceptance }))
+            .expect("a definition with an acceptance");
+    [("metrics".to_owned(), def)].into_iter().collect()
+}
+
+/// UD-36 / UD-64: an instance no installed plugin answers to, under an `uninstalled` acceptance, is
+/// skipped (not opened, exports nothing) with one line naming the word, the acceptance and its
+/// reason; the configuration is not refused.
+#[test]
+fn an_uninstalled_acceptance_skips_an_unanswered_exporter_instead_of_refusing() {
+    let defs = uninstalled(
+        "k9-never-registered",
+        serde_json::json!({ "accept": "skip", "reason": "carried by the upgrade" }),
+    );
+    let mut errors = Vec::new();
+    let cfg = crate::config::resolve_export(&defs, &mut errors);
+    assert!(errors.is_empty(), "skipped, not refused: {errors:?}");
+    assert!(cfg.plugins.is_empty(), "the instance is not opened");
+    assert_eq!(cfg.skipped.len(), 1, "{:?}", cfg.skipped);
+    let line = &cfg.skipped[0];
+    assert!(
+        line.starts_with(
+            "export.metrics: no installed export plugin answers to `k9-never-registered`"
+        ) && line.contains("export.metrics.uninstalled accepts it: carried by the upgrade"),
+        "{line}"
+    );
+}
+
+/// The acceptance needs its reason: without one the configuration is refused naming the key, and
+/// nothing is skipped.
+#[test]
+fn an_uninstalled_acceptance_without_a_reason_is_refused() {
+    for acceptance in [
+        serde_json::json!({ "accept": "skip" }),
+        serde_json::json!({ "accept": "skip", "reason": " " }),
+        serde_json::json!({ "accept": "skip", "reason": "two\nlines" }),
+    ] {
+        let defs = uninstalled("k9-never-registered", acceptance.clone());
+        let mut errors = Vec::new();
+        let cfg = crate::config::resolve_export(&defs, &mut errors);
+        assert!(
+            cfg.skipped.is_empty() && cfg.plugins.is_empty(),
+            "{acceptance}"
+        );
+        assert_eq!(errors.len(), 1, "{acceptance}: {errors:?}");
+        assert!(
+            errors[0].contains("export.metrics.uninstalled.reason"),
+            "{acceptance}: {errors:?}"
+        );
+    }
+}
+
+/// `accept` has one word; another is refused as written.
+#[test]
+fn an_uninstalled_acceptance_accepts_only_skip() {
+    let written = serde_json::json!({
+        "module": "k9-never-registered",
+        "uninstalled": { "accept": "load", "reason": "no" }
+    });
+    assert!(serde_json::from_value::<ExportDefCfg>(written).is_err());
 }
