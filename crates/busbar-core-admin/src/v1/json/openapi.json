@@ -8684,18 +8684,26 @@
         "type": "object"
       },
       "TrustListView": {
-        "description": "`GET /trust`: every trust key and its state.",
+        "description": "`GET /trust`: one page of the trust keys and their states.",
         "properties": {
-          "keys": {
+          "items": {
             "description": "Ordered by instance, counterparty and item, each counterparty before its items.",
             "items": {
               "$ref": "#/components/schemas/TrustKeyView"
             },
             "type": "array"
+          },
+          "next_cursor": {
+            "description": "The cursor for the next page, or null after the last key.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "keys"
+          "items",
+          "next_cursor"
         ],
         "type": "object"
       },
@@ -13024,7 +13032,9 @@
             "name": "limit",
             "required": false,
             "schema": {
-              "type": "string"
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
             }
           },
           {
@@ -13112,7 +13122,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -13727,7 +13737,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -19621,7 +19631,9 @@
             "name": "limit",
             "required": false,
             "schema": {
-              "type": "string"
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
             }
           },
           {
@@ -19682,7 +19694,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -20353,19 +20365,18 @@
         "operationId": "GetGroups",
         "parameters": [
           {
-            "description": "Effective page size clamps numeric values to 1..1000; omitted or malformed legacy values use 200.",
+            "description": "Page size (default 200, max 1000). A larger integer is clamped to 1000 and 0 to 1; a value that is not a decimal integer is 400 `invalid_query_value`",
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
-              "default": 200,
               "maximum": 1000,
               "minimum": 1,
               "type": "integer"
             }
           },
           {
-            "description": "Opaque live-list offset continuation, ordered by group name. Collections may change between pages; this is not a snapshot or operation-bound token.",
+            "description": "Opaque continuation cursor from `next_cursor`, bound to this list and its filters: sent to another list or with other filters it is 400 `cursor_mismatch`",
             "in": "query",
             "name": "cursor",
             "required": false,
@@ -20429,7 +20440,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -23555,16 +23566,18 @@
         "operationId": "GetHooks",
         "parameters": [
           {
-            "description": "Page size (default 200, max 1000)",
+            "description": "Page size (default 200, max 1000). A larger integer is clamped to 1000 and 0 to 1; a value that is not a decimal integer is 400 `invalid_query_value`",
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
-              "type": "string"
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
             }
           },
           {
-            "description": "Opaque continuation cursor from `next_cursor`",
+            "description": "Opaque continuation cursor from `next_cursor`, bound to this list and its filters: sent to another list or with other filters it is 400 `cursor_mismatch`",
             "in": "query",
             "name": "cursor",
             "required": false,
@@ -23628,7 +23641,7 @@
                 }
               }
             },
-            "description": "Malformed admin request path, query or body (invalid_request). Request values and parser diagnostics are not echoed.",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -28707,7 +28720,9 @@
             "name": "limit",
             "required": false,
             "schema": {
-              "type": "string"
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
             }
           },
           {
@@ -28777,7 +28792,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed pagination `cursor`, invalid query-parameter value",
+            "description": "`invalid_request`: malformed pagination `cursor`, invalid query-parameter value, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -32322,7 +32337,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -32602,7 +32617,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -33219,7 +33234,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -34368,7 +34383,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -37284,7 +37299,9 @@
             "name": "limit",
             "required": false,
             "schema": {
-              "type": "string"
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
             }
           },
           {
@@ -37345,7 +37362,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: missing or unknown required query parameter",
+            "description": "`invalid_request`: missing or unknown required query parameter, invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -41535,7 +41552,7 @@
     },
     "/api/v1/admin/trust": {
       "get": {
-        "description": "The counterparties every plane instance this node serves declares, and the items sighted or approved at each: its key, state, what it is approved at and what it was last sighted at. Unpaged: the set is bounded by the configured registrations, and a reviewer reads all of it (TRUST-ADMIN-PRODUCER-DESIGN r3 §0). The same projection as the `core/trust` `subjects` and `items` views. A read: it mutates nothing and needs `read-only`.",
+        "description": "The counterparties every plane instance this node serves declares, and the items sighted or approved at each: its key, state, what it is approved at and what it was last sighted at. Pages with `cursor` and `limit` like every admin list (`{items, next_cursor}`, ordered by instance, counterparty and item, each counterparty before its items); follow `next_cursor` until null to read all of it. The same projection as the `core/trust` `subjects` and `items` views. A read: it mutates nothing and needs `read-only`.",
         "operationId": "GetTrust",
         "responses": {
           "200": {
@@ -41546,7 +41563,7 @@
                 }
               }
             },
-            "description": "Every trust key and its state",
+            "description": "A page of the trust keys and their states",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -41739,6 +41756,45 @@
                 }
               }
             }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -41749,7 +41805,29 @@
         "summary": "Every trust key of the kernel's trust book and its state",
         "x-busbar-required-scope": "read-only",
         "x-busbar-since": "1.6.0",
-        "x-busbar-verb": "get_trust"
+        "x-busbar-verb": "get_trust",
+        "parameters": [
+          {
+            "description": "Opaque continuation cursor from `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size (default 200, max 1000).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ]
       }
     },
     "/api/v1/admin/trust/approve": {
@@ -42924,7 +43002,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`",
+            "description": "`invalid_request`: invalid query-parameter value, malformed pagination `cursor`, pagination `cursor` issued for another operation or another set of filters",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
