@@ -54,8 +54,8 @@ Nothing is published unless every blocking check of the pipeline passed.
 - `release-build`, `release-build-arm`: the release binary of `crates/busbar` for each architecture,
   with a CycloneDX SBOM (`cargo cyclonedx`).
 - `release`, `release-arm`: upload exactly the bytes the build produced, signed with cosign (`busbar.sigstore.json`).
-- `release-assets`, `release-windows`: the shipped assets (PGO, then BOLT on Linux; Authenticode on
-  Windows), each with its SBOM.
+- `release-assets`, `release-windows`: the shipped assets (PGO, then BOLT on Linux; the Windows zip is not
+  code-signed), each with its SBOM.
 - `publish-images` (manual): the OCI images for amd64 and arm64, built with build provenance and an SBOM
   attached, and cosign-signed by digest.
 - `release-finalize` (manual): sums, signs, attests and publishes the GitHub release.
