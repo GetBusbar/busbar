@@ -334,7 +334,6 @@ pub(crate) fn registry_rows(
     i: RegistryIn<'_>,
     note: &mut dyn FnMut(BuildNote<'_>),
 ) -> Result<Arc<dyn PluginRows>, String> {
-    // The kernel's linked rows are the old interface's linked auth doors: no registry row reads them.
     let registry = registry_with_floor(i.plugins, !i.inventory_only, &mut |n| match n {
         Note::FloorUnreadable(detail) => note(BuildNote::FloorUnreadable(detail)),
         Note::Off => note(BuildNote::Off),
@@ -2009,10 +2008,11 @@ fn locate_provider_destination_with(
     carriers
         .get(located.carrier)
         .map_err(|refused| format!("the destination's carrier: {refused}"))?;
+    let name = located.name().map(str::to_owned);
     Ok(busbar_kernel::config_validate::ProviderDestination {
-        authority: located.authority,
+        authority: located.authority.as_str().to_owned(),
         secure: located.secure,
-        name: located.name.as_deref().map(str::to_owned),
+        name,
     })
 }
 
