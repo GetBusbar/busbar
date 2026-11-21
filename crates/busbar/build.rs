@@ -339,6 +339,7 @@ fn source_scan_needles(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> String
     let sources = test_linked_list(manifest, "secrets");
     let features = declared_features(manifest);
     let required = required_deps(manifest);
+    let out_dir = std::path::PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let mut files = Vec::new();
     for (feature, krate) in metadata_map(manifest, "package.metadata.busbar.linked") {
         let is_source = sources.contains(&krate);
@@ -365,7 +366,11 @@ fn source_scan_needles(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> String
             panic!("{var}: {e}");
         }
         println!("cargo:rerun-if-changed={at}");
-        files.push(at);
+        // Carried into `OUT_DIR`: the test reads the needles at run time, and the owner's checkout
+        // (a cargo-home path) is not this build's to keep.
+        let kept = out_dir.join(format!("source-scan-needles-{krate}.json"));
+        std::fs::copy(&at, &kept).unwrap_or_else(|e| panic!("{at}: copy to {}: {e}", kept.display()));
+        files.push(kept.into_os_string().into_string().expect("an OUT_DIR path is UTF-8"));
     }
     env::join_paths(&files)
         .expect("a source owner's scan needle path joins a path list")
