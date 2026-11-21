@@ -101,6 +101,9 @@ pub struct DescribedPlane<'a> {
     /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
     /// belongs to, so the fallback plane.
     pub legacy: bool,
+    /// Its record attributes: each fact key it declared for core to fill (`D_FACT_KEY` with
+    /// `FK_CORE_SERVED` or `FK_CORE_NAMED`), by its declared name, in declared order.
+    pub record_attributes: &'a [(&'a str, busbar_contract::plane::AttributeSource)],
 }
 
 /// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
