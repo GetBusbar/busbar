@@ -9,7 +9,7 @@ use super::Sessions;
 fn a_lapsed_session_takes_its_staked_answers_with_it() {
     let sessions = Sessions::default();
     sessions.open("busbar-operator", "session-1".to_string());
-    sessions.stake("session-1", "key-1".to_string(), true);
+    sessions.stake("session-1", super::Key::of("key-1"), true);
     {
         let mut inner = sessions.inner.lock().unwrap_or_else(|p| p.into_inner());
         let lapsed = Instant::now();
@@ -35,22 +35,25 @@ fn a_lapsed_session_takes_its_staked_answers_with_it() {
 fn a_second_answer_replaces_the_first_and_is_spent_once() {
     let sessions = Sessions::default();
     sessions.open("busbar-operator", "session-1".to_string());
-    sessions.stake("session-1", "key-1".to_string(), true);
-    sessions.stake("session-1", "key-1".to_string(), false);
+    sessions.stake("session-1", super::Key::of("key-1"), true);
+    sessions.stake("session-1", super::Key::of("key-1"), false);
     assert_eq!(
-        sessions.spend("session-1", "key-1"),
+        sessions.spend("session-1", super::Key::of("key-1")),
         Some(false),
         "the operator's last answer is the one spent"
     );
     assert_eq!(
-        sessions.spend("session-1", "key-1"),
+        sessions.spend("session-1", super::Key::of("key-1")),
         None,
         "a replaced answer was spent as well"
     );
 
-    sessions.stake("session-1", "key-1".to_string(), true);
-    assert_eq!(sessions.spend("session-1", "key-1"), Some(true));
-    assert_eq!(sessions.spend("session-1", "key-1"), None);
+    sessions.stake("session-1", super::Key::of("key-1"), true);
+    assert_eq!(
+        sessions.spend("session-1", super::Key::of("key-1")),
+        Some(true)
+    );
+    assert_eq!(sessions.spend("session-1", super::Key::of("key-1")), None);
 }
 
 #[test]
@@ -161,23 +164,44 @@ fn the_consent_handle_is_split_off_verbatim_and_only_when_trailing() {
     }
 }
 
+/// A key fed in parts is the key of its whole text, so a stake row kept under the text's digest
+/// (by an earlier build) is still found.
+#[test]
+fn a_key_fed_in_parts_is_the_key_of_its_text() {
+    assert!(
+        super::handled_key(super::request_key("client", "/authorize?x=1"), "t-1")
+            == super::Key::of("client\u{1f}\u{1d}/authorize?x=1\u{1f}\u{1c}t-1")
+    );
+    assert!(
+        super::handled_key(super::pushed_key("client", "urn:par:1"), "t-1")
+            == super::Key::of("client\u{1f}\u{1e}urn:par:1\u{1f}\u{1c}t-1")
+    );
+}
+
 #[test]
 fn a_stake_is_spent_only_with_the_handle_it_was_answered_with() {
     let sessions = Sessions::default();
     sessions.open("busbar-operator", "session-1".to_string());
     let key = super::request_key("client", "/authorize?client_id=client");
     sessions.stake("session-1", super::handled_key(key.clone(), "t-1"), true);
-    assert_eq!(sessions.spend("session-1", &key), None);
+    // The request key alone, without its T bound in.
     assert_eq!(
-        sessions.spend("session-1", &super::handled_key(key.clone(), "t-2")),
+        sessions.spend(
+            "session-1",
+            super::Key::of("client\u{1f}\u{1d}/authorize?client_id=client")
+        ),
         None
     );
     assert_eq!(
-        sessions.spend("session-1", &super::handled_key(key.clone(), "t-1")),
+        sessions.spend("session-1", super::handled_key(key.clone(), "t-2")),
+        None
+    );
+    assert_eq!(
+        sessions.spend("session-1", super::handled_key(key.clone(), "t-1")),
         Some(true)
     );
     assert_eq!(
-        sessions.spend("session-1", &super::handled_key(key.clone(), "t-1")),
+        sessions.spend("session-1", super::handled_key(key.clone(), "t-1")),
         None
     );
 }
