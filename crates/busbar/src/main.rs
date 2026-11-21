@@ -319,7 +319,7 @@ fn register_root() {
 }
 
 fn register_diagnostics() {
-    root::linked::register_diagnostics(&LINKED);
+    root::linked::register_diagnostics();
 }
 
 /// The cores this process may use, read once from the operating system
@@ -1276,26 +1276,6 @@ async fn run(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
-    // Migrate-on-boot step 5 (MIGRATE-ON-BOOT r42 §3): every instance has opened, and nothing
-    // serves or produces yet. An upgraded config.yaml is written in place now. The boot then closes
-    // every instance it owns (the App and each instance it opened, the core store and its
-    // admission, the node book and its lease task, an old ABI store's prepared session), so no
-    // instance's descriptor reaches the new image, and re-executes onto the stamped file. A stamped
-    // boot passes straight through, with every owner kept as before.
-    if let Some(written) = root::migrate::finish(Some(ready.core.clone()))
-        .await
-        .unwrap_or_else(|error| die(error))
-    {
-        let owners = (ready, boot_app, _boot_store_binding);
-        die(root::migrate::restart(
-            written,
-            owners,
-            // Nothing is cancelled (R16): dropping the lease task's handle leaves it running until
-            // the exec replaces this image a moment later.
-            drop,
-            root::migrate::reexec,
-        ));
-    }
     let root::boot_app::ReadyCandidate {
         startup: store_admission,
         app,
@@ -1343,7 +1323,8 @@ async fn run(
             die("fresh record bootstrap and a cold receipt file are mutually exclusive");
         }
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -1359,7 +1340,8 @@ async fn run(
     // Consumption is durable in the attached store and must finish before any plane admission.
     if let Some(path) = std::env::var_os(busbar_kernel::host_record_bootstrap::RECEIPT_ENV) {
         let fingerprint =
-            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store);
+            busbar_kernel::host_record_bootstrap::store_fingerprint(&record_bootstrap_store)
+                .unwrap_or_else(|error| die(format!("effective Store fingerprint: {error}")));
         let kernel = services
             .kernel()
             .unwrap_or_else(|| die("record bootstrap has no installed kernel"));
@@ -2225,6 +2207,11 @@ pub(crate) mod native_listener_fixture;
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
+
+/// The per-request work-budget gate (`perf/work-budget.toml`), on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/work_budget.rs"]
+mod work_budget;
 
 /// MONEY, LEDGER M-3 (PROOF-082): an uncounted native local answer is charged nothing, on the fixture.
 #[cfg(all(test, distribution_root, unix))]

@@ -150,8 +150,8 @@ async fn test_admin_v1_hooks_read_surface() {
     assert_eq!(h["transport"]["kind"], "plugin");
     assert_eq!(h["transport"]["target"], "webrequest");
     assert_eq!(
-        h["global"], true,
-        "named in global_hooks → reported as globally wired"
+        h["global"], false,
+        "a hook wired through pools.hooks is not a global attach (1.6 has no config key for one)"
     );
 
     let one = client
@@ -320,25 +320,15 @@ async fn test_admin_v1_plugins_catalog_by_type() {
         .expect("the built-in keys verifier is always listed");
     assert_eq!(keys["loader"], "compiled-in");
     assert_eq!(keys["type"], "auth");
-    let admin_tokens = a_items.iter().find(|p| {
-        p["name"]
-            == crate::distribution::rig::native_admin::bind_operator(
-                &crate::root::test_plugins::trusted_config(&directory),
-            )
-    });
-    assert_eq!(
-        admin_tokens.is_some(),
-        busbar_kernel::preflight::linked_auth_names().contains(
-            &crate::distribution::rig::native_admin::bind_operator(
-                &crate::root::test_plugins::trusted_config(&directory)
-            )
-        ),
-        "the operator credential is listed iff linked"
+    // The old door's linked auth rows are gone (OLD-DOOR-RETIRE): nothing links the operator
+    // credential in, so the catalog never lists it as a linked row.
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
     );
-    if let Some(admin_tokens) = admin_tokens {
-        assert_eq!(admin_tokens["loader"], "compiled-in");
-        assert_eq!(admin_tokens["type"], "auth");
-    }
+    assert!(
+        a_items.iter().all(|p| p["name"] != operator),
+        "the operator credential is never listed as a linked row: {a_items:?}"
+    );
 
     let hooks: json::Value = get("hooks").await.json().await.unwrap();
     let h_items = hooks["items"].as_array().unwrap();
@@ -480,10 +470,12 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
+    // An LLM-plane dialect: pool `p` is the llm plane's section, and the first linked dialect
+    // may belong to another plane (gemini-decisions), which the llm plane refuses to serve.
     let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
-        .next()
-        .expect("a linked provider dialect");
+        .find(|protocol| *protocol == "openai")
+        .expect("the linked openai provider dialect");
     let definitions = std::collections::HashMap::from([(
         "prov".to_string(),
         json::from_value::<busbar_kernel::config::ProviderDef>(&json::json!({
@@ -524,16 +516,25 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
 
     assert_eq!(body["version"], 0, "fresh config is version 0");
     assert!(body["auth"]["chain"].is_array());
-    assert!(body["pools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|p| p["name"] == "p"));
-    assert!(body["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["model"] == "m"));
+    // Core's admin wire speaks the seven kinds (RULES D.1, D.6): pools and models are the LLM
+    // plane's own section, carried opaque under `planes`, never core-typed members.
+    for member in ["pools", "models"] {
+        assert!(
+            body.get(member).is_none(),
+            "the effective config names a core `{member}` member: {text}"
+        );
+    }
+    let llm = &body["planes"]["llm"]["pools"];
+    assert!(
+        llm["p"]["members"]
+            .as_array()
+            .is_some_and(|members| members.iter().any(|m| m["model"] == "m")),
+        "the llm plane's own section carries pool `p`: {text}"
+    );
+    assert_eq!(
+        llm["models"]["m"]["provider"], "prov",
+        "the llm plane's own section carries model `m`: {text}"
+    );
     assert!(body["providers"]
         .as_array()
         .unwrap()
