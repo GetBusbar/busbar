@@ -20,11 +20,17 @@ use e2e_support::{send, Deployment, Node, ADMIN_TOKEN};
 
 const METADATA: &str = "/.well-known/oauth-authorization-server";
 
-/// The MCP plane's audience on the data listener (a protected resource the issuer grants for), and
-/// the issuer's settings block as written.
+/// The MCP plane's `/mcp` route.
+const MCP_ROUTE: u32 = 2;
+
+/// The MCP plane's audience on the data listener (a protected resource the issuer grants for),
+/// bound where core reads it (`tools.routes.<id>.audience`; core never reads the plane's own
+/// `canonical_uri` word), and the issuer's settings block as written.
 fn issuing(block: &str) -> Deployment {
     Deployment::new("issuer-metadata").section(&format!(
-        "tools:\n  canonical_uri: \"http://127.0.0.1:{{data_port}}/mcp\"\noauth_as: {block}\n"
+        "tools:\n  canonical_uri: \"http://127.0.0.1:{{data_port}}/mcp\"\n  routes:\n    \
+         \"{MCP_ROUTE}\": {{ audience: \"http://127.0.0.1:{{data_port}}/mcp\" }}\n\
+         oauth_as: {block}\n"
     ))
 }
 
