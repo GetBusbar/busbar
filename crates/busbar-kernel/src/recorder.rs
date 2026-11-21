@@ -423,15 +423,74 @@ pub struct StagedMetrics {
     instances: Vec<Arc<InstanceMetrics>>,
 }
 
-/// Runs a candidate generation's `opens`, staging every sink [`ProcessSinks`] hands out inside them.
+tokio::task_local! {
+    /// The staged instances of the candidate whose opens run in this task ([`staging`]).
+    static STAGE: std::cell::RefCell<Vec<Arc<InstanceMetrics>>>;
+}
+
+/// Runs a candidate generation's `opens`, staging every sink [`ProcessSinks`] hands out inside them: each is a
+/// fresh instance outside the live table, so nothing the candidate declares touches a live series. Opens outside
+/// any staging (a test harness, a lone reopen) declare onto the live table as before.
 pub async fn staging<F: std::future::Future>(opens: F) -> (F::Output, StagedMetrics) {
-    (opens.await, StagedMetrics::default())
+    STAGE
+        .scope(std::cell::RefCell::new(Vec::new()), async {
+            let out = opens.await;
+            let instances = STAGE.with(std::cell::RefCell::take);
+            (out, StagedMetrics { instances })
+        })
+        .await
 }
 
 impl StagedMetrics {
-    /// Publishes the staged instances into `recorder` (the generation they belong to is now serving).
+    /// Publishes the staged instances into `recorder`, once the generation they belong to serves: each adopts
+    /// the live series of every declaration whose name, kind and label keys are unchanged, then replaces the live
+    /// entry of its (kind, name), in one step under the table lock.
     pub fn publish(self, recorder: &Recorder) {
-        let _ = (self.instances, recorder);
+        if self.instances.is_empty() {
+            return;
+        }
+        let mut table = recorder.lock();
+        for staged in self.instances {
+            let key = (staged.kind, staged.name.clone());
+            if let Some(live) = table.get(&key) {
+                staged.adopt(live);
+            }
+            table.insert(key, staged);
+        }
+    }
+}
+
+impl InstanceMetrics {
+    /// A fresh instance holding `decls`, outside any table (cold: at a candidate's open).
+    fn staged(
+        kind: KindCode,
+        name: &str,
+        decls: &[MetricDeclIn<'_>],
+    ) -> Result<Self, DeclareError> {
+        let staged = Self {
+            kind,
+            name: name.into(),
+            book: Mutex::new(Book::default()),
+        };
+        staged.declare(decls)?;
+        Ok(staged)
+    }
+
+    /// Takes over `live`'s series of every declaration this instance holds unchanged (same name, kind and keys).
+    /// `self` is unpublished, so no request records into it while both books are held.
+    fn adopt(&self, live: &Self) {
+        let mut old = live.lock();
+        let mut book = self.lock();
+        for (name, series) in &mut book.series {
+            if let Some(kept) = old
+                .series
+                .get_mut(name)
+                .filter(|kept| kept.kind == series.kind && kept.keys == series.keys)
+            {
+                series.sets = std::mem::take(&mut kept.sets);
+                series.capped = kept.capped;
+            }
+        }
     }
 }
 
@@ -503,15 +562,29 @@ impl busbar_ports::metric::MetricSinks for ProcessSinks {
                 label_keys: d.label_keys,
             })
             .collect();
+        let refused = |why: DeclareError| {
+            busbar_ports::metric::DeclareRefused(format!(
+                "{} `{instance}` declared metrics the recorder refuses: {why:?}",
+                kind.word()
+            ))
+        };
+        // A candidate's open (inside `staging`) gets a fresh instance, published with its generation.
+        let staged = STAGE.try_with(|stage| {
+            InstanceMetrics::staged(kind, instance, &decls).map(|staged| {
+                let staged = Arc::new(staged);
+                stage.borrow_mut().push(Arc::clone(&staged));
+                staged
+            })
+        });
+        if let Ok(staged) = staged {
+            return staged
+                .map(|metrics| Some(metrics as Arc<dyn busbar_ports::metric::MetricSink>))
+                .map_err(refused);
+        }
         process()
             .declare(kind, instance, &decls)
             .map(|metrics| Some(metrics as Arc<dyn busbar_ports::metric::MetricSink>))
-            .map_err(|why| {
-                busbar_ports::metric::DeclareRefused(format!(
-                    "{} `{instance}` declared metrics the recorder refuses: {why:?}",
-                    kind.word()
-                ))
-            })
+            .map_err(refused)
     }
 }
 
