@@ -226,6 +226,14 @@ async fn application_with_auth_plugin(
     build_application(None, None, false, Some(document), Some(library), None).await
 }
 
+/// The same build with its refusal returned, for a deployment the product refuses to build.
+async fn try_application_with_auth_plugin(
+    document: serde_json::Value,
+    library: &std::path::Path,
+) -> Result<Arc<App>, String> {
+    try_build_application(None, None, false, Some(document), Some(library), None).await
+}
+
 async fn build_application(
     oauth_as: Option<AsDeployment<'_>>,
     prior: Option<&App>,
@@ -234,6 +242,27 @@ async fn build_application(
     auth_library: Option<&std::path::Path>,
     admin_listen: Option<&str>,
 ) -> Arc<App> {
+    try_build_application(
+        oauth_as,
+        prior,
+        resource_auth,
+        document,
+        auth_library,
+        admin_listen,
+    )
+    .await
+    .expect("the actual product builds the OAuth deployment")
+}
+
+/// The product build, its refusal returned: the string `build_app_from_config_with_store` refuses with.
+async fn try_build_application(
+    oauth_as: Option<AsDeployment<'_>>,
+    prior: Option<&App>,
+    resource_auth: bool,
+    document: Option<serde_json::Value>,
+    auth_library: Option<&std::path::Path>,
+    admin_listen: Option<&str>,
+) -> Result<Arc<App>, String> {
     let hosted_credentials = auth_library.is_some();
     static BUILDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _building = BUILDING.lock().await;
@@ -542,8 +571,7 @@ async fn build_application(
         Some(opened_store),
         false,
     )
-    .await
-    .expect("the actual product builds the OAuth deployment");
+    .await?;
     limits.stage_boot();
     let price_store = app
         .governance
@@ -569,5 +597,5 @@ async fn build_application(
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    Arc::new(app)
+    Ok(Arc::new(app))
 }
