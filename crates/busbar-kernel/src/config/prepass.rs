@@ -131,6 +131,24 @@ pub fn is_resource_indicator(uri: &str) -> bool {
         && !uri.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// The first fee a plane's `fees:` states below zero, as `<name>: <rule> (got <value>)`: a fee is a whole
+/// number of minor units, and a negative one would credit every unit, so it is refused naming the fee.
+fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
+    use busbar_contract::yaml::Value;
+    let Value::Map(pairs) = fees else {
+        return None;
+    };
+    pairs.iter().find_map(|(name, fee)| {
+        let (Value::Text(name), Value::Integer(fee)) = (name, fee) else {
+            return None;
+        };
+        let fee = i128::from(*fee);
+        (fee < 0).then(|| {
+            format!("{name}: a fee is a whole number of minor units, never negative (got {fee})")
+        })
+    })
+}
+
 fn plane_remainder_in<'de, D: Deserializer<'de>>(
     section_key: &'static str,
     plane: &str,
@@ -153,6 +171,9 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
         lifted.plane_rate_cards.insert(plane.to_string(), card);
     }
     if let Some(fees) = take(fees_key) {
+        if let Some(why) = negative_fee(&fees) {
+            return Err(D::Error::custom(format!("{section_key}.{fees_key}.{why}")));
+        }
         let f: super::PlaneFeesCfg =
             busbar_contract::yaml::from_value(fees).map_err(|e| fail(fees_key, e))?;
         let (per_request, per_session) = (f.per_request.into(), f.per_session.into());
