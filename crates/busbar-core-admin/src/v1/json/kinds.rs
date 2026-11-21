@@ -724,10 +724,10 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
 }
 
 /// `runtime.plane` (§5.3): what core holds about a plane instance, read off the registry and the
-/// refresh report. `routes` stays in the shape and is empty: the table of door-era admin routes it
-/// listed is gone, and no native seat ever published into it.
+/// refresh report. `routes` lists the ROUTE_ADMIN routes the plane's seats mount ([`plane_routes`]),
+/// the same table `GET /openapi.json` reads their fragments off.
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
-    let routes: Vec<Value> = Vec::new();
+    let routes = plane_routes(&app.port_seats, decl.key);
     let refresh = app
         .plane_refresh
         .snapshot()
@@ -744,6 +744,36 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
     plane.insert("last_refresh", refresh);
     plane.insert("egress", Value::from(Vec::<Value>::new()));
     Value::from(plane)
+}
+
+/// The request methods a route's method mask can name, in the order a route row lists them.
+const ROUTE_METHODS: [&str; 9] = [
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
+];
+
+/// One row per admin route of plane instance `key`'s seats: `{route, path, methods}`, the path
+/// under the admin mount and the methods its mask admits.
+pub(crate) fn plane_routes(
+    seats: &[busbar_kernel::plane_driver::port::PortSeat],
+    key: &str,
+) -> Vec<Value> {
+    seats
+        .iter()
+        .filter(|seat| seat.instance == key)
+        .flat_map(|seat| seat.driver.routes().admin.iter())
+        .map(|mounted| {
+            let methods = ROUTE_METHODS
+                .iter()
+                .filter(|name| mounted.methods & busbar_contract::route::method_bit(name) != 0)
+                .map(|name| Value::from(*name))
+                .collect::<Vec<_>>();
+            let mut row = Map::new();
+            row.insert("route", Value::from(mounted.route));
+            row.insert("path", Value::from(super::ap(&mounted.pattern).as_str()));
+            row.insert("methods", Value::from(methods));
+            Value::from(row)
+        })
+        .collect()
 }
 
 /// A plane's declaration (what `/plane-facts` served before 1.6.0).
