@@ -1496,6 +1496,29 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
     ) -> Result<(Self, Answer), SessionError> {
+        Self::begin_in(calls, req, body, effects, None)
+    }
+
+    /// [`Self::begin`], where a USAGE the first answer states and the session refuses is handed to
+    /// `books` (`Books::refused`) before the session is dropped: the refused class is audited though
+    /// no session outlives the refusal.
+    pub fn begin_booked(
+        calls: &'k K,
+        req: &PlaneIn<'_>,
+        body: &[u8],
+        effects: &dyn Effects,
+        books: &dyn super::port_serve::Books,
+    ) -> Result<(Self, Answer), SessionError> {
+        Self::begin_in(calls, req, body, effects, Some(books))
+    }
+
+    fn begin_in(
+        calls: &'k K,
+        req: &PlaneIn<'_>,
+        body: &[u8],
+        effects: &dyn Effects,
+        books: Option<&dyn super::port_serve::Books>,
+    ) -> Result<(Self, Answer), SessionError> {
         let data = effects.data().cloned();
         if let Some(data) = &data {
             // Each refusal names the check that failed: a static why, never a value of the request.
@@ -1614,7 +1637,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             reads: super::port_intents::Reads::default(),
             labels,
         };
-        let answer = task.checked(answer)?;
+        let answer = match task.checked(answer) {
+            Ok(answer) => answer,
+            Err(error) => {
+                if let (SessionError::Violation(Violation::Usage(why)), Some(books)) =
+                    (&error, books)
+                {
+                    books.refused(*why, &task.usage);
+                }
+                return Err(error);
+            }
+        };
         buffered.release();
         Ok((task, answer))
     }

@@ -78,16 +78,16 @@ async fn refused_registrations_do_not_close_registration_for_everyone() {
 #[tokio::test]
 async fn admitted_registrations_keep_the_ceiling() {
     let (origin, _app) = serve().await;
-    for i in 0..60 {
+    for i in 0..10 {
         assert_eq!(
             register(&origin, &registration(&format!("agent {i}"))).await,
             201,
-            "registration {i} is inside the ceiling"
+            "registration {i} is inside the per-source ceiling"
         );
     }
     assert_ne!(
         register(&origin, &registration("one too many")).await,
         201,
-        "the sixty-first registration in a minute is refused"
+        "the eleventh registration in a minute from one source is refused"
     );
 }
