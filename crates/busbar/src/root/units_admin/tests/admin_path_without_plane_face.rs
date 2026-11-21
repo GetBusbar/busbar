@@ -116,6 +116,7 @@ async fn mounted_over(
         inner,
         crate::root::kernel::new_kernel(),
         request_body_max_bytes,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             let mut units = crate::root::kernel::ProductionUnits::admin_only_sharing(
                 dispatch, door, held, None,
@@ -454,6 +455,7 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
             None,
             None,
             crate::root::adapters::BreakerPolicy::new(),
+            Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         )
         .expect("native admin bindings");
         let (status, body, headers) = send(
@@ -882,6 +884,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
         bare,
         crate::root::kernel::new_kernel(),
         1 << 20,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             let door: crate::root::units_admin::AdminDoorFn =
                 Arc::new(|_: &crate::root::units_admin::AdminRequest| {

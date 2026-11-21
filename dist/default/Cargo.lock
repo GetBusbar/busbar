@@ -486,6 +486,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "zeroize",
 ]
 
@@ -789,7 +790,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-llm"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=b4e585d207c957f610482b4b3bd31ad63c441aed#b4e585d207c957f610482b4b3bd31ad63c441aed"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=ad0ba13cb487c5cea122f85bfb592bf581726d5e#ad0ba13cb487c5cea122f85bfb592bf581726d5e"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",

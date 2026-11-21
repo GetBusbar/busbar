@@ -230,10 +230,12 @@ impl Pending {
     /// Whether the admitted request's rate card is present and names no price for `lane`. A
     /// member on such a lane is never dialled: a call the engine cannot price is refused before
     /// it is served, never served as free (#42, fail-closed). No admission yet reads as unpriced.
+    /// A counted unit (its route charges no money unit, DESIGN-REFINE MONEY-DECLARED-UNITS) is
+    /// priced at nothing whatever the card says, so no lane is unpriced for it.
     pub(crate) fn lane_unpriced(&self, lane: &str) -> bool {
-        self.admitted
-            .get()
-            .is_none_or(|admitted| admitted.request.cost().model_unpriced(lane))
+        self.admitted.get().is_none_or(|admitted| {
+            admitted.request.charges_money() && admitted.request.cost().model_unpriced(lane)
+        })
     }
     /// The member that served an ordinary unit: its counts are priced, ledgered and metered under
     /// `lane` with `provider`. A selected unit files each attempt under its own partition.
@@ -467,6 +469,10 @@ impl Books for Pending {
     fn refused(&self, why: super::usage::UsageInvalid, usage: &super::usage::SessionUsage) {
         if let Some(books) = self.ordinary_books() {
             books.refused(why, usage);
+        } else if why == super::usage::UsageInvalid::Class {
+            if let Some(books) = self.books() {
+                books.undeclared(usage);
+            }
         }
     }
     fn dialled(&self) {
