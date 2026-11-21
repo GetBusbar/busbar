@@ -203,7 +203,7 @@ pub(crate) struct UnitCheckpointBook {
 
 impl UnitCheckpointBook {
     /// The terminal-backlog mirror the admission gate reads (SHUTDOWN-HANG F4a).
-    pub(super) fn terminal_counter(&self) -> Arc<std::sync::atomic::AtomicU64> {
+    pub(super) fn terminal_counter(&self) -> Arc<super::drain::Backlog> {
         self.pending.terminal_counter()
     }
 }
