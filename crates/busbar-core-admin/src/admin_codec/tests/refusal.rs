@@ -38,7 +38,7 @@ fn envelope_shape_matches_the_1_5_5_error_contract() {
     ] {
         assert!(error.contains_key(&key), "no `{key}`: {rendered}");
     }
-    assert_eq!(error["reason"], "scope_insufficient");
+    assert_eq!(error["reason"], "insufficient_scope");
     assert_eq!(error["retryable"], false);
 }
 
