@@ -178,7 +178,7 @@ async fn assert_access(router: &Router, keys: &Keys, telemetry_off: bool) {
             let doc = json::parse_value(&body).unwrap();
             if !permitted {
                 assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
-                assert_eq!(doc["error"]["reason"], "scope_insufficient");
+                assert_eq!(doc["error"]["reason"], "insufficient_scope");
             } else if telemetry_off && path == "/metrics" {
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
                 assert_eq!(doc["error"]["reason"], "telemetry_disabled");
@@ -235,7 +235,7 @@ async fn assert_access(router: &Router, keys: &Keys, telemetry_off: bool) {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(
             json::parse_value(&body).unwrap()["error"]["reason"],
-            "scope_insufficient"
+            "insufficient_scope"
         );
     }
 }

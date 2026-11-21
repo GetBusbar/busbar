@@ -98,6 +98,8 @@ pub enum Cond {
     HookNoAck,
     SettingsPush,
     MalformedCursor,
+    /// A well-formed `cursor` issued for another operation or another set of filters.
+    CursorMismatch,
     MissingRequiredQuery,
     InvalidQueryValue,
     NonNumericPath,
@@ -170,6 +172,7 @@ impl Cond {
             Cond::HookNoAck => "hook_no_ack",
             Cond::SettingsPush => "settings_push",
             Cond::MalformedCursor => "malformed_cursor",
+            Cond::CursorMismatch => "cursor_mismatch",
             Cond::MissingRequiredQuery => "missing_required_query",
             Cond::InvalidQueryValue => "invalid_query_value",
             Cond::NonNumericPath => "non_numeric_path",
@@ -224,6 +227,9 @@ impl Cond {
             Cond::HookNoAck => "the hook did not acknowledge; nothing committed",
             Cond::SettingsPush => "a config change landed during the settings push; retry",
             Cond::MalformedCursor => "malformed pagination `cursor`",
+            Cond::CursorMismatch => {
+                "pagination `cursor` issued for another operation or another set of filters"
+            }
             Cond::MissingRequiredQuery => "missing or unknown required query parameter",
             Cond::InvalidQueryValue => "invalid query-parameter value",
             Cond::NonNumericPath => "non-numeric path segment",
@@ -539,11 +545,21 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
             de![Validation / NonNumericPath, NotFound / UnknownResource,]
         }
 
-        (Get, "/groups") => de![Validation / MalformedCursor],
-        (Get, "/audit") => de![Validation / MalformedCursor],
-        (Get, "/audit/keys") => de![Validation / MalformedCursor],
-        (Get, "/ledger/rate-history") => de![Validation / MalformedCursor],
-        (Get, "/config/versions") => de![Validation / MalformedCursor],
+        // Every paged list: one `limit` rule and the bound keyset cursor (v1/json/cursor.rs).
+        (
+            Get,
+            "/groups"
+            | "/hooks"
+            | "/audit"
+            | "/audit/keys"
+            | "/ledger/rate-history"
+            | "/config/versions"
+            | "/trust",
+        ) => de![
+            Validation / InvalidQueryValue,
+            Validation / MalformedCursor,
+            Validation / CursorMismatch,
+        ],
         (Get, "/config/tree") => {
             de![Validation / InvalidQueryValue, NotFound / UnknownResource]
         }
@@ -554,29 +570,45 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
             NotFound / UnknownResource,
             Conflict / ArchiveChanged,
         ],
-        (Get, "/plugins") => de![Validation / MissingRequiredQuery],
-        (Get, "/kinds") => de![Validation / InvalidQueryValue, Validation / MalformedCursor],
+        (Get, "/plugins") => de![
+            Validation / MissingRequiredQuery,
+            Validation / InvalidQueryValue,
+            Validation / MalformedCursor,
+            Validation / CursorMismatch,
+        ],
+        (Get, "/kinds") => de![
+            Validation / InvalidQueryValue,
+            Validation / MalformedCursor,
+            Validation / CursorMismatch,
+        ],
         (Get, "/kinds/{kind}/instances") => de![
             Validation / InvalidQueryValue,
             Validation / MalformedCursor,
+            Validation / CursorMismatch,
             NotFound / UnknownResource,
         ],
         (Get, "/kinds/{kind}/instances/{id}") => de![NotFound / UnknownResource],
         (Get, "/kinds/{kind}/instances/{id}/views/{view}") => de![
             Validation / InvalidQueryValue,
             Validation / MalformedCursor,
+            Validation / CursorMismatch,
             NotFound / UnknownResource,
         ],
         (Get, "/usage") => de![
             Validation / InvalidQueryValue,
             Validation / MalformedCursor,
+            Validation / CursorMismatch,
             UnpricedClass / Unpriced
         ],
         (Get, "/groups/{name}/usage") => {
             de![NotFound / UnknownResource, UnpricedClass / Unpriced]
         }
 
-        (Get, "/keys") => de![Validation / MalformedCursor, Validation / InvalidQueryValue,],
+        (Get, "/keys") => de![
+            Validation / MalformedCursor,
+            Validation / InvalidQueryValue,
+            Validation / CursorMismatch,
+        ],
         (Post, "/keys") => de![
             Validation / MalformedBody,
             Validation / Overlong,
