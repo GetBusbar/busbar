@@ -108,7 +108,7 @@ fn base_row_round_trips_and_refuses_damage() {
             node_seq: 3,
             fp: [8; 32],
         },
-        keep: vec![kept],
+        keep: vec![super::super::base::Kept::from(kept)],
     };
     let raw = base.encode().unwrap();
     assert!(Base::decode(7, &raw).unwrap() == base);
@@ -131,7 +131,11 @@ fn base_row_round_trips_and_refuses_damage() {
         Err(Error::Corrupt)
     ));
     let above = Base {
-        keep: vec![record(4, [0; 32], b"late".to_vec())],
+        keep: vec![super::super::base::Kept::from(record(
+            4,
+            [0; 32],
+            b"late".to_vec(),
+        ))],
         ..base
     };
     assert!(
