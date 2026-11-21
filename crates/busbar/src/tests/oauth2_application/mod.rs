@@ -300,6 +300,9 @@ async fn build_application(
         name
     });
     let plugins = crate::root::test_plugins::trusted_config(&directory);
+    // 1.6.0 always needs an admin credential: the start stage runs over the staged images (so the
+    // dropped-in auth image answers its module word), the operator binds, and it is stated.
+    let mut document = crate::root::test_plugins::with_operator_of(document, &plugins);
     let rules = Arc::new(crate::root::door_steps::Rules::default())
         as Arc<dyn busbar_kernel::appbuild::RootRules>;
 
@@ -390,16 +393,15 @@ async fn build_application(
         let deployment =
             oauth_as.expect("resource auth verifies this configured authorization server");
         let name = auth_name.expect("the actual resource verifier was staged");
-        document["identity-providers"] = serde_json::json!({
-            "oauth-resource": {
-                "module": name,
-                "settings": {
-                    "issuer": deployment.public_url,
-                    "audience": deployment.public_url,
-                    "jwks_url": jwks_tls.as_ref().expect("the JWKS TLS listener").1,
-                    "ca_cert_pem": jwks_tls.as_ref().expect("the JWKS TLS certificate").0,
-                    "role_claim": "scope",
-                },
+        // Beside the operator credential's entry ([`crate::root::test_plugins::with_operator`]).
+        document["identity-providers"]["oauth-resource"] = serde_json::json!({
+            "module": name,
+            "settings": {
+                "issuer": deployment.public_url,
+                "audience": deployment.public_url,
+                "jwks_url": jwks_tls.as_ref().expect("the JWKS TLS listener").1,
+                "ca_cert_pem": jwks_tls.as_ref().expect("the JWKS TLS certificate").0,
+                "role_claim": "scope",
             },
         });
         document["auth"]["chain"] = serde_json::json!(["oauth-resource"]);
@@ -474,7 +476,11 @@ async fn build_application(
             .iter()
             .any(|requirement| !requirement.format.is_empty())
         {
-            plugins::bootstrap_fresh_application_store(&config, &plugins, &directory).await
+            // A marked auth image: the new namespace takes its continuity receipt.
+            match plugins::provision_fresh_application_store(&config, &plugins, &directory).await {
+                Ok(fresh) => fresh.initialize_principal_format(&config, &plugins).await,
+                Err(error) => Err(error),
+            }
         } else {
             match crate::root::min3_boot::fixture::open(&config, &plugins, rules.clone()).await {
                 Ok(opened) => Ok(opened.admit().await),

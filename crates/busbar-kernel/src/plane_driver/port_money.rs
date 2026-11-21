@@ -28,6 +28,7 @@ use busbar_plugin_abi::plane::{
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::usage::{bill, scaled, Bill, Ending, Reported, SessionUsage, UsageInvalid};
 use super::AuditSink;
+use crate::auth::route_record::Charges;
 use crate::diagnostics::{PLANE_USAGE_ROUNDED, PLANE_USAGE_UNDECLARED, PLANE_USAGE_UNREAD};
 use crate::teller::UnitCtx;
 
@@ -170,6 +171,9 @@ pub struct PortMoney {
     seam: Arc<dyn MoneySeam>,
     classes: Arc<[String]>,
     audit: Arc<dyn AuditSink>,
+    /// The classes the unit's route may charge (DESIGN-REFINE MONEY-DECLARED-UNITS): a reported
+    /// class outside them is dropped and audited as one the plane never declared.
+    charges: Charges,
 }
 
 impl PortMoney {
@@ -183,7 +187,39 @@ impl PortMoney {
             seam,
             classes,
             audit,
+            charges: Charges::Every,
         }
+    }
+
+    /// This unit's money bound to the classes its route may charge (its record's
+    /// [`Charges`]): a counted unit's route charges none, so every count it reports is dropped and
+    /// it settles at nothing. Unbound, a unit charges every class its plane declares.
+    pub fn bind_charges(&mut self, charges: Charges) {
+        self.charges = charges;
+    }
+
+    /// The kept values as counts, a class outside the route's charges dropped as undeclared.
+    fn charged<'r>(&self, values: impl Iterator<Item = &'r Reported>) -> Counted {
+        let Charges::Only(names) = &self.charges else {
+            return counts_of(values, &self.classes);
+        };
+        let mut outside: Vec<Box<str>> = Vec::new();
+        let mut counted = counts_of(
+            values.filter(|r| {
+                let charged = names.iter().any(|name| *name == r.class);
+                if !charged && !outside.contains(&r.class) {
+                    outside.push(r.class.clone());
+                }
+                charged
+            }),
+            &self.classes,
+        );
+        for class in outside {
+            if !counted.dropped.contains(&class) {
+                counted.dropped.push(class);
+            }
+        }
+        counted
     }
 
     fn counted<'r>(
@@ -192,7 +228,7 @@ impl PortMoney {
         ctx: &UnitCtx,
         principal: Option<&str>,
     ) -> Counted {
-        let counted = counts_of(values, &self.classes);
+        let counted = self.charged(values);
         for (action, classes) in [
             (ACTION_UNDECLARED, &counted.dropped),
             (ACTION_ROUNDED, &counted.rounded),
@@ -213,7 +249,7 @@ impl PortMoney {
                         "a plane reported usage past micro-units: rounded half-even"
                     );
                 }
-                let resource = format!("unit:{} class:{class}", ctx.key.get());
+                let resource = crate::cold::money::usage_class_resource(ctx.key.get(), class);
                 let anonymous = PrincipalId::anonymous();
                 self.audit.record(
                     action,
@@ -248,7 +284,7 @@ impl PortMoney {
     /// a dropped or rounded class is audited once, at the session's end.
     pub fn running(&self, ctx: &UnitCtx, usage: &SessionUsage) -> Checkpoint {
         self.seam
-            .checkpoint(ctx, &counts_of(usage.last().iter(), &self.classes).counts)
+            .checkpoint(ctx, &self.charged(usage.last().iter()).counts)
     }
 
     /// The unit's far end is being dialled: the unit has run.
@@ -344,19 +380,28 @@ impl PortMoney {
         usage: &SessionUsage,
         principal: Option<&str>,
     ) {
-        if let (UsageInvalid::Class, Some(class)) = (why, usage.undeclared()) {
-            let lane = self.seam.lane(ctx).unwrap_or_default();
-            let plane = busbar_kernel_ledger::cost::split_plane_lane(&lane).0;
-            let resource = format!("unit:{} plane:{plane} class:{class}", ctx.key.get());
-            let anonymous = PrincipalId::anonymous();
-            self.audit.record(
-                ACTION_USAGE_CLASS_UNDECLARED,
-                &resource,
-                OUTCOME_REJECTED,
-                principal.unwrap_or_else(|| anonymous.as_str()),
-            );
+        if why == UsageInvalid::Class {
+            self.undeclared(ctx, usage, principal);
         }
         self.unread(ctx, Unread::Refused(why), principal);
+    }
+
+    /// The `usage_class_undeclared` row of a session that refused a class the plane did not declare
+    /// (none when the session noted none). It touches no unit seam, so a selected unit writes it too.
+    pub fn undeclared(&self, ctx: &UnitCtx, usage: &SessionUsage, principal: Option<&str>) {
+        let Some(class) = usage.undeclared() else {
+            return;
+        };
+        let lane = self.seam.lane(ctx).unwrap_or_default();
+        let plane = busbar_kernel_ledger::cost::split_plane_lane(&lane).0;
+        let resource = crate::cold::money::undeclared_class_resource(ctx.key.get(), plane, class);
+        let anonymous = PrincipalId::anonymous();
+        self.audit.record(
+            ACTION_USAGE_CLASS_UNDECLARED,
+            &resource,
+            OUTCOME_REJECTED,
+            principal.unwrap_or_else(|| anonymous.as_str()),
+        );
     }
 
     /// `BUSBAR-5046`: the provider's final stated usage was not accepted. The unit is told (once: its terminal
@@ -368,11 +413,8 @@ impl PortMoney {
             return;
         }
         let lane = self.seam.lane(ctx).unwrap_or_default();
-        let mut resource = format!(
-            "unit:{} lane:{lane} reason:{}",
-            ctx.key.get(),
-            reason.as_str()
-        );
+        let mut resource =
+            crate::cold::money::unread_resource(ctx.key.get(), &lane, reason.as_str());
         match what {
             Unread::Stated(usage) => {
                 resource.push_str(" stated:");

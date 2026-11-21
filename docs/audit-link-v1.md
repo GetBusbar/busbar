@@ -7,7 +7,9 @@ This page is the whole contract for checking a busbar audit chain from the outsi
 line, its fingerprint, the page stamp and the break notice that vouch for lines, and the
 `notary_key` certificate line. The offline verifier, `busbar-audit-verify`
 ([audit-verify.md](audit-verify.md)), embeds this page and reads its field table; nothing else
-is needed.
+is needed. A line that carries selected billing evidence is sealed under
+`busbar.audit.link.v2` (journal tag `audit.v9`) instead; its fields are on
+[audit-link-v2.md](audit-link-v2.md), and it is vouched for by the page stamps on this page.
 
 The link line (journal tag `audit.v8`) is the audit line every unit seals. It is linked to its
 predecessor by a fingerprint and carries no signature of its own. Authorship is proven for a whole
@@ -125,6 +127,18 @@ tail, and the link follows its other content directly.
 | 62 | `delivery_reason` | text | delivery tail |
 | 63 | `delivery_body_bytes` | number | delivery tail |
 
+### The minted-via tail
+
+Positions 64 and 65 follow the line's other content, after any delivery tail, only when the unit
+was admitted on a credential core's issuer minted (OAUTH-CORE S14); a verifier frames the tail
+exactly when the published line carries `minted_via_issuer`, whatever it carries of another tail.
+A line without it has no minted-via tail.
+
+| Position | Field | Kind | Present |
+| --- | --- | --- | --- |
+| 64 | `minted_via_issuer` | text | minted-via tail |
+| 65 | `minted_via_client` | text | minted-via tail |
+
 ### The link
 
 The content comes first so it can be hashed before the chain is read; these three fields are
@@ -132,9 +146,9 @@ absorbed last, in chain order:
 
 | Position | Field | Kind |
 | --- | --- | --- |
-| 64 | `linked_ms` | number |
-| 65 | `seq` | number |
-| 66 | `prev_hash` | bytes32 |
+| 66 | `linked_ms` | number |
+| 67 | `seq` | number |
+| 68 | `prev_hash` | bytes32 |
 
 `prev_hash` is the predecessor's fingerprint (32 zero bytes, published as the empty text, for a
 chain's first line). `seq` counts from one and is contiguous. A verifier recomputes every line's
@@ -177,6 +191,10 @@ previous line's `hash` and each `seq` to be the previous one plus one.
   its end, was accepted on the caller's connection. `delivery_reason` is empty when `whole`, else
   `caller_gone`, `deadline`, `cancelled`, `protocol`, `transport_fault` or `shutdown`.
   `delivery_body_bytes` counts the body bytes made for the answer, HTTP framing excluded.
+- `minted_via_issuer` names the provider that issued the credential the unit was admitted on
+  (`oauth_as` for core's own issuer) and `minted_via_client` the client it was issued to, as the
+  issuer states it. The journal body frames the text `minted_via` before them (after an empty
+  records tail when the line keeps neither user nor label, and after any delivery tail).
 
 A line whose recipe a build cannot compute is refused with `AUDIT_RECIPE_UNSUPPORTED`, never
 treated as verified.

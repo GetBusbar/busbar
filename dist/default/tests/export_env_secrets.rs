@@ -100,13 +100,14 @@ fn stage(dir: &Path, kind: &str, variable: &str) {
 /// `plugins:` admits the staged images (1.6.0 ships the former built-in exporters and hooks as
 /// installed plugins).
 fn write_1_5_5(dir: &Path, data: u16, providers: &str, extra: &str) {
+    let admin = common::boot::free_port();
     std::fs::write(dir.join("providers.yaml"), providers).expect("write providers.yaml");
     std::fs::write(
         dir.join("config.yaml"),
         format!(
             "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
              providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
-             provider: mock\nauth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [\"*\"] }}\n{extra}",
+             provider: mock\nadmin_listen: \"127.0.0.1:{admin}\"\nadmin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\nadmin_require_mtls: false\nidentity-providers:\n  admin-tokens:\n    module: admin-tokens\n    token: {{ env: BUSBAR_ADMIN_TOKEN }}\nauth:\n  chain: [anonymous]\n  admin_auth: [admin-tokens]\n  role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [\"*\"] }}\n{extra}",
             common::plugins::trusted_config_document(&dir.join("plugins"))
         ),
     )
@@ -119,6 +120,7 @@ fn busbar(dir: &Path) -> Command {
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
         .env("MOCK_KEY", "x")
+        .env("BUSBAR_ADMIN_TOKEN", "export-secrets-test-admin-token")
         .env("RUST_LOG", "info")
         .stdin(Stdio::null());
     command
@@ -341,6 +343,290 @@ fn a_1_5_5_config_reading_a_hook_setting_from_the_environment_upgrades_and_serve
         !upgraded.contains(&gate_url),
         "the upgraded file never holds the value the hook's reference resolved to:\n{upgraded}"
     );
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The password of the Console-style collector credential the file-held url carries: every
+/// character a url forces an operator to percent-encode (`/`, `@`, `:`, `%`) is in it.
+const PASSWORD: &str = "Zx9!q/7@pw:K%y";
+/// [`PASSWORD`] as the url file spells it (RFC 3986 userinfo).
+const PASSWORD_ENCODED: &str = "Zx9!q%2F7%40pw%3AK%25y";
+
+/// The `Authorization` value a collector must be given for `console:PASSWORD` (RFC 7617).
+fn basic_token() -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(format!("console:{PASSWORD}"))
+}
+
+/// Every spelling of the password `text` must never hold: raw, percent-encoded, the whole Basic
+/// token, and the base64 of the password alone.
+fn assert_password_absent(text: &str, what: &str) {
+    use base64::Engine as _;
+    let alone = base64::engine::general_purpose::STANDARD.encode(PASSWORD);
+    for (spelling, name) in [
+        (PASSWORD.to_owned(), "raw"),
+        (PASSWORD_ENCODED.to_owned(), "percent-encoded"),
+        (basic_token(), "base64 (user:password)"),
+        (alone, "base64 (password alone)"),
+    ] {
+        assert!(
+            !text.contains(&spelling),
+            "{what} shows the collector password {name}:\n{text}"
+        );
+    }
+}
+
+/// A url file under `dir`, owner-only, holding `url` with no trailing newline.
+fn url_file(dir: &Path, url: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join("otlp-url");
+    std::fs::write(&path, url).expect("write the url file");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        .expect("restrict the url file");
+    path
+}
+
+/// An HTTP collector that keeps each request head as sent (case intact: the Basic token is
+/// case-sensitive, which `common::otlp::collector` lowercases away).
+fn raw_head_collector() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the collector");
+    let port = listener.local_addr().expect("an address").port();
+    let heads: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let keep = heads.clone();
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let keep = keep.clone();
+            std::thread::spawn(move || {
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(20)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match conn.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(0);
+                keep.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&raw[..end]).into_owned());
+                let _ = conn.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                );
+            });
+        }
+    });
+    (port, heads)
+}
+
+/// An OTLP sink whose url is a `{ file: … }` reference, plus the 1.6.0 additions an operator makes.
+fn file_url_config(dir: &Path, data: u16, file: &Path, insecure: bool) {
+    let accept = if insecure {
+        "    insecure_transport: { accept: plaintext, reason: \"loopback test collector\" }\n"
+    } else {
+        ""
+    };
+    write_1_5_5(
+        dir,
+        data,
+        include_str!("fixtures/mock_provider.yaml"),
+        &format!(
+            "export:\n  trace:\n    module: otlp\n    settings:\n      url: {{ file: \"{}\" }}\n{accept}",
+            file.display()
+        ),
+    );
+}
+
+fn drive(data: u16) {
+    let body =
+        br#"{"model":"test-model","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}"#;
+    let _ = send(
+        data,
+        "POST",
+        "/v1/messages",
+        &[("Content-Type", "application/json")],
+        body,
+    );
+}
+
+/// GetBusbar/busbar-export-otlp#14. The OTLP `url` held in a file (the form Console operators
+/// use) as `http://console:<percent-encoded password>@host/v1/traces`: the collector is given
+/// `Authorization: Basic base64(console:<decoded password>)`, and neither `--validate` nor the
+/// node's log shows the password in any spelling. (The collector is plaintext loopback so a
+/// request can be read; the credential handling is the same on https.)
+#[test]
+fn an_otlp_url_held_in_a_file_sends_its_decoded_userinfo_as_basic_auth_and_never_logs_it() {
+    let dir = scratch("file-url");
+    stage(&dir, "export", OTLP_IMAGE);
+    let data = common::boot::free_port();
+    let (collector, heads) = raw_head_collector();
+    let file = url_file(
+        &dir,
+        &format!("http://console:{PASSWORD_ENCODED}@127.0.0.1:{collector}/v1/traces"),
+    );
+    file_url_config(&dir, data, &file, true);
+
+    let out = busbar(&dir)
+        .arg("--validate")
+        .output()
+        .expect("run busbar --validate");
+    let text = said(&out);
+    if !out.status.success() {
+        // Name why: the same file without userinfo (is it the file form or the content?), and the
+        // node's own boot refusal, which names the secret source's reason where --validate does not.
+        let boot_log = dir.join("boot.log");
+        let boot = busbar(&dir)
+            .stdout(std::fs::File::create(&boot_log).expect("boot log"))
+            .stderr(
+                std::fs::File::options()
+                    .append(true)
+                    .open(&boot_log)
+                    .expect("boot log"),
+            )
+            .spawn();
+        std::thread::sleep(Duration::from_secs(5));
+        if let Ok(mut boot) = boot {
+            let _ = boot.kill();
+            let _ = boot.wait();
+        }
+        url_file(&dir, &format!("http://127.0.0.1:{collector}/v1/traces"));
+        let control = busbar(&dir)
+            .arg("--validate")
+            .output()
+            .expect("run busbar --validate");
+        panic!(
+            "--validate refuses a file-held url ({}):\n{text}\n--- control (same file, no userinfo): {}\n{}\n--- boot:\n{}",
+            out.status,
+            control.status,
+            said(&control),
+            std::fs::read_to_string(&boot_log).unwrap_or_default()
+        );
+    }
+    assert_password_absent(&text, "--validate's output");
+
+    let log_path = dir.join("node.log");
+    let child = serving(busbar(&dir), &log_path, data);
+    let deadline = Instant::now() + HEARD;
+    let authorization = loop {
+        drive(data);
+        let found = heads.lock().unwrap().iter().find_map(|head| {
+            head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("authorization")
+                    .then(|| value.trim().to_owned())
+            })
+        });
+        if let Some(value) = found {
+            break value;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the collector the url file named received no authorized request in {HEARD:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(
+        authorization,
+        format!("Basic {}", basic_token()),
+        "the collector is given the decoded userinfo as Basic credentials"
+    );
+    for head in heads.lock().unwrap().iter() {
+        let first = head.lines().next().unwrap_or_default();
+        assert_password_absent(first, "the request line");
+        assert!(
+            !first.contains("console"),
+            "the userinfo stays out of the request target: {first}"
+        );
+    }
+    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert_password_absent(&log, "the node's log");
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// GetBusbar/busbar-export-otlp#14. A file-held `https://` url to a collector whose certificate
+/// no root vouches for: the collector is dialled, but its handshake never completes (TLS
+/// verification stays on), and the password is in neither the node's log nor `--validate`.
+#[test]
+fn an_otlp_url_held_in_a_file_to_an_untrusted_certificate_is_dialled_and_never_handshakes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let certificate = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+        "127.0.0.1".into(),
+    ])
+    .expect("the untrusted certificate");
+    let private = rustls_pki_types::PrivateKeyDer::Pkcs8(
+        rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+    );
+    let tls = busbar_contract::crypto::tls::server_config(|b| {
+        b.with_no_client_auth()
+            .with_single_cert(vec![certificate.cert.der().clone()], private)
+    })
+    .expect("the collector's TLS configuration");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the collector");
+    let port = listener.local_addr().expect("an address").port();
+    let dialled = Arc::new(AtomicUsize::new(0));
+    let completed = Arc::new(AtomicUsize::new(0));
+    {
+        let (dialled, completed) = (dialled.clone(), completed.clone());
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let (tls, dialled, completed) = (tls.clone(), dialled.clone(), completed.clone());
+                std::thread::spawn(move || {
+                    dialled.fetch_add(1, Ordering::SeqCst);
+                    let _ = conn.set_read_timeout(Some(Duration::from_secs(10)));
+                    let Ok(mut session) = rustls::ServerConnection::new(tls) else {
+                        return;
+                    };
+                    while session.is_handshaking() {
+                        if session.complete_io(&mut conn).is_err() {
+                            return;
+                        }
+                    }
+                    completed.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+        });
+    }
+
+    let dir = scratch("file-url-tls");
+    stage(&dir, "export", OTLP_IMAGE);
+    let data = common::boot::free_port();
+    let file = url_file(
+        &dir,
+        &format!("https://console:{PASSWORD_ENCODED}@127.0.0.1:{port}/v1/traces"),
+    );
+    file_url_config(&dir, data, &file, false);
+
+    let out = busbar(&dir)
+        .arg("--validate")
+        .output()
+        .expect("run busbar --validate");
+    let text = said(&out);
+    assert_password_absent(&text, "--validate's output");
+
+    let log_path = dir.join("node.log");
+    let child = serving(busbar(&dir), &log_path, data);
+    let deadline = Instant::now() + HEARD;
+    while dialled.load(Ordering::SeqCst) == 0 {
+        drive(data);
+        assert!(
+            Instant::now() < deadline,
+            "the https collector the url file named was never dialled in {HEARD:?} (--validate said:\n{text})"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        completed.load(Ordering::SeqCst),
+        0,
+        "a handshake completed with a certificate no root vouches for: TLS verification is off"
+    );
+    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert_password_absent(&log, "the node's log");
     drop(child);
     let _ = std::fs::remove_dir_all(&dir);
 }

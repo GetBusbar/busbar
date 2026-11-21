@@ -90,7 +90,7 @@ async fn test_admin_v1_info_reports_version_features_and_topology() {
     assert_eq!(
         body["warnings"],
         json::json!([]),
-        "a boot without --ignore-overlay carries no overlay_ignored warning"
+        "a boot without --config-only carries no overlay_ignored warning"
     );
 
     let deployment_id = body["deployment_id"].as_str().expect("deployment_id");
@@ -319,16 +319,19 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
         [
             "api_revision",
             "build",
+            "config_digest",
             "config_generation",
             "crypto",
             "deployment_id",
+            "engine_identity",
             "incarnation",
             "node_id",
             "started_at_ms",
             "version",
             "warnings",
         ],
-        "/info is node identity, the API revision and the build proof: {info:?}"
+        "/info is node identity, its proof under the configured signing key, the API revision \
+         and the build proof: {info:?}"
     );
     assert_eq!(
         info["api_revision"].as_u64(),
@@ -419,6 +422,132 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
     println!("{WITNESS}");
 }
 
+/// ENGINE-IDENTITY-PROOF: `/info.engine_identity` proves an identity the engine holds across a
+/// restart and a wiped Store: the Ed25519 key derived from the operator-configured
+/// `auth.signing_key` (seed = SHA-256(`busbar/engine-identity/v1` || secret)), never from the
+/// Store's `deployment_id`. `identity` is the lowercase hex SHA-256 of the raw public key, and
+/// `signature` signs `busbar-engine-identity/v1\n{deployment_id}\n{node_id}\n{incarnation}\n
+/// {observed_at_ms}` under that key, so the proof is bound to this process and to the moment it
+/// was read: a client pins `identity` and judges a changed `deployment_id` against it.
+#[tokio::test]
+async fn info_proves_the_engine_identity_pinned_by_its_signing_key() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_E1D3A7B05C29";
+    const WITNESS: &str =
+        "actual root case info_proves_the_engine_identity_pinned_by_its_signing_key completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "info_proves_the_engine_identity_pinned_by_its_signing_key-actual-store",
+    );
+    let secret = [9u8; 32];
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode(secret)).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (addr, handle, _book) =
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    let client = reqwest::Client::new();
+
+    // The identity the configuration pins, computed from the configured secret alone.
+    let mut seed_input = b"busbar/engine-identity/v1".to_vec();
+    seed_input.extend_from_slice(&secret);
+    let seed = busbar_contract::digest::sha256(&seed_input);
+    let pinned_key = busbar_contract::crypto::ed25519::SigningKey::from_seed(&seed)
+        .expect("an Ed25519 seed")
+        .verifying_key();
+    let pinned_public = hex::encode(pinned_key.to_bytes());
+    let pinned_identity = hex::encode(busbar_contract::digest::sha256(&pinned_key.to_bytes()));
+    let plane_subkey =
+        busbar_contract::crypto::ed25519::SigningKey::from_seed(&busbar_contract::digest::sha256(
+            &[
+                b"busbar/subkey/v1".as_slice(),
+                secret.as_slice(),
+                b"busbar-engine-identity/v1".as_slice(),
+            ]
+            .concat(),
+        ))
+        .expect("an Ed25519 seed")
+        .verifying_key();
+    assert_ne!(
+        plane_subkey.to_bytes(),
+        pinned_key.to_bytes(),
+        "no plane signing domain derives the engine identity key"
+    );
+
+    let mut last_observed = 0u64;
+    for read in 0..2 {
+        let (status, info) = admin_read(&client, addr, "/info").await;
+        assert_eq!(status, 200, "{info:?}");
+        let proof = &info["engine_identity"];
+        assert!(
+            proof.is_object(),
+            "read {read}: a configured auth.signing_key gives /info an engine_identity: {info:?}"
+        );
+        assert_eq!(
+            proof["identity"].as_str(),
+            Some(pinned_identity.as_str()),
+            "read {read}: the identity is the SHA-256 of the key the signing key pins: {info:?}"
+        );
+        assert_eq!(
+            proof["public_key"].as_str(),
+            Some(pinned_public.as_str()),
+            "read {read}: the proof names the derived public key: {info:?}"
+        );
+        let observed_at_ms = proof["observed_at_ms"]
+            .as_u64()
+            .expect("observed_at_ms is epoch milliseconds");
+        assert!(
+            observed_at_ms >= 1_600_000_000_000 && observed_at_ms >= last_observed,
+            "read {read}: observed_at_ms is epoch milliseconds and never goes back: {info:?}"
+        );
+        last_observed = observed_at_ms;
+        let signature: [u8; 64] = hex::decode(proof["signature"].as_str().expect("signature hex"))
+            .expect("signature is hex")
+            .try_into()
+            .expect("an Ed25519 signature is 64 bytes");
+        let statement = format!(
+            "busbar-engine-identity/v1\n{}\n{}\n{}\n{observed_at_ms}",
+            info["deployment_id"].as_str().expect("deployment_id"),
+            info["node_id"].as_str().expect("node_id"),
+            info["incarnation"].as_str().expect("incarnation"),
+        );
+        assert!(
+            pinned_key
+                .verify_strict(statement.as_bytes(), &signature)
+                .is_ok(),
+            "read {read}: the signature binds deployment, node, incarnation and time: {info:?}"
+        );
+        let foreign = format!(
+            "busbar-engine-identity/v1\n{}\n{}\n{}\n{observed_at_ms}",
+            info["deployment_id"].as_str().expect("deployment_id"),
+            info["node_id"].as_str().expect("node_id"),
+            "0".repeat(32),
+        );
+        assert!(
+            pinned_key
+                .verify_strict(foreign.as_bytes(), &signature)
+                .is_err(),
+            "read {read}: the proof does not carry over to another process generation"
+        );
+    }
+
+    handle.abort();
+    println!("{WITNESS}");
+}
+
 /// ADMIN-API-1.6-ONE-MODEL r3.3 §10.1 (E-17, CA-16, CA-17): the `core/process` instance states the
 /// linked crypto backend as `state.crypto`, exactly `{backend, module, api, validated_mode,
 /// validation}`: `backend` is the backend's `NAME`, `module` its `module_version()`, `api` its
@@ -485,8 +614,8 @@ async fn process_state_crypto_members() {
     );
     assert_eq!(
         crypto["api"].as_u64(),
-        Some(3),
-        "api is the backend contract's API, 3 in 1.6.0: {crypto:?}"
+        Some(4),
+        "api is the backend contract's API, 4 in 1.6.0: {crypto:?}"
     );
     assert_eq!(
         crypto["api"].as_u64(),

@@ -26,6 +26,29 @@ pub(crate) fn scope_refusal() -> ClientRefusal {
     }
 }
 
+/// The head of a rendered admission refusal, given core's challenge when it is [`scope_refusal`]
+/// (owner rule 42, RFC 6750 §3.1): `WWW-Authenticate: Bearer error="insufficient_scope"`, the same
+/// bytes core's row 10 answers with, whatever dialect the plane wrote the body in. The listener
+/// writes the route's declared challenge parameters into it where the route declares one.
+pub(crate) fn challenge_scope_refusal(
+    refusal: &ClientRefusal,
+    items: &mut [super::port_session::ToClient],
+) {
+    if *refusal != scope_refusal() {
+        return;
+    }
+    let Some(value) = crate::auth::core_answer::challenge_field(
+        crate::auth::admission_table::Refusal::ScopeDenied,
+        None,
+    ) else {
+        return;
+    };
+    if let Some(super::port_session::ToClient::Head { fields, .. }) = items.first_mut() {
+        fields.retain(|(name, _)| !name.eq_ignore_ascii_case(b"www-authenticate"));
+        fields.push((b"www-authenticate".to_vec(), value));
+    }
+}
+
 /// The refusal of a forwarded name no route of the seat serves (no catalog walk, section pool,
 /// member or registration holds it, or no name and no configured default): v1.5.5's 404 for an
 /// unknown model, reason `no_destination` (class NotFound). Decided before any money and before
@@ -207,10 +230,12 @@ impl Pending {
     /// Whether the admitted request's rate card is present and names no price for `lane`. A
     /// member on such a lane is never dialled: a call the engine cannot price is refused before
     /// it is served, never served as free (#42, fail-closed). No admission yet reads as unpriced.
+    /// A counted unit (its route charges no money unit, DESIGN-REFINE MONEY-DECLARED-UNITS) is
+    /// priced at nothing whatever the card says, so no lane is unpriced for it.
     pub(crate) fn lane_unpriced(&self, lane: &str) -> bool {
-        self.admitted
-            .get()
-            .is_none_or(|admitted| admitted.request.cost().model_unpriced(lane))
+        self.admitted.get().is_none_or(|admitted| {
+            admitted.request.charges_money() && admitted.request.cost().model_unpriced(lane)
+        })
     }
     /// The member that served an ordinary unit: its counts are priced, ledgered and metered under
     /// `lane` with `provider`. A selected unit files each attempt under its own partition.
@@ -322,7 +347,7 @@ impl Pending {
                     .request_walk()
                     .ok_or_else(|| unresolved("the seat's members state no walk"))?;
                 let receipt = allocation
-                    .forward(&self.routes, walk, wants.member.as_deref())
+                    .forward(&self.routes, walk, wants.walk_selector())
                     .map_err(|error| {
                         if !matches!(error, super::request_admission::AdmissionError::Scope) {
                             tracing::warn!(?error, "a request's walk could not be resolved");
@@ -444,6 +469,10 @@ impl Books for Pending {
     fn refused(&self, why: super::usage::UsageInvalid, usage: &super::usage::SessionUsage) {
         if let Some(books) = self.ordinary_books() {
             books.refused(why, usage);
+        } else if why == super::usage::UsageInvalid::Class {
+            if let Some(books) = self.books() {
+                books.undeclared(usage);
+            }
         }
     }
     fn dialled(&self) {
