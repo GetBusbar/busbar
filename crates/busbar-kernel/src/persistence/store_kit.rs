@@ -138,6 +138,7 @@ pub const CASES: &[&str] = &[
     "f1_format_opening_fences_the_old_epoch",
     "f2_racing_openings_have_one_owner",
     "f3_pages_and_final_publication",
+    "f4_a_newer_record_format_is_refused_and_nothing_written",
 ];
 
 /// The prefix of the lines `run` and each case print: `cases <n>` once, `passed <case>` per case.
@@ -180,6 +181,12 @@ async fn run_cases(fixture: &Fixture, deadline: Option<Duration>) {
     )
     .await;
     within(deadline, CASES[8], f3_pages_and_final_publication(fixture)).await;
+    within(
+        deadline,
+        CASES[9],
+        f4_a_newer_record_format_is_refused_and_nothing_written(fixture),
+    )
+    .await;
 }
 
 /// One case, bounded by `deadline` when there is one.
@@ -895,6 +902,89 @@ pub async fn f3_pages_and_final_publication(fixture: &Fixture) {
         Ok(Outcome::Fenced),
         "{CASE}: the old-epoch writer was not fenced"
     );
+    passed(CASE);
+}
+
+/// F4 (docs/migration-1.6.md "A format newer than the executable supports is refused"): a dataset
+/// whose records a newer busbar wrote (its format above [`RECORD_FORMAT`]), or that a newer busbar
+/// began converting (its tail above it), is refused by this kernel with every control row left as
+/// it was: no opening, no epoch advance, no cursor, no writer row, and the newer release's own
+/// writer is not fenced.
+pub async fn f4_a_newer_record_format_is_refused_and_nothing_written(fixture: &Fixture) {
+    const CASE: &str = "f4_a_newer_record_format_is_refused_and_nothing_written";
+    let newer = RECORD_FORMAT + 1;
+    let stamps: [(&str, &[usize]); 2] = [("format", &[8, 12, 16, 20]), ("tail", &[72])];
+    for (what, words) in stamps {
+        let dataset = fixture.fresh().await;
+        let h = fixture.open(&dataset).await;
+        let writer = admitted(
+            CASE,
+            "the newer release's writer",
+            &mut startup(CASE, &h, true),
+        )
+        .await;
+        publish(
+            CASE,
+            "the newer release's writer",
+            &owner(CASE, "it", &writer),
+        )
+        .await;
+        let current = rows(CASE, &h, vec![manifest_address()]).await[0]
+            .clone()
+            .unwrap_or_else(|| panic!("{CASE}: the admitted dataset has no manifest"));
+        let mut rewritten = current.clone();
+        for at in words {
+            rewritten[*at..*at + 4].copy_from_slice(&newer.to_le_bytes());
+        }
+        assert_eq!(
+            classify(&rewritten, |_| true),
+            Format::Newer,
+            "{CASE}: the fixture's {what} is not newer"
+        );
+        let rewrite = Commit {
+            expect: vec![(manifest_address(), Some(SecureVec::from(current)))],
+            put: vec![(manifest_address(), SecureVec::from(rewritten))],
+            ..Commit::default()
+        };
+        assert_eq!(
+            Access::new(writer.clone()).commit(rewrite).await,
+            Ok(Outcome::Applied),
+            "{CASE}: the newer writer could not stamp a newer {what}"
+        );
+        let watched = vec![root_address(), manifest_address(), cursor_address()];
+        let before = rows(CASE, &h, watched.clone()).await;
+        let h2 = fixture.open(&dataset).await;
+        let mut older = converting(CASE, &h2);
+        let mut refused = false;
+        for _ in 0..STEPS {
+            match older.advance().await {
+                Ok(Progress::Advanced) => {}
+                Err(Error::UnsupportedFormat) => {
+                    refused = true;
+                    break;
+                }
+                other => panic!("{CASE}: a newer {what} answered {other:?}, not a refusal"),
+            }
+        }
+        assert!(
+            refused,
+            "{CASE}: a newer {what} was not refused within {STEPS} steps"
+        );
+        assert!(
+            older.store().is_none() && older.migration().is_none(),
+            "{CASE}: a newer {what} handed out a store or a conversion"
+        );
+        assert_eq!(
+            rows(CASE, &h, watched).await,
+            before,
+            "{CASE}: refusing a newer {what} changed the root, manifest or cursor"
+        );
+        assert_eq!(
+            Access::new(writer).commit(business_row()).await,
+            Ok(Outcome::Applied),
+            "{CASE}: refusing a newer {what} fenced the newer release's writer"
+        );
+    }
     passed(CASE);
 }
 

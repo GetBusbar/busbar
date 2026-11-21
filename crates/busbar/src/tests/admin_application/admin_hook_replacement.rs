@@ -116,9 +116,9 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = crate::distribution::rig::native_admin::bind_operator(
-        &crate::root::test_plugins::trusted_config(&directory),
-    );
+    // Both staged hook archives carry the one webrequest image; the fixture names it once.
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let operator = crate::distribution::rig::native_admin::bind_operator(&plugin_config);
     let mut document = json::json!({
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
@@ -129,13 +129,6 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    let mut plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    // Both staged archives carry the one webrequest image, so the publisher's allowed list names
-    // that plugin once (a publisher naming a plugin twice is refused); the trusted set is unchanged.
-    for publisher in &mut plugin_config.trust.publishers {
-        publisher.plugins.sort();
-        publisher.plugins.dedup();
-    }
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(document, plugin_config),
     )
