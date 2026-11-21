@@ -71,8 +71,9 @@ pub fn install() {
 /// each admitted plane image that states a provider schema contributes its `D_DIALECT` words
 /// (`root::min3_provider_plan::descriptors`, the same list every configuration read binds). Each word
 /// once, in image order. The kernel's old-interface row list is not consulted: no plane registers there.
-fn plane_dialects() -> &'static [Vec<String>] {
-    static PLANES: std::sync::OnceLock<Vec<Vec<String>>> = std::sync::OnceLock::new();
+fn plane_dialects() -> &'static [std::collections::BTreeSet<String>] {
+    static PLANES: std::sync::OnceLock<Vec<std::collections::BTreeSet<String>>> =
+        std::sync::OnceLock::new();
     PLANES.get_or_init(|| {
         install();
         let process = crate::root::boot::images::process().expect("the process plugin resources");
