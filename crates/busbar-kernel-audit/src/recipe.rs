@@ -354,6 +354,18 @@ fn visit_unit_facts(unit: &crate::record::UnitFacts, billing: bool, f: &mut impl
         }
     }
     visit_delivery_tail(unit.delivery.as_ref(), f);
+    visit_minted_tail(unit.minted_via.as_ref(), f);
+}
+
+/// THE MINTED-VIA TAIL (OAUTH-CORE S14; `docs/audit-chain-digest-v7.md`): the provider that issued
+/// the credential the unit was admitted on and the client it was issued to, framed ONLY when the
+/// record seals them, last of the unit's facts. A record without it keeps its digest.
+fn visit_minted_tail(minted: Option<&crate::record::MintedVia>, f: &mut impl FieldSink) {
+    let Some(minted) = minted else {
+        return;
+    };
+    f.text("minted_via_issuer", &minted.issuer);
+    f.text("minted_via_client", &minted.client);
 }
 
 /// THE DELIVERY TAIL (`docs/audit-link-v1.md`, `docs/audit-chain-digest-v7.md`): how the unit's

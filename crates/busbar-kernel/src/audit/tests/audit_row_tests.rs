@@ -480,21 +480,868 @@ async fn audit_sees_other_node_change_and_asc_restart_safe() {
     assert_eq!(seqs(&next), vec![2]);
 }
 
+/// How an emitter takes its action: the call's argument at this index, or the struct literal's field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Take {
+    Arg(usize),
+    Field(&'static str),
+}
+
+/// A place the action of an admin audit row is spelled: the text that opens a call (ending `(`) or
+/// a struct literal (ending `{`), in `file` (a path under `crates/`) or, when `None`, in every file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Emitter {
+    file: Option<&'static str>,
+    at: &'static str,
+    take: Take,
+}
+
+const fn every(at: &'static str, take: Take) -> Emitter {
+    Emitter {
+        file: None,
+        at,
+        take,
+    }
+}
+
+const fn within(file: &'static str, at: &'static str, take: Take) -> Emitter {
+    Emitter {
+        file: Some(file),
+        at,
+        take,
+    }
+}
+
+/// The doors into the admin audit chain: every row the engine writes passes one of them.
+const EMITTERS: &[Emitter] = &[
+    every("record_by(", Take::Arg(0)),
+    every("emit_admin_hostless_now(", Take::Arg(0)),
+    every("try_emit_admin_hostless_now(", Take::Arg(0)),
+    every("emit_admin_hostless(", Take::Arg(1)),
+    every("emit_admin_hostless_from(", Take::Arg(1)),
+    every("AuditRowInput {", Take::Field("action")),
+    every("EngineEvent {", Take::Field("action")),
+];
+
+/// An emitter site whose action is not a literal or a `&str` constant: what it can carry. `feeds`
+/// are the calls that hand it its action (each is then an emitter site of its own), `listed` the
+/// values its own code picks among, `why` where those come from.
+struct Dynamic {
+    file: &'static str,
+    expr: &'static str,
+    feeds: &'static [Emitter],
+    listed: &'static [&'static str],
+    why: &'static str,
+}
+
+const DYNAMIC: &[Dynamic] = &[
+    Dynamic {
+        file: "busbar-kernel/src/audit_ring.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &[],
+        why: "AUDIT.record_by itself: each caller is an emitter site",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/audit/auditlog.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &[],
+        why:
+            "emit_admin_hostless forwarding its caller's action (each caller is an emitter site), \
+              and a sealed row read back",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/audit/auditlog.rs",
+        expr: "row.action",
+        feeds: &[],
+        listed: &[
+            "plugin.trust",
+            "plugin.need",
+            "plugin.open",
+            "plugin.op",
+            "auth.operator.accepted",
+            "auth.operator.inert",
+            "auth.operator.refused",
+        ],
+        why: "a held refusal: PluginRefusal::action or OperatorAudit::action",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/audit/auditlog.rs",
+        expr: "OperatorAudit::RefusedChanged.action()",
+        feeds: &[],
+        listed: &["auth.operator.refused"],
+        why: "OperatorAudit::action",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/audit/events.rs",
+        expr: "event.action",
+        feeds: &[],
+        listed: &[],
+        why: "an EngineEvent: each `EngineEvent {` is an emitter site",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/auth/login_limits/mod.rs",
+        expr: "action",
+        feeds: &[
+            within(
+                "busbar-kernel/src/auth/login_limits/mod.rs",
+                "(self.sink)(",
+                Take::Arg(0),
+            ),
+            within(
+                "busbar-kernel/src/auth/login_limits/mod.rs",
+                "(guard.sink)(",
+                Take::Arg(0),
+            ),
+            within(
+                "busbar-kernel/src/auth/login_limits/mod.rs",
+                "self.audit(",
+                Take::Arg(0),
+            ),
+            within(
+                "busbar-kernel/src/auth/login_limits/mod.rs",
+                "guard.audit(",
+                Take::Arg(0),
+            ),
+        ],
+        listed: &["auth.login_account_locked", "auth.login_plugin_throttled"],
+        why: "the login limiter's sink and its audit; the plugin's reject hint",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/refresh.rs",
+        expr: "action",
+        feeds: &[
+            within(
+                "busbar-kernel/src/auth_bindings/native.rs",
+                ".audit(",
+                Take::Arg(0),
+            ),
+            within(
+                "busbar-kernel/src/custody/mod.rs",
+                "report.audit(",
+                Take::Arg(0),
+            ),
+        ],
+        listed: &[],
+        why: "refresh::Report::audit (the upstream credential refresh, the secret re-resolve)",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/plane_driver/mod.rs",
+        expr: "action",
+        feeds: &[
+            within(
+                "busbar-kernel/src/plane_driver/port_money.rs",
+                "self.audit.record(",
+                Take::Arg(0),
+            ),
+            within(
+                "busbar-kernel/src/plane_driver/port_money.rs",
+                "sink.record(",
+                Take::Arg(0),
+            ),
+        ],
+        listed: &[],
+        why: "CoreAudit, the plane driver's AuditSink",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/plane_driver/port_money.rs",
+        expr: "row.action",
+        feeds: &[],
+        listed: &[],
+        why: "a row a plane wrote (its AUDIT frame): the plane's own action, not core's",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/plane_driver/port_money.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &["plane_usage_undeclared", "plane_usage_rounded"],
+        why: "ACTION_UNDECLARED or ACTION_ROUNDED",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/plane_driver/port_money.rs",
+        expr: "PLANE_USAGE_UNREAD.slug",
+        feeds: &[],
+        listed: &["plane-usage-unread"],
+        why: "the slug of BUSBAR-5046",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/push/outcome.rs",
+        expr: "action(finished.outcome)",
+        feeds: &[],
+        listed: &[
+            "plane_push_delivered",
+            "plane_push_refused",
+            "plane_push_failed",
+            "plane_push_expired",
+            "plane_push_dropped",
+        ],
+        why: "push::outcome::action",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/off_path/host_services.rs",
+        expr: "action",
+        feeds: &[
+            within(
+                "busbar-kernel/src/off_path/host_services.rs",
+                "kernel_trust_row(",
+                Take::Arg(0),
+            ),
+            within(
+                "busbar-kernel/src/host_services.rs",
+                "kernel_trust_row(",
+                Take::Arg(0),
+            ),
+        ],
+        listed: &[
+            "trust_approve",
+            "trust_revoke",
+            "trust_quarantine",
+            "trust_unquarantine",
+        ],
+        why: "a trust ruling, or the kernel's own trust event",
+    },
+    Dynamic {
+        file: "busbar-core-admin/src/keys.rs",
+        expr: "verb",
+        feeds: &[within(
+            "busbar-core-admin/src/keys.rs",
+            "KeyAudit::Mutation {",
+            Take::Field("verb"),
+        )],
+        listed: &[],
+        why: "KeyAudit::Mutation's verb",
+    },
+    Dynamic {
+        file: "busbar-core-admin/src/planeverbs.rs",
+        expr: "format!(\"{audit_kind}.{verb}\")",
+        feeds: &[],
+        listed: &[],
+        why: "a plane admin verb: `<audit_kind>.<verb>`, the noun the plane declares",
+    },
+    Dynamic {
+        file: "busbar-core-admin/src/v1/json/handlers.rs",
+        expr: "action",
+        feeds: &[within(
+            "busbar-core-admin/src/v1/json/handlers.rs",
+            "reject(",
+            Take::Arg(0),
+        )],
+        listed: &[],
+        why: "handlers::reject",
+    },
+    Dynamic {
+        file: "busbar-core-admin/src/v1/json/config_document.rs",
+        expr: "action",
+        feeds: &[
+            within(
+                "busbar-core-admin/src/v1/json/config_document.rs",
+                "EditAudit {",
+                Take::Field("action"),
+            ),
+            within(
+                "busbar-core-admin/src/v1/json/instance_settings.rs",
+                "EditAudit {",
+                Take::Field("action"),
+            ),
+            within(
+                "busbar-core-admin/src/v1/json/hook_attachments.rs",
+                "EditAudit {",
+                Take::Field("action"),
+            ),
+        ],
+        listed: &[],
+        why: "EditAudit's action",
+    },
+    Dynamic {
+        file: "busbar-core-admin/src/v1/json/hook_attachments.rs",
+        expr: "action",
+        feeds: &[
+            within(
+                "busbar-core-admin/src/v1/json/hook_attachments.rs",
+                "refuse(",
+                Take::Arg(0),
+            ),
+            within(
+                "busbar-core-admin/src/v1/json/hook_attachments.rs",
+                "edit(",
+                Take::Arg(5),
+            ),
+        ],
+        listed: &[],
+        why: "hook_attachments::refuse and ::edit",
+    },
+    Dynamic {
+        file: "busbar-core-admin/src/v1/json/named_map.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &[
+            "identity-provider.replace",
+            "identity-provider.settings",
+            "identity-provider.delete",
+            "exporter.replace",
+            "exporter.settings",
+            "exporter.delete",
+        ],
+        why: "`<singular>.<verb>`: core's two named maps; a plane-owned map's noun is the plane's \
+              declared admin_noun",
+    },
+    Dynamic {
+        file: "busbar/src/root/migrate.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &[
+            "migrate.metadata_carve_out_removed",
+            "migrate.ungoverned_binding_added",
+            "migrate.insecure_transport_accepted",
+        ],
+        why: "migrate::audit_rows and busbar_migrate::LISTENER_ACCEPTED_ACTION",
+    },
+    Dynamic {
+        file: "busbar/src/root/min3_boot.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &[
+            "outbound_credential_backoff",
+            "outbound_credential_no_lifetime",
+        ],
+        why: "the outbound credential cache's CredEvent",
+    },
+    Dynamic {
+        file: "busbar/src/root/units_admin/mod.rs",
+        expr: "resolved.verb",
+        feeds: &[],
+        listed: &[
+            "adjust",
+            "amend_rate_history",
+            "chain_break",
+            "commit_upgrade",
+            "delete_hooks_name_attachments_target",
+            "member_approve",
+            "plane_record_write",
+            "put_hooks_name_attachments_target",
+            "recovery_list",
+            "recovery_resolve",
+            "store_restore",
+            "trust_approve",
+            "trust_revoke",
+        ],
+        why: "a root-only write verb: the name of each NEW_VERBS row whose scope is full",
+    },
+    Dynamic {
+        file: "busbar/src/root/units_admin/bound.rs",
+        expr: "action",
+        feeds: &[],
+        listed: &["trust_approve", "trust_revoke"],
+        why: "a replayed trust ruling",
+    },
+];
+
+/// Published ahead of their emitters (section 17's engine events): listed, not yet written.
+const PUBLISHED_AHEAD: &[&str] = &[
+    "plugin.health",
+    "plugin.reloaded",
+    "store.connected",
+    "store.disconnected",
+];
+
+/// One production source file: `text` with its comments blanked, and `shape`, the same bytes with
+/// the inside of every string and char literal also blanked, so structure is read from `shape` and a
+/// literal's value from `text` at the same offsets.
+struct Source {
+    path: String,
+    text: Vec<u8>,
+    shape: Vec<u8>,
+}
+
+fn ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Blank both spans (the same offsets of `text` and `shape`), keeping the line breaks.
+fn blank_span(text: &mut [u8], shape: &mut [u8]) {
+    for (t, s) in text.iter_mut().zip(shape.iter_mut()) {
+        if *s != b'\n' {
+            *t = b' ';
+            *s = b' ';
+        }
+    }
+}
+
+fn lex(src: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let n = src.len();
+    let mut text = src.to_vec();
+    let mut shape = src.to_vec();
+    let blank = |text: &mut Vec<u8>, shape: &mut Vec<u8>, from: usize, to: usize| {
+        let to = to.min(n);
+        let from = from.min(to);
+        blank_span(&mut text[from..to], &mut shape[from..to]);
+    };
+    let hide = |shape: &mut Vec<u8>, from: usize, to: usize| {
+        let to = to.min(n);
+        let from = from.min(to);
+        for (s, &c) in shape[from..to].iter_mut().zip(&src[from..to]) {
+            if c != b'\n' {
+                *s = b'_';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < n {
+        let b = src[i];
+        let next = src.get(i + 1).copied();
+        let raw_start = b == b'r'
+            && matches!(next, Some(b'"' | b'#'))
+            && (i == 0
+                || !ident_byte(src[i - 1])
+                || (src[i - 1] == b'b' && (i < 2 || !ident_byte(src[i - 2]))));
+        if b == b'/' && next == Some(b'/') {
+            let end = src[i..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .map_or(n, |p| i + p);
+            blank(&mut text, &mut shape, i, end);
+            i = end;
+        } else if b == b'/' && next == Some(b'*') {
+            let mut depth = 0usize;
+            let mut j = i;
+            while j < n {
+                if src[j] == b'/' && src.get(j + 1) == Some(&b'*') {
+                    depth += 1;
+                    j += 2;
+                } else if src[j] == b'*' && src.get(j + 1) == Some(&b'/') {
+                    depth -= 1;
+                    j += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            blank(&mut text, &mut shape, i, j);
+            i = j;
+        } else if raw_start {
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while src.get(j) == Some(&b'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if src.get(j) != Some(&b'"') {
+                i += 1;
+                continue;
+            }
+            let mut k = j + 1;
+            while k < n
+                && !(src[k] == b'"'
+                    && src
+                        .get(k + 1..k + 1 + hashes)
+                        .is_some_and(|tail| tail.iter().all(|&c| c == b'#')))
+            {
+                k += 1;
+            }
+            hide(&mut shape, j + 1, k);
+            i = k + 1 + hashes;
+        } else if b == b'"' {
+            let mut k = i + 1;
+            while k < n && src[k] != b'"' {
+                if src[k] == b'\\' {
+                    k += 1;
+                }
+                k += 1;
+            }
+            hide(&mut shape, i + 1, k);
+            i = k + 1;
+        } else if b == b'\'' && next == Some(b'\\') {
+            let end = src
+                .get(i + 3..)
+                .and_then(|rest| rest.iter().position(|&c| c == b'\''))
+                .map_or(n, |p| i + 3 + p);
+            hide(&mut shape, i + 1, end);
+            i = end + 1;
+        } else if b == b'\'' && next.is_some() {
+            let width = match src[i + 1] {
+                c if c < 0x80 => 1,
+                c if c >= 0xF0 => 4,
+                c if c >= 0xE0 => 3,
+                _ => 2,
+            };
+            if src.get(i + 1 + width) == Some(&b'\'') {
+                hide(&mut shape, i + 1, i + 1 + width);
+                i += 2 + width;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    (text, shape)
+}
+
+/// Where the item starting at `from` ends: after its block, or after the `;` or `,` that closes it.
+fn item_end(shape: &[u8], from: usize) -> usize {
+    let mut depth = 0i64;
+    for (i, &b) in shape.iter().enumerate().skip(from) {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return i;
+                }
+                if depth == 0 && b == b'}' {
+                    return i + 1;
+                }
+            }
+            b';' | b',' if depth == 0 => return i + 1,
+            _ => {}
+        }
+    }
+    shape.len()
+}
+
+/// Blank every item under `#[cfg(test)]`, `#[cfg(all(test, ..))]` or `#[cfg(any(test, ..))]`.
+fn strip_test_items(text: &mut [u8], shape: &mut [u8]) {
+    let mut from = 0;
+    while let Some(p) = find(shape, b"#[cfg(", from) {
+        let after = &shape[p + 6..];
+        if !(after.starts_with(b"test)")
+            || after.starts_with(b"all(test")
+            || after.starts_with(b"any(test"))
+        {
+            from = p + 6;
+            continue;
+        }
+        // From the attribute's `[`: through it, any further attributes, and the item itself.
+        let end = item_end(shape, p + 1);
+        blank_span(&mut text[p..end], &mut shape[p..end]);
+        from = end.max(p + 1);
+    }
+}
+
+fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    hay.get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| from + p)
+}
+
+fn production_sources() -> Vec<Source> {
+    fn walk(dir: &std::path::Path, rel: &str, out: &mut Vec<Source>) {
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        paths.sort();
+        for path in paths {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let rel = format!("{rel}/{name}");
+            if path.is_dir() {
+                if name != "tests" && name != "benches" {
+                    walk(&path, &rel, out);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+                let (mut text, mut shape) = lex(&std::fs::read(&path).unwrap());
+                strip_test_items(&mut text, &mut shape);
+                out.push(Source {
+                    path: rel,
+                    text,
+                    shape,
+                });
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut names: Vec<String> = std::fs::read_dir(&crates)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        let src = crates.join(&name).join("src");
+        if !name.ends_with("-test") && !name.ends_with("-bench") && src.is_dir() {
+            walk(&src, &format!("{name}/src"), &mut out);
+        }
+    }
+    out
+}
+
+/// The text between `open + 1` and the bracket that closes `open`, cut at the top-level commas.
+fn top_level_items(src: &Source, open: usize) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut depth = 0i64;
+    let mut start = open + 1;
+    for (i, &b) in src.shape.iter().enumerate().skip(open + 1) {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth == 0 => {
+                items.push(normalize(&src.text[start..i]));
+                break;
+            }
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                items.push(normalize(&src.text[start..i]));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
+/// The expression as written, whitespace collapsed, without a leading `&` or a trailing conversion.
+fn normalize(bytes: &[u8]) -> String {
+    let mut expr = String::from_utf8_lossy(bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    loop {
+        let before = expr.len();
+        if let Some(rest) = expr.strip_prefix('&') {
+            expr = rest.trim_start().to_string();
+        }
+        for tail in [".to_string()", ".into()", ".to_owned()", ".as_str()"] {
+            if let Some(rest) = expr.strip_suffix(tail) {
+                expr = rest.to_string();
+            }
+        }
+        if expr.len() == before {
+            return expr;
+        }
+    }
+}
+
+/// Every site of `emitter`: its line and the action expression.
+fn sites(src: &Source, emitter: &Emitter) -> Vec<(usize, String)> {
+    let at = emitter.at.as_bytes();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(p) = find(&src.shape, at, from) {
+        from = p + 1;
+        if ident_byte(at[0]) && p > 0 && ident_byte(src.shape[p - 1]) {
+            continue;
+        }
+        let before = String::from_utf8_lossy(&src.shape[..p]);
+        let before = before.trim_end();
+        let word = before
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or_default();
+        if before.ends_with("->")
+            || ["fn", "struct", "enum", "impl", "for", "trait", "type"].contains(&word)
+        {
+            continue;
+        }
+        let open = p + at.len() - 1;
+        let items = top_level_items(src, open);
+        let expr = match emitter.take {
+            Take::Arg(index) => items.get(index).cloned(),
+            Take::Field(field) => items.iter().find_map(|item| {
+                let rest = item.strip_prefix(field)?;
+                if rest.is_empty() {
+                    return Some(field.to_string());
+                }
+                let rest = rest.trim_start().strip_prefix(':')?;
+                (!rest.starts_with(':')).then(|| normalize(rest.as_bytes()))
+            }),
+        };
+        if let Some(expr) = expr {
+            let line = src.shape[..p].iter().filter(|&&c| c == b'\n').count() + 1;
+            out.push((line, expr));
+        }
+    }
+    out
+}
+
+/// Every `const NAME: <a str type> = <expr>;`: its file, name and expression.
+fn str_consts(sources: &[Source]) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for src in sources {
+        let mut from = 0;
+        while let Some(p) = find(&src.shape, b"const ", from) {
+            from = p + 1;
+            if p > 0 && ident_byte(src.shape[p - 1]) {
+                continue;
+            }
+            let rest = &src.shape[p + 6..];
+            let name_len = rest.iter().take_while(|&&c| ident_byte(c)).count();
+            let name = String::from_utf8_lossy(&rest[..name_len]).into_owned();
+            let Some(colon) = rest[name_len..].iter().position(|&c| c != b' ') else {
+                continue;
+            };
+            if name.is_empty() || rest[name_len + colon] != b':' {
+                continue;
+            }
+            let ty_from = p + 6 + name_len + colon + 1;
+            let Some(eq) = find(&src.shape, b"=", ty_from) else {
+                continue;
+            };
+            let Some(semi) = find(&src.shape, b";", eq) else {
+                continue;
+            };
+            if String::from_utf8_lossy(&src.shape[ty_from..eq]).contains("str") {
+                out.push((src.path.clone(), name, normalize(&src.text[eq + 1..semi])));
+            }
+        }
+    }
+    out
+}
+
+/// The values `expr` names when it is a string literal or a `&str` constant; `None` when it is
+/// anything else.
+fn resolve(
+    expr: &str,
+    path: &str,
+    consts: &[(String, String, String)],
+    depth: usize,
+) -> Option<Vec<String>> {
+    if let Some(inner) = expr.strip_prefix('"').and_then(|e| e.strip_suffix('"')) {
+        return (!inner.contains('"')).then(|| vec![inner.to_string()]);
+    }
+    let name = expr.rsplit("::").next().unwrap_or_default();
+    let constant = !name.is_empty()
+        && name.bytes().any(|b| b.is_ascii_uppercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && expr
+            .split("::")
+            .all(|seg| !seg.is_empty() && seg.bytes().all(ident_byte));
+    if !constant || depth > 4 {
+        return None;
+    }
+    // `const X: &str = other::X;` re-exports a constant of the same name: read the original.
+    let original = |(_, n, rhs): &&(String, String, String)| {
+        n == name && rhs.rsplit("::").next() != Some(name)
+    };
+    let local: Vec<_> = consts
+        .iter()
+        .filter(|def| def.0 == path)
+        .filter(original)
+        .collect();
+    let defs = if local.is_empty() {
+        consts.iter().filter(original).collect()
+    } else {
+        local
+    };
+    if defs.is_empty() {
+        return None;
+    }
+    let mut values = Vec::new();
+    for (file, _, rhs) in defs {
+        values.extend(resolve(rhs, file, consts, depth + 1)?);
+    }
+    Some(values)
+}
+
+/// Every action the engine writes to the admin audit chain, read from the emitters themselves.
+fn written_actions() -> (std::collections::BTreeSet<String>, Vec<String>) {
+    let sources = production_sources();
+    let consts = str_consts(&sources);
+    let mut written = std::collections::BTreeSet::new();
+    let mut problems = Vec::new();
+    let mut used = vec![false; DYNAMIC.len()];
+    let mut queue: Vec<Emitter> = EMITTERS.to_vec();
+    let mut seen: Vec<Emitter> = Vec::new();
+    while let Some(emitter) = queue.pop() {
+        if seen.contains(&emitter) {
+            continue;
+        }
+        seen.push(emitter);
+        let mut hits = 0;
+        for src in sources
+            .iter()
+            .filter(|src| emitter.file.is_none_or(|file| file == src.path))
+        {
+            for (line, expr) in sites(src, &emitter) {
+                hits += 1;
+                if let Some(values) = resolve(&expr, &src.path, &consts, 0) {
+                    written.extend(values);
+                    continue;
+                }
+                let Some(index) = DYNAMIC
+                    .iter()
+                    .position(|d| d.file == src.path && d.expr == expr)
+                else {
+                    problems.push(format!(
+                        "{}:{line}: `{}` passes `{expr}`, which is no literal or &str constant: \
+                         name what it can carry in DYNAMIC",
+                        src.path, emitter.at
+                    ));
+                    continue;
+                };
+                used[index] = true;
+                written.extend(DYNAMIC[index].listed.iter().map(|a| (*a).to_string()));
+                queue.extend(DYNAMIC[index].feeds.iter().copied());
+            }
+        }
+        if hits == 0 {
+            problems.push(format!(
+                "no site of `{}` in {}",
+                emitter.at,
+                emitter.file.unwrap_or("any file")
+            ));
+        }
+    }
+    for (dynamic, used) in DYNAMIC.iter().zip(used) {
+        if !used {
+            problems.push(format!(
+                "DYNAMIC names `{}` in {} ({}), which no emitter passes",
+                dynamic.expr, dynamic.file, dynamic.why
+            ));
+        }
+    }
+    (written, problems)
+}
+
 #[test]
 fn audit_action_catalogue_closed() {
     let mut sorted = AUDIT_ACTIONS.to_vec();
     sorted.sort();
     sorted.dedup();
     assert_eq!(sorted, AUDIT_ACTIONS.to_vec(), "sorted, no duplicates");
+    // A name is its noun, or its noun and a dotted tail: `action=` matches either.
     for action in AUDIT_ACTIONS {
-        assert!(action.contains('.') && !action.starts_with('.'), "{action}");
-    }
-    for known in ["config.apply", "hook.register", "plugin.health"] {
-        assert!(AUDIT_ACTIONS.contains(&known), "{known}");
+        assert!(
+            (1..=64).contains(&action.len())
+                && action
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+                && !action.starts_with('.')
+                && !action.ends_with('.')
+                && !action.contains(".."),
+            "{action}"
+        );
     }
     // DES-I-3-376: no 1.6.0 writer rotates the deployment keyset, so the action is not listed.
     assert!(!AUDIT_ACTIONS.contains(&"keyset.rotated"));
     assert!(action_admitted(&["config"], "config.apply"));
+
+    let (written, mut problems) = written_actions();
+    for known in ["config.apply", "hook.register", "egress.dial_refused"] {
+        assert!(
+            written.contains(known),
+            "the scan finds {known}: {written:?}"
+        );
+    }
+    for action in &written {
+        if !AUDIT_ACTIONS.contains(&action.as_str()) {
+            problems.push(format!("`{action}` is written but not catalogued"));
+        }
+    }
+    for action in AUDIT_ACTIONS {
+        if !written.contains(*action) && !PUBLISHED_AHEAD.contains(action) {
+            problems.push(format!("`{action}` is catalogued but nothing writes it"));
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "the audit action catalogue is not the set the engine writes:\n  {}",
+        problems.join("\n  ")
+    );
 }
 
 fn egress_literals(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {

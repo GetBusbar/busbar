@@ -4,33 +4,10 @@
 //! Shared host-record conditions, decisions and retention vocabulary for every plugin kind.
 
 pub mod shapes;
-use zeroize::Zeroize;
 
-/// The exact state a predicate requires.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expected {
-    /// No record at this address.
-    Absent,
-    /// Exactly these bytes at this address.
-    Bytes(Vec<u8>),
-}
-
-impl Zeroize for Expected {
-    fn zeroize(&mut self) {
-        if let Self::Bytes(bytes) = self {
-            bytes.zeroize();
-        }
-    }
-}
-
-/// A definitive transaction decision, distinct from an operation-id body conflict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decision {
-    /// All mutations and their applied receipt committed, or that exact receipt replayed.
-    Applied,
-    /// A predicate failed; no mutations or receipt were written.
-    ConditionConflict,
-}
+/// The required pre-state and the transaction decision: plugin interface, defined with the plane's
+/// conditional record codec; named here for the host's record stores.
+pub use crate::abi::sdk::plane::conditional::{Decision, Expected};
 
 /// Retain active records: only terminal rows older than the cutoff are eligible for removal.
 pub const RETENTION_TERMINAL_ONLY: u32 = 1;
