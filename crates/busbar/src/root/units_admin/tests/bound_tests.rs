@@ -539,6 +539,7 @@ const TRUST_TARGET: &str = "/api/v1/admin/trust";
 /// beside a counterparty whose name extends it), a cursor bound to this list, one `limit` rule.
 #[tokio::test]
 async fn get_trust_pages_with_a_bound_cursor_and_a_strict_limit() {
+    use busbar_contract::json::JsonContainerTrait as _;
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::reverify::Policy;
     use busbar_kernel::trust::section::TrustEntry;
