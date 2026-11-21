@@ -166,16 +166,18 @@ impl GovState {
         }
         // The unit's pool may be qualified by its plane or not: cover the larger of the two fees.
         let fee = cost.request_fee_on(plane).max(cost.request_fee_on(""));
-        let targets: Vec<(String, &'static str, Caps)> = match cost.chain_carried(key, None) {
-            Ok(chain) => chain
-                .iter()
-                .filter_map(|bucket| {
-                    caps_of(bucket).map(|caps| (bucket.bucket_id.to_owned(), bucket.window, caps))
-                })
-                .collect(),
-            Err(_) => return,
+        // The capped buckets are read straight off the cost model's chain: their ids are the
+        // model's, borrowed for the whole top-up, never copied for it.
+        let Ok(chain) = cost.chain_carried(key, None) else {
+            return;
         };
-        if targets.is_empty() {
+        let mut targets = chain
+            .iter()
+            .filter_map(|bucket| {
+                caps_of(bucket).map(|caps| (bucket.bucket_id, bucket.window, caps))
+            })
+            .peekable();
+        if targets.peek().is_none() {
             return;
         }
         let _claiming = self.fleet.claiming.lock().await;
@@ -183,8 +185,8 @@ impl GovState {
         for (bucket_id, period, caps) in targets {
             let window = budget_window(period, now);
             let current = {
-                let cells = self.budget.read(&bucket_id);
-                figures(&caps, cells.get(bucket_id.as_str()), window, cost)
+                let cells = self.budget.read(bucket_id);
+                figures(&caps, cells.get(bucket_id), window, cost)
             };
             // A spend that cannot be derived is refused at admission; there is nothing to claim.
             let Some(current) = current else {
@@ -192,20 +194,28 @@ impl GovState {
             };
             let (base, granted) = {
                 let mut leases = self.fleet.leases();
-                let lease = leases
-                    .entry(bucket_id.clone())
-                    .and_modify(|lease| {
+                // A lease is looked up by the borrowed id; only a bucket's first lease keys the
+                // map with its own copy of the id (the map outlives the cost model it came from).
+                let (base, granted, exhausted) = match leases.get_mut(bucket_id) {
+                    Some(lease) => {
                         if lease.window != window || lease.caps != caps {
                             // A new window, or a changed cap: credit restarts from here. What
                             // the old lease left unspent stays counted against the fleet.
                             *lease = Lease::open(window, caps, current);
                         }
-                    })
-                    .or_insert_with(|| Lease::open(window, caps, current));
-                if lease.exhausted {
+                        (lease.base, lease.granted, lease.exhausted)
+                    }
+                    None => {
+                        let lease = Lease::open(window, caps, current);
+                        let opened = (lease.base, lease.granted, lease.exhausted);
+                        leases.insert(bucket_id.to_owned(), lease);
+                        opened
+                    }
+                };
+                if exhausted {
                     continue;
                 }
-                (lease.base, lease.granted)
+                (base, granted)
             };
             let used = mask(&caps, current.less(base));
             let need_total = demand(&caps, used, fee);
@@ -219,7 +229,7 @@ impl GovState {
             };
             // Only an absent record reads its floor; a node already holding credit has one.
             let floor = if granted == Figures::default() {
-                match self.stored_cell_async(&bucket_id, window).await {
+                match self.stored_cell_async(bucket_id, window).await {
                     Ok(stored) => figures(&caps, Some(&stored), window, cost)
                         .unwrap_or(current)
                         .max(base),
@@ -231,10 +241,10 @@ impl GovState {
             } else {
                 base
             };
-            let claimed = ledger.claim(&bucket_id, window, caps, ask, floor).await;
+            let claimed = ledger.claim(bucket_id, window, caps, ask, floor).await;
             let mut leases = self.fleet.leases();
             let Some(lease) = leases
-                .get_mut(&bucket_id)
+                .get_mut(bucket_id)
                 .filter(|lease| lease.window == window && lease.caps == caps)
             else {
                 continue;
@@ -258,7 +268,8 @@ impl GovState {
         if !self.fleet.enabled() {
             return;
         }
-        let leases: Vec<(String, Lease)> = self.fleet.leases().drain().collect();
+        // The leases are taken out whole: each is handed back once, with no copy of the map.
+        let leases = std::mem::take(&mut *self.fleet.leases());
         let ledger = FleetCapStore::new(self.core.clone());
         for (bucket_id, lease) in leases {
             let current = {
