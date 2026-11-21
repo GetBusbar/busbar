@@ -2,14 +2,16 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! `governance::recovery` off-path code (see `crate::off_path::governance`): the recovery Store
-//! trait and its verified-replay defaults, the recovery book's batched keep, the boot attach of a
-//! recovery Store and the operator recovery list. None of it runs per request: a recovery Store is
-//! replayed and verified at boot attach and by recovery checks, a keep batch is one phase of the
-//! raw recovery driver or the unit-checkpoint flusher, and the list is the admin control plane.
+//! trait and its verified-replay defaults, the recovery book's batched keep and the operator
+//! recovery list. None of it runs per request: a recovery Store is replayed and verified at boot
+//! attach and by recovery checks, a keep batch is one phase of the raw recovery driver or the
+//! unit-checkpoint flusher, and the list is the admin control plane. The Store's boot attach stays
+//! beside the sink slot it fills (`governance::recovery`), where the frozen late-binding seam
+//! (W3.11) is counted.
 
 use crate::governance::recovery::{
     RecoveryAdmin, RecoveryBook, RecoveryError, RecoveryEvent, RecoveryInspection, RecoveryItem,
-    RecoveryKind, RecoveryResolution, RecoverySelection, RecoveryState,
+    RecoveryResolution, RecoverySelection, RecoveryState,
 };
 use crate::governance::{GovState, RecordStoreResult};
 
@@ -230,32 +232,6 @@ impl RecoveryAdmin<'_> {
 }
 
 impl GovState {
-    /// Attach this process's recovery Store: replay and verify its selections, then restore
-    /// each selected operation's custody. Off the request path: called once at boot attach.
-    pub async fn attach_recovery_sink(
-        &self,
-        sink: std::sync::Arc<dyn RecoverySink>,
-    ) -> RecordStoreResult<()> {
-        self.recovery_book
-            .replay(sink)
-            .await
-            .map_err(crate::governance::store_error)?;
-        for event in self.selected_recovery_events() {
-            self.validate_recovery_origin(&event).await?;
-            match event.kind {
-                RecoveryKind::Correction => self.restore_correction_recovery(&event)?,
-                RecoveryKind::Usage | RecoveryKind::Metering => {
-                    self.restore_raw_recovery(&event)?
-                }
-            }
-        }
-
-        for event in self.selected_recovery_events() {
-            self.forget_confirmed_recovery(event.operation_id);
-        }
-        Ok(())
-    }
-
     /// Every selected recovery event, a snapshot taken under the book's lock. Off the request
     /// path: read by boot attach, the operator recovery list, raw and correction recovery resume,
     /// and the background flushers' custody capture.
