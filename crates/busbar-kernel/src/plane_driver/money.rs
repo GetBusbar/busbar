@@ -105,7 +105,10 @@ pub enum FeeRefund {
 }
 
 impl FeeRefund {
-    fn is_fee(&self, class: u32) -> bool {
+    /// Whether `class` is one of the plane's declared fee units: the fee charged at admission,
+    /// never a usage line (#21).
+    #[must_use]
+    pub fn is_fee(&self, class: u32) -> bool {
         match self {
             FeeRefund::CallerStatus => false,
             FeeRefund::PlaneFeeUnits(fees) => fees.contains(&class),
