@@ -255,9 +255,13 @@ fn admin_auth_empty_refuses_boot_with_remedy() {
          as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand \
          -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the \
          token as a secret and send it as `Authorization: Bearer` followed by the token. Or list \
-         the admin providers you use in auth.admin_auth.\n{}",
+         the admin providers you use in auth.admin_auth. See {}\n{}",
+        busbar_contract::diagnostic::DocsUrl(3115),
         busbar_contract::upgrade::UPGRADE_FIRST
     );
+    // The refusal is a coded diagnostic (BUSBAR-3115): its head line carries the code first and the
+    // docs link last, and the upgrade line follows unchanged (busbar_contract::diagnostic::Coded).
+    let remedy = format!("BUSBAR-3115: {remedy}");
     for validate in [true, false] {
         let Some((ok, logs)) = start_within(
             "admin_auth_empty_refuses_boot_with_remedy",
