@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering;
 
 use busbar_contract::persistence::Decision;
 
-use super::super::base::{ordinal, AuditTail, Base, CUT_BATCH, KEEP_MAX, RETAIN_TAIL};
+use super::super::base::{ordinal, AuditTail, Base, Kept, CUT_BATCH, KEEP_MAX, RETAIN_TAIL};
 use super::*;
 use crate::persistence::commit::SubmitResult;
 
@@ -372,6 +372,7 @@ impl RuntimeJournal {
                 .iter()
                 .filter(|kept| kept.node_seq <= boundary.head.sequence)
                 .cloned()
+                .map(Kept::from)
                 .collect(),
         };
         let encoded = base.encode().ok()?;
