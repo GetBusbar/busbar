@@ -179,7 +179,7 @@ pub(crate) fn dial_through(
         Err(DEST_UNRESOLVABLE | DEST_NO_ADDRESSES) if via.resolution == Resolution::Proxy => None,
         Err(verdict) => {
             crate::conns::egress_audit::dial_refused(
-                &dial.located.authority,
+                dial.located.authority.as_str(),
                 Some(dial.egress_class),
                 crate::conns::egress_audit::verdict_name(verdict),
                 None,
@@ -190,11 +190,16 @@ pub(crate) fn dial_through(
         }
     };
     let pinned = !dial.within.is_empty();
-    let connect_target = Target::of(via.resolution, &dial.located.authority, judged, pinned)
-        .map_err(|words| {
-            *why = Some(NeedRefusal::Policy(words));
-            ConnError::Refused
-        })?;
+    let connect_target = Target::of(
+        via.resolution,
+        dial.located.authority.as_str(),
+        judged,
+        pinned,
+    )
+    .map_err(|words| {
+        *why = Some(NeedRefusal::Policy(words));
+        ConnError::Refused
+    })?;
     // The plaintext rule and the pinned set are the target's, by its judged address. By name
     // (the proxy resolves) there is no address: only a secured target or an admitted plaintext
     // one goes, and a pinned open was refused above.
@@ -210,7 +215,7 @@ pub(crate) fn dial_through(
     };
     if !admitted {
         crate::conns::egress_audit::dial_refused(
-            &dial.located.authority,
+            dial.located.authority.as_str(),
             Some(dial.egress_class),
             "plaintext",
             None,
@@ -223,7 +228,7 @@ pub(crate) fn dial_through(
         (Ok(addr), also) => (addr, also),
         (Err(verdict), _) => {
             crate::conns::egress_audit::dial_refused(
-                &dial.located.authority,
+                dial.located.authority.as_str(),
                 Some(dial.egress_class),
                 VERDICT_PROXY,
                 None,

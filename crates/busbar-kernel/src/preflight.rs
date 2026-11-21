@@ -17,19 +17,9 @@ pub fn fleet_data_dir() -> Option<std::path::PathBuf> {
 }
 
 use busbar_contract::plugin_rows::PluginRows;
-pub use busbar_kernel_identity::operator::LinkedAuth;
 
 pub type RegistryBuild =
     fn(RegistryIn<'_>, &mut dyn FnMut(BuildNote<'_>)) -> Result<Arc<dyn PluginRows>, String>;
-
-/// One row this build LINKS onto the cold-kind axis, as the root's linked tables state it: the root
-/// turns each into the registry row its loader admits (answering also to the former names the root
-/// legacy table gives its key).
-#[derive(Clone, Copy)]
-pub enum LinkedRow {
-    /// A linked auth row ([`LinkedAuth`]).
-    Auth(LinkedAuth),
-}
 
 /// One plugin that is linked AND dropped in, the linked build serving it: what the boot logs for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,8 +53,6 @@ pub type EndpointLocate =
     fn(&Arc<dyn PluginRows>, &str) -> Result<crate::config_validate::ProviderDestination, String>;
 
 pub struct RegistryIn<'a> {
-    pub linked: Vec<LinkedRow>,
-
     pub plugins: Option<&'a config::PluginsCfg>,
 
     pub data_dir: Option<&'a std::path::Path>,
@@ -175,6 +163,10 @@ pub struct RootInstall {
     /// module's chains are built natively by the root (its admin chains in `root::min3_admin_auth`), never opened through
     /// the door auth axis. `None` = no native auth image is admitted.
     pub native_auth: Option<fn(&str) -> bool>,
+    /// The shapes core mints issued credentials with (IF §12.8): per issued kind an admitted native auth image
+    /// declares (`D_ISSUED_KIND`), the shape its `D_ISSUED_SHAPE` states, as the root's image prepare decoded them
+    /// at admission. `None` = no admitted image declares an issued kind, and every mint naming one is refused.
+    pub native_issued: Option<fn() -> crate::issued::IssuedShapes>,
     /// What the root keeps of each resolved configuration beside the generation built from it
     /// ([`crate::appbuild::ConfigProjection`]), taken by every build. `None` = a generation keeps
     /// no projection.
@@ -221,11 +213,6 @@ pub fn root_rows() -> RootInstall {
 fn unset() -> RootInstall {
     RootInstall::default()
 }
-
-pub use busbar_kernel_identity::operator::{
-    install_linked as install_linked_auth, linked as linked_auth_rows,
-    linked_names as linked_auth_names,
-};
 
 pub use busbar_kernel_identity::operator::{choose as choose_operator, Judged, OperatorBinding};
 
@@ -278,14 +265,6 @@ pub fn style_flags(word: &str) -> u32 {
         .into_iter()
         .find(|s| s.name == word)
         .map_or(0, |s| s.flags)
-}
-
-pub fn linked_rows() -> Vec<LinkedRow> {
-    busbar_kernel_identity::operator::linked()
-        .iter()
-        .copied()
-        .map(LinkedRow::Auth)
-        .collect()
 }
 
 /// The admitted native hook images' facts (WP3 hook step).
@@ -432,6 +411,15 @@ pub fn native_auth_answers(module: &str) -> bool {
         .is_some_and(|answers| answers(module))
 }
 
+/// The issued shapes the admitted native auth images declare ([`RootInstall::native_issued`]); empty when the root
+/// installs none.
+#[must_use]
+pub fn native_issued_shapes() -> crate::issued::IssuedShapes {
+    root_rows()
+        .native_issued
+        .map_or_else(crate::issued::IssuedShapes::default, |shapes| shapes())
+}
+
 /// Operator remedy shared by the store refusals.
 const STORE_REMEDY: &str =
     "install a signed plugin of kind store and select it with store.module set to its name";
@@ -506,7 +494,6 @@ pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
         .ok_or("no composition root installed the plugin registry build")?;
     build(
         RegistryIn {
-            linked: linked_rows(),
             plugins: None,
             data_dir: None,
             inventory_only: false,
@@ -637,7 +624,6 @@ pub fn plugins_preflight(
     plugins_cfg.warn_invalid_floors();
 
     let build = RegistryIn {
-        linked: linked_rows(),
         plugins: Some(plugins_cfg),
         data_dir: None,
         inventory_only: false,
