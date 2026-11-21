@@ -1693,7 +1693,13 @@ async fn update_key_owned(
 
     enum UpdateOutcome {
         Applied,
-        Updated(Box<busbar_kernel::governance::VirtualKey>),
+        /// The key before and after the patch (the audit row carries both).
+        Updated(
+            Box<(
+                busbar_kernel::governance::VirtualKey,
+                busbar_kernel::governance::VirtualKey,
+            )>,
+        ),
         NotFound,
         EtagStale,
 
