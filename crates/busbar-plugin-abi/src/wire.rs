@@ -606,4 +606,31 @@ mod tests {
             Some(Rule::L5)
         );
     }
+
+    #[test]
+    fn the_answer_head_of_a_dialled_stream_opens_nothing_on_the_wire() {
+        // A dialled session: each exchange's request is written and ended, then its answer's head comes
+        // back as STREAM_HEAD. The answer is read, never written: the validator keeps nothing for it.
+        let mut w = Wire::new();
+        for id in [7u64, 9, 11] {
+            w.asked(0, E_HEAD | E_BODY | E_END, 2, &[]);
+            assert!(w.record(tag::STREAM_OPENED, &id.to_le_bytes()).is_ok());
+            assert!(
+                w.record(tag::WIRE_PART, &part(id, WIRE_PAYLOAD, b"{}"))
+                    .is_ok()
+            );
+            assert!(w.record(tag::WIRE_END, &end(id, END_FLUSH, 0)).is_ok());
+            assert_eq!(w.record(tag::STREAM_HEAD, &head(id)), Ok(Part::Other));
+            assert_eq!(
+                w.open_streams(),
+                0,
+                "stream {id}'s answer left an open stream"
+            );
+        }
+        // A part naming an ended dialled stream is still a breach.
+        assert_eq!(
+            rule(w.record(tag::WIRE_PART, &part(7, WIRE_CONTROL, b"x"))),
+            Some(Rule::L2)
+        );
+    }
 }
