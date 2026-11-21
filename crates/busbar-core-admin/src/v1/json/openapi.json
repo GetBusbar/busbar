@@ -5129,7 +5129,7 @@
         "description": "One `InfoView.warnings` entry.",
         "properties": {
           "code": {
-            "description": "What the warning is, an extensible set: `overlay_ignored` (booted with `--ignore-overlay`:\nthe persisted config overlay was not merged; a later reload or apply re-merges it).",
+            "description": "What the warning is, an extensible set: `overlay_ignored` (booted with `--config-only`:\nthe persisted config overlay was not merged; a later reload or apply re-merges it).",
             "type": "string"
           },
           "message": {
@@ -10285,6 +10285,26 @@
           "type": "object"
         },
         "http": 409,
+        "retryable": false
+      },
+      "config_candidate_refused": {
+        "code": "invalid_request",
+        "details_schema": {
+          "properties": {
+            "cause": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cause",
+            "detail"
+          ],
+          "type": "object"
+        },
+        "http": 400,
         "retryable": false
       },
       "config_locked": {
@@ -24028,7 +24048,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed body / unknown field, malformed `If-Match` header",
+            "description": "`invalid_request`: malformed body / unknown field, malformed `If-Match` header, the hook did not acknowledge; nothing committed, the configuration candidate was refused (another instance did not open, or the candidate is invalid); nothing committed",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -24466,7 +24486,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed `If-Match` header",
+            "description": "`invalid_request`: malformed `If-Match` header, the configuration candidate was refused (another instance did not open, or the candidate is invalid); nothing committed",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -25355,7 +25375,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed body / unknown field, malformed `If-Match` header",
+            "description": "`invalid_request`: malformed body / unknown field, malformed `If-Match` header, the hook did not acknowledge; nothing committed, the configuration candidate was refused (another instance did not open, or the candidate is invalid); nothing committed",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -27565,7 +27585,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: malformed body / unknown field, malformed `If-Match` header, the hook did not acknowledge; nothing committed",
+            "description": "`invalid_request`: malformed body / unknown field, malformed `If-Match` header, the hook did not acknowledge; nothing committed, the configuration candidate was refused (another instance did not open, or the candidate is invalid); nothing committed",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
