@@ -861,16 +861,22 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
     let config = busbar_kernel::config::resolve(&deploy, &Default::default())
         .expect("the product deployment resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::test_plugins::bootstrap_fresh_application_store(
+    // The OIDC image declares its principal format (`oidc-v2`): a new namespace admitting it is
+    // initialized with its continuity receipt, as the marked initializer writes it.
+    let fresh = crate::root::test_plugins::provision_fresh_application_store(
         &config,
         &plugin_config,
         &directory,
     )
     .await
-    .expect("the actual Store bootstraps its config authority");
+    .expect("the actual Store is provisioned");
+    let crate::root::min3_boot::fixture::Admitted {
+        core: anchor,
+        rules,
+    } = fresh
+        .initialize_principal_format(&config, &plugin_config)
+        .await
+        .expect("the actual Store bootstraps its config authority");
     let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
         .expect("the actual Store supports conditional config records");
     let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
