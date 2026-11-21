@@ -1402,6 +1402,102 @@ async fn cancelled_stale_precondition_keeps_exclusion_while_release_is_unknown()
     println!("custody assertions completed");
 }
 
+/// ADMIN-OPS-IDEMPOTENT (CONSOLE-API-GAPS #9): an `Idempotency-Key` the caller sent but that is
+/// malformed (empty, not ASCII, outside the one alphabet) is refused before anything is done. It
+/// was ignored, so the mint ran unbound and the caller's retry minted a second live key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate() {
+    if isolated() {
+        return;
+    }
+    let (store, handle, router, _book) = app().await;
+    let actor = "custody:malformed-key";
+    let send = |path: String, header: &'static [u8]| {
+        let credential =
+            common::credentials::token_for(actor, &["custodians"], "api://admin-custody");
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/admin/keys{path}"))
+            .header("authorization", format!("Bearer {credential}"))
+            .header("content-type", "application/json")
+            .header(
+                "idempotency-key",
+                axum::http::HeaderValue::from_bytes(header).unwrap(),
+            )
+            .body(axum::body::Body::from(if path.is_empty() {
+                json!({"name": actor}).to_string()
+            } else {
+                String::new()
+            }))
+            .unwrap();
+        tower::ServiceExt::oneshot(router.clone(), request)
+    };
+    let keys = async || {
+        store
+            .core
+            .get()
+            .unwrap()
+            .identity()
+            .list_keys()
+            .await
+            .unwrap()
+            .len()
+    };
+    let malformed: [&'static [u8]; 3] = [b"", b"caf\xc3\xa9-retry", b"two words"];
+    for header in malformed {
+        for attempt in 0..2 {
+            let response = send(String::new(), header).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "mint attempt {attempt} with Idempotency-Key {header:?}"
+            );
+            assert_eq!(
+                body(response).await["error"]["reason"],
+                "malformed_idempotency_key"
+            );
+        }
+    }
+    assert_eq!(keys().await, 0, "no malformed-key request minted anything");
+
+    let minted = request(
+        router.clone(),
+        "POST",
+        String::new(),
+        actor,
+        None,
+        json!({"name": actor}),
+    )
+    .await;
+    assert_eq!(minted.status(), StatusCode::CREATED);
+    let minted = body(minted).await;
+    let id = minted["id"].as_str().unwrap().to_string();
+    for header in malformed {
+        let response = send(format!("/{id}/rotate"), header).await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "rotate with Idempotency-Key {header:?}"
+        );
+        assert_eq!(
+            body(response).await["error"]["reason"],
+            "malformed_idempotency_key"
+        );
+    }
+    let gov = handle.load().governance.clone().unwrap();
+    assert!(
+        gov.verify_token(
+            minted["token"].as_str().unwrap(),
+            busbar_kernel::store::now(),
+            None
+        )
+        .is_some(),
+        "no malformed-key rotate retired the minted token"
+    );
+    assert_eq!(keys().await, 1);
+    println!("custody assertions completed");
+}
+
 fn identity_key(address: &Address) -> bool {
     address.namespace == *b"busbar.identity1" && address.key.first() == Some(&b'K')
 }

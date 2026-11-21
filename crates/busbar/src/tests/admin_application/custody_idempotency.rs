@@ -322,6 +322,32 @@ async fn credential_body_binding_survives_process_cache_loss() {
         .is_err());
 }
 
+/// ADMIN-OPS-IDEMPOTENT (CONSOLE-API-GAPS #9): a key mint or rotate whose first attempt never
+/// settled (the process died, the store lost the reply, an internal error after the effect may
+/// have committed) is in flight for good. The replay window ages out settled answers only; it
+/// never turns an unknown credential effect into permission to mint a second live key.
+#[tokio::test]
+async fn an_unsettled_key_claim_never_lapses_into_a_second_mint() {
+    let store = durable_store().await;
+    // The actual store judges claim expiry by its own wall clock. Backdate the first claim so
+    // the replay window has elapsed by the retry without advancing that clock.
+    let then = busbar_kernel::store::now() - IDEMPOTENCY_TTL_SECS + 2;
+    let key = key("unsettled-mint-actor", "create:12:unsettled-01");
+    let body = busbar_contract::digest::sha256(br#"{"name":"once"}"#);
+    durable::claim_bound(store.as_ref(), &key, body, then)
+        .await
+        .unwrap()
+        .expect("the first mint claims its key");
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let retry_at = busbar_kernel::store::now();
+    assert!(retry_at > then + IDEMPOTENCY_TTL_SECS);
+    assert_eq!(
+        durable::claim_bound(store.as_ref(), &key, body, retry_at).await,
+        Ok(Err(Refused::InFlight)),
+        "an unsettled mint is never run again because time passed"
+    );
+}
+
 async fn replay_rows(store: &busbar_kernel::persistence::scoped::ScopedStore) -> usize {
     let mut after = None;
     let mut rows = 0;
