@@ -41,7 +41,11 @@ routing:
         &deploy.limits,
         &deploy.advanced,
         &deploy.outbound,
-        &busbar_kernel::config::resolve_export(&deploy.export, &mut Vec::new()),
+        &busbar_kernel::config::resolve_export_in(
+            &deploy.export,
+            &mut Vec::new(),
+            ExportRead(deploy.grammar.read_context()),
+        ),
         &deploy.health,
         &deploy.routing,
     );
@@ -62,13 +66,19 @@ routing:
 #[test]
 fn export_named_map_allows_two_instances_of_one_module() {
     crate::dist_root_install::install();
+    // Exporters answer from the read's admitted images, as the boot judges them.
+    let grammar = crate::root::boot::axis_test_grammar();
     let defs: busbar_kernel::config::ExportDefs = busbar_contract::yaml::from_str(
         "req-log:  { module: request-log-webhook, settings: { url: \"https://logs.example.com/a\" } }\n\
          req-siem: { module: request-log-webhook, settings: { url: \"https://siem.internal/b\", delivery_timeout_secs: 9 } }\n",
     )
     .expect("two instances of one module parse");
     let mut errors = Vec::new();
-    let export = busbar_kernel::config::resolve_export(&defs, &mut errors);
+    let export = busbar_kernel::config::resolve_export_in(
+        &defs,
+        &mut errors,
+        ExportRead(grammar.read_context()),
+    );
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(export.plugins.len(), 2);
     assert_eq!(export.plugins[0].name, "req-log");
@@ -102,7 +112,11 @@ fn export_named_map_allows_two_instances_of_one_module() {
     )
     .expect("parses");
     let mut errors = Vec::new();
-    let export = busbar_kernel::config::resolve_export(&defs, &mut errors);
+    let export = busbar_kernel::config::resolve_export_in(
+        &defs,
+        &mut errors,
+        ExportRead(grammar.read_context()),
+    );
     assert_eq!(
         errors,
         ["export.two: a second `module: prometheus` instance (already defined as 'one'). Prometheus serves the ONE well-known /metrics route, so a second instance could only be silently ignored — keep a single instance."],
@@ -117,7 +131,11 @@ fn export_named_map_allows_two_instances_of_one_module() {
     let defs: busbar_kernel::config::ExportDefs =
         busbar_contract::yaml::from_str("x: { module: nope }\n").expect("parses");
     let mut errors = Vec::new();
-    let _ = busbar_kernel::config::resolve_export(&defs, &mut errors);
+    let _ = busbar_kernel::config::resolve_export_in(
+        &defs,
+        &mut errors,
+        ExportRead(grammar.read_context()),
+    );
     assert!(
         errors
             .iter()
