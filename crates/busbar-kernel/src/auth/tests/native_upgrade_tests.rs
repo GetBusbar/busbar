@@ -458,13 +458,20 @@ async fn an_unauthenticated_upgrade_request_is_denied_and_never_reaches_an_answe
     }
 }
 
+/// Owner rule 42: a verified credential whose roles earn no key holds no grant, so it is refused
+/// as row 10 (403 `insufficient_scope`), never the unverified 401; still nothing is admitted and no
+/// replay key is spent.
 #[tokio::test]
-async fn a_credential_with_no_governed_key_is_a_policy_denial_and_spends_no_replay_key() {
+async fn a_credential_with_no_governed_key_is_a_scope_denial_and_spends_no_replay_key() {
     let f = fixture(false);
     let (mut request, cx, _owner) = arrival(&f, 1, Some("Bearer good"));
     let preparation = request.begin_data_preparation().unwrap();
     let refused = f.route.authorize(preparation, cx).await.unwrap_err();
-    assert_eq!(refused.reason(), DataRefused::Policy);
+    assert_eq!(refused.reason(), DataRefused::Scope);
+    assert_eq!(
+        refused.reason().refusal(true),
+        Some(crate::auth::admission_table::Refusal::ScopeDenied)
+    );
     assert_eq!(f.replay.0.load(Ordering::SeqCst), 0);
 }
 

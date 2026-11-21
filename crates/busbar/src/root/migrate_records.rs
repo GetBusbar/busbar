@@ -584,6 +584,20 @@ pub(crate) fn run_blocking(
     config: &Path,
     stamped: bool,
 ) -> Result<Option<Report>, String> {
+    run_blocking_renamed(store, keys, config, stamped, &[])
+}
+
+/// [`run_blocking`] with the groups the planes' answers renamed (`busbar_migrate::check_settled`):
+/// each stored key's pool grant is rewritten as the document's role bindings are (MIG-RENAME-GRANTS).
+#[cold]
+#[inline(never)]
+fn run_blocking_renamed(
+    store: &Store,
+    keys: &Keys,
+    config: &Path,
+    stamped: bool,
+    renamed: &[(String, String)],
+) -> Result<Option<Report>, String> {
     if store
         .scan(IMPORT_NS, None, 1)
         .map_err(|fail| format!("STORE: {}", fail.0))?
@@ -630,7 +644,8 @@ pub(crate) fn run_blocking(
             term: &map.term,
             columns,
         });
-    let report = records::run_with(store, &inputs, legacy.as_ref()).map_err(|r| r.to_string())?;
+    let report = records::run_renamed(store, &inputs, legacy.as_ref(), renamed)
+        .map_err(|r| r.to_string())?;
     Ok(report)
 }
 
@@ -675,8 +690,11 @@ pub(crate) fn convert_and_write(
     stamped: bool,
 ) -> Result<busbar_migrate::Written, String> {
     // Every refusal of step 5 is judged first, read-only, so it changes nothing (#328).
-    busbar_migrate::check_settled(plan, settled, check).map_err(|refusal| refusal.to_string())?;
-    if let Some(report) = run_blocking(store, keys, config, stamped)? {
+    // The groups the planes' answers renamed: the written role bindings grant their new names, and
+    // the stored keys' grants are rewritten the same way in this conversion (MIG-RENAME-GRANTS).
+    let renamed = busbar_migrate::check_settled(plan, settled, check)
+        .map_err(|refusal| refusal.to_string())?;
+    if let Some(report) = run_blocking_renamed(store, keys, config, stamped, &renamed)? {
         tracing::info!(
             target: "busbar::migrate",
             "the 1.5.5 records were migrated: {}",
