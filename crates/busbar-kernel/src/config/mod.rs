@@ -1646,6 +1646,10 @@ pub struct ExportCfg {
     /// ([`crate::export::plugin::register_module`]) — a plugin sink, compiled in or dropped in — in
     /// config order. Opened once at boot ([`crate::export::plugin::open_prepared`]).
     pub plugins: Vec<PluginExportSettings>,
+    /// One line per instance no installed plugin answers to that its `uninstalled` acceptance lets
+    /// the configuration skip (it is not opened and exports nothing). Said where the configuration
+    /// is resolved ([`resolve_with_provider_planes`]), once per boot and per apply.
+    pub skipped: Vec<String>,
     /// The prepared read this configuration was admitted under: every recorder-honour question at open is
     /// judged under it (DES-NATIVE-FIRST-PARTY r3 §3.1).
     pub read: ExportRead,
@@ -1730,6 +1734,27 @@ pub fn resolve_export_in(
         let module = def.module.trim();
 
         let axis = crate::export::plugin::probe(name, module, &def.settings, out.read.get());
+        if let Some(accepted) = &def.uninstalled {
+            let at = format!("export.{name}.uninstalled");
+            match accepted.reason_at(&at) {
+                Err(error) => {
+                    errors.push(coded::config_export_invalid(error).into());
+                    continue;
+                }
+                // No installed plugin answers to the word (the same judgement as the
+                // unknown-exporter refusal): the acceptance skips the instance.
+                Ok(reason) if axis.is_none() => {
+                    out.skipped.push(format!(
+                        "export.{name}: no installed export plugin answers to `{module}`, so the \
+                         instance is skipped and exports nothing ({at} accepts it: {reason}). \
+                         Install the export plugin that answers to `{module}` (its identity or a \
+                         former name), then remove the acceptance"
+                    ));
+                    continue;
+                }
+                Ok(_) => {}
+            }
+        }
         let declared = axis.as_ref().and_then(|(streams, _, _)| streams.as_deref());
         let projection = crate::export::projection::resolve_projection(
             name,
@@ -1903,6 +1928,9 @@ pub fn resolve_with_provider_planes(
         &mut errors,
         ExportRead(deploy.grammar.read_context()),
     );
+    for line in &export.skipped {
+        tracing::warn!("{line}");
+    }
 
     let mut resolved_providers = ResolvedProviders::default();
 
