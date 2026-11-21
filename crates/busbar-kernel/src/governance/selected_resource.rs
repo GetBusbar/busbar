@@ -212,6 +212,29 @@ struct Scope {
     windows: BTreeMap<u64, MinuteCell>,
 }
 
+/// Drop every window before `minute` that holds no reference and no unknown terminal reaching
+/// `minute`, by key; returns how many it dropped. A window at or after `minute` is always kept,
+/// so only the range before `minute` is read.
+fn expire_windows(windows: &mut BTreeMap<u64, MinuteCell>, minute: u64) -> usize {
+    let mut released = 0;
+    let mut from = 0;
+    while let Some(at) = windows
+        .range(from..minute)
+        .find(|(_, cell)| {
+            cell.references == 0
+                && !cell
+                    .terminal_unknown_through
+                    .is_some_and(|through| through >= minute)
+        })
+        .map(|(&at, _)| at)
+    {
+        windows.remove(&at);
+        released += 1;
+        from = at + 1;
+    }
+    released
+}
+
 impl Scope {
     fn uncertain(&self, minute: u64) -> bool {
         self.windows.iter().any(|(&at, cell)| {
@@ -320,15 +343,15 @@ impl SelectedRates {
         self: &Arc<Self>,
         resolved: &ResolvedSelectedRules,
         prepared: PreparedRateAttempt,
-    ) -> Result<RateReservation, RateRejected> {
+    ) -> Result<RateReservation, Box<RateRejected>> {
         if resolved.key_id() != prepared.key_id()
             || resolved.instance() != prepared.instance()
             || resolved.resource() != prepared.resource()
         {
-            return Err(RateRejected {
+            return Err(Box::new(RateRejected {
                 reason: RateRefusal::bare(RateRefusalKind::InvalidBinding),
                 prepared,
-            });
+            }));
         }
         let result = Self::terms(resolved).and_then(|terms| {
             self.sweep_next();
@@ -336,7 +359,7 @@ impl SelectedRates {
         });
         match result {
             Ok(hold) => Ok(RateReservation { hold, prepared }),
-            Err(reason) => Err(RateRejected { reason, prepared }),
+            Err(reason) => Err(Box::new(RateRejected { reason, prepared })),
         }
     }
 
@@ -383,15 +406,7 @@ impl SelectedRates {
         let Some(scope) = map.get_mut(key) else {
             return;
         };
-        let before = scope.windows.len();
-        scope.windows.retain(|&at, cell| {
-            at >= minute
-                || cell.references != 0
-                || cell
-                    .terminal_unknown_through
-                    .is_some_and(|through| through >= minute)
-        });
-        let released = before - scope.windows.len();
+        let released = expire_windows(&mut scope.windows, minute);
         if scope.windows.is_empty() {
             map.remove(key);
         }
@@ -402,15 +417,7 @@ impl SelectedRates {
     fn sweep_map(&self, map: &mut HashMap<String, Scope>, minute: u64) {
         let mut released = 0;
         map.retain(|_, scope| {
-            let before = scope.windows.len();
-            scope.windows.retain(|&at, cell| {
-                at >= minute
-                    || cell.references != 0
-                    || cell
-                        .terminal_unknown_through
-                        .is_some_and(|through| through >= minute)
-            });
-            released += before - scope.windows.len();
+            released += expire_windows(&mut scope.windows, minute);
             !scope.windows.is_empty()
         });
         self.leases.fetch_sub(released, Ordering::AcqRel);
@@ -554,19 +561,19 @@ impl SelectedRates {
             }
         }
         drop(locks);
+        // At most MAX_CLASSES (checked above): one per physical class, in its order.
+        let mut held = Vec::with_capacity(classes.len());
+        held.extend(classes.iter().map(|class| ClassHighwater {
+            class: class.clone(),
+            amount: Count::ZERO,
+            authoritative: false,
+        }));
         Ok(RateHold {
             rates: self.clone(),
             captures,
             minute,
             phase: Phase::Reserved,
-            classes: classes
-                .iter()
-                .map(|class| ClassHighwater {
-                    class: class.clone(),
-                    amount: Count::ZERO,
-                    authoritative: false,
-                })
-                .collect(),
+            classes: held,
         })
     }
 }
@@ -798,11 +805,11 @@ impl RateReservation {
         prepared
     }
 
-    pub(crate) fn try_commit(self) -> Result<CommittedRate, RateRejected> {
+    pub(crate) fn try_commit(self) -> Result<CommittedRate, Box<RateRejected>> {
         let Self { mut hold, prepared } = self;
         match hold.commit() {
             Ok(()) => Ok(CommittedRate { hold, prepared }),
-            Err(reason) => Err(RateRejected { reason, prepared }),
+            Err(reason) => Err(Box::new(RateRejected { reason, prepared })),
         }
     }
 }

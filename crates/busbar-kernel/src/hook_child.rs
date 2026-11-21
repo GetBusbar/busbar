@@ -58,32 +58,35 @@ impl Grant {
     }
 }
 
-/// What the serving planes declare, as [`check_grant`] reads it. Core names no plane: a plane is
-/// its declared root term, a route is what that plane declares, a member is what the route's walk
+/// What the serving planes declare for one [`Grant`], as [`check_grant`] reads it; the generation
+/// that serves the planes fills it from its own tables. Core names no plane: a plane is its
+/// declared root term, a route is what that plane declares, a member is what the route's walk
 /// reaches.
-pub trait ServingPlanes {
-    /// Whether a serving plane declared `term` as its root term.
-    fn declares_term(&self, term: &str) -> bool;
-    /// One entry per route the plane of `term` declares that serves `operation` at `target`: the
-    /// members that route's walk can reach.
-    fn routes_serving(&self, term: &str, operation: &str, target: &str) -> Vec<Vec<String>>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServedGrant {
+    /// Whether a serving plane declared the grant's `plane` as its root term.
+    pub declares_term: bool,
+    /// One entry per route the plane of the grant's `plane` term declares that serves the grant's
+    /// `operation` at its `target`: whether that route's walk can reach the grant's
+    /// `target_binding`.
+    pub routes: Vec<bool>,
 }
 
 /// THE GRANT CHECK (DESIGN-REFINE section 23): `plane` is the root term of a serving plane,
 /// `operation` and `target` select exactly one route that plane declares, and `target_binding` is
 /// one member that route's walk can reach. Anything else is refused, naming the hook. The hook's
 /// own settings are never read.
-pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Result<(), String> {
+pub fn check_grant(hook: &str, grant: &Grant, served: &ServedGrant) -> Result<(), String> {
     let at = format!("hooks.{hook}.child_dispatch");
     grant.validate().map_err(|why| format!("{at}: {why}"))?;
-    if !planes.declares_term(&grant.plane) {
+    if !served.declares_term {
         return Err(format!(
             "{at}.plane `{}` is the root term of no serving plane",
             grant.plane
         ));
     }
-    let routes = planes.routes_serving(&grant.plane, &grant.operation, &grant.target);
-    let [members] = routes.as_slice() else {
+    let routes = &served.routes;
+    let [reaches] = routes.as_slice() else {
         return Err(format!(
             "{at}: `{} {}` selects {} routes of plane `{}`; exactly one is required",
             grant.operation,
@@ -92,7 +95,7 @@ pub fn check_grant(hook: &str, grant: &Grant, planes: &dyn ServingPlanes) -> Res
             grant.plane
         ));
     };
-    if !members.iter().any(|m| *m == grant.target_binding) {
+    if !reaches {
         return Err(format!(
             "{at}.target_binding `{}` is no member the route `{} {}` can reach",
             grant.target_binding, grant.operation, grant.target
@@ -146,9 +149,14 @@ pub struct ChildReply {
 /// A child's outcome: its answer, or the `need_status` its CHILD step answers.
 pub type ChildOutcome = Result<ChildReply, NeedErr>;
 
-/// A nested reply as a CHILD step answers it. An answer over the grant's `max_output_bytes` is
-/// LIMIT; a child nothing served is DENIED, unless the node held no room for it (UNAVAILABLE); a
-/// child that ran and whose reply could not be read is UNAVAILABLE.
+/// The reason of a host-bound child that ran and was cut at its grant's spend cap
+/// (`max_budget_micros`): it is billed what it used, and its CHILD step answers LIMIT.
+pub const CHILD_OVER_CAP: &str = "native child was cut at its grant's spend cap";
+
+/// A nested reply as a CHILD step answers it. An answer over the grant's `max_output_bytes`, or a
+/// child cut at its spend cap ([`CHILD_OVER_CAP`]), is LIMIT; a child nothing served is DENIED,
+/// unless the node held no room for it (UNAVAILABLE); a child that ran and whose reply could not
+/// be read is UNAVAILABLE.
 pub fn outcome(reply: NestReply, max_output_bytes: usize) -> ChildOutcome {
     match reply {
         NestReply::Answered { status, body, .. } => {
@@ -163,6 +171,7 @@ pub fn outcome(reply: NestReply, max_output_bytes: usize) -> ChildOutcome {
         }
         NestReply::Unserved(why) if why == NEST_FULL => Err(NeedErr::Unavailable),
         NestReply::Unserved(_) => Err(NeedErr::Denied),
+        NestReply::Failed(why) if why == CHILD_OVER_CAP => Err(NeedErr::Limit),
         NestReply::Failed(_) => Err(NeedErr::Unavailable),
     }
 }
