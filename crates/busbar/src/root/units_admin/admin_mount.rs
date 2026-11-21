@@ -748,6 +748,19 @@ pub(crate) struct RouterDispatch {
 
 use busbar_core_admin::keys::KeyReplayCache;
 
+/// The replay cache a test serving the admin surface keeps a hand on: set before the surface is
+/// mounted, it is the one cache the mounted surface answers from (otherwise each mount makes its own).
+#[cfg(test)]
+pub(crate) static TEST_REPLAYS: std::sync::OnceLock<Arc<KeyReplayCache>> = std::sync::OnceLock::new();
+
+fn replay_cache() -> Arc<KeyReplayCache> {
+    #[cfg(test)]
+    if let Some(cache) = TEST_REPLAYS.get() {
+        return Arc::clone(cache);
+    }
+    Arc::new(KeyReplayCache::new())
+}
+
 impl RouterDispatch {
     #[must_use]
     pub(crate) fn new(
@@ -1085,7 +1098,7 @@ pub(crate) fn mount(
 
     busbar_core_admin::restart::drain_released_at_exit();
 
-    let replays = Arc::new(KeyReplayCache::new());
+    let replays = replay_cache();
     let dispatch: Arc<dyn AdminDispatch> =
         Arc::new(RouterDispatch::new(inner.clone(), &runtime, replays));
     let node = Arc::new(AdminNode::new(kernel, build_units(dispatch)));
