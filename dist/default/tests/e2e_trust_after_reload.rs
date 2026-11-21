@@ -174,9 +174,9 @@ fn trust_row(node: &Node, key: &str) -> Value {
     let reply = node.operator("GET", "/api/v1/admin/trust", None);
     assert_eq!(reply.status, 200, "GET /trust: {}", reply.text());
     let listed = reply.json();
-    listed["keys"]
+    listed["items"]
         .as_array()
-        .and_then(|keys| keys.iter().find(|row| row["key"].as_str() == Some(key)))
+        .and_then(|rows| rows.iter().find(|row| row["key"].as_str() == Some(key)))
         .cloned()
         .unwrap_or_else(|| panic!("GET /trust lists `{key}`: {listed}"))
 }

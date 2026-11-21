@@ -1736,8 +1736,9 @@ impl KernelServices {
     }
 
     /// ONE TRUST BOOK ACROSS GENERATIONS (A2T-RELOAD; DECISIONS-LOG TRUST-BOOT): this kernel judges and decides in
-    /// `serving`'s own book, never in a fresh one. A reload's kernel built over it re-admits its plane instances
-    /// into the book the admin trust verbs decide in ([`crate::trust::plane_book::CoreTrustBook::admit`] keeps a
+    /// `serving`'s own book, never in a fresh one. A reload's kernel built over it re-admits its plane instances,
+    /// when it is published (TRUST-RELOAD-STAGE: [`crate::trust::plane_book::CoreTrustBook::stage`], committed by
+    /// the publishing swap), into the book the admin trust verbs decide in (the admission keeps a
     /// same-pin counterparty's state and never undoes a decision made while it reads), so no window exists in
     /// which a decision lands in a book the serving generation does not read.
     #[must_use]
