@@ -222,9 +222,11 @@ pub(crate) async fn replay_claimed(
     else {
         return false;
     };
+    // A spend of the same key binds this request when it fell inside the window before `now`, so
+    // after a detected Store restore a request whose window reaches back before it is refused.
     if !matches!(
         crate::persistence::claims::Claims::authorized(core, AUTH_REPLAY_OWNER, AUTH_REPLAY)
-            .redeem(token, expires_at)
+            .redeem_since(token, now.saturating_sub(replay.ttl_secs), expires_at)
             .await,
         Ok(crate::persistence::claims::Outcome::Claimed)
     ) {
@@ -2502,11 +2504,7 @@ async fn auth_middleware_held(
         }
 
         let method = req.method();
-        let is_mutation = method == axum::http::Method::POST
-            || method == axum::http::Method::PUT
-            || method == axum::http::Method::PATCH
-            || method == axum::http::Method::DELETE;
-        if is_mutation {
+        if crate::ratelimit::admin_request_spends_budget(&app.port_seats, method.as_str(), path) {
             let class =
                 crate::ratelimit::classify_admin_mutation(&app.port_seats, method.as_str(), path);
             let actor = principal.id.as_str();
