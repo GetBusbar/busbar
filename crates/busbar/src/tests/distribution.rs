@@ -417,6 +417,9 @@ mod admin_application_admin_hook_attachments;
 #[path = "admin_application/admin_served_surface.rs"]
 mod admin_application_admin_served_surface;
 
+#[path = "admin_application/served_matches_schema.rs"]
+mod admin_served_matches_schema;
+
 // The hook administration scenarios (OP-H4: taken from busbar-hook-webrequest line head 089dce9;
 // they test core's admin surface with the hook as its MIN-3 image, so core holds them).
 #[path = "admin_application/admin_config_history_and_overlay.rs"]

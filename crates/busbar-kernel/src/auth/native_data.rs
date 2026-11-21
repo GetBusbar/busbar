@@ -1319,6 +1319,7 @@ impl PendingData {
                         || app.config_generation.load(Ordering::Acquire)
                             != self.route.owners.chain.epoch()
                     {
+                        refused = DataRefused::Binding;
                         return Err(DataRefused::Binding);
                     }
                     let resolved = governed_key(app, &self.prepared, &self.route.owners.chain, now)
@@ -1571,6 +1572,14 @@ impl DataAuthorization {
     pub fn is_shared(&self) -> bool {
         self.prepared.is_anonymous()
     }
+
+    /// Who minted the credential this request was admitted on, when core's issuer did: its
+    /// reserved provider name and the client the grant was issued to. `None` otherwise.
+    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+        self.prepared
+            .issued()
+            .map(|issued| (super::native_chain::ISSUED, issued.client.as_str()))
+    }
 }
 
 /// Who presented a request on a core route or on no route: the engine's own credentials judged by
@@ -1821,11 +1830,23 @@ impl NativeDataAllocation {
         self.authorization.binding.request()
     }
 
+    /// Who minted the credential this request was admitted on, when core's issuer did (OAUTH-CORE
+    /// S14): the issuing provider's reserved name and the client the grant was issued to, as the
+    /// issuer asserts it. `None` for every other credential. What the unit's record seals.
+    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+        self.authorization.minted_via()
+    }
+
     /// Honour `on_exhaust: downgrade` on this unit's walk, judged by the governance book that
     /// will admit it (`RequestAllocation::with_downgrades`).
     pub fn with_downgrades(mut self, governance: Arc<crate::governance::GovState>) -> Self {
         self.allocation = self.allocation.with_downgrades(governance);
         self
+    }
+
+    /// Top up this node's fleet credit before admission (`RequestAllocation::prepare_fleet_caps`).
+    pub async fn prepare_fleet_caps(&self) {
+        self.allocation.prepare_fleet_caps().await;
     }
 
     /// Transfer the original allocation's one-shot audit registration to Node custody.

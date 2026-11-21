@@ -589,6 +589,10 @@ pub struct InstanceSpec<'a> {
 pub struct Ceilings {
     pub max_out: usize,
     pub max_out_store: usize,
+    /// A plane's output ceiling: core's inbound body cap (`limits.request_body_max_bytes`), so a plane can
+    /// answer with any body core accepted (v1.5.5). The registry takes the configured value
+    /// ([`Registry::with_plane_max_out`]).
+    pub max_out_plane: usize,
     pub sync_ceiling_us: u32,
     pub poll_ceiling_us: u32,
     pub cold_ceiling_us: u32,
@@ -596,11 +600,12 @@ pub struct Ceilings {
 }
 
 impl Ceilings {
-    /// The IF's defaults (§10.5, §10.6, §11.2): `max_out` 1 MiB (a store's 16 MiB), a sync method 50 ms, one poll
-    /// 2 s, the cold entries 5 s, 10,000 driver steps.
+    /// The IF's defaults (§10.5, §10.6, §11.2): `max_out` 1 MiB (a store's 16 MiB, a plane's the unconfigured
+    /// request body cap, 32 MiB), a sync method 50 ms, one poll 2 s, the cold entries 5 s, 10,000 driver steps.
     pub const DEFAULT: Ceilings = Ceilings {
         max_out: 1 << 20,
         max_out_store: 16 << 20,
+        max_out_plane: busbar_contract::transport::registry::DEFAULT_REQUEST_BODY_MAX_BYTES,
         sync_ceiling_us: 50_000,
         poll_ceiling_us: 2_000_000,
         cold_ceiling_us: 5_000_000,
@@ -628,6 +633,13 @@ impl Registry {
             settled: Mutex::new(HashMap::new()),
             legacy: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The configured `limits.request_body_max_bytes` as every plane's output ceiling (D_MAX_OUT is clamped at it).
+    #[must_use]
+    pub fn with_plane_max_out(mut self, bytes: usize) -> Self {
+        self.ceilings.max_out_plane = bytes;
+        self
     }
 
     /// Reserve before S7; dropping a failed candidate never returns its process ID.

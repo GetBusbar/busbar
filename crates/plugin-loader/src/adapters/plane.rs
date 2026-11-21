@@ -97,6 +97,10 @@ pub struct PlaneDescribe {
     /// across every caller scope, the oldest-written out first. `None`: the plane states none (a describe
     /// written before the item), and an LK_RETAIN STORE fails.
     pub retain_max: Option<u64>,
+    /// D_REQUIRES_SECTION*: the top-level config sections this plane requires a document to carry, in
+    /// declared order, none twice. Empty: the plane requires none (a describe written
+    /// before the item). Core refuses a document omitting one with the grammar's missing-field text.
+    pub required_sections: Vec<Box<str>>,
     /// D_CHECKED_KIND, one per kind: the scope kinds the plane checks a caller's grant under that no
     /// route's admission states. Core declares them beside the route-stated kinds. Empty: the plane
     /// states none (a describe written before the item).
@@ -418,6 +422,16 @@ pub fn decode_describe(
                 if v.value == 0 || d.retain_max.replace(v.value).is_some() {
                     return Err(bad);
                 }
+            }
+            t::D_REQUIRES_SECTION => {
+                let bad = DescribeInvalid("describe.requires_section");
+                let section = rec.text().map_err(|_| bad)?;
+                if !name_ok(section, 32, b"_")
+                    || d.required_sections.iter().any(|s| s.as_ref() == section)
+                {
+                    return Err(bad);
+                }
+                d.required_sections.push(section.into());
             }
             t::D_CHECKED_KIND => {
                 let bad = DescribeInvalid("describe.checked_kind");
