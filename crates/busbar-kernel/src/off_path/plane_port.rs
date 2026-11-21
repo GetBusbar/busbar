@@ -20,7 +20,8 @@ use crate::plane_driver::port::PortDriver;
 use crate::plane_driver::port_auth::NoTickets;
 use crate::plane_driver::port_routes::{plan, Mounted, PortRoutes, RouteRefused};
 use crate::plane_driver::timing::{
-    Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX, FORWARD_TARGET,
+    Head, Pick, Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX,
+    FORWARD_TARGET,
 };
 use crate::plane_driver::CoreAudit;
 use crate::refusal::RefusalMap;
@@ -101,7 +102,53 @@ fn bind_spans(port: &dyn PlanePort, mounted: &BTreeMap<u32, Arc<Mounted>>) -> Sp
         }
         entries.insert(*route, site(ENTRY_TARGET, name, &[]));
     }
-    Spans { forward, entries }
+    Spans {
+        forward,
+        entries,
+        heads: bind_heads(port, mounted),
+    }
+}
+
+/// The head-field rules (D_HEAD_SPAN) each mounted route reads before its own entry span, in
+/// describe order: a rule that names its span gets one field-less callsite for it, shared by
+/// every route it is read on; a rule read on no mounted route builds none. Core reads no word of
+/// a field, prefix or name.
+fn bind_heads(
+    port: &dyn PlanePort,
+    mounted: &BTreeMap<u32, Arc<Mounted>>,
+) -> BTreeMap<u32, Box<[Head]>> {
+    let mut heads: BTreeMap<u32, Vec<Head>> = BTreeMap::new();
+    for rule in port.head_spans() {
+        let routes: Vec<(u32, bool)> = rule
+            .routes
+            .iter()
+            .copied()
+            .filter(|(route, _)| mounted.contains_key(route))
+            .collect();
+        if routes.is_empty() {
+            continue;
+        }
+        let named = rule
+            .span
+            .as_deref()
+            .filter(|name| !name.is_empty() && !CORE_SPANS.contains(name))
+            .map(|name| site(ENTRY_TARGET, name, &[]));
+        let prefix: Box<[u8]> = rule
+            .prefix
+            .as_deref()
+            .map_or_else(Box::default, |prefix| prefix.as_bytes().into());
+        for (route, own) in routes {
+            heads.entry(route).or_default().push(Head {
+                field: rule.field.clone(),
+                prefix: prefix.clone(),
+                pick: if own { Pick::Own } else { Pick::Span(named) },
+            });
+        }
+    }
+    heads
+        .into_iter()
+        .map(|(route, rules)| (route, rules.into_boxed_slice()))
+        .collect()
 }
 
 /// The bound span callsites, one per distinct (target, name, fields): a plane bound again in a
@@ -175,14 +222,31 @@ pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
         .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
         .map(|name| Box::from(name.as_str()))
         .collect();
-    let known = crate::plane_driver::port::DECLARED_CARRIERS.load();
+    grow(&crate::plane_driver::port::DECLARED_CARRIERS, &named);
+}
+
+/// Declare the query carriers of one admitted auth instance (its `CF_QUERY` `D_CARRIER` fields): a query
+/// parameter no plane is lent, whichever route's chain judged the request. An empty name declares nothing.
+/// Off the request path, like [`declare_carriers`].
+pub fn declare_query_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
+    let named: Vec<Box<str>> = carriers
+        .into_iter()
+        .filter(|carrier| !carrier.is_empty())
+        .map(Box::from)
+        .collect();
+    grow(&crate::plane_driver::port::DECLARED_QUERY_CARRIERS, &named);
+}
+
+/// Add `named` to a process's declared carriers, once each: never withdrawn (closed, never open).
+fn grow(declared: &arc_swap::ArcSwap<Box<[Box<str>]>>, named: &[Box<str>]) {
+    let known = declared.load();
     if named.iter().all(|name| known.contains(name)) {
         return;
     }
     drop(known);
-    crate::plane_driver::port::DECLARED_CARRIERS.rcu(|known| {
+    declared.rcu(|known| {
         let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
-        for name in &named {
+        for name in named {
             if !grown.contains(name) {
                 grown.push(name.clone());
             }
