@@ -583,7 +583,30 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
     }
     let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys);
     facts.moves = moves_of(&files)?;
+    facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
     Ok(facts)
+}
+
+/// One row of the distribution's installed exporter table (`[package.metadata.busbar.installed-exporters]`,
+/// generated into `INSTALLED_EXPORTERS` by `src/linked_gen.rs`): an exporter 1.5.5 linked in that this
+/// distribution ships as a separately installed plugin. The root names no plugin: packaging states it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct InstalledExporter {
+    /// The plugin's identity (its manifest name), the one to install.
+    pub(crate) identity: &'static str,
+    /// The `module:` words a 1.5.5 config named it by.
+    pub(crate) words: &'static [&'static str],
+}
+
+/// `table` as the upgrade reads it ([`busbar_migrate::Moves::installed_exporters`]).
+fn installed_exporters(table: &[InstalledExporter]) -> Vec<busbar_migrate::InstalledExporter> {
+    table
+        .iter()
+        .map(|row| busbar_migrate::InstalledExporter {
+            identity: row.identity.to_owned(),
+            words: row.words.iter().map(|word| (*word).to_owned()).collect(),
+        })
+        .collect()
 }
 
 /// The boundary moves the plane images of `files` declare (ARCH-PLAN E16, ROOT-TERM-CUT G3), read
