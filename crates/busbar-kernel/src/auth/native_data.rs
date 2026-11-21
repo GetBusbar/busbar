@@ -1829,6 +1829,11 @@ impl NativeDataAllocation {
         self
     }
 
+    /// Top up this node's fleet credit before admission (`RequestAllocation::prepare_fleet_caps`).
+    pub async fn prepare_fleet_caps(&self) {
+        self.allocation.prepare_fleet_caps().await;
+    }
+
     /// Transfer the original allocation's one-shot audit registration to Node custody.
     pub fn take_audit_registration(
         &mut self,

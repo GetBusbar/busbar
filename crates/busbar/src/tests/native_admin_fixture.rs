@@ -773,6 +773,9 @@ impl Prepared {
             Arc::clone(&plan),
             Arc::clone(&node),
             Arc::clone(&observers),
+            services
+                .kernel()
+                .expect("the serving kernel the admin trust verbs decide in"),
         );
         app.root_rules = Arc::new(
             rules
