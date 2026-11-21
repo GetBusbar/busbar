@@ -827,7 +827,7 @@ impl Node {
             if native
                 .terminal
                 .as_mut()
-                .is_none_or(|terminal| terminal.complete(&self.gauge).is_err())
+                .is_none_or(|terminal| terminal.complete(&self.inflight, &self.gauge).is_err())
             {
                 return false;
             }
