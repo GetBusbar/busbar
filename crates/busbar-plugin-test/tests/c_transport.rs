@@ -225,19 +225,19 @@ fn each_acceptance_bit_admits_exactly_what_it_names() {
 }
 
 #[test]
-#[ignore = "owner: W1-K7; the booted registry half runs as `transport_plaintext_refused_at_check_every_kind`. Remaining: (a) the full BUSBAR-3160 frame of TRANSPORT-SECURITY-POLICY §6 (`(<class>, plaintext)`, the two fixes and the printed `insecure_transport` line with the instance path and config path): `judge_endpoints` (plugin-loader instance.rs) renders only the first clause and no kernel code renders the rest; (b) the boot, `--check-config` and admin DRY_RUN halves: no boot, CLI or admin path calls `Registry::check`/`check_endpoints` on dev (the admin half is W1-K8C, `admin_dry_run_runtime_transport_and_health`)"]
+#[ignore = "owner: W1-K7 (W1-K8C for the admin half). Re-checked 2026-11-21: the booted registry half runs as `transport_plaintext_refused_at_check_every_kind`, the frame (both fixes and the printed line, plugin-loader instance.rs `plaintext_refusal`) as busbar-plugin-loader `transport_endpoint_tests::transport_plaintext_refused_at_check`, boot calls `Registry::check` (root boot/walk.rs) and `--check-config` refuses BUSBAR-3160 (dist/default cli_validate.rs). Remaining: the frame names the instance block but not the config file (`<config path>`, policy §6: no caller passes it to `plaintext_refusal`), and no admin DRY_RUN path calls `Registry::check`/`check_endpoints`"]
 fn transport_plaintext_refused_at_check() {
     todo!("owner: W1-K7 (C-TRANSPORT)")
 }
 
 #[test]
-#[ignore = "owner: W1-C1A (with W1-K8C for the admin half). Remaining: BUSBAR-3162 once per boot and reload is logged only for plane seats (busbar root/plane_seats.rs); no boot opens the other kinds through the MIN-3 Registry (min3_boot configured(), OUTSTANDING rows 7 to 10); `config.insecure_transport_accepted` waits for MR !2617 (audit actions); `inst.runtime.transport` and the `transport` health check are absent from busbar-core-admin; the self-signed TLS dial is the connector's (`HostNeeds::open` over `ConnectorIo`), with no harness here"]
+#[ignore = "owner: W1-C1A (W1-K8C for the admin half). Re-checked 2026-11-21: BUSBAR-3162 at every boot and kept reload for every non-plane kind runs as busbar-kernel `config::min3::tests::a_store_acceptance_is_logged_and_audited` and its siblings; `config.insecure_transport_accepted` is catalogued (`audit_actions_catalogue`). Remaining: `inst.runtime.transport` and the `transport` health check (status degraded under an acceptance) are absent from busbar-core-admin (v1/json/kinds.rs `runtime_of`, `health_of`), and the self-signed TLS dial of the same instance fails with no BUSBAR-3161 text (rendered nowhere)"]
 fn transport_accept_plaintext_visible() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
 }
 
 #[test]
-#[ignore = "owner: W1-K8C. Remaining: `config.insecure_transport_accepted` and `egress.insecure_transport_refused` in AUDIT_ACTIONS / `x-busbar-audit-actions` wait for MR !2617 to land on dev; `inst.runtime.transport`, the `transport` health check and an admin DRY_RUN that calls `Registry::check_endpoints` are absent from busbar-core-admin"]
+#[ignore = "owner: W1-K8C. Re-checked 2026-11-21: the three audit actions are catalogued (`audit_actions_catalogue`). Remaining: `inst.runtime.transport` and the `transport` health check are absent from busbar-core-admin (v1/json/kinds.rs `runtime_of`, `health_of`), and no admin DRY_RUN calls `Registry::check_endpoints`"]
 fn admin_dry_run_runtime_transport_and_health() {
     todo!("owner: W1-K8C (C-TRANSPORT)")
 }
@@ -523,13 +523,13 @@ fn endpoint_record_decode() {
 }
 
 #[test]
-#[ignore = "owner: W1-C1A. (a), a declared-TLS_INBAND instance's TLS_NONE OPEN DENIED before DNS, audited, no connect, runs as busbar_core_connector::need::need_host::transport_need_time_refusal_is_the_gates. Remaining: (b) core turning a Need refusal during `open` into its own BUSBAR-3160 CONFIG refusal (policy §3 \"At the Need\") is not on dev: plugin-loader chains.rs `open_instance` returns the plugin's answer and BUSBAR-3160 is rendered only by `judge_endpoints` at check"]
+#[ignore = "owner: W1-C1A. Re-checked 2026-11-21: (a), a declared-TLS_INBAND instance's TLS_NONE OPEN DENIED before DNS, audited, no connect, runs as busbar_core_connector::need::need_host::transport_need_time_refusal_is_the_gates. Remaining: (b) core turning a Need refusal during `open` into its own BUSBAR-3160 CONFIG refusal (policy §3 \"At the Need\"): the loader's open path (plugin-loader instance.rs) returns the plugin's answer, and BUSBAR-3160 is rendered only at check (`plaintext_refusal`)"]
 fn transport_need_time_authoritative() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
 }
 
 #[test]
-#[ignore = "owner: W1-C1A. Remaining: the BUSBAR-3161 refusal is rendered nowhere on dev (only named in plugin-loader instance.rs `judge_endpoints`' doc); the self-signed server dial with `trust_anchors` / `destinations[].verify: pin` (kernel config/tls.rs `TlsDestinationCfg.verify`) is the connector's TLS dial (`HostNeeds::open` over `ConnectorIo`), with no harness here"]
+#[ignore = "owner: W1-C1A. Re-checked 2026-11-21: `destinations[].verify: pin` parses and refuses an empty pin set (busbar-kernel config tls_cfg_tests) and the dial verifies the pin (connector tls/client.rs `PinnedKeyVerifier`). Remaining: the BUSBAR-3161 refusal (policy §6, the TLS-dial twin of BUSBAR-3160 with the rustls reason and the `accept: unverified_tls` line) is rendered nowhere; a self-signed dial during open fails with the connector's text"]
 fn transport_verify_options() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
 }
@@ -582,13 +582,13 @@ fn audit_actions_catalogue() {
 }
 
 #[test]
-#[ignore = "owner: W1-K9. The plan, stamp and byte-for-byte carry half runs in busbar-migrate's own `src/tests/steps_tests.rs::upgrade_from_155_shape_carries_acceptance` over its public `plan` (base config 1d, overlay hook 1c, overlay named map). Remaining: the \"boots\" half, the gateway booting the planned config through the MIN-3 Registry (min3_boot configured(), OUTSTANDING rows 7 to 10)"]
+#[ignore = "owner: W1-K9. Re-checked 2026-11-21: the plan, stamp and byte-for-byte carry half runs in busbar-migrate's own `src/tests/steps_tests.rs::upgrade_from_155_shape_carries_acceptance` over its public `plan` (base config 1d, overlay hook 1c, overlay named map). Remaining: the \"boots\" half, a root-crate test booting the planned config (beside root tests/migrate_seam.rs); this crate has no busbar-migrate edge"]
 fn upgrade_from_155_shape_carries_acceptance() {
     todo!("owner: W1-K9 (C-TRANSPORT)")
 }
 
 #[test]
-#[ignore = "owner: W1-C1A. Remaining: K7's listing of a transport instance's core-known client endpoints (its `ws://`/h2c upstreams from core config) at check is not on dev: `check_endpoints` (plugin-loader instance.rs) judges only the ENDPOINT records the plugin's own `check` declared; BUSBAR-3161 and the self-signed `wss://` dial are the connector's, with no harness here. The transport fixture (`min3_endpoints::transport`) is ready"]
+#[ignore = "owner: W1-C1A. Re-checked 2026-11-21: `check_endpoints` (plugin-loader instance.rs) judges only the ENDPOINT records the plugin's own `check` declared; the transport instance's core-known client endpoints (its `ws://`/h2c upstreams from core config) are listed nowhere at check, and BUSBAR-3161 for the self-signed `wss://` dial is rendered nowhere. The transport fixture (`min3_endpoints::transport`) is ready"]
 fn transport_instance_client_dial() {
     todo!("owner: W1-C1A (C-TRANSPORT)")
 }
