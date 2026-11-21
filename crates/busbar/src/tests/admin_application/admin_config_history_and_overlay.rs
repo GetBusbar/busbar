@@ -167,12 +167,10 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
     let list = versions["items"].as_array().unwrap();
     assert_eq!(list.len(), 3, "boot + register + delete: {versions}");
     assert_eq!(list[0]["version"], 2);
-    assert!(
-        list[0]["summary"]
-            .as_str()
-            .unwrap()
-            .contains("hook.delete hook:rbk")
-    );
+    assert!(list[0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("hook.delete hook:rbk"));
     assert_eq!(list[0]["principal"], "admin");
 
     let diff: json::Value = admin(client.get(format!(
@@ -390,7 +388,8 @@ async fn test_admin_v1_config_plane_golden_path() {
     // reports it as `version`. Persistence is the core/durability state (docs/migration-1.6.md).
     assert_eq!(get("/api/v1/admin/config".into()).await["version"], 0);
     assert_eq!(
-        get("/api/v1/admin/kinds/core/instances/durability".into()).await["state"]["store"]["persistence"],
+        get("/api/v1/admin/kinds/core/instances/durability".into()).await["state"]["store"]
+            ["persistence"],
         true
     );
 
@@ -408,21 +407,17 @@ async fn test_admin_v1_config_plane_golden_path() {
         .unwrap();
     assert_eq!(created.status().as_u16(), 201);
 
-    assert!(
-        get("/api/v1/admin/hooks".into()).await["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|h| h["name"] == name)
-    );
+    assert!(get("/api/v1/admin/hooks".into()).await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["name"] == name));
     assert_eq!(get("/api/v1/admin/config".into()).await["version"], 1);
-    assert!(
-        busbar_kernel::config::overlay::read_async(&overlay)
-            .await
-            .unwrap()
-            .hooks
-            .contains_key(name)
-    );
+    assert!(busbar_kernel::config::overlay::read_async(&overlay)
+        .await
+        .unwrap()
+        .hooks
+        .contains_key(name));
 
     assert!(
         get(format!("/api/v1/admin/audit?resource=hook:{name}")).await["items"]
@@ -448,13 +443,11 @@ async fn test_admin_v1_config_plane_golden_path() {
         0
     );
     assert_eq!(get("/api/v1/admin/config".into()).await["version"], 2);
-    assert!(
-        !busbar_kernel::config::overlay::read_async(&overlay)
-            .await
-            .unwrap()
-            .hooks
-            .contains_key(name)
-    );
+    assert!(!busbar_kernel::config::overlay::read_async(&overlay)
+        .await
+        .unwrap()
+        .hooks
+        .contains_key(name));
 
     handle.abort();
     handle.abort();

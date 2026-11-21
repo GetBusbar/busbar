@@ -475,7 +475,7 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
-    document["hooks"] = json::json!({"g": {"module": "webrequest", "insecure_transport": {"accept": "plaintext", "reason": "loopback test hook"}, "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
+    document["hooks"] = json::json!({"g": {"module": "webrequest", "settings": {"url": "http://127.0.0.1:1/"}, "kind": "gate", "timeout_ms": 5, "on_error": "weighted", "prompt": "no", "user": "no", "priority": 0}});
     document["pools"]["hooks"] = json::json!(["g"]);
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
@@ -524,41 +524,31 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
 
     assert_eq!(body["version"], 0, "fresh config is version 0");
     assert!(body["auth"]["chain"].is_array());
-    assert!(
-        body["pools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["name"] == "p")
-    );
-    assert!(
-        body["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["model"] == "m")
-    );
-    assert!(
-        body["providers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["provider"] == "prov")
-    );
-    assert!(
-        body["hooks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|h| h["name"] == "g")
-    );
-    assert!(
-        body["global_hooks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n == "g")
-    );
+    assert!(body["pools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "p"));
+    assert!(body["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["model"] == "m"));
+    assert!(body["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["provider"] == "prov"));
+    assert!(body["hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["name"] == "g"));
+    assert!(body["global_hooks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n == "g"));
 
     for needle in ["admintok", "client_tokens", "api_key", "secret"] {
         assert!(
