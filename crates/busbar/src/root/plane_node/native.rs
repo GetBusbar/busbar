@@ -108,26 +108,6 @@ impl NativeNodeHandle {
 }
 
 impl Node {
-    /// Bind one native serving generation's money seam for the exit walk. Called where the
-    /// generation is composed, before any of its units opens. Binding the same seam again is a
-    /// no-op; seams already destroyed are dropped here, so the list is as long as the generations
-    /// that still hold a unit.
-    pub(crate) fn bind_native_money(&self, money: &Arc<busbar_kernel::plane_driver::PlaneMoney>) {
-        let mut held = self
-            .native_money
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        held.retain(|seen| seen.strong_count() != 0);
-        if !held
-            .iter()
-            .any(|seen| std::ptr::eq(seen.as_ptr(), Arc::as_ptr(money)))
-        {
-            held.push(Arc::downgrade(money));
-        }
-    }
-}
-
-impl Node {
     pub(crate) fn native_pending(&self) -> usize {
         self.lost
             .lock()
@@ -657,6 +637,28 @@ impl Node {
         for (class, key, call) in candidates.into_iter().flatten() {
             if self.advance_native(&durability, class, key, call).await {
                 retired += 1;
+            }
+        }
+        retired
+    }
+
+    /// ONE SWEEP OF THE BOOK (SPEED-CHATCAP): bounded pulses from `cursor` until the cursor
+    /// passes the book's end, at most enough of them to cover every entry the book held when the
+    /// sweep began (plus one, for a resumed cursor). Each pulse still examines at most the adopted
+    /// 64 candidates under its own lock; the sweep only chains them, so one tick or one wake
+    /// retires every entry that is ready. A single pulse a tick retired at most 64 finished
+    /// calls a second, each holding its request's admission until then: a faster caller filled
+    /// the data listeners' places with finished calls and was answered 503 "at capacity".
+    pub(crate) async fn drive_native_sweep(&self, cursor: &mut Option<u64>) -> usize {
+        let pulses = self
+            .terminal_pending()
+            .div_ceil(NATIVE_PULSE_CANDIDATES)
+            .saturating_add(1);
+        let mut retired = 0;
+        for _ in 0..pulses {
+            retired += self.drive_native(cursor).await;
+            if cursor.is_none() {
+                break;
             }
         }
         retired
