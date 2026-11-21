@@ -265,17 +265,35 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         serve(&client, addr, "no-such-model", false, CALLS).await;
         let (refused, refused_held) = settled_heap(&fixture).await;
         busbar_contract::size_census::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
-        for (stack, count) in busbar_contract::size_census::take_stacks().iter().take(12) {
-            println!("native_retained_memory: 192B stack x{count}:\n{stack}");
+        let refused_stacks = busbar_contract::size_census::take_stacks();
+        for (stack, count) in refused_stacks.iter().take(12) {
+            println!("native_retained_memory: refused live 192B stack x{count}:\n{stack}");
         }
         let refused_sizes = busbar_contract::size_census::snapshot();
         let per_refused = (refused - warm) / CALLS as i128;
         let warm = refused;
+        busbar_contract::size_census::TRACE.store(true, std::sync::atomic::Ordering::Relaxed);
         serve(&client, addr, POOL, true, CALLS).await;
         let served_unsettled = live_heap();
         let unsettled_sizes = busbar_contract::size_census::snapshot();
         let (last, last_held) = settled_heap(&fixture).await;
         let last_sizes = busbar_contract::size_census::snapshot();
+        busbar_contract::size_census::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
+        let served_stacks = busbar_contract::size_census::take_stacks();
+        for (stack, count) in served_stacks.iter().take(12) {
+            println!("native_retained_memory: served live 192B stack x{count}:\n{stack}");
+        }
+        // DIAGNOSTIC (RSS-PER-CALL, removed before landing): the most retained stacks lead the
+        // failure so its first line names them.
+        let top = |stacks: &[(String, u32)]| {
+            stacks.first().map_or_else(
+                || "none".to_owned(),
+                |(stack, count)| {
+                    format!("x{count} {}", busbar_contract::size_census::headline(stack))
+                },
+            )
+        };
+        let (refused_top, served_top) = (top(&refused_stacks), top(&served_stacks));
         // Idle: nothing served, nothing to settle; whatever grows now grows with time.
         tokio::time::sleep(Duration::from_secs(5)).await;
         let idle = live_heap();
@@ -309,7 +327,8 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         println!("native_retained_memory: {per_call} B a served call");
         assert!(
             per_call < PER_CALL_BOUND,
-            "each served call left {per_call} B of live heap behind (bound {PER_CALL_BOUND} B; a \
+            "live 192B: refused {refused_top} | served {served_top} | each served call left \
+             {per_call} B of live heap behind (bound {PER_CALL_BOUND} B; a \
              refused call {per_refused} B): \
              {warm} B after {WARM} calls ({warm_held}), {last} B after {CALLS} more \
              ({last_held})"
