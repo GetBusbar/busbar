@@ -356,6 +356,7 @@ async fn admitted_initial_store_build_retains_its_resolver_and_runtime_requires_
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {}, "auth": {"chain": []},
+        "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "store": {"module": module, "settings": crate::root::test_plugins::application_store_settings(&directory)},
     }), &crate::root::boot::axis_test_grammar()).expect("actual Store deployment parses");
     let cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
