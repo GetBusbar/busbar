@@ -325,11 +325,11 @@ fn record(scope: Scope) -> RouteRecord {
 }
 
 #[test]
-fn a_restricted_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
+fn a_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
     let mcp = record(Scope::walk_and_selected("mcp_server", &["mcp_tool"]));
     assert!(
-        holds_record_scope(&mcp, &key_with(None)),
-        "an unrestricted key"
+        !holds_record_scope(&mcp, &key_with(None)),
+        "a key that states no grant list reaches nothing (ARCH-DECISIONS 7, deny by default)"
     );
     assert!(holds_record_scope(
         &mcp,
