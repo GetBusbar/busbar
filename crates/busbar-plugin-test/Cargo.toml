@@ -46,6 +46,14 @@ name = "issuer_squat_plane"
 path = "tests/fixtures/issuer_squat_plane.rs"
 crate-type = ["cdylib"]
 
+# The replacement hook image (P095-25) as a dropped-in cdylib: a second hook, distinct from every product hook, so
+# dist/default's admin hook replacement test swaps a live hook's module. `scripts/test-libs.sh` builds it
+# (BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB). Never a row of dist/default; never in a release build.
+[[example]]
+name = "replacement_hook"
+path = "tests/fixtures/replacement_hook.rs"
+crate-type = ["cdylib"]
+
 [[test]]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
