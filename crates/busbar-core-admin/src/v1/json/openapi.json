@@ -4477,6 +4477,14 @@
           "auth": {
             "$ref": "#/components/schemas/AuthView"
           },
+          "config_digest": {
+            "description": "The digest of the effective configuration of this read's generation (see\n`InfoView.config_digest`): compare it with a desired configuration's digest to detect\ndrift. Null when the generation captured no configured view.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "config_generation": {
             "description": "The durable config generation at the time of this read (see `InfoView.config_generation`):\nthe number inside the config-plane ETag, and the one to compare across reads and restarts.",
             "format": "uint64",
@@ -4534,6 +4542,7 @@
         "required": [
           "version",
           "config_generation",
+          "config_digest",
           "auth",
           "planes",
           "providers",
@@ -5359,6 +5368,14 @@
             "$ref": "#/components/schemas/BuildInfo",
             "description": "What this binary was compiled with: the proof that the plugin surface is the binary's, not\nconfiguration's."
           },
+          "config_digest": {
+            "description": "The digest of the effective configuration this generation runs: lowercase hex SHA-256 of\nthe canonical (key-sorted) JSON of its sanitized configured view, where a secret is only\nits reference, never its value. The same on a reload of the same configuration, changed by\na change to any section; equal to `GET /config` `config_digest` of the same generation.\nNull when the generation captured no configured view.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "config_generation": {
             "description": "The durable config generation (ADMIN-API-1.6 6.1): advanced in the Store before every\npublication, so it never repeats across restarts. The ETag of every config resource is\n`\"<deployment_id>.<config_generation>\"`. This is not the per-process `config_version`\ncounter that mutation responses carry; compare this one to learn whether the configuration\nchanged.",
             "format": "uint64",
@@ -5443,6 +5460,7 @@
           "incarnation",
           "started_at_ms",
           "config_generation",
+          "config_digest",
           "warnings",
           "crypto"
         ],
