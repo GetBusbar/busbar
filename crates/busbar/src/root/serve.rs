@@ -23,6 +23,26 @@ pub(crate) fn compose(
     app: &busbar_kernel::state::App,
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
 ) -> Arc<Services> {
+    Services::serving(Arc::new(kernel(dest, app, core)))
+}
+
+/// A reload's kernel services ([`compose`]) judging and deciding in `trust`'s trust book: the one the
+/// admin trust verbs decide in ([`admin_trust`]), so a decision made at any time is the serving
+/// generation's at once (A2T-RELOAD).
+pub(crate) fn compose_next(
+    dest: Arc<dyn DestJudge>,
+    app: &busbar_kernel::state::App,
+    core: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    trust: &KernelServices,
+) -> Arc<Services> {
+    Services::serving(Arc::new(kernel(dest, app, core).sharing_trust_book(trust)))
+}
+
+fn kernel(
+    dest: Arc<dyn DestJudge>,
+    app: &busbar_kernel::state::App,
+    core: Arc<busbar_kernel::persistence::facade::CoreStore>,
+) -> KernelServices {
     let signer = app.governance.clone().map(|gov| gov as Arc<dyn SignKey>);
     let tickets = app.governance.as_ref().map(|governance| {
         Arc::new(GenerationTickets {
@@ -30,7 +50,7 @@ pub(crate) fn compose(
             block_max_ttl_secs: app.mint_policy.block_max_ttl_secs,
         }) as Arc<dyn busbar_kernel::host_services::TicketPress>
     });
-    let kernel = KernelServices::from_inputs(busbar_kernel::host_services::CoreServicesInputs {
+    KernelServices::from_inputs(busbar_kernel::host_services::CoreServicesInputs {
         persistence: core,
         pool: Arc::new(BlockingPool::new(
             tokio::runtime::Handle::current(),
@@ -50,8 +70,7 @@ pub(crate) fn compose(
         )),
         disk: crate::root::linked::disk_lane(),
     })
-    .with_mono_clock(Arc::new(busbar_kernel::store::monotonic_ns));
-    Services::serving(Arc::new(kernel))
+    .with_mono_clock(Arc::new(busbar_kernel::store::monotonic_ns))
 }
 
 /// Mint authority retained by the serving generation that admitted the unit.
@@ -142,7 +161,9 @@ impl Services {
 
 /// THE ONE TRUST BINDING (TRUST-ADMIN-PRODUCER-DESIGN r3 §2.2): the serving kernel twice, as the
 /// admin governance's decide-capable handle and as the read-only handle the `AppHandle` carries.
-/// Bootstrap services have neither.
+/// Bootstrap services have neither. Every reload's kernel judges in this kernel's trust book
+/// ([`compose_next`]), so the admin verbs always decide in the book the serving generation reads,
+/// at every swap, with no second book (A2T-RELOAD).
 pub(crate) fn admin_trust(
     services: &Services,
 ) -> (

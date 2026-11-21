@@ -21,9 +21,6 @@
 //! would go on (BUDGET-CUT: [`super::port_session::within_budget`], refused `R_BUDGET`): the crossing
 //! report is billed as stated (the ceiling never rewrites what the provider stated), nothing after it is
 //! served or billed. A session whose crossing report is its last (its END piece) simply ends.
-//!
-//! Not done here (PLANE-DRIVER.md): intents a plane states in a `FROM_UPSTREAM` piece answer are not resolved (the
-//! feed in `port_upstream` takes no resolver).
 
 use busbar_plugin_abi::fail::fact::FACT_UNSENT;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
@@ -720,17 +717,34 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
     model: &str,
     members: &mut M,
     send: &mut S,
-    (carrier, dialect, effects): (Option<&CarrierSession>, &str, &dyn Effects),
+    (carrier, dialect, resolver, effects): (
+        Option<&CarrierSession>,
+        &str,
+        &Resolver<'_>,
+        &dyn Effects,
+    ),
 ) -> Result<(Attempted, WalkEnd), SessionError> {
     match carrier {
         Some(carrier) => {
             let mut mapped = Mapped::new(members, &carrier.map);
-            let walked =
-                run_attempts(task, wants, dialect, model, &mut mapped, send, effects).await?;
+            let walked = run_attempts(
+                task,
+                wants,
+                dialect,
+                model,
+                &mut mapped,
+                send,
+                resolver,
+                effects,
+            )
+            .await?;
             Ok((walked, WalkEnd::of(&mapped)))
         }
         None => {
-            let walked = run_attempts(task, wants, dialect, model, members, send, effects).await?;
+            let walked = run_attempts(
+                task, wants, dialect, model, members, send, resolver, effects,
+            )
+            .await?;
             Ok((walked, WalkEnd::of(&*members)))
         }
     }
@@ -767,7 +781,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 return Err(SessionError::NotDriven);
             };
             let model = wants.member.clone().unwrap_or_default();
-            let seams = (drive.carrier, drive.dialect, drive.effects);
+            let seams = (drive.carrier, drive.dialect, drive.resolver, drive.effects);
             let walked = walk(task, &wants, &model, &mut *members, &mut *send, seams).await;
             drive.members = Some(members);
             drive.send = Some(send);
