@@ -277,13 +277,39 @@ pub(crate) fn linked_provider_planes(
 /// grammar and their provider planes), so a configuration resolved from it carries the provider
 /// catalogs its plane blocks resolve to (the llm plane's models and pools are served from them).
 pub(crate) fn boot_read(document: serde_json::Value) -> Result<config::DeployCfg, Vec<String>> {
-    crate::dist_root_install::install();
-    let process = crate::root::boot::images::process().expect("the process plugin resources");
     let plugins = config::PluginsCfg {
         enabled: false,
         ..Default::default()
     };
-    let input = config::grammar::PhaseOneIn::of(&plugins);
+    read_admitted_under(document, &plugins)
+}
+
+/// The boot read of a deployment that is built under `plugins`: the document states that very
+/// plugin policy, and its read is admitted under it, so the build judges the policy its read
+/// was admitted under (a read admitted under another policy is refused at build).
+pub(crate) fn boot_read_under(
+    document: serde_json::Value,
+    plugins: &config::PluginsCfg,
+) -> Result<config::DeployCfg, Vec<String>> {
+    let mut document =
+        busbar_contract::json::to_value(&document).map_err(|e| vec![e.to_string()])?;
+    if document["plugins"].is_null() {
+        document["plugins"] = crate::root::test_plugins::config_document(plugins);
+    }
+    read_admitted_under(&document, plugins)
+}
+
+fn read_admitted_under<'de, D>(
+    document: D,
+    plugins: &config::PluginsCfg,
+) -> Result<config::DeployCfg, Vec<String>>
+where
+    D: serde::Deserializer<'de>,
+    D::Error: std::fmt::Display,
+{
+    crate::dist_root_install::install();
+    let process = crate::root::boot::images::process().expect("the process plugin resources");
+    let input = config::grammar::PhaseOneIn::of(plugins);
     let read = crate::root::boot::images::prepare(&process, &input)
         .and_then(|images| images.prepared_read(&input))
         .map(std::sync::Arc::new)
