@@ -57,11 +57,6 @@ pub type ReferenceResolver<'a> =
 /// Settings and ordered sealed credential slots prepared for a kind's lending ABI.
 pub type LentSettings = (ResolvedSettings, Vec<crate::Secret<Vec<u8>>>);
 
-pub(crate) enum ReferenceDelivery<'a> {
-    Retain,
-    Strip(&'a str),
-}
-
 /// A borrowed document view issued only with concrete kernel authority.
 /// The view preserves authored JSON; creating it grants access equivalent to a guarded-byte borrow.
 ///
@@ -408,23 +403,14 @@ impl ResolvedSettings {
         sources: &crate::secret_ref::Sugars,
         owner: &str,
         resolve: &ReferenceResolver<'_>,
-        delivery: ReferenceDelivery<'_>,
+        field_base: &str,
     ) -> Result<LentSettings, String> {
-        let prefix = match delivery {
-            ReferenceDelivery::Retain => format!("secrets.{owner}.settings"),
-            ReferenceDelivery::Strip(_) => "settings".to_owned(),
-        };
+        let prefix = "settings";
         let mut settings = self.0.clone();
         canonicalize(&mut settings.0, sources)?;
         if let Some(at) = crate::secret_fields::undeclared_reference(&settings.0, declared) {
             return Err(crate::secret_fields::undeclared_refusal(
-                &format!(
-                    "{}.{at}",
-                    match delivery {
-                        ReferenceDelivery::Retain => prefix.as_str(),
-                        ReferenceDelivery::Strip(base) => base,
-                    }
-                ),
+                &format!("{field_base}.{at}"),
                 owner,
             ));
         }
@@ -443,7 +429,7 @@ impl ResolvedSettings {
         let secrets = crate::secret_fields::lend(
             &mut settings.0,
             declared,
-            matches!(delivery, ReferenceDelivery::Retain),
+            false,
             |at, value| value.map_or(Ok(crate::Secret::default()), |value| reference(at, value)),
             reference,
         )?;
@@ -907,12 +893,6 @@ pub(crate) mod guarded_reader {
             result.map_err(E::custom)?;
             Ok(decoded)
         }
-
-        /// Refuse the string serde read as `masked` unless it decodes, copying it nowhere.
-        pub(crate) fn validated<E: Error>(self, masked: &str) -> Result<(), E> {
-            let raw = self.raw::<E>(masked)?;
-            decode(raw, &mut Discard).map_err(E::custom)
-        }
     }
 
     /// An actual object key, or serde_json's synthetic arbitrary-precision number tag.
@@ -994,13 +974,6 @@ pub(crate) mod guarded_reader {
         fn put(&mut self, text: &str) {
             self.push_str(text);
         }
-    }
-
-    /// A [`Sink`] that keeps nothing: validation alone.
-    struct Discard;
-
-    impl Sink for Discard {
-        fn put(&mut self, _: &str) {}
     }
 
     /// Decode the JSON string contents `raw` (between its quotes) into `out`, refusing what

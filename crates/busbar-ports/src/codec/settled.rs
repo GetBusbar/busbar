@@ -135,19 +135,26 @@ fn settled_records(mut recs: Records<'_>) -> Result<Option<SettledOut<'_>>, RecE
     }))
 }
 
-/// The settled part judged against the open's purpose. A canonical open may not answer CORE_CFG. A converting
-/// open that answers no CONFIG is "unchanged" (#432): `Ok(None)`, and the caller settles the bag as bound.
+/// The settled part judged against the open's purpose. A canonical open may answer no CORE_CFG but
+/// TRUST_APPROVAL: a plane converting an older section of a stamped document (the operator's root written inline)
+/// hands the root back for core to file, and core files it only beside that conversion
+/// (`busbar_migrate::apply_settled`); every other section refuses. A converting open that answers no CONFIG is
+/// "unchanged" (#432): `Ok(None)`, and the caller settles the bag as bound.
 pub fn for_purpose<'a>(
     recs: Records<'a>,
     converting: bool,
 ) -> Result<Option<SettledOut<'a>>, RecErr> {
     let out = settled_records(recs)?;
-    match (&out, converting) {
-        (Some(out), false) if !out.core_cfg.rest().is_empty() => {
-            Err(RecErr::Unknown(tag::CORE_CFG))
+    if let (Some(settled), false) = (&out, converting) {
+        for rec in Records::new(settled.core_cfg.rest()) {
+            let rec = rec?;
+            let (head, _) = rec.pod_tail::<CoreCfgRec>()?;
+            if head.section != core_cfg::TRUST_APPROVAL {
+                return Err(RecErr::Unknown(tag::CORE_CFG));
+            }
         }
-        _ => Ok(out),
     }
+    Ok(out)
 }
 
 #[cfg(test)]

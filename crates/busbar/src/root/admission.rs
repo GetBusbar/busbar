@@ -109,7 +109,6 @@ impl PluginAdmission for RootAdmission {
         &self,
         tarball: &[u8],
         _config_path: &std::path::Path,
-        _provider_urls: &[String],
     ) -> Result<bool, Refusal> {
         // The bootstrap selection read a dropped-in transport or plane door's Statement. Every
         // plugin is a MIN-3 image now: no dropped-in door is selected for the bootstrap, and the

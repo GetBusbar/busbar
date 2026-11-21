@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-4006: Auth chain panicked (request denied fail-closed)"
+title: "BUSBAR-4006: Auth chain panicked (request denied fail-closed) — RETIRED"
 description: "What Busbar error BUSBAR-4006 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-4006
 ---
 
 **Area:** Auth & identity (4xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The auth chain's blocking task panicked, so busbar denies the request fail-closed rather than admit an unverified credential. A panicking chain is a plugin bug. Warned once on entry to the panicking state; recurrence logs at debug.
+RETIRED. Nothing emits this code: it came from the join of the kernel router auth chain's blocking task, which is deleted. The native data chain runs on the async path with no such task to join. A panicking login plugin still reports as BUSBAR-4003.
 
 ## How to fix it
 
-Fix the auth plugin — a panic in the chain is a bug in one of its modules. Capture the logged error and the plugin's own logs; requests are denied until it is corrected.
+Nothing emits this code. See BUSBAR-4003.
 
 ---
 

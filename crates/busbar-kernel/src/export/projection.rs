@@ -73,6 +73,7 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
             F::Actor,
             F::Resource,
             F::Outcome,
+            F::NodeId,
         ],
 
         ExportStream::Costs
@@ -84,6 +85,17 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
     }
 }
 
+/// The streams whose records carry the unit's label facts as `attr.<name>` members
+/// (docs/plugin-interface-1.6-growth.md, Export: "`attr.<key>` (one per FK_LABEL fact, opaque
+/// key/value)"): the per-request log, the one per-request record this release produces.
+pub(crate) const ATTR_STREAMS: &[ExportStream] = &[ExportStream::Logs];
+
+/// The prefix of a label fact's member name: `attr.<name>`, the name its plane declared.
+pub(crate) const ATTR_PREFIX: &str = "attr.";
+
+/// The name a record's read amendment states for its label members, whatever their names.
+pub(crate) const ATTR_MEMBERS: &str = "attr.*";
+
 /// One sink's PROJECTION: the streams it subscribes to and the fields it is granted, as two dense
 /// bitmasks. `Copy` and pointer-free, so the request-finish path reads it with an `AND`+compare.
 ///
@@ -93,6 +105,9 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
 pub(crate) struct Projection {
     streams: u16,
     fields: u64,
+    /// The sink is granted the unit's label facts (`attr.<name>`, one member per FK_LABEL fact
+    /// its plane stated) on the streams that carry them ([`ATTR_STREAMS`]).
+    attrs: bool,
 }
 
 impl Projection {
@@ -122,6 +137,21 @@ impl Projection {
         self.wants_stream(stream) && self.fields & (1u64 << field.bit()) != 0
     }
 
+    /// This projection with the label facts granted: a sink that names no `fields:` takes the
+    /// streams' produced defaults, and a stream that carries labels carries them among those.
+    pub(crate) fn with_attrs(self) -> Projection {
+        Projection {
+            attrs: true,
+            ..self
+        }
+    }
+
+    /// Whether a `stream` record built to this projection carries the unit's label facts.
+    #[inline]
+    pub(crate) fn grants_attrs(self, stream: ExportStream) -> bool {
+        self.attrs && self.wants_stream(stream) && ATTR_STREAMS.contains(&stream)
+    }
+
     #[cfg(test)]
     pub(crate) fn is_empty(self) -> bool {
         self.streams == 0
@@ -132,6 +162,7 @@ impl Projection {
         Projection {
             streams: self.streams | other.streams,
             fields: self.fields | other.fields,
+            attrs: self.attrs || other.attrs,
         }
     }
 
@@ -245,11 +276,17 @@ fn rank_bit(index: usize) -> u128 {
 pub(crate) struct Members {
     fields: u64,
     span: bool,
+    /// The record carries label members (`attr.<name>`): named [`ATTR_MEMBERS`].
+    attrs: bool,
 }
 
 impl Members {
     pub(crate) fn names(self) -> MemberNames {
-        MemberNames { held: self, at: 0 }
+        MemberNames {
+            held: self,
+            at: 0,
+            attrs_due: self.attrs,
+        }
     }
 
     fn holds(self, member: Member) -> bool {
@@ -264,6 +301,8 @@ impl Members {
 pub(crate) struct MemberNames {
     held: Members,
     at: usize,
+    /// The label members are still to be named, where their prefix sorts among the others.
+    attrs_due: bool,
 }
 
 impl Iterator for MemberNames {
@@ -271,10 +310,17 @@ impl Iterator for MemberNames {
 
     fn next(&mut self) -> Option<&'static str> {
         while let Some(member) = MEMBER_ORDER.0.get(self.at).copied() {
+            if self.attrs_due && member.name() > ATTR_PREFIX {
+                self.attrs_due = false;
+                return Some(ATTR_MEMBERS);
+            }
             self.at += 1;
             if self.held.holds(member) {
                 return Some(member.name());
             }
+        }
+        if std::mem::take(&mut self.attrs_due) {
+            return Some(ATTR_MEMBERS);
         }
         None
     }
@@ -361,6 +407,8 @@ pub(crate) struct ProjectedRecord<'a> {
     stream: ExportStream,
     values: [Option<FieldValue<'a>>; FIELDS],
     span: Option<&'a [u8]>,
+    /// The unit's label facts, where the projection grants them on this stream.
+    attrs: &'a [(Box<str>, busbar_ports::FactVal)],
     /// The members written so far, as their rank bits in name order: kept up to date on each
     /// write, so finishing walks only the members the record holds.
     present: u128,
@@ -373,6 +421,7 @@ impl<'a> ProjectedRecord<'a> {
             stream,
             values: [None; FIELDS],
             span: None,
+            attrs: &[],
             present: 0,
         }
     }
@@ -389,6 +438,15 @@ impl<'a> ProjectedRecord<'a> {
         self
     }
 
+    /// Carry the unit's label facts, each as the member `attr.<name>`, where the projection grants
+    /// them on this stream; a value is its text or its number, never read.
+    pub(crate) fn attrs(&mut self, labels: &'a [(Box<str>, busbar_ports::FactVal)]) -> &mut Self {
+        if self.projection.grants_attrs(self.stream) {
+            self.attrs = labels;
+        }
+        self
+    }
+
     /// Carry a full span record (already one JSON object) as the `span` member.
     pub(crate) fn span(&mut self, record: &'a [u8]) -> &mut Self {
         self.span = Some(record);
@@ -400,17 +458,31 @@ impl<'a> ProjectedRecord<'a> {
         let size = self.span.map_or(0, <[u8]>::len) + 192;
         let mut out = JsonOut(Vec::with_capacity(size));
         let mut members = Members::default();
+        // The label members sort where their prefix does among the others, by name among
+        // themselves; a name outside the declared grammar is never written.
+        let mut labels: smallvec::SmallVec<[usize; 8]> = (0..self.attrs.len())
+            .filter(|at| attr_name(&self.attrs[*at].0))
+            .collect();
+        labels.sort_by(|a, b| self.attrs[*a].0.cmp(&self.attrs[*b].0));
+        let mut attrs_due = !labels.is_empty();
+        let mut wrote = false;
         out.byte(b'{');
         let mut present = self.present;
         while present != 0 {
             let rank = present.trailing_zeros() as usize;
+            let member = MEMBER_ORDER.0[rank];
+            if attrs_due && member.name() > ATTR_PREFIX {
+                attrs_due = false;
+                self.write_attrs(&mut out, &labels, &mut wrote);
+                members.attrs = true;
+            }
             present &= present - 1;
-            match MEMBER_ORDER.0[rank] {
+            match member {
                 Member::Field(field, bit) => {
                     let Some(value) = self.values[bit as usize] else {
                         continue;
                     };
-                    if members.fields != 0 || members.span {
+                    if std::mem::replace(&mut wrote, true) {
                         out.byte(b',');
                     }
                     out.key(field.as_token());
@@ -421,7 +493,7 @@ impl<'a> ProjectedRecord<'a> {
                     let Some(record) = self.span else {
                         continue;
                     };
-                    if members.fields != 0 {
+                    if std::mem::replace(&mut wrote, true) {
                         out.byte(b',');
                     }
                     out.key(SPAN_MEMBER);
@@ -430,12 +502,45 @@ impl<'a> ProjectedRecord<'a> {
                 }
             }
         }
+        if attrs_due {
+            self.write_attrs(&mut out, &labels, &mut wrote);
+            members.attrs = true;
+        }
         out.byte(b'}');
         Rendered {
             line: out.0,
             members,
         }
     }
+
+    /// The label members, `"attr.<name>":<value>`, in the order `labels` gives.
+    fn write_attrs(&self, out: &mut JsonOut, labels: &[usize], wrote: &mut bool) {
+        for at in labels {
+            let (name, value) = &self.attrs[*at];
+            if std::mem::replace(wrote, true) {
+                out.byte(b',');
+            }
+            out.byte(b'"');
+            out.raw(ATTR_PREFIX.as_bytes());
+            out.raw(name.as_bytes());
+            out.raw(b"\":");
+            match value {
+                busbar_ports::FactVal::U(n) => out.u64(*n),
+                busbar_ports::FactVal::Text(text) => out.str(text),
+            }
+        }
+    }
+}
+
+/// Whether `name` is a label name as D_FACT_KEY declares one (`[a-z][a-z0-9_.]{0,63}`), so its
+/// member name needs no escaping.
+fn attr_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_lowercase)
+        && bytes.len() <= 64
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
 }
 
 /// The projection grammar's config-time resolution, with its refusals: built off the request path.
