@@ -344,6 +344,17 @@ impl Node {
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("busbar.log")).unwrap_or_default()
     }
+
+    /// The log's last ERROR line (else its last line), so a failed assertion's first line names it.
+    fn last_error(&self) -> String {
+        let log = self.log();
+        let lines = || log.lines().map(str::trim).filter(|line| !line.is_empty());
+        lines()
+            .rfind(|line| line.contains("ERROR"))
+            .or_else(|| lines().next_back())
+            .unwrap_or("<empty log>")
+            .to_string()
+    }
 }
 
 fn client() -> reqwest::Client {
@@ -483,7 +494,8 @@ async fn role_binding_plane_scope_a_key_granted_one_tool_is_refused_another() {
     assert_eq!(
         status,
         200,
-        "the granted tool is served: {body}\n{}",
+        "the granted tool is served ({status}; the node's last error: {}): {body}\n{}",
+        node.last_error(),
         node.log()
     );
     assert!(
