@@ -132,7 +132,7 @@ pub struct TlsPlan<'a> {
     pub sni: &'a str,
     /// The ALPN to offer (empty = none).
     pub alpn: &'a str,
-    /// The instance's own trust anchor, added to the class's roots.
+    /// The instance's own trust anchor (an operator CA): when set, the only root the dial trusts (rule 37).
     pub trust: Option<Arc<TrustAnchor>>,
     /// The client certificate chain and key, as custody resolved them.
     pub cert: Option<Arc<SecureVec>>,
@@ -513,8 +513,9 @@ where
         Ok((Some(anchor), digest))
     }
 
-    /// The client certificate a Need binds, its digest (no resolve on a cache hit), and, when the
-    /// caller needs the value to dial, the value.
+    /// The client certificate a Need binds, its digest (no resolve on a cache hit), and the value
+    /// when the caller needs it to dial or the digest had to resolve it anyway. The certificate is
+    /// resolved at most once per call.
     async fn cert(
         &self,
         cx: &Caller<'_>,
@@ -524,16 +525,16 @@ where
         let Some(handle) = handle else {
             return Ok((None, [0; 32]));
         };
-        let digest = self.certs.digest(&self.custody, cx, handle).await?;
-        let value = if want_value {
-            Some(
+        let (digest, resolved) = self.certs.digest(&self.custody, cx, handle).await?;
+        let value = match resolved {
+            Some(value) => Some(value),
+            None if want_value => Some(
                 self.custody
                     .resolve(cx, handle)
                     .await
                     .map_err(custody_err)?,
-            )
-        } else {
-            None
+            ),
+            None => None,
         };
         Ok((value, digest))
     }
@@ -591,190 +592,8 @@ where
         n: OpenNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if cx.chain == 0 {
-            return Err(NeedErr::Invalid);
-        }
-        let p = parts(&n.tls);
-        let checked = self.network(
-            cx,
-            busbar_plugin_abi::need::op::OPEN,
-            p.bits,
-            n.egress,
-            n.dest,
-        )?;
-        let class = checked.class();
-        // Unix rules (1) to (3), before anything is looked up.
-        let unix = if names_unix(n.dest) {
-            let path = unix_rules(n.dest, &n.tls, class);
-            if path == Err(NeedErr::Denied) {
-                self.audit_refused(cx, n.dest, n.egress, "unix-class");
-            }
-            Some(path?)
-        } else {
-            None
-        };
-        // The transport gate, before the pool lookup and before any DNS.
-        let admit = match admit_open(cx.limits.accept, p.bits, n.dest) {
-            Ok(a) => a,
-            Err(e) => {
-                policy::refused(cx, &self.reported, n.dest);
-                return Err(e);
-            }
-        };
-        self.admitted
-            .count(cx.kind.word(), cx.instance, cx.name, admit);
-        let dest = normalise(&checked.endpoint.dest)?;
-        // BUSBAR-6014, before the pool, DNS and the dial: a name offered for a dialled host is that
-        // host. A unix path names no host; its binding is the operator's (rules (1) to (3)).
-        if p.bits != TLS_NONE
-            && !p.sni.is_empty()
-            && unix.is_none()
-            && !offered_name_admitted(&dest, p.sni)
-        {
-            self.audit_refused(cx, n.dest, n.egress, "offered-name");
-            return Err(NeedErr::Denied);
-        }
-        let deadline = Instant::now()
-            + self.budget(
-                cx,
-                dial_policy(class).connect_timeout,
-                cx.limits.connect_timeout_ms,
-            )?;
-        let inband = p.bits == TLS_INBAND;
-        let (trust, trust_digest) = self.trust(cx, class, p.trust)?;
-        let (_, cert_digest) = self
-            .io
-            .timeout(
-                deadline.saturating_duration_since(Instant::now()),
-                self.cert(cx, p.cert, false),
-            )
-            .await??;
-        let sni = if p.bits == TLS_NONE {
-            "".into()
-        } else {
-            effective_sni(p.sni, &dest)
-        };
-        let waived = admit.waived();
-        // The pool is probed first. TLS_INBAND probes the post-STARTTLS key; its dial key is the
-        // plaintext one and is never pooled.
-        let pooled_tls = match p.bits {
-            TLS_NONE => Tls::None,
-            TLS_INBAND => Tls::Upgraded,
-            _ => Tls::Direct,
-        };
-        let key = NeedKey {
-            instance: busbar_contract::conn::InstanceId(cx.instance),
-            registration: checked.registration,
-            lease: checked.lease.clone(),
-            dest: dest.clone(),
-            sni: sni.clone(),
-            alpn: p.alpn.into(),
-            class,
-            tls: pooled_tls,
-            trust: trust_digest,
-            cert: cert_digest,
-            waived,
-        };
-        while let Some(hit) = self.pool.take(&key) {
-            if !self.io.healthy(&hit.conn) {
-                continue;
-            }
-            let mut flags = open_flag::REUSED;
-            if inband {
-                flags |= open_flag::TLS_DONE;
-            }
-            let held = Held {
-                conn: hit.conn,
-                key: key.clone(),
-                pooled: hit.id,
-                alpn: hit.alpn.clone(),
-                inband_pending: false,
-            };
-            let id = self.hold(cx, held)?;
-            return self.answer(res, id, flags, &hit.alpn, hit.id);
-        }
-        // One connection deadline begins before resolution and covers proxy and TLS.
-        let policy = dial_policy(class);
-        let timeout = self
-            .budget(cx, policy.connect_timeout, cx.limits.connect_timeout_ms)?
-            .min(deadline.saturating_duration_since(Instant::now()));
-        if timeout.is_zero() {
-            return Err(NeedErr::Timeout);
-        }
-        let dialled = self
-            .io
-            .timeout(timeout, async {
-                if !checked.lease.live() {
-                    return Err(NeedErr::Denied);
-                }
-                let (route, path) = match unix {
-                    Some(path) => (
-                        judge::Route {
-                            addrs: Vec::new(),
-                            tunnel: None,
-                        },
-                        Some(path),
-                    ),
-                    None => {
-                        let (host, port) = split_dest(&dest)?;
-                        (
-                            self.judge
-                                .plan(
-                                    host,
-                                    port,
-                                    class,
-                                    checked.private_reach(),
-                                    p.bits != TLS_NONE,
-                                    (checked.instance, checked.registration),
-                                )
-                                .await?,
-                            None,
-                        )
-                    }
-                };
-                let (cert, _) = self.cert(cx, p.cert, true).await?;
-                if !checked.lease.live() {
-                    return Err(NeedErr::Denied);
-                }
-                let plan = (p.bits != TLS_NONE && !inband).then(|| TlsPlan {
-                    sni: &sni,
-                    alpn: p.alpn,
-                    trust: trust.clone(),
-                    cert: cert.clone(),
-                    waive: waived,
-                });
-                self.io
-                    .dial(Dial {
-                        instance: checked.instance,
-                        dest: &dest,
-                        route,
-                        unix: path,
-                        tls: plan,
-                        timeout,
-                    })
-                    .await
-            })
-            .await??;
-        let pooled = self.ids.mint(cx.instance);
-        let mut dial_key = key;
-        dial_key.tls = match p.bits {
-            TLS_NONE | TLS_INBAND => Tls::None,
-            _ => Tls::Direct,
-        };
-        let held = Held {
-            conn: dialled.conn,
-            key: dial_key,
-            pooled,
-            alpn: dialled.alpn.clone(),
-            inband_pending: inband,
-        };
-        let id = self.hold(cx, held)?;
-        let flags = if dialled.resumed {
-            open_flag::TLS_RESUMED
-        } else {
-            0
-        };
-        self.answer(res, id, flags, &dialled.alpn, pooled)
+        let o = self.open_conn(cx, n).await?;
+        self.answer(res, o.id, o.flags, &o.alpn, o.pooled)
     }
 
     async fn starttls(
@@ -784,61 +603,7 @@ where
         tls: TlsMode<'_>,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        let mut held = self.table.take(cx.instance, cx.chain, c)?;
-        if !held.key.lease.live() {
-            return Err(NeedErr::Denied);
-        }
-        // A unix conn, a conn that is not waiting for its upgrade and a non-TLS mode are Invalid.
-        if names_unix(&held.key.dest) || !held.inband_pending {
-            return self.keep_invalid(cx, c, held);
-        }
-        let p = parts(&tls);
-        if p.bits == TLS_NONE {
-            return self.keep_invalid(cx, c, held);
-        }
-        let admit = match admit_open(cx.limits.accept, TLS_INBAND, &held.key.dest) {
-            Ok(a) => a,
-            Err(e) => {
-                policy::refused(cx, &self.reported, &held.key.dest);
-                drop(held);
-                return Err(e);
-            }
-        };
-        self.admitted
-            .count(cx.kind.word(), cx.instance, cx.name, admit);
-        let (trust, trust_digest) = self.trust(cx, held.key.class, p.trust)?;
-        let (cert, cert_digest) = self.cert(cx, p.cert, true).await?;
-        let sni = effective_sni(p.sni, &held.key.dest);
-        // The parameters must equal the TLS_INBAND OPEN's.
-        let same = *held.key.sni == *sni
-            && *held.key.alpn == *p.alpn
-            && held.key.trust == trust_digest
-            && held.key.cert == cert_digest
-            && held.key.waived == admit.waived();
-        if !same {
-            return self.keep_invalid(cx, c, held);
-        }
-        let timeout = self.budget(
-            cx,
-            dial_policy(held.key.class).connect_timeout,
-            cx.limits.connect_timeout_ms,
-        )?;
-        let plan = TlsPlan {
-            sni: &sni,
-            alpn: p.alpn,
-            trust,
-            cert,
-            waive: admit.waived(),
-        };
-        let up = self.io.upgrade(held.conn, plan, timeout).await?;
-        held.conn = up.conn;
-        held.key.tls = Tls::Upgraded;
-        held.alpn = up.alpn.clone();
-        held.inband_pending = false;
-        if let Err(conn) = self.table.restore(cx.instance, cx.chain, c, held) {
-            drop(conn);
-            return Err(NeedErr::Closed);
-        }
+        let up = self.starttls_conn(cx, c, tls).await?;
         res.set(
             0,
             if up.resumed {
@@ -858,18 +623,7 @@ where
         bytes: &[u8],
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        let mut held = self.table.take(cx.instance, cx.chain, c)?;
-        if !held.key.lease.live() {
-            return Err(NeedErr::Denied);
-        }
-        let t = self.budget(
-            cx,
-            dial_policy(held.key.class).io_timeout,
-            cx.limits.timeout_ms,
-        )?;
-        // Any failure drops the conn: its protocol state is unknown.
-        let n = self.io.write(&mut held.conn, bytes, t).await?;
-        self.put_back(cx, c, held)?;
+        let n = self.write_conn(cx, c, bytes).await?;
         res.set(n as u64, 0);
         Ok(())
     }
@@ -881,21 +635,11 @@ where
         max: u32,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        let mut held = self.table.take(cx.instance, cx.chain, c)?;
-        if !held.key.lease.live() {
-            return Err(NeedErr::Denied);
-        }
-        let t = self.budget(
-            cx,
-            dial_policy(held.key.class).io_timeout,
-            cx.limits.timeout_ms,
-        )?;
         let max = max.min(self.limits.max_read) as usize;
         let n = {
             let buf = res.spare0(max);
-            self.io.read(&mut held.conn, buf, t).await?
+            self.read_conn(cx, c, buf).await?
         };
-        self.put_back(cx, c, held)?;
         if n == 0 {
             res.set(0, 1);
         } else {
@@ -910,14 +654,20 @@ where
             return;
         };
         // Reuse only if REUSABLE, healthy, upgraded when it was to be, and under the cap, under the
-        // conn's current key. An un-upgraded TLS_INBAND conn is dropped, with no exception.
-        if reusable && !held.inband_pending && self.io.healthy(&held.conn) {
+        // conn's current key. An un-upgraded TLS_INBAND conn is dropped, with no exception, and so is
+        // one judged before the guard's last publication.
+        if reusable
+            && !held.inband_pending
+            && held.judged_under == crate::guard::generation()
+            && self.io.healthy(&held.conn)
+        {
             let _ = self.pool.put(
                 held.key,
                 Pooled {
                     id: held.pooled,
                     conn: held.conn,
                     alpn: held.alpn,
+                    judged_under: held.judged_under,
                 },
             );
         }
@@ -929,65 +679,7 @@ where
         n: FetchNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if cx.chain == 0 {
-            return Err(NeedErr::Invalid);
-        }
-        let admit = match admit_fetch(cx.limits.accept, n.url) {
-            Ok(a) => a,
-            Err(e) => {
-                policy::refused(cx, &self.reported, n.url);
-                return Err(e);
-            }
-        };
-        self.admitted
-            .count(cx.kind.word(), cx.instance, cx.name, admit);
-        let tls = if busbar_contract::net::scheme_is(n.url, "https") {
-            if n.cert.is_some_and(|c| c != 0) {
-                TLS_MUTUAL
-            } else {
-                TLS_REQUIRED
-            }
-        } else {
-            if n.cert.is_some_and(|c| c != 0) {
-                return Err(NeedErr::Denied);
-            }
-            TLS_NONE
-        };
-        let checked = self.network(cx, busbar_plugin_abi::need::op::FETCH, tls, n.egress, n.url)?;
-        let class = checked.class();
-        let deadline = Instant::now()
-            + self.budget(cx, dial_policy(class).io_timeout, cx.limits.timeout_ms)?;
-        let (trust, _) = self.trust(cx, class, n.trust)?;
-        let cert_handle = n.cert.filter(|c| *c != 0);
-        let (cert, _) = self
-            .io
-            .timeout(
-                deadline.saturating_duration_since(Instant::now()),
-                self.cert(cx, cert_handle, true),
-            )
-            .await??;
-        let timeout = self
-            .budget(cx, dial_policy(class).io_timeout, cx.limits.timeout_ms)?
-            .min(deadline.saturating_duration_since(Instant::now()));
-        if timeout.is_zero() {
-            return Err(NeedErr::Timeout);
-        }
-        let req = FetchReq {
-            instance: checked.instance,
-            need: n,
-            class,
-            waive: admit == Admit::Waived,
-            trust,
-            cert,
-            // 0 states no cap of its own: the core default.
-            max_body: if n.max_body == 0 {
-                self.limits.max_fetch_body
-            } else {
-                n.max_body.min(self.limits.max_fetch_body)
-            },
-            max_headers: self.limits.max_fetch_headers,
-            timeout,
-        };
+        let (req, checked) = self.fetch_plan(cx, n).await?;
         let dialer = Dialer {
             judge: &self.judge,
             checked: &checked,
@@ -1119,6 +811,428 @@ where
     }
 }
 
+/// What an OPEN hands the chain: the conn id, the `open_flag` bits, the negotiated ALPN and the
+/// pooled-conn id (OPEN's a, b, data0 and data1).
+struct Opened {
+    id: ConnId,
+    flags: u64,
+    alpn: Box<str>,
+    pooled: u64,
+}
+
+/// What a STARTTLS answers: whether the session was resumed, the ALPN and the far end's channel
+/// binding.
+struct Upgrade {
+    resumed: bool,
+    alpn: Box<str>,
+    channel_binding: crate::tls::client::EndPointBinding,
+}
+
+/// The Need handlers' decisions, apart from writing the NEED_RES record: each returns what the
+/// `Needs` method then answers.
+impl<C, R, D, I, Z> HostNeeds<C, R, D, I, Z>
+where
+    C: SecretCustody,
+    R: PluginRecords,
+    D: PluginDirectory,
+    I: NeedIo,
+    Z: Resolve + 'static,
+{
+    async fn open_conn(&self, cx: &Caller<'_>, n: OpenNeed<'_>) -> Result<Opened, NeedErr> {
+        if cx.chain == 0 {
+            return Err(NeedErr::Invalid);
+        }
+        let p = parts(&n.tls);
+        // Unix rules (1) to (3), before anything else: a malformed path or a TLS mode on a unix dest
+        // is INVALID (the Need is malformed), not the DENIED the CHECK authority below would answer.
+        let unix = if names_unix(n.dest) {
+            let path = unix_rules(n.dest, &n.tls, n.egress);
+            if path == Err(NeedErr::Denied) {
+                self.audit_refused(cx, n.dest, n.egress, "unix-class");
+            }
+            Some(path?)
+        } else {
+            None
+        };
+        // The transport gate, before the CHECK authority, the pool lookup and any DNS: the mode a Need
+        // states is authoritative at Need time, so an insecure attempt is refused (and audited) as
+        // one whatever the instance declared (TRANSPORT-SECURITY-POLICY §3 "At the Need").
+        let admit = match admit_open(cx.limits.accept, p.bits, n.dest) {
+            Ok(a) => a,
+            Err(e) => {
+                policy::refused(cx, &self.reported, n.dest);
+                return Err(e);
+            }
+        };
+        let checked = self.network(
+            cx,
+            busbar_plugin_abi::need::op::OPEN,
+            p.bits,
+            n.egress,
+            n.dest,
+        )?;
+        let class = checked.class();
+        // The class's scheme rule (TRANSPORT-SECURITY-POLICY §1): the open web is reached secured
+        // only, whatever the instance accepts; both the rule and the acceptance must admit.
+        if !crate::conns::scheme_admits(class, p.bits != TLS_NONE) {
+            self.audit_refused(cx, n.dest, n.egress, "plaintext-class");
+            return Err(NeedErr::Denied);
+        }
+        self.admitted
+            .count(cx.kind.word(), cx.instance, cx.name, admit);
+        let dest = normalise(&checked.endpoint.dest)?;
+        // BUSBAR-6014, before the pool, DNS and the dial: a name offered for a dialled host is that
+        // host. A unix path names no host; its binding is the operator's (rules (1) to (3)).
+        if p.bits != TLS_NONE
+            && !p.sni.is_empty()
+            && unix.is_none()
+            && !offered_name_admitted(&dest, p.sni)
+        {
+            self.audit_refused(cx, n.dest, n.egress, "offered-name");
+            return Err(NeedErr::Denied);
+        }
+        let deadline = Instant::now()
+            + self.budget(
+                cx,
+                dial_policy(class).connect_timeout,
+                cx.limits.connect_timeout_ms,
+            )?;
+        let inband = p.bits == TLS_INBAND;
+        let (trust, trust_digest) = self.trust(cx, class, p.trust)?;
+        // The value is kept when the digest had to resolve it: a pool miss dials with it rather than
+        // resolving the certificate a second time (C-POOL-WARM: one resolve).
+        let (resolved_cert, cert_digest) = self
+            .io
+            .timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                self.cert(cx, p.cert, false),
+            )
+            .await??;
+        let sni = if p.bits == TLS_NONE {
+            "".into()
+        } else {
+            effective_sni(p.sni, &dest)
+        };
+        let waived = admit.waived();
+        // The pool is probed first. TLS_INBAND probes the post-STARTTLS key; its dial key is the
+        // plaintext one and is never pooled.
+        let pooled_tls = match p.bits {
+            TLS_NONE => Tls::None,
+            TLS_INBAND => Tls::Upgraded,
+            _ => Tls::Direct,
+        };
+        let key = NeedKey {
+            instance: busbar_contract::conn::InstanceId(cx.instance),
+            registration: checked.registration,
+            lease: checked.lease.clone(),
+            dest: dest.clone(),
+            sni: sni.clone(),
+            alpn: p.alpn.into(),
+            class,
+            tls: pooled_tls,
+            trust: trust_digest,
+            cert: cert_digest,
+            waived,
+        };
+        // A conn judged before the guard's last publication is never lent again: it is dropped here,
+        // and the miss dials (and judges) afresh under the lists in force.
+        let generation = crate::guard::generation();
+        while let Some(hit) = self.pool.take(&key) {
+            if hit.judged_under != generation || !self.io.healthy(&hit.conn) {
+                continue;
+            }
+            let mut flags = open_flag::REUSED;
+            if inband {
+                flags |= open_flag::TLS_DONE;
+            }
+            let held = Held {
+                conn: hit.conn,
+                key: key.clone(),
+                pooled: hit.id,
+                alpn: hit.alpn.clone(),
+                inband_pending: false,
+                judged_under: hit.judged_under,
+            };
+            let id = self.hold(cx, held)?;
+            return Ok(Opened {
+                id,
+                flags,
+                alpn: hit.alpn,
+                pooled: hit.id,
+            });
+        }
+        // One connection deadline begins before resolution and covers proxy and TLS.
+        let policy = dial_policy(class);
+        let timeout = self
+            .budget(cx, policy.connect_timeout, cx.limits.connect_timeout_ms)?
+            .min(deadline.saturating_duration_since(Instant::now()));
+        if timeout.is_zero() {
+            return Err(NeedErr::Timeout);
+        }
+        let dialled = self
+            .io
+            .timeout(timeout, async {
+                if !checked.lease.live() {
+                    return Err(NeedErr::Denied);
+                }
+                let (route, path) = match unix {
+                    Some(path) => (
+                        judge::Route {
+                            addrs: Vec::new(),
+                            tunnel: None,
+                        },
+                        Some(path),
+                    ),
+                    None => {
+                        let (host, port) = split_dest(&dest)?;
+                        (
+                            self.judge
+                                .plan(
+                                    host,
+                                    port,
+                                    class,
+                                    checked.private_reach(),
+                                    p.bits != TLS_NONE,
+                                    (checked.instance, checked.registration),
+                                )
+                                .await?,
+                            None,
+                        )
+                    }
+                };
+                let cert = match resolved_cert {
+                    Some(value) => Some(value),
+                    None => self.cert(cx, p.cert, true).await?.0,
+                };
+                if !checked.lease.live() {
+                    return Err(NeedErr::Denied);
+                }
+                let plan = (p.bits != TLS_NONE && !inband).then(|| TlsPlan {
+                    sni: &sni,
+                    alpn: p.alpn,
+                    trust: trust.clone(),
+                    cert: cert.clone(),
+                    waive: waived,
+                });
+                self.io
+                    .dial(Dial {
+                        instance: checked.instance,
+                        dest: &dest,
+                        route,
+                        unix: path,
+                        tls: plan,
+                        timeout,
+                    })
+                    .await
+            })
+            .await??;
+        let pooled = self.ids.mint(cx.instance);
+        let mut dial_key = key;
+        dial_key.tls = match p.bits {
+            TLS_NONE | TLS_INBAND => Tls::None,
+            _ => Tls::Direct,
+        };
+        let held = Held {
+            conn: dialled.conn,
+            key: dial_key,
+            pooled,
+            alpn: dialled.alpn.clone(),
+            inband_pending: inband,
+            judged_under: generation,
+        };
+        let id = self.hold(cx, held)?;
+        let flags = if dialled.resumed {
+            open_flag::TLS_RESUMED
+        } else {
+            0
+        };
+        Ok(Opened {
+            id,
+            flags,
+            alpn: dialled.alpn,
+            pooled,
+        })
+    }
+
+    async fn starttls_conn(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        tls: TlsMode<'_>,
+    ) -> Result<Upgrade, NeedErr> {
+        let mut held = self.table.take(cx.instance, cx.chain, c)?;
+        if !held.key.lease.live() {
+            return Err(NeedErr::Denied);
+        }
+        // A unix conn, a conn that is not waiting for its upgrade and a non-TLS mode are Invalid.
+        if names_unix(&held.key.dest) || !held.inband_pending {
+            return self.keep_invalid(cx, c, held);
+        }
+        let p = parts(&tls);
+        if p.bits == TLS_NONE {
+            return self.keep_invalid(cx, c, held);
+        }
+        let admit = match admit_open(cx.limits.accept, TLS_INBAND, &held.key.dest) {
+            Ok(a) => a,
+            Err(e) => {
+                policy::refused(cx, &self.reported, &held.key.dest);
+                drop(held);
+                return Err(e);
+            }
+        };
+        self.admitted
+            .count(cx.kind.word(), cx.instance, cx.name, admit);
+        let (trust, trust_digest) = self.trust(cx, held.key.class, p.trust)?;
+        let (cert, cert_digest) = self.cert(cx, p.cert, true).await?;
+        let sni = effective_sni(p.sni, &held.key.dest);
+        // The parameters must equal the TLS_INBAND OPEN's.
+        let same = *held.key.sni == *sni
+            && *held.key.alpn == *p.alpn
+            && held.key.trust == trust_digest
+            && held.key.cert == cert_digest
+            && held.key.waived == admit.waived();
+        if !same {
+            return self.keep_invalid(cx, c, held);
+        }
+        let timeout = self.budget(
+            cx,
+            dial_policy(held.key.class).connect_timeout,
+            cx.limits.connect_timeout_ms,
+        )?;
+        let plan = TlsPlan {
+            sni: &sni,
+            alpn: p.alpn,
+            trust,
+            cert,
+            waive: admit.waived(),
+        };
+        let up = self.io.upgrade(held.conn, plan, timeout).await?;
+        held.conn = up.conn;
+        held.key.tls = Tls::Upgraded;
+        held.alpn = up.alpn.clone();
+        held.inband_pending = false;
+        if let Err(conn) = self.table.restore(cx.instance, cx.chain, c, held) {
+            drop(conn);
+            return Err(NeedErr::Closed);
+        }
+        Ok(Upgrade {
+            resumed: up.resumed,
+            alpn: up.alpn,
+            channel_binding: up.channel_binding,
+        })
+    }
+
+    async fn write_conn(&self, cx: &Caller<'_>, c: ConnId, bytes: &[u8]) -> Result<usize, NeedErr> {
+        let mut held = self.table.take(cx.instance, cx.chain, c)?;
+        if !held.key.lease.live() {
+            return Err(NeedErr::Denied);
+        }
+        let t = self.budget(
+            cx,
+            dial_policy(held.key.class).io_timeout,
+            cx.limits.timeout_ms,
+        )?;
+        // Any failure drops the conn: its protocol state is unknown.
+        let n = self.io.write(&mut held.conn, bytes, t).await?;
+        self.put_back(cx, c, held)?;
+        Ok(n)
+    }
+
+    async fn read_conn(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        buf: &mut [u8],
+    ) -> Result<usize, NeedErr> {
+        let mut held = self.table.take(cx.instance, cx.chain, c)?;
+        if !held.key.lease.live() {
+            return Err(NeedErr::Denied);
+        }
+        let t = self.budget(
+            cx,
+            dial_policy(held.key.class).io_timeout,
+            cx.limits.timeout_ms,
+        )?;
+        let n = self.io.read(&mut held.conn, buf, t).await?;
+        self.put_back(cx, c, held)?;
+        Ok(n)
+    }
+
+    /// A FETCH decided and judged up to the transport: the request it carries and the checked
+    /// authority its one-judge-per-dial admission ([`Dialer`]) holds it to.
+    async fn fetch_plan<'n>(
+        &self,
+        cx: &Caller<'_>,
+        n: FetchNeed<'n>,
+    ) -> Result<(FetchReq<'n>, NetworkPermit), NeedErr> {
+        if cx.chain == 0 {
+            return Err(NeedErr::Invalid);
+        }
+        let admit = match admit_fetch(cx.limits.accept, n.url) {
+            Ok(a) => a,
+            Err(e) => {
+                policy::refused(cx, &self.reported, n.url);
+                return Err(e);
+            }
+        };
+        self.admitted
+            .count(cx.kind.word(), cx.instance, cx.name, admit);
+        let tls = if busbar_contract::net::scheme_is(n.url, "https") {
+            if n.cert.is_some_and(|c| c != 0) {
+                TLS_MUTUAL
+            } else {
+                TLS_REQUIRED
+            }
+        } else {
+            if n.cert.is_some_and(|c| c != 0) {
+                return Err(NeedErr::Denied);
+            }
+            TLS_NONE
+        };
+        let checked = self.network(cx, busbar_plugin_abi::need::op::FETCH, tls, n.egress, n.url)?;
+        let class = checked.class();
+        // The class's scheme rule, as for an OPEN: an `http://` FETCH never reaches the open web.
+        if !crate::conns::scheme_admits(class, tls != TLS_NONE) {
+            self.audit_refused(cx, &checked.endpoint.dest, n.egress, "plaintext-class");
+            return Err(NeedErr::Denied);
+        }
+        let deadline = Instant::now()
+            + self.budget(cx, dial_policy(class).io_timeout, cx.limits.timeout_ms)?;
+        let (trust, _) = self.trust(cx, class, n.trust)?;
+        let cert_handle = n.cert.filter(|c| *c != 0);
+        let (cert, _) = self
+            .io
+            .timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                self.cert(cx, cert_handle, true),
+            )
+            .await??;
+        let timeout = self
+            .budget(cx, dial_policy(class).io_timeout, cx.limits.timeout_ms)?
+            .min(deadline.saturating_duration_since(Instant::now()));
+        if timeout.is_zero() {
+            return Err(NeedErr::Timeout);
+        }
+        let req = FetchReq {
+            instance: checked.instance,
+            need: n,
+            class,
+            waive: admit == Admit::Waived,
+            trust,
+            cert,
+            // 0 states no cap of its own: the core default.
+            max_body: if n.max_body == 0 {
+                self.limits.max_fetch_body
+            } else {
+                n.max_body.min(self.limits.max_fetch_body)
+            },
+            max_headers: self.limits.max_fetch_headers,
+            timeout,
+        };
+        Ok((req, checked))
+    }
+}
+
 impl<C, R, D, I, Z> HostNeeds<C, R, D, I, Z>
 where
     C: SecretCustody,
@@ -1139,7 +1253,12 @@ where
     }
 
     /// A STARTTLS that cannot proceed leaves the conn where it was and answers Invalid.
-    fn keep_invalid(&self, cx: &Caller<'_>, c: ConnId, held: Held<I::Conn>) -> Result<(), NeedErr> {
+    fn keep_invalid<T>(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        held: Held<I::Conn>,
+    ) -> Result<T, NeedErr> {
         self.put_back(cx, c, held)?;
         Err(NeedErr::Invalid)
     }
@@ -1232,3 +1351,7 @@ pub(crate) async fn child_answer(
 #[cfg(test)]
 #[path = "need/tests/child.rs"]
 mod need_child;
+
+#[cfg(test)]
+#[path = "need/tests/host.rs"]
+mod need_host;

@@ -62,8 +62,8 @@ impl Held for Bridge {
             None => Ok(()),
         }))
     }
-    fn refusal(&self) -> Option<String> {
-        self.mirrored.map(str::to_owned)
+    fn refusal(&self) -> Option<&str> {
+        self.mirrored
     }
 }
 

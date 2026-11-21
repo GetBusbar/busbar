@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use busbar_contract::conn::PieceKind;
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
@@ -147,7 +147,7 @@ fn a_request_dialled_through_the_linked_http_image_reaches_the_upstream_and_its_
                 ("authorization".to_owned(), b"Bearer upstream-key".to_vec()),
             ],
             body_len: Some(7),
-            budget: Some(Duration::from_secs(20)),
+            budget: Some(Instant::now() + Duration::from_secs(20)),
             sealed_in_clear: false,
         });
         let stream = std::future::poll_fn(|cx| conn.poll_send_head(cx, &mut head, true))
@@ -206,6 +206,19 @@ fn a_request_dialled_through_the_linked_http_image_reaches_the_upstream_and_its_
         "{request}"
     );
     assert!(request.ends_with(r#"{"a":1}"#), "{request}");
+    // C-TRANSPORT-DEFAULTS (round 22), the transport-http half: the wire head carries core's `host` and the
+    // image's default `accept: */*` exactly once each; C-GRPC-DEADLINE's HTTP/1.1 half: a fixed body is framed
+    // with the `content-length` core's H_BODY_LEN stated.
+    let lines: Vec<&str> = lower.split("\r\n").collect();
+    let once = |line: &str| lines.iter().filter(|have| **have == line).count();
+    assert_eq!(
+        once(&format!("host: 127.0.0.1:{upstream_port}")),
+        1,
+        "{request}"
+    );
+    assert_eq!(once("accept: */*"), 1, "{request}");
+    assert_eq!(once("content-length: 7"), 1, "{request}");
+    assert!(!lower.contains("transfer-encoding:"), "{request}");
     assert_eq!(
         account.0.load(Ordering::SeqCst),
         0,

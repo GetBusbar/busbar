@@ -33,12 +33,14 @@ pub mod observations;
 pub(crate) mod partition;
 pub mod record_ops;
 pub mod recovery_api;
+pub mod restore;
 pub(crate) mod scan;
 pub mod scoped;
 mod slot_seal;
 pub mod startup;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_backend;
+pub mod unpersisted;
 // The store kit: kernel-level Startup conformance run against a store (DES-STOREKIT r2: the
 // harness build's `--store-kit` runner, through the `store-kit` feature).
 #[cfg(any(test, feature = "test-support", feature = "store-kit"))]

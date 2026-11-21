@@ -20,7 +20,9 @@ pub struct ReasonRow {
 }
 
 pub const NO_DETAILS: &str = r#"{"type":"object"}"#;
-const SCOPE_DETAILS: &str = r#"{"type":"object","required":["needed_scope","needed_verb"],"properties":{"needed_scope":{"type":"string"},"needed_verb":{"type":["string","null"]}}}"#;
+/// The `details` of `insufficient_scope` (owner rule 42): the scope that would have sufficed, the one the
+/// `WWW-Authenticate` challenge names, and the verb the refused call needed (`null` on a path with none).
+const SCOPE_DETAILS: &str = r#"{"type":"object","required":["required_scope","required_verb"],"properties":{"required_scope":{"type":"string"},"required_verb":{"type":["string","null"]}}}"#;
 const CURSOR_MISMATCH_DETAILS: &str =
     r#"{"type":"object","properties":{"cursor_node_id":{"type":"string"}}}"#;
 const CURSOR_EXPIRED_DETAILS: &str = r#"{"type":"object","required":["oldest_available"],"properties":{"oldest_available":{"type":"string"}}}"#;
@@ -28,6 +30,9 @@ const RANGE_DETAILS: &str = r#"{"type":"object","required":["max_buckets"],"prop
 const PLUGIN_REFUSED_DETAILS: &str = r#"{"type":"object","required":["refusal","field","have","want","link"],"properties":{"refusal":{"type":"string"},"field":{"type":"string"},"have":{"type":"string"},"want":{"type":"string"},"link":{"type":["string","null"]},"byte":{"type":"integer"},"rule":{"type":"string"}}}"#;
 /// `PluginTextDetails` (section 1.3): a plugin's own words and code, scrubbed, never in `message`.
 const PLUGIN_TEXT_DETAILS: &str = r#"{"type":"object","required":["text","plugin_diag"],"properties":{"text":{"type":["string","null"]},"plugin_diag":{"type":["string","null"]},"condition":{"type":["string","null"]}}}"#;
+/// The `details` of `config_candidate_refused` (DES-NATIVE-HOOKS-PARITY r3 B.2(2)): why the candidate was refused
+/// and core's scrubbed words naming what refused it.
+const CANDIDATE_REFUSED_DETAILS: &str = r#"{"type":"object","required":["cause","detail"],"properties":{"cause":{"type":"string"},"detail":{"type":"string"}}}"#;
 /// The `details` of an unknown trust decision outcome (TRUST-ADMIN-PRODUCER-DESIGN r3 §4.5): the
 /// attempt the replay of the same `Idempotency-Key` resolves. Absent on every other 503.
 const SERVICE_UNAVAILABLE_DETAILS: &str = r#"{"type":"object","properties":{"key":{"type":"string"},"ruling":{"enum":["approve","revoke"]},"decided_at":{"type":"integer","description":"Wall seconds the attempt was stamped at"},"decided_by":{"type":"object","required":["kind","id"],"properties":{"kind":{"const":"principal"},"id":{"type":"string"}}},"operation":{"type":["string","null"],"description":"The deciding request's Idempotency-Key"}}}"#;
@@ -120,11 +125,13 @@ pub const REASONS: &[ReasonRow] = &[
     row!("unpriced", "unpriced_class", 409),
     row!("restart_unreachable", "conflict", 409),
     // Section 1.3.
-    row!("scope_insufficient", "forbidden", 403, details SCOPE_DETAILS),
+    // RFC 6750 §3.1 `insufficient_scope` (owner rule 42), the word the 403 challenge carries.
+    row!("insufficient_scope", "forbidden", 403, details SCOPE_DETAILS),
     row!("credential_expired", "unauthorized", 401),
     row!("credential_revoked", "unauthorized", 401),
     row!("credential_invalid", "unauthorized", 401),
-    row!("if_match_required", "invalid_request", 428),
+    // RFC 6585 §3: a conditional request the deployment requires (`auth.require_if_match`).
+    row!("if_match_required", "precondition_required", 428),
     row!("cursor_mismatch", "invalid_request", 400, details CURSOR_MISMATCH_DETAILS),
     row!("cursor_expired", "invalid_request", 410, details CURSOR_EXPIRED_DETAILS),
     row!("read_budget", "rate_limited", 429),
@@ -137,6 +144,7 @@ pub const REASONS: &[ReasonRow] = &[
     row!("config_locked", "conflict", 409),
     row!("plugin_refused", "conflict", 409, details PLUGIN_REFUSED_DETAILS),
     row!("plugin_rejected", "invalid_request", 400, details PLUGIN_TEXT_DETAILS),
+    row!("config_candidate_refused", "invalid_request", 400, details CANDIDATE_REFUSED_DETAILS),
     // The frozen codes that no condition names.
     row!("method_not_allowed", "method_not_allowed", 405),
     row!("mutation_budget", "rate_limited", 429),
@@ -193,7 +201,8 @@ pub fn default_reason(code: &str) -> Option<&'static str> {
         "not_found" => "unknown_resource",
         "unauthorized" | "invalid_api_key" => "credential_invalid",
         "method_not_allowed" => "method_not_allowed",
-        "forbidden" => "scope_insufficient",
+        "forbidden" => "insufficient_scope",
+        "precondition_required" => "if_match_required",
         "invalid_request" => "malformed_body",
         "version_conflict" => "stale_if_match",
         "conflict" => "state_conflict",
