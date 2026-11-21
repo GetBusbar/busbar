@@ -78,6 +78,11 @@ All notable changes to Busbar are documented here. The format is based on
   prompt, a request stage reuses at most two arenas whatever its rewrite count, and a plane that
   asks for more projection room than its input can need is refused and counted by
   `busbar_hook_project_over_cap_total{part}`.
+- Every hook call is counted and timed: `busbar_hook_calls_total{hook,point}`,
+  `busbar_hook_call_failures_total{hook,point,reason}` and
+  `busbar_hook_call_duration_seconds{hook,point}`, by the hook's configured name and its call point
+  (route, rewrite or notify). Each series is resolved once per hook and point, so a call adds no
+  allocation.
 - Cross-dialect Bedrock document requests use a neutral attachment label when the source filename is not a valid native document name.
 - Cross-dialect Anthropic answers omit unrepresentable citations with a named warning and audit record instead of inventing source indices.
 - Cross-dialect Bedrock citations use source web locations without reinterpreting answer offsets as source-document coordinates.
