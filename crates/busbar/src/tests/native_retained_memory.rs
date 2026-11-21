@@ -20,7 +20,9 @@
 
 use super::*;
 
-use crate::native_listener_fixture::{with_native_fixture, Deployment, NativeFixture, RateCard};
+use crate::native_listener_fixture::{
+    llm_lane_units, with_native_fixture, Deployment, NativeFixture, RateCard,
+};
 
 /// The model the fixture's plane serves, the only lane the card prices.
 const MODEL: &str = "fixture-model";
@@ -241,9 +243,7 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
     let _ = busbar_kernel::heap_probe::READ.set(live_heap);
     let upstream = kept_alive_upstream().await;
     let card = RateCard {
-        lanes: serde_json::json!({ MODEL: { "units": {
-            "input": 2000, "output": 8000, "cache_read": 0, "cache_write": 2000,
-        } } }),
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
         per_request_fee: 0,
     };
     with_native_fixture(deployment(card, &upstream), |fixture| async move {
