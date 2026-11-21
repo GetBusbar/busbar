@@ -1339,7 +1339,7 @@ RETIRED. Nothing emits this code. Key access is deny by default: a key or role b
 - **Since:** 1.6.0
 - **Slug:** `migrate-ungoverned-binding-added`
 
-1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (401). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `"*": { allowed_pools: ["*"] }`: every pool, no group, no budget.
+1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (403 `insufficient_scope`). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `"*": { allowed_pools: ["*"] }`: every pool, no group, no budget.
 
 **What to do:** Tighten the named binding (allowed_pools, a group with limits) or remove it to refuse those principals.
 

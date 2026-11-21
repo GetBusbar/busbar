@@ -212,7 +212,8 @@ impl Binder {
             if node.is_null() {
                 continue;
             }
-            let dest = dest_def(node).ok_or_else(|| BindError::BadDest {
+            // Its handle is the next one: the key an append names it by is written once, here.
+            let dest = dest_def(node, entry.dests.len() + 1).ok_or_else(|| BindError::BadDest {
                 pointer: at.as_str().into(),
             })?;
             entry.dest_text.push(node.clone());
@@ -459,7 +460,7 @@ fn read_marker(map: &Map<String, Value>) -> Option<(&'static str, usize)> {
 
 /// Round 7: `{path, rotate_mb?, keep?}`; `path` passes today's destination admission (a non-empty path with no
 /// NUL and no `..` segment) and `keep` ≤ `MAX_KEEP`.
-fn dest_def(node: &Value) -> Option<DestDef> {
+fn dest_def(node: &Value, handle: usize) -> Option<DestDef> {
     let map = node.as_object()?;
     if map
         .keys()
@@ -483,6 +484,7 @@ fn dest_def(node: &Value) -> Option<DestDef> {
         return None;
     }
     Some(DestDef {
+        key: handle.to_string().into(),
         path: path.into(),
         rotate_mb,
         keep,
