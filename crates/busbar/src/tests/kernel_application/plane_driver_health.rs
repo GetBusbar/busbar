@@ -32,7 +32,7 @@ async fn lane_less_app(opening: Option<bool>) -> Arc<kernel::state::App> {
     let deploy = kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
