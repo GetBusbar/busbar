@@ -263,6 +263,33 @@ async fn the_first_boot_with_a_data_dir_keeps_its_keyset_in_the_store_and_seals_
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
 }
 
+/// C-DEPLOYMENT-ID (ABI-MIN3-INTERFACE §14 round 28): the deployment id `Host::deployment` publishes is its own
+/// kept random row (`busbar.deployment.v1`/`id`), never material of the deployment keyset: over one store the
+/// boot keeps a keyset seed and an id, and the id equals no run of 16 bytes of the seed, at any offset. A
+/// second keep answers the same id (keep-once), so the published id is the stored one.
+#[tokio::test]
+async fn the_id_never_equals_a_run_of_the_keyset_seed() {
+    let slots = crate::root::real_store::core().await;
+    let dir = Scratch::new("keyset-deployment-id");
+    let (_durability, bound) = boot(&slots, &dir.0).await;
+    assert_eq!(bound, Ok(KeysetSource::Stored));
+    let identity = BootIdentity::new(slots.clone()).unwrap();
+    let kept = identity.keep_deployment_id().await.unwrap();
+    assert_eq!(
+        identity.keep_deployment_id().await.unwrap(),
+        kept,
+        "the id is kept once and read back"
+    );
+    let id = crate::root::boot::walk::deployment_bytes(&kept).expect("the kept id decodes");
+    assert_ne!(id, [0; 16], "an all-zero id is not a deployment id");
+    let seed = identity.stored_keyset().await.unwrap().unwrap();
+    let seed = hex::decode(seed.as_bytes()).expect("the stored keyset seed is hex");
+    assert!(seed.len() >= 16, "the keyset seed is at least 16 bytes");
+    for (at, run) in seed.windows(16).enumerate() {
+        assert_ne!(run, id.as_slice(), "the id equals the seed's run at {at}");
+    }
+}
+
 #[tokio::test]
 async fn a_restart_with_the_data_dir_signs_with_the_same_store_key() {
     let slots = crate::root::real_store::core().await;
