@@ -326,7 +326,7 @@ impl Doc {
         let serde_json::Value::Object(root) = serde_json::json!({
             "listen_insecure_transport": plaintext,
             "admin_listen_insecure_transport": plaintext,
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": store },
         }) else {
             unreachable!("a JSON object literal")
