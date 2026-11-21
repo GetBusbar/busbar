@@ -9892,6 +9892,20 @@
         },
         "noun": "config"
       },
+      "config.insecure_transport_accepted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "config"
+      },
+      "config.insecure_transport_removed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "config"
+      },
       "config.reload": {
         "data_schema": {
           "additionalProperties": true,
