@@ -962,6 +962,13 @@ mod tests;
 #[path = "tests/migrate_moves.rs"]
 mod migrate_moves;
 
+/// The config file as it stands on disk now, for a refusal that reports a position in it (G:18); `None` when the
+/// start recorded no config path or the file cannot be read.
+pub(crate) fn config_text() -> Option<String> {
+    CONFIG_PATH
+        .get()
+        .and_then(|path| busbar_migrate::read_config(path).ok())
+}
 #[cfg(test)]
 #[path = "tests/migrate_plane_carry.rs"]
 mod migrate_plane_carry;
