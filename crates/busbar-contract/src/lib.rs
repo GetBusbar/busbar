@@ -61,18 +61,18 @@ pub mod size_census {
         }
     }
 
-    /// Stacks of the 177..=192 B blocks allocated while `TRACE` is set and still live, with their
-    /// live counts: a block freed again leaves its stack's count.
+    /// Stacks of the 225..=240 B and over-8 KiB blocks allocated while `TRACE` is set and still
+    /// live, with their live counts and bytes: a block freed again leaves its stack.
     pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    static STACKS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
-    /// The traced blocks still live: address to its stack's index in `STACKS`.
-    static LIVE: std::sync::Mutex<std::collections::BTreeMap<usize, usize>> =
+    static STACKS: std::sync::Mutex<Vec<(String, u32, usize)>> = std::sync::Mutex::new(Vec::new());
+    /// The traced blocks still live: address to its stack's index in `STACKS` and its size.
+    static LIVE: std::sync::Mutex<std::collections::BTreeMap<usize, (usize, usize)>> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
     static TRACKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     thread_local! { static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
     fn traced(size: usize) -> bool {
-        (177..=192).contains(&size)
+        (225..=240).contains(&size) || size > 8192
     }
 
     /// Runs `step` unless this thread is already inside the census (its own allocations).
@@ -103,17 +103,18 @@ pub mod size_census {
             let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
                 return;
             };
-            let at = match stacks.iter().position(|(seen, _)| *seen == key) {
+            let at = match stacks.iter().position(|(seen, _, _)| *seen == key) {
                 Some(at) => at,
                 None => {
-                    stacks.push((key, 0));
+                    stacks.push((key, 0, 0));
                     stacks.len() - 1
                 }
             };
             if let Some(row) = stacks.get_mut(at) {
                 row.1 += 1;
+                row.2 += size;
             }
-            if live.insert(block, at).is_none() {
+            if live.insert(block, (at, size)).is_none() {
                 TRACKED.fetch_add(1, Ordering::Relaxed);
             }
         });
@@ -127,17 +128,19 @@ pub mod size_census {
             let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
                 return;
             };
-            if let Some(at) = live.remove(&block) {
+            if let Some((at, size)) = live.remove(&block) {
                 TRACKED.fetch_sub(1, Ordering::Relaxed);
                 if let Some(row) = stacks.get_mut(at) {
                     row.1 = row.1.saturating_sub(1);
+                    row.2 = row.2.saturating_sub(size);
                 }
             }
         });
     }
 
-    /// The stacks of the traced blocks still live, most first; clears the census.
-    pub fn take_stacks() -> Vec<(String, u32)> {
+    /// The stacks of the traced blocks still live (count, bytes), most bytes first; clears the
+    /// census.
+    pub fn take_stacks() -> Vec<(String, u32, usize)> {
         let mut rows = Vec::new();
         outside(|| {
             let (Ok(mut stacks), Ok(mut live)) = (STACKS.lock(), LIVE.lock()) else {
@@ -148,7 +151,7 @@ pub mod size_census {
             TRACKED.store(0, Ordering::Relaxed);
         });
         rows.retain(|row| row.1 > 0);
-        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
         rows
     }
 
