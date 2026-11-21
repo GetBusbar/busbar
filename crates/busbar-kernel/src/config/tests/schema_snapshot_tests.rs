@@ -4,10 +4,9 @@
 //! The `advanced:` section against `config-schema.snapshot.json`: every key the typed
 //! configuration accepts is in the snapshot, and every key in the snapshot is accepted.
 //!
-//! The snapshot's header names a generator and a gate (`scripts/config-schema.py`,
-//! `cargo xtask gate config-schema`) that are not in this tree, so nothing else ties the file to
-//! the types. This test covers the section it names, reading the typed side from serde itself:
-//! a `deny_unknown_fields` struct lists every key it accepts when it refuses an unknown one.
+//! The snapshot is the 1.6.0 baseline of core's config grammar (no plane-owned section). Nothing
+//! generates it, so these tests tie it to the types. This one covers the section it names, reading
+//! the typed side from serde itself: a `deny_unknown_fields` struct lists every key it accepts when it refuses an unknown one.
 
 use std::collections::BTreeSet;
 
