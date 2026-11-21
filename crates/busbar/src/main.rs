@@ -1276,26 +1276,6 @@ async fn run(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
-    // Migrate-on-boot step 5 (MIGRATE-ON-BOOT r42 §3): every instance has opened, and nothing
-    // serves or produces yet. An upgraded config.yaml is written in place now. The boot then closes
-    // every instance it owns (the App and each instance it opened, the core store and its
-    // admission, the node book and its lease task, an old ABI store's prepared session), so no
-    // instance's descriptor reaches the new image, and re-executes onto the stamped file. A stamped
-    // boot passes straight through, with every owner kept as before.
-    if let Some(written) = root::migrate::finish(Some(ready.core.clone()))
-        .await
-        .unwrap_or_else(|error| die(error))
-    {
-        let owners = (ready, boot_app, _boot_store_binding);
-        die(root::migrate::restart(
-            written,
-            owners,
-            // Nothing is cancelled (R16): dropping the lease task's handle leaves it running until
-            // the exec replaces this image a moment later.
-            drop,
-            root::migrate::reexec,
-        ));
-    }
     let root::boot_app::ReadyCandidate {
         startup: store_admission,
         app,
