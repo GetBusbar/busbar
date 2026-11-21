@@ -2751,13 +2751,13 @@ A budget flush tick could not persist one or more group-budget buckets to the st
 **What to do:** Investigate the governance store if the failure count stays non-zero across ticks — a transient store hiccup self-heals on the next flush. Spend is retained and re-tried, so budgets are not lost, only delayed.
 
 <a id="safe-mode-overlay-quarantined"></a>
-### BUSBAR-8012 — IGNORE OVERLAY: config overlay not merged (running on base config alone)
+### BUSBAR-8012 — CONFIG ONLY: config overlay not merged (running on base config alone)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `safe-mode-overlay-quarantined`
 
-busbar was booted with `--config-only`, so the persisted config overlay (API-registered hooks) was NOT merged and busbar is running on the operator-owned base config.yaml/providers.yaml alone. This is the intentional escape hatch for an applied hook that harms traffic and re-applies itself every boot. The overlay in the Store is untouched, not deleted. `GET /api/v1/admin/info` reports `overlay_ignored: true`.
+busbar was booted with `--config-only`, so the persisted config overlay (API-registered hooks) was NOT merged and busbar is running on the operator-owned base config.yaml/providers.yaml alone. This is the intentional escape hatch for an applied hook that harms traffic and re-applies itself every boot. The overlay in the Store is untouched, not deleted. `GET /api/v1/admin/info` lists an `overlay_ignored` entry under `warnings`.
 
 **What to do:** Operator-requested state. Repair or remove the offending overlay entry, then boot WITHOUT `--config-only`. An admin reload, apply or config write in this process re-merges the Store overlay and persists to it.
 
