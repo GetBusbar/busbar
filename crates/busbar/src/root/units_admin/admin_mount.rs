@@ -751,7 +751,8 @@ use busbar_core_admin::keys::KeyReplayCache;
 /// The replay cache a test serving the admin surface keeps a hand on: set before the surface is
 /// mounted, it is the one cache the mounted surface answers from (otherwise each mount makes its own).
 #[cfg(test)]
-pub(crate) static TEST_REPLAYS: std::sync::OnceLock<Arc<KeyReplayCache>> = std::sync::OnceLock::new();
+pub(crate) static TEST_REPLAYS: std::sync::OnceLock<Arc<KeyReplayCache>> =
+    std::sync::OnceLock::new();
 
 fn replay_cache() -> Arc<KeyReplayCache> {
     #[cfg(test)]

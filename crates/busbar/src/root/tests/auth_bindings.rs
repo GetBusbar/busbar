@@ -344,7 +344,9 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
         },
     };
     assert!(
-        unknown.contains("model 'm'") && unknown.contains("pools.models.m.provider") && unknown.contains("unknown provider 'q'"),
+        unknown.contains("model 'm'")
+            && unknown.contains("pools.models.m.provider")
+            && unknown.contains("unknown provider 'q'"),
         "the refusal names the member and its provider: {unknown}"
     );
 
