@@ -43,10 +43,38 @@ pub struct PlaneFetchReply {
 /// registration authority, enforce its deadline and limits, judge every new connection, and follow no
 /// redirects. A sighting decides each permitted same-origin hop itself; push never follows redirects.
 /// No implementation may manufacture a caller, bypass the guard, or expose a raw connector to a plugin.
-pub trait PlaneFetch: Send + Sync + 'static {
-    fn fetch<'a>(
+pub struct PlaneFetch {
+    run: Box<
+        dyn for<'a> Fn(
+                &'a Caller<'_>,
+                PlaneFetchRequest<'a>,
+            ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>>
+            + Send
+            + Sync,
+    >,
+}
+
+impl PlaneFetch {
+    /// The fetch the root builds over its connector (or a test over its scripted network): `run` is the one
+    /// attempt.
+    pub fn new<F>(run: F) -> Self
+    where
+        F: for<'a> Fn(
+                &'a Caller<'_>,
+                PlaneFetchRequest<'a>,
+            ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self { run: Box::new(run) }
+    }
+
+    pub fn fetch<'a>(
         &'a self,
         who: &'a Caller<'_>,
         request: PlaneFetchRequest<'a>,
-    ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>>;
+    ) -> BoxFut<'a, Result<PlaneFetchReply, PortError>> {
+        (self.run)(who, request)
+    }
 }
