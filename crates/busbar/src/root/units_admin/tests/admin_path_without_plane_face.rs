@@ -1383,7 +1383,7 @@ async fn the_trust_verbs_decide_over_the_kernels_trust_book() {
         over_as_json(&node, "GET", "/api/v1/admin/trust", "", op).await,
         (
             200,
-            serde_json::json!({"keys": [row("new", "null", "null")]})
+            serde_json::json!({"items": [row("new", "null", "null")], "next_cursor": null})
         )
     );
     let (status, body) = approve("inst/peer", "null").await;
@@ -1412,7 +1412,7 @@ async fn the_trust_verbs_decide_over_the_kernels_trust_book() {
         over_as_json(&node, "GET", "/api/v1/admin/trust", "", op).await,
         (
             200,
-            serde_json::json!({"keys": [row("drifted", r#""h1""#, r#""h2""#)]})
+            serde_json::json!({"items": [row("drifted", r#""h1""#, r#""h2""#)], "next_cursor": null})
         )
     );
     assert_eq!(

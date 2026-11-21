@@ -718,12 +718,14 @@ pub(crate) struct TrustKeyView {
     seen: Option<String>,
 }
 
-/// `GET /trust`: every trust key and its state.
+/// `GET /trust`: one page of the trust keys and their states.
 #[cfg(feature = "openapi-schema")]
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct TrustListView {
     /// Ordered by instance, counterparty and item, each counterparty before its items.
-    keys: Vec<TrustKeyView>,
+    items: Vec<TrustKeyView>,
+    /// The cursor for the next page, or null after the last key.
+    next_cursor: Option<String>,
 }
 
 /// `POST /trust/approve` and `/trust/revoke`: the trust key decided.
@@ -1076,18 +1078,19 @@ fn doc_for(
             summary: "Every trust key of the kernel's trust book and its state",
             description: "The counterparties every plane instance this node serves declares, and \
                           the items sighted or approved at each: its key, state, what it is \
-                          approved at and what it was last sighted at. Unpaged: the set is \
-                          bounded by the configured registrations, and a reviewer reads all of it \
-                          (TRUST-ADMIN-PRODUCER-DESIGN r3 §0). The same projection as the \
-                          `core/trust` `subjects` and `items` views. A read: it mutates nothing \
-                          and needs `read-only`."
+                          approved at and what it was last sighted at. Pages with `cursor` and \
+                          `limit` like every admin list (`{items, next_cursor}`, ordered by \
+                          instance, counterparty and item, each counterparty before its items); \
+                          follow `next_cursor` until null to read all of it. The same projection \
+                          as the `core/trust` `subjects` and `items` views. A read: it mutates \
+                          nothing and needs `read-only`."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<TrustListView>()),
-                "Every trust key and its state",
+                "A page of the trust keys and their states",
             ),
             request: None,
-            query: Vec::new(),
+            query: super::kinds::doc::query(&["cursor", "limit"]),
             errors: vec![unavailable_503(
                 "`service_unavailable`: native trust custody is not installed on this node \
                  (never an empty list), or the node could not take the unit",
