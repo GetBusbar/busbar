@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE PRODUCTION [`PlaneFetch`]: core's guarded, bounded fetch for its plane maintenance services (a queued plane
+//! THE PRODUCTION [`PlaneFetch`] (via [`ConnectorPlaneFetch::plane_fetch`]): core's guarded, bounded fetch for its plane maintenance services (a queued plane
 //! PUSH, IF §12.9), over the process's one connector, as the client-metadata fetch rides it
 //! (`busbar_core_oauth2::cimd`: declare once, open, read the pieces).
 //!
@@ -185,7 +185,15 @@ impl Drop for Held<'_> {
     }
 }
 
-impl PlaneFetch for ConnectorPlaneFetch {
+impl ConnectorPlaneFetch {
+    /// This connector as core's one [`PlaneFetch`].
+    pub(crate) fn plane_fetch(self: Arc<Self>) -> PlaneFetch {
+        PlaneFetch::new(move |who, request| {
+            let me = Arc::clone(&self);
+            Box::pin(async move { me.fetch(who, request).await })
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         who: &'a Caller<'_>,

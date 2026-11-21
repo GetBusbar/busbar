@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use super::REVOCATION_SYNC_TTL_SECS;
 
-/// The live cuts of each subject, each with its watch id.
-type Watchers = HashMap<Box<str>, Vec<Watcher>>;
+/// The live cuts of each subject, by watch id: a watch is listed in id order and dropped by its id.
+type Watchers = HashMap<Box<str>, std::collections::BTreeMap<u64, Watcher>>;
 
 pub(crate) struct RevocationSync {
     /// This sync itself, for the refresher's call (it hands `&self`; a refresh needs the `Arc`).
@@ -49,9 +49,10 @@ pub(crate) struct RevocationSync {
     next_watch: AtomicU64,
 }
 
-/// One live request on a subject's list: its watch id, its connection's cut, and the stored key
-/// row it was admitted on (`None` for a subject that is no stored row: only its revocation cuts).
-type Watcher = (u64, Weak<RevocationCut>, Option<Arc<VirtualKey>>);
+/// One live request on a subject's list (keyed by its watch id): its connection's cut, and the
+/// stored key row it was admitted on (`None` for a subject that is no stored row: only its
+/// revocation cuts).
+type Watcher = (Weak<RevocationCut>, Option<Arc<VirtualKey>>);
 
 /// Why a connection was cut: the key a live request was admitted on was revoked, or its row, as
 /// published, no longer stands for the row the request was admitted on, or its admitted standing
@@ -203,7 +204,7 @@ impl Drop for RevocationWatch {
         };
         let mut watchers = sync.watchers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(listed) = watchers.get_mut(&self.subject) {
-            listed.retain(|(id, _, _)| *id != self.id);
+            listed.remove(&self.id);
             if listed.is_empty() {
                 watchers.remove(&self.subject);
             }
@@ -306,19 +307,23 @@ impl RevocationSync {
         let Some(listed) = watchers.get_mut(sub) else {
             return;
         };
-        listed.retain(|(_, cut, admitted)| {
+        // A lapsed watch stays listed until its request ends and drops it (its connection is cut,
+        // and a cut fires once): the list is read, never swept. When every watch lapsed the
+        // subject's list goes whole, by its key.
+        let mut standing = false;
+        for (cut, admitted) in listed.values() {
             let Some(why) = admitted
                 .as_deref()
                 .and_then(|admitted| lapse(published.as_deref(), admitted))
             else {
-                return true;
+                standing = true;
+                continue;
             };
             if let Some(cut) = cut.upgrade() {
                 cut.fire(sub, why);
             }
-            false
-        });
-        if listed.is_empty() {
+        }
+        if !standing {
             watchers.remove(sub);
         }
     }
@@ -338,11 +343,10 @@ impl RevocationSync {
         let id = self.next_watch.fetch_add(1, Ordering::Relaxed);
         {
             let mut watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
-            watchers.entry(sub.into()).or_default().push((
-                id,
-                Arc::downgrade(cut),
-                admitted.cloned(),
-            ));
+            watchers
+                .entry(sub.into())
+                .or_default()
+                .insert(id, (Arc::downgrade(cut), admitted.cloned()));
             if self.contains(sub) {
                 cut.fire(sub, CutReason::Revoked);
             }
