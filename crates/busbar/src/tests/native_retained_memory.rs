@@ -127,11 +127,13 @@ fn deployment(card: RateCard, upstream: &str) -> Deployment {
     }
 }
 
-/// The process's live heap bytes, as the counting allocator sees them.
+/// The process's live heap bytes, as the counting allocator sees them: bytes allocated less bytes
+/// freed. `stats_alloc` already books a `realloc`'s growth in `bytes_allocated` and its shrink in
+/// `bytes_deallocated`; `bytes_reallocated` is the same net change again, so adding it would count
+/// every grown block twice and never take the growth back when the block is freed.
 fn live_heap() -> i128 {
     let stats = crate::GLOBAL.stats();
     stats.bytes_allocated as i128 - stats.bytes_deallocated as i128
-        + stats.bytes_reallocated as i128
 }
 
 /// `calls` anonymous chat calls naming `model`, [`CLIENTS`] at a time: every one is served (200)
