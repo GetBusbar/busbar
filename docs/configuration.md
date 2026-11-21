@@ -1337,8 +1337,8 @@ plugins:
         keys:
           - { public_key: "<64-hex ed25519 public key>", revoked: false }
     allow_untrusted: false      # default false: unsigned/unknown publisher code is refused
-  min_versions:                 # anti-downgrade floors, keyed by manifest name (third-party;
-    acme-store-dynamo: "2.0.0"  # first-party tracks its own accepted version high-water mark)
+  min_versions:                 # extra anti-downgrade floors, keyed by manifest name (every
+    acme-store-dynamo: "2.0.0"  # trusted publisher also tracks its own accepted high-water mark)
   fetch:                        # tarballs Busbar downloads into `dir` before preflight
     - { github: "org/repo@v1.2.3", sha256: "<64-hex>" }
 ```
