@@ -258,7 +258,6 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
 
         serve(&client, addr, POOL, true, WARM).await;
         let (warm, warm_held) = settled_heap(&fixture).await;
-        let warm_sizes = busbar_contract::size_census::snapshot();
         // Bisection: refused calls (no route serves the model: sealed and audited, no upstream,
         // no money) before the priced ones.
         busbar_contract::size_census::TRACE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -269,15 +268,12 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         for (stack, count, bytes) in refused_stacks.iter().take(12) {
             println!("native_retained_memory: refused live stack x{count} {bytes} B:\n{stack}");
         }
-        let refused_sizes = busbar_contract::size_census::snapshot();
         let per_refused = (refused - warm) / CALLS as i128;
         let warm = refused;
         busbar_contract::size_census::TRACE.store(true, std::sync::atomic::Ordering::Relaxed);
         serve(&client, addr, POOL, true, CALLS).await;
         let served_unsettled = live_heap();
-        let unsettled_sizes = busbar_contract::size_census::snapshot();
         let (last, last_held) = settled_heap(&fixture).await;
-        let last_sizes = busbar_contract::size_census::snapshot();
         busbar_contract::size_census::TRACE.store(false, std::sync::atomic::Ordering::Relaxed);
         let served_stacks = busbar_contract::size_census::take_stacks();
         for (stack, count, bytes) in served_stacks.iter().take(12) {
@@ -309,23 +305,11 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
         );
         println!("native_retained_memory: after {WARM} warm calls: {warm} B, {warm_held}");
         println!("native_retained_memory: {per_refused} B a refused call: {refused_held}");
-        for line in busbar_contract::size_census::grown(&warm_sizes, &refused_sizes, 12) {
-            println!("native_retained_memory: refused grew {line}");
-        }
         println!(
             "native_retained_memory: {} B a served call before settling, {} B a call by settling",
             (served_unsettled - warm) / CALLS as i128,
             (last - served_unsettled) / CALLS as i128
         );
-        for line in busbar_contract::size_census::grown(&refused_sizes, &unsettled_sizes, 12) {
-            println!("native_retained_memory: serving grew {line}");
-        }
-        for line in busbar_contract::size_census::grown(&unsettled_sizes, &last_sizes, 12) {
-            println!("native_retained_memory: settling grew {line}");
-        }
-        for line in busbar_contract::size_census::grown(&refused_sizes, &last_sizes, 16) {
-            println!("native_retained_memory: served and settled grew {line}");
-        }
 
         let per_call = (last - warm) / CALLS as i128;
         println!("native_retained_memory: after {CALLS} served calls: {last} B, {last_held}");
