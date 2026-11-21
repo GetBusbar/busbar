@@ -19,7 +19,7 @@ mod e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    abstain, chat_answer, gate_hook, llm, post_json, realtime, realtime_section, reject,
+    abstain, chat_answer, llm, post_json, realtime, realtime_section, reject, unprompted_gate_hook,
     Deployment, Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
 };
 
@@ -80,13 +80,35 @@ fn a_refusing_gate_answers_a_billed_route_before_any_money_moves() {
         "the refused request spent the key's one request: {}",
         served.text()
     );
-    let records = node.settled(&key, 1);
+    // Two lines under the key: the gate's refusal (`unbilled_hook_refusal_is_audited`'s line: it
+    // names the hook, states the status the caller was answered, used nothing and bills nothing)
+    // and the one served request. The refused request opened no unit.
+    let records = node.settled(&key, 2);
+    assert_eq!(records.len(), 2, "{records:?}");
+    let (refused, served): (Vec<&Value>, Vec<&Value>) = records
+        .iter()
+        .partition(|record| record["outcome"] == "refused");
     assert_eq!(
-        records.len(),
+        served.len(),
         1,
         "the refused request opened no unit; only the served one did: {records:?}"
     );
-    assert_eq!(records[0]["status"], 200, "{records:?}");
+    assert_eq!(served[0]["status"], 200, "{records:?}");
+    assert_eq!(refused.len(), 1, "{records:?}");
+    let refusal = refused[0];
+    assert_eq!(refusal["reason"]["code"], "hook_veto", "{refusal}");
+    assert_eq!(refusal["reason"]["hook"], "gate", "{refusal}");
+    assert_eq!(refusal["status"], 451, "{refusal}");
+    assert_eq!(
+        refusal["usage"]["classes"],
+        json!({}),
+        "a refusal before money used nothing: {refusal}"
+    );
+    assert_eq!(refusal["usage"]["fee_count"], 0, "{refusal}");
+    assert!(
+        refusal.get("billing").is_none(),
+        "nothing billed: {refusal}"
+    );
     // And the limit is real: with its one request made, the key is refused by its group.
     let over = post_json(node.data, "/v1/chat/completions", &key.token, CHAT);
     assert_eq!(
@@ -106,10 +128,14 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
         &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
     )
     .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
-    .section(&gate_hook(&gate))
+    .section(&unprompted_gate_hook(&gate))
     .section(&realtime_section("  hooks: [gate]\n"))
     .boot();
-    let key = node.mint(&json!({ "name": "e2e-gate-unbilled" }));
+    // Granted the stream it mints for (1.6 one-grant rule): only the gate may hold the mint back.
+    let key = node.mint(&json!({
+        "name": "e2e-gate-unbilled",
+        "allowed_streams": ["test-model"]
+    }));
     let mint = br#"{"session":{"type":"realtime","model":"test-model"}}"#;
 
     let refused = post_json(node.data, "/v1/realtime/client_secrets", &key.token, mint);
@@ -169,7 +195,7 @@ fn unbilled_hook_refusal_is_audited() {
         &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
     )
     .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
-    .section(&gate_hook(&gate))
+    .section(&unprompted_gate_hook(&gate))
     .section(&realtime_section("  hooks: [gate]\n"))
     .boot();
     let key = node.mint(&json!({ "name": "e2e-gate-unbilled-audit" }));
