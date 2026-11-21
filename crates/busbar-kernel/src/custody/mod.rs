@@ -480,11 +480,8 @@ impl<H: CustodyHost> Custody<H> {
         owner: &Owner,
         timeout: Duration,
     ) -> Result<bool, String> {
-        let unleased = entry
-            .published
-            .load()
-            .as_ref()
-            .is_some_and(|held| held.until.is_none());
+        let unleased =
+            Option::as_ref(&*entry.published.load()).is_some_and(|held| held.until.is_none());
         if !unleased {
             return Ok(false);
         }
@@ -513,10 +510,7 @@ impl<H: CustodyHost> Custody<H> {
         if !Arc::ptr_eq(&*current, &cell) {
             return Ok(false);
         }
-        let unchanged = entry
-            .published
-            .load()
-            .as_ref()
+        let unchanged = Option::as_ref(&*entry.published.load())
             .is_some_and(|published| published.digest == held.digest);
         if unchanged {
             return Ok(false);
