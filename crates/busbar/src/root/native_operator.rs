@@ -26,12 +26,15 @@ pub(crate) struct NativeOperator {
     claims: ArcSwapOption<Vec<OperatorClaim>>,
     /// Every name an admitted native auth image answers to (identity, alias, former names).
     auth_names: ArcSwapOption<std::collections::BTreeSet<String>>,
+    /// The issued shapes the admitted native auth images declare (`D_ISSUED_KIND` / `D_ISSUED_SHAPE`).
+    issued: ArcSwapOption<busbar_kernel::issued::IssuedShapes>,
 }
 
 /// The process's native operator claims, published by the start stage's image prepare.
 pub(crate) static NATIVE: NativeOperator = NativeOperator {
     claims: ArcSwapOption::const_empty(),
     auth_names: ArcSwapOption::const_empty(),
+    issued: ArcSwapOption::const_empty(),
 };
 
 impl NativeOperator {
@@ -43,6 +46,11 @@ impl NativeOperator {
     /// Publish the names the admitted native auth images answer to (the kernel's `RootInstall::native_auth`).
     pub(crate) fn publish_auth_names(&self, names: std::collections::BTreeSet<String>) {
         self.auth_names.store(Some(Arc::new(names)));
+    }
+
+    /// Publish the issued shapes the admitted native auth images declare (the kernel's `RootInstall::native_issued`).
+    pub(crate) fn publish_issued(&self, shapes: busbar_kernel::issued::IssuedShapes) {
+        self.issued.store(Some(Arc::new(shapes)));
     }
 
     /// The published native claims. One canonical plugin is one claim: a native claim whose canonical name is
@@ -122,4 +130,10 @@ pub(crate) fn answers_auth(module: &str) -> bool {
         .load()
         .as_ref()
         .is_some_and(|names| names.contains(module))
+}
+
+/// The kernel's `RootInstall::native_issued`: the issued shapes the admitted native auth images declare, empty before
+/// the start stage publishes them.
+pub(crate) fn issued_shapes() -> busbar_kernel::issued::IssuedShapes {
+    NATIVE.issued.load().as_deref().cloned().unwrap_or_default()
 }
