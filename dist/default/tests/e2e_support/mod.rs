@@ -630,14 +630,6 @@ impl Drop for Node {
 }
 
 impl Node {
-    /// The node's process id (its `/proc/<pid>` readings: resident memory). The release soak
-    /// (busbar-release `soak` job, `e2e_chat_soak.rs`) reads it; while this module lacks it the
-    /// job replaces the whole module with the soak branch's older copy, which drops every helper
-    /// added since (`realtime_section`, ...).
-    pub fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
