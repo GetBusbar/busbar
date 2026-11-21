@@ -219,6 +219,63 @@ format. The published anchor is at or before the pinned upper bound; its history
 may itself be pruned, in which case it is null. This sealed unit chain does not
 replace the separate admin mutation ring.
 
+### Live streams: `GET /audit/stream` and `GET /records/stream`
+
+The admin audit log and the per-unit records are also served live, as `text/event-stream`
+answers (server-sent events, as browsers' `EventSource` reads them). A stream holds its
+connection open and sends each row or record as its chain grows, so a reader such as Console's
+relay never polls.
+
+| Stream | Serves | Each event | Admitted by |
+|---|---|---|---|
+| `GET /audit/stream` | The rows `GET /audit` serves, of ONE chain (this node's own unless `?chain=` names another), in `seq` order | `event: audit`, `data` an `AuditEntry`, `id` the row's position | the grant of `GET /audit` (`get_audit`) |
+| `GET /records/stream` | The records `GET /records` serves, in chain order, priced at read as `GET /records` prices them | `event: record`, `data` a `UnitRecord`, `id` the cursor that resumes after the record | the grant of `GET /records` (`get_records`) |
+
+Each stream is authorized as its read, by name: a role with `verbs: [get_records]` may open
+`GET /records/stream` and is refused `403 forbidden` on `GET /audit/stream`; no credential is
+`401 unauthorized`. No grant reaches a stream that does not reach its read.
+
+**Resume.** Every event carries an `id`. Reconnect with `Last-Event-ID: <id>` (an `EventSource`
+does it by itself) and the stream continues with the event after it: nothing sealed while the
+reader was away is missed and nothing is repeated. Without `Last-Event-ID` a stream starts at the
+oldest row or record its chain retains, as the reads do; `GET /records/stream` also takes
+`?cursor=` (a `GET /records` `next_cursor` or an event id) and `?from_ms=` (a seek) for its start.
+An id of another chain or node is `400 cursor_mismatch`, a malformed one `400 invalid_request`,
+and a position no longer retained `410 cursor_expired` (`details.oldest_available` resumes from
+the oldest retained). The audit stream reads one chain so that its position is exact: the merged
+fleet view of `GET /audit` can gain a row behind a cursor already past it, one chain cannot.
+
+**Filters.** `GET /audit/stream` takes `GET /audit`'s `action`, `resource`, `severity`, `kind`,
+`instance` and `limit`; `GET /records/stream` takes `GET /records`' filters, `limit` and `to_ms`.
+An unknown or repeated parameter is `400 invalid_request` (a mistyped filter must not widen a
+stream). `wait` is not a stream parameter: a stream waits for each event itself.
+
+**Bounded per connection.** At most one page (`limit` events, default 200) is queued ahead of a
+reader. A reader that takes no event for 30 seconds (the feeds' longest `wait`) while that page is
+full is slow: the stream sends a closing event and ends, and the reader reconnects with the last
+id it read. With nothing to send for 30 seconds a stream writes a `: keepalive` comment line.
+Nothing about a stream is kept once it ends.
+
+**How a stream ends.** The last event of every stream that the node ends is `event: close` with
+`data: {"reason", "message"}`:
+
+| `reason` | Why |
+|---|---|
+| `slow_reader` | the reader took no event for 30 seconds while a whole page waited for it |
+| `draining` | the node is shutting down; reconnect to it, or to another node |
+| `unavailable` | the chain did not answer; reconnect to read on |
+| `cursor_expired` | the stream's position is no longer retained |
+
+A connection the listener closes (its `limits.request_timeout`, a proxy) ends without a closing
+event; the reader reconnects with `Last-Event-ID` the same way. A node that binds no audit chain
+answers both streams `404 not_found`.
+
+```sh
+# Follow this node's admin audit log, starting after the row the relay last stored
+curl -N -H "Authorization: Bearer $TOKEN" -H "Last-Event-ID: $LAST" \
+  "https://admin.example:9090/api/v1/admin/audit/stream?action=key"
+```
+
 ## Exact-number client profile
 
 `x-busbar-exact-numbers.profile: lossless-number-token-v1` describes the legacy numeric wire. Parse raw JSON integer/decimal tokens losslessly before binary64 conversion. Existing Count values are signed i128 mantissas at scale 6 (range -170141183460469231731687303715884.105728 through 170141183460469231731687303715884.105727). Existing u64 counters range from 0 through 18446744073709551615. For example, `9007199254740993` and `9007199254.740993` must survive parsing unchanged. An already rounded JavaScript Number cannot be repaired later.
@@ -273,7 +330,7 @@ A loaded plane's own admin routes (for example the llm plane's pools and models 
 
 ### The API revision: `GET /info` `api_revision`
 
-`version` names the release and does not change between builds of one release, so two engines that both report `1.6.0` can serve different admin API documents. `api_revision` (an integer, `1` or more) tells them apart: the engine raises it by one every time its admin API document changes shape (an operation, parameter, header, response member, schema member, type or enum value is added; from 1.6.0 on the API is frozen against removing or renaming anything, so a change is always an addition). Description-only changes do not raise it. The 1.6.0 release serves revision **9**; revisions 1 to 8 were only ever reported by 1.6.0 pre-release builds, and some of them removed members that revision 9 no longer carries. A test pins the revision to a digest of the committed document's structure, so the document cannot change shape without the revision moving.
+`version` names the release and does not change between builds of one release, so two engines that both report `1.6.0` can serve different admin API documents. `api_revision` (an integer, `1` or more) tells them apart: the engine raises it by one every time its admin API document changes shape (an operation, parameter, header, response member, schema member, type or enum value is added; from 1.6.0 on the API is frozen against removing or renaming anything, so a change is always an addition). Description-only changes do not raise it. The 1.6.0 release serves revision **13**; revisions 1 to 8 were only ever reported by 1.6.0 pre-release builds, and some of them removed members that revision 9 no longer carries. A test pins the revision to a digest of the committed document's structure, so the document cannot change shape without the revision moving.
 
 What a client does with it:
 
@@ -297,6 +354,7 @@ What a client does with it:
 | 12 | The reason `config_candidate_refused` (400 `invalid_request`, `details: {cause, detail}`): a hook write (`POST /hooks`, `PUT` and `DELETE /hooks/{name}`, `PATCH /hooks/{name}/settings`) whose configuration candidate was refused other than by the edited hook's own open; `hook_no_ack` is declared on `POST /hooks` and `PUT /hooks/{name}` |
 | 13 | `GET /records` items name no `model` or `pool` member (RULES D.6: the core admin wire names no plane fact): a record's plane facts are its `attributes`, as its kind's `/kinds` `record_attributes` declare them (the llm plane: `model`, `pool`), and `attr.<name>=<value>` replaces the `model` filter (pre-release removal, like revisions 1 to 8) |
 | 13 | Every list is a keyset list bound to its query: `cursor_mismatch` (400) is declared on every paged list, `limit` is an integer parameter refused when malformed on every list, and `GET /trust` takes `cursor` and `limit` and answers `{items, next_cursor}` (replacing `{keys}`). See Pagination |
+| 13 | `GET /audit/stream` and `GET /records/stream`: the admin audit log and the per-unit records as live `text/event-stream` answers, resumed with `Last-Event-ID` (see [Live streams](#live-streams-get-auditstream-and-get-recordsstream)) |
 
 ### Configuration form schemas
 
