@@ -401,3 +401,109 @@ async fn original_bootstrap_binding_rejects_foreign_owners_and_starts_after_reco
     assert_eq!(fixture.journal.read_records(BUDGET).await.unwrap().len(), 1);
     drop(checkpoint);
 }
+
+/// PRODUCTION'S DELEGATED LIVE KEY (delegated audit certificate v2): the original chain binds to
+/// the verified Bootstrap key's certified live key, witnesses the certificate line as a chain line
+/// (native entries stay admitted), and delivers receipts for pages signed under the certified key
+/// naming the confirmed certificate's WAL position. Operation, Store confirmation and the signed
+/// page all run through the real journal and signer threads.
+#[tokio::test]
+async fn a_delegated_live_key_keeps_original_receipts_through_its_certificate() {
+    use crate::root::durability::audit_services::AuditServices;
+    use crate::root::plane_node::retained_fixture::Retained;
+    use busbar_contract::crypto::{DelegatedSigner, Signer};
+    use busbar_kernel_audit::BootstrapSigner;
+    use std::time::Duration;
+
+    let fixture = NativeFixture::new(7).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let feed = book.lock().unwrap().head.clone();
+    let key = AuditSigningKey::from_seed(&[41; 32]);
+    let bootstrap_public = AuditVerifyingKey::from_hex(&key.public_key_hex()).unwrap();
+    let delegated = DelegatedSigner::generate().unwrap();
+    let live_public = delegated.public_key().clone();
+    let (live, boot) = key
+        .into_grants(LiveSigner::Delegated(Box::new(delegated)))
+        .unwrap();
+    let (services, checkpoint) = AuditServices::spawn(
+        Notary::new(live),
+        BootstrapSigner::new(boot),
+        7,
+        fixture.journal.clone(),
+        feed.clone(),
+        book.lock().unwrap().notary_start(),
+    )
+    .unwrap();
+    let foreign = AuditSigningKey::from_seed(&[42; 32]);
+    let foreign = AuditVerifyingKey::from_hex(&foreign.public_key_hex()).unwrap();
+    assert!(services
+        .bind_original_bootstrap(&book.lock().unwrap(), foreign)
+        .is_err());
+    services
+        .bind_original_bootstrap(&book.lock().unwrap(), bootstrap_public)
+        .expect("the verified Bootstrap key binds the original chain to its certified live key");
+    let account = Arc::new(Account::default());
+    let source = StorageSource::new(account.clone());
+    let retained = Retained::new(StorageSource::new(Arc::new(Account::default())));
+    feed.register_original_receiver(Arc::downgrade(&retained.book))
+        .unwrap();
+    let clock = busbar_kernel::governance::drain::DrainClock::new(Duration::from_secs(5));
+    assert!(services.start_notary(1, clock, None, Arc::clone(&book)));
+    // The certificate is the first chain line of this boot.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while feed.head().seq < 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the boot certifies its live key");
+    let frozen = FrozenNativeAudit::new(inputs(1), &book);
+    let mut slot = None;
+    Durability::stage_native(&book, &frozen, &audit_pass(), &token(), &mut slot)
+        .expect("the certificate line keeps the original chain continuous");
+    let entry = slot.unwrap();
+    assert_eq!(entry.line.chain_seq, 2);
+    let ready = feed
+        .original_ready()
+        .expect("native entries stay admitted after the certificate");
+    retained.original(
+        1,
+        entry.clone(),
+        source.try_reserve(ready.retention_bytes()).unwrap(),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while retained.receipt(1).is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("a page under the certified key confirms the original line");
+    assert!(retained.receipt(1).unwrap().confirms(&entry));
+    let end = services.take_notary().unwrap().stop().await.unwrap();
+    assert!(end.halted.is_none(), "{:?}", end.halted);
+    let rows = fixture.journal.read_records(BUDGET).await.unwrap();
+    let certs: Vec<_> = rows
+        .iter()
+        .filter_map(|row| {
+            busbar_kernel_audit::notary_key::notary_key_from_journal_body(&row.body)
+                .unwrap()
+                .map(|cert| (row.node_seq, cert))
+        })
+        .collect();
+    assert_eq!(certs.len(), 1, "one certificate per boot");
+    let (cert_at, cert) = &certs[0];
+    assert_eq!(cert.certificate.key_id, live_public.key_id.as_ref());
+    let mut pages = 0;
+    for row in &rows {
+        if let Some(page) = busbar_kernel_audit::stamp_from_journal_body(&row.body).unwrap() {
+            assert!(row.node_seq > *cert_at);
+            assert_eq!(page.key_cert, *cert_at);
+            assert_eq!(page.key_id, live_public.key_id.as_ref());
+            busbar_contract::crypto::verify(&live_public, &page.preimage(), &page.signature)
+                .unwrap();
+            pages += 1;
+        }
+    }
+    assert!(pages > 0);
+    drop(checkpoint);
+}
