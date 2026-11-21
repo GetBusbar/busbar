@@ -105,15 +105,19 @@ fn mint_delivery_with(
     counter: &OnceLock<AtomicU64>,
     seed: impl FnOnce() -> Result<u64, busbar_contract::crypto::RngError>,
 ) -> Result<u64, busbar_contract::crypto::RngError> {
-    let next = counter.get_or_init(|| {
-        let seed = seed().unwrap_or_else(|_| {
-            tracing::error!(
-                "the random number generator failed; export delivery ids start from 1 this run"
-            );
-            1
-        });
-        AtomicU64::new(seed)
-    });
+    // A failed seed leaves the cell empty, so the next call draws again and recovers once the RNG works. Two
+    // racing first calls may both draw; the cell keeps one.
+    let next = match counter.get() {
+        Some(next) => next,
+        None => {
+            let drawn = seed().inspect_err(|_| {
+                tracing::error!(
+                    "the random number generator failed; an export delivery is refused until it recovers"
+                );
+            })?;
+            counter.get_or_init(|| AtomicU64::new(drawn))
+        }
+    };
     loop {
         let id = next.fetch_add(1, Ordering::Relaxed);
         if id != 0 {
@@ -385,7 +389,12 @@ impl Shared {
         // The set's views, made once: each attempt lends the tail not yet accepted. Released with the set.
         let mut views: Vec<&[u8]> = Vec::with_capacity(lines.len());
         views.extend(lines.iter().map(|l| l.bytes.as_slice()));
-        let mut delivery = mint().unwrap_or(1);
+        // No random id, no offer: a fabricated id could repeat across runs and make a deduplicating receiver drop
+        // real records. The lines are refused and counted; a later set retries the seed.
+        let Ok(mut delivery) = mint() else {
+            self.drop_lines(lines.len(), ExportDropReason::Refused);
+            return;
+        };
         let mut attempt = 1u32;
         let mut start = 0usize;
         while start < lines.len() {
@@ -430,7 +439,13 @@ impl Shared {
                     self.delivered.fetch_add(n as u64, Ordering::Relaxed);
                     start += n;
                     if start < lines.len() {
-                        delivery = mint().unwrap_or(1);
+                        delivery = match mint() {
+                            Ok(id) => id,
+                            Err(_) => {
+                                self.drop_lines(lines.len() - start, ExportDropReason::Refused);
+                                return;
+                            }
+                        };
                         resend(&mut attempt, None);
                     }
                 }
@@ -454,7 +469,16 @@ impl Shared {
                             self.delivered.fetch_add(n as u64, Ordering::Relaxed);
                             start += n;
                             if start < lines.len() {
-                                delivery = mint().unwrap_or(1);
+                                delivery = match mint() {
+                                    Ok(id) => id,
+                                    Err(_) => {
+                                        self.drop_lines(
+                                            lines.len() - start,
+                                            ExportDropReason::Refused,
+                                        );
+                                        return;
+                                    }
+                                };
                                 resend(&mut attempt, None);
                             }
                         }
