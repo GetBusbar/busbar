@@ -1574,7 +1574,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
-            held: Channels::new(),
+            held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
             labels,
@@ -1616,7 +1616,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             once,
             usage,
             messages: false,
-            held: Channels::new(),
+            held: Channels::default(),
             queue: std::collections::VecDeque::new(),
             reads: super::port_intents::Reads::default(),
             labels: super::port_serve::Labels::new(),
@@ -2079,14 +2079,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     answer.audits.push(AuditRow {
                         verdict: AUDIT_DEGRADED,
                         action: super::port_money::ACTION_ROUNDED.into(),
-                        resource: format!(
-                            "unit:{} class:{class}",
+                        resource: crate::cold::plane_driver::rounded_class_resource(
                             self.invocation
                                 .as_ref()
                                 .expect("committed task has invocation")
-                                .unit()
-                        )
-                        .into(),
+                                .unit(),
+                            class,
+                        ),
                     });
                 }
             }
@@ -2109,14 +2108,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 answer.audits.push(AuditRow {
                     verdict: AUDIT_DEGRADED,
                     action: super::port_money::ACTION_ROUNDED.into(),
-                    resource: format!(
-                        "unit:{} class:{class}",
+                    resource: crate::cold::plane_driver::rounded_class_resource(
                         self.invocation
                             .as_ref()
                             .expect("selected task has invocation")
-                            .unit()
-                    )
-                    .into(),
+                            .unit(),
+                        class,
+                    ),
                 });
             }
         }

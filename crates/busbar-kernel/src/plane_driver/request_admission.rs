@@ -567,64 +567,40 @@ impl RequestAllocation {
         asked: &RequestDomain,
     ) -> Option<(RequestDomain, String)> {
         let governance = self.downgrades.as_ref()?;
-        let walked = Walked {
-            name: asked.name(),
-            before: None,
-        };
-        self.downgrade_hop(governance, routes, asked, &walked)
-    }
-
-    /// One hop of [`Self::downgraded`]'s chain from `at`, then the hops after it: the pool the
-    /// chain ends on, or `None` when it stays at `at`. The pools already walked are the frames
-    /// of this recursion (`walked`), one per hop, so the chain copies no name.
-    fn downgrade_hop(
-        &self,
-        governance: &GovState,
-        routes: &RequestRoutes,
-        at: &RequestDomain,
-        walked: &Walked<'_>,
-    ) -> Option<(RequestDomain, String)> {
-        let pool = format!("{}{PLANE_LANE_SEP}{}", routes.instance, at.name());
-        let to = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)?;
-        if walked.holds(&to) {
-            return None;
-        }
-        let (next, next_walk) = routes.resolve(Some(to.as_str())).ok()?;
-        if walked.holds(next.name())
-            || !routes
-                .walk_grants(&self.key, self.selection.as_deref(), &next)
-                .contains_key(next_walk.as_str())
-        {
-            return None;
-        }
-        let here = Walked {
-            name: next.name(),
-            before: Some(walked),
-        };
-        match self.downgrade_hop(governance, routes, &next, &here) {
-            Some(further) => Some(further),
-            None => Some((next, next_walk)),
-        }
-    }
-}
-
-/// The pools a downgrade chain has walked, newest first: each hop's frame holds its own name and
-/// the hops before it.
-struct Walked<'a> {
-    name: &'a str,
-    before: Option<&'a Walked<'a>>,
-}
-
-impl Walked<'_> {
-    fn holds(&self, name: &str) -> bool {
-        let mut walked = Some(self);
-        while let Some(hop) = walked {
-            if hop.name == name {
-                return true;
+        let selection = self.selection.as_deref();
+        // The hops taken, in order: the chain has walked the asked pool and each of theirs, and
+        // the last is where the unit moves. Each pool's qualified name is spelled in one buffer.
+        let mut hops = smallvec::SmallVec::<[(RequestDomain, String); 4]>::new();
+        let mut pool = String::new();
+        loop {
+            let at = hops.last().map_or(asked, |(domain, _)| domain);
+            pool.clear();
+            pool.push_str(&routes.instance);
+            pool.push(PLANE_LANE_SEP);
+            pool.push_str(at.name());
+            let Some(to) = governance.budget_downgrade(&self.cost, &self.key, &pool, self.arrived)
+            else {
+                break;
+            };
+            let walked = |name: &str| {
+                asked.name() == name || hops.iter().any(|(domain, _)| domain.name() == name)
+            };
+            if walked(&*to) {
+                break;
             }
-            walked = hop.before;
+            let Ok((next, next_walk)) = routes.resolve(Some(&*to)) else {
+                break;
+            };
+            if walked(next.name())
+                || !routes
+                    .walk_grants(&self.key, selection, &next)
+                    .contains_key(next_walk.as_str())
+            {
+                break;
+            }
+            hops.push((next, next_walk));
         }
-        false
+        hops.pop()
     }
 }
 impl Drop for RequestAllocation {

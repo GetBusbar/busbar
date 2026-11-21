@@ -128,15 +128,17 @@ impl PreparationFacts {
             .map_err(|_| Violation::BadRecords)?;
         }
         if let Some(estimates) = &self.estimates {
-            // At most `MAX_CLASSES` entries encode (more are refused), so they are lent on the stack.
-            let entries: smallvec::SmallVec<[wire::Estimate<'_>; wire::MAX_CLASSES]> = estimates
-                .entries
-                .iter()
-                .map(|(class, value)| wire::Estimate {
-                    class,
-                    value: *value,
-                })
-                .collect();
+            // At most `MAX_CLASSES` entries write (more is refused by the write), laid out here.
+            let mut entries = smallvec::SmallVec::<[wire::Estimate<'_>; wire::MAX_CLASSES]>::new();
+            entries.extend(
+                estimates
+                    .entries
+                    .iter()
+                    .map(|(class, value)| wire::Estimate {
+                        class,
+                        value: *value,
+                    }),
+            );
             wire::write_prepared_estimates(
                 &mut records,
                 SelectedResource {

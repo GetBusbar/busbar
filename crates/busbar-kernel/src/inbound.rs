@@ -1237,7 +1237,7 @@ fn deadline_passed(deadline: Option<std::time::Instant>) -> bool {
     let Some(deadline) = deadline else {
         return false;
     };
-    let now = std::time::Instant::now();
+    let now = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns());
     now >= deadline
 }
 
