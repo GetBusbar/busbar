@@ -20,8 +20,8 @@ mod e2e_support;
 
 use std::time::Instant;
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Scripted, WAIT};
-use serde_json::{json, Value};
 
 /// The model the calls name, the only lane the rate card prices.
 const MODEL: &str = "proof-evidence-model";
@@ -34,26 +34,18 @@ const COMPLETION_TOKENS: u64 = 3;
 const CALLS: usize = 5;
 
 /// The rate card the Console's live engine runs (kit `vm/live-engine.sh`): the model priced per
-/// token, every open class explicit 0, no flat fee.
+/// token, every declared class priced, no flat fee (keys of the `pools:` block).
 fn rate_card() -> String {
     format!(
-        "rate_card:\n{}per_request_fee: 0\n",
+        "  rate_card:\n{}  fees: {{ per_request: 0 }}\n",
         rate_entry(MODEL, INPUT_UTOK, OUTPUT_UTOK)
     )
 }
 
-/// One `rate_card:` entry: the model priced per token, every open class explicit 0.
+/// One `pools.rate_card:` entry: the model priced per token, every declared class at the figure
+/// 1.5.5 billed it at (`common::llm_card`).
 fn rate_entry(model: &str, input_utok: u128, output_utok: u128) -> String {
-    format!(
-        "  {model}: {{ input_utok: {input_utok}, output_utok: {output_utok}, units: {{ \
-         search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0, \
-         images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0, \
-         guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0, \
-         guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0, \
-         guardrail_sensitive_information_policy_free_units: 0, \
-         guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0, \
-         guardrail_word_policy_units: 0 }} }}\n"
-    )
+    common::llm_card::lane(model, input_utok, output_utok)
 }
 
 /// A decimal integer written as a JSON number or as a string.
@@ -69,19 +61,45 @@ fn priced_llm_calls_after_an_admin_key_mint_are_metered_under_the_model_lane_at_
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = Deployment::new("usage-priced")
         .keyless_provider("mock", "openai", &upstream.url(""))
-        .section(&format!("models:\n  {MODEL}:\n    provider: mock\n"))
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&rate_card())
+        .section(&format!(
+            "pools:\n  models:\n    {MODEL}:\n      provider: mock\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n{}",
+            rate_card()
+        ))
         .boot();
 
-    // The operator's admin change, as the Console makes it before traffic: the key is minted.
-    let key = node.mint(&json!({ "name": "usage-priced" }));
+    // The operator's admin change, as the Console makes it before traffic: the key is minted,
+    // granted every pool (key access is deny by default: a mint naming no grant reaches nothing).
+    let key = node.mint(&json!({ "name": "usage-priced", "allowed_pools": ["*"] }));
 
     let chat =
         json!({ "model": MODEL, "messages": [{ "role": "user", "content": "ping" }] }).to_string();
     for call in 0..CALLS {
+        // The operator's other admin steps run between the calls, on this llm deployment: a
+        // group create after the second call and a config reload after the fourth. Neither may
+        // be refused, and neither may change what a call is metered at.
+        if call == 2 {
+            let created = node.operator(
+                "POST",
+                "/api/v1/admin/groups",
+                Some(&json!({ "name": "usage-team", "config": {} })),
+            );
+            assert!(
+                created.status < 300,
+                "the operator creates a group on an llm deployment: {} {}",
+                created.status,
+                created.text()
+            );
+        }
+        if call == 4 {
+            let reloaded = node.operator("POST", "/api/v1/admin/config/reload", None);
+            assert!(
+                reloaded.status < 300,
+                "the operator reloads the config on an llm deployment: {} {}",
+                reloaded.status,
+                reloaded.text()
+            );
+        }
         let reply = post_json(
             node.data,
             "/v1/chat/completions",
@@ -142,14 +160,14 @@ fn priced_llm_calls_after_an_admin_key_mint_are_metered_under_the_model_lane_at_
         Some(want),
         "the key's spend is the rate card's exact price: {usage}"
     );
-    let models = usage["by_model"].as_array().expect("by_model rows");
+    let models = usage["by_member"].as_array().expect("by_member rows");
     assert_eq!(
         models.len(),
         1,
         "every call is filed under the one model lane: {usage}"
     );
     let model_row = &models[0];
-    assert_eq!(model_row["model"], MODEL, "the lane is the model: {usage}");
+    assert_eq!(model_row["member"], MODEL, "the lane is the model: {usage}");
     assert_eq!(
         exact(&model_row["requests"]),
         Some(CALLS as u128),
@@ -180,21 +198,17 @@ fn priced_llm_failover_is_billed_at_the_serving_members_exact_price() {
         .keyless_provider("down", "openai", &failing.url(""))
         .keyless_provider("up", "openai", &serving.url(""))
         .section(&format!(
-            "models:\n  {FAILING}:\n    provider: down\n  {SERVING}:\n    provider: up\n"
-        ))
-        .section(
-            "pools:\n  priced:\n    members:\n      - { model: failing-model }\n      - { model: serving-model }\n",
-        )
-        .section(
-            "llm:\n  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n",
-        )
-        .section(&format!(
-            "rate_card:\n{}{}per_request_fee: 0\n",
+            "pools:\n  models:\n    {FAILING}:\n      provider: down\n    {SERVING}:\n      \
+             provider: up\n  \
+             priced:\n    members:\n      - {{ model: failing-model }}\n      - {{ model: serving-model }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}{}  fees: {{ per_request: 0 }}\n",
             rate_entry(FAILING, 1, 1),
             rate_entry(SERVING, INPUT_UTOK, OUTPUT_UTOK)
         ))
         .boot();
-    let key = node.mint(&json!({ "name": "usage-failover" }));
+    // Granted the one pool it calls (key access is deny by default).
+    let key = node.mint(&json!({ "name": "usage-failover", "allowed_pools": ["priced"] }));
 
     let chat = json!({ "model": "priced", "messages": [{ "role": "user", "content": "ping" }] })
         .to_string();
@@ -241,10 +255,10 @@ fn priced_llm_failover_is_billed_at_the_serving_members_exact_price() {
         Some(want),
         "the spend is the serving member's exact price: {usage}"
     );
-    let rows = usage["by_model"].as_array().expect("by_model rows");
+    let rows = usage["by_member"].as_array().expect("by_member rows");
     let serving_row = rows
         .iter()
-        .find(|row| row["model"] == SERVING)
+        .find(|row| row["member"] == SERVING)
         .unwrap_or_else(|| panic!("the serving member's lane has a row: {usage}"));
     assert_eq!(
         exact(&serving_row["requests"]),
@@ -254,7 +268,7 @@ fn priced_llm_failover_is_billed_at_the_serving_members_exact_price() {
     assert_eq!(exact(&serving_row["spend_micros"]), Some(want), "{usage}");
     assert!(
         rows.iter()
-            .filter(|row| row["model"] != SERVING)
+            .filter(|row| row["member"] != SERVING)
             .all(|row| exact(&row["spend_micros"]) == Some(0)),
         "nothing is billed on a lane that did not serve: {usage}"
     );

@@ -20,6 +20,9 @@ async fn the_drain_money_driver_settles_a_durable_correction_verdict_before_mone
 }
 
 async fn flusher_resumes_not_landed_with_current_cost(drain: bool) {
+    // The periodic flusher waits `usage_flush_interval_ms` for its first tick: hold the limits lock
+    // with the default installed so no test that installs another interval overlaps this one.
+    let _limits = crate::governance::tests::LimitsGuard::with_default_interval();
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let store = Arc::new(ChunkStore::new().await);
     let journal = Arc::new(Journal::default());
@@ -193,7 +196,7 @@ async fn flusher_resumes_not_landed_with_current_cost(drain: bool) {
         admin_chain: Default::default(),
         admin_modules,
         public_url: Default::default(),
-        oauth_as: Default::default(),
+        issuer: Default::default(),
         demotion_record: Default::default(),
         amendments: Arc::clone(gov.amendments()),
         planes: Default::default(),

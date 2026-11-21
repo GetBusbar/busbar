@@ -19,8 +19,6 @@
 )]
 pub mod adapters;
 pub mod admission;
-/// `POST /api/v1/admin/agents/{name}/approve`: an A2A agent's card approved by name.
-pub(crate) mod agents_approve;
 // busbar:request-path
 #[cfg_attr(
     not(test),
@@ -46,6 +44,7 @@ pub mod cli;
 // The one cold module (LINT-RULES LR-167): refusal text and rare first-sight paths the request-path
 // modules beside it call out of line.
 pub(crate) mod cold;
+pub(crate) mod connect_mount;
 pub mod connector;
 pub mod credentials;
 pub(crate) mod export_observer;
@@ -132,6 +131,9 @@ pub(crate) mod core_watch;
 pub mod listener;
 pub(crate) mod listener_native;
 pub(crate) mod loader;
+/// `POST /api/v1/admin/{term}/{name}/approve`: the item a plane sighted at a member, approved by
+/// the plane's root term and the member's name.
+pub(crate) mod member_approve;
 /// The migrate-on-boot seam: step 1 (the stamp) and step 5 (the write and re-exec).
 pub(crate) mod migrate;
 /// Migrate-on-boot steps 4 and 5S/5C: core's records step over the opened store.
@@ -147,6 +149,8 @@ pub(crate) mod min3_physical;
 pub(crate) mod min3_provider_catalog;
 pub(crate) mod min3_provider_plan;
 pub(crate) mod min3_selected_policy;
+/// A plane instance's counterparties with the operator's `trust.<instance>.<upstream>` approvals (IF §12.14).
+pub(crate) mod min3_trust;
 /// K9: each MIN-3 plane seat's egress walk and channel carrier, composed at boot from the configured upstreams.
 pub(crate) mod plane_seats;
 /// The HTTP mount of the MIN-3 plane instances: their data routes onto `PortDriver::serve`.
@@ -177,8 +181,10 @@ pub(crate) mod off_path;
 )]
 pub mod plane_node;
 pub mod plugin_fetch;
+// PUSH-DELIVERY: core's guarded fetch for queued plane pushes.
 pub mod policy;
 pub mod principal_transition;
+pub(crate) mod push_fetch;
 // ADMIN-API-1.6 §3.5: `records.user` and `records.labels`, configured at boot.
 pub(crate) mod native_operator;
 pub(crate) mod records_capture;

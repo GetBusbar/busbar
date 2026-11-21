@@ -55,8 +55,32 @@ pub(crate) fn install(app: &mut App, auth: Arc<AuthSet>, epoch: u64) -> Result<(
             Arc::new(auth.operator_chain(app, epoch, &[name.as_str()])?),
         );
     }
+    // The built-in `keys` position is judged by core alone; an admin key it admits is prepared on
+    // a chain with no instance. Always installed: whether `keys` judges a request is the live
+    // `admin_chain`'s to say (`PUT /admin-auth` may add it without a rebuild).
+    let keys = Arc::new(auth.operator_chain(app, epoch, &[])?);
+    // BA-F-9: the configured data chain, exactly as a listener slot binds it, judges every head
+    // no route carries (a line session, the token exchange). None configured: nobody is
+    // admitted there. A configured chain that cannot be built refuses the candidate.
+    let data_names: Vec<Box<str>> = app
+        .config_projection
+        .as_ref()
+        .and_then(|value| value.downcast_ref::<super::door_steps::DoorConfig>())
+        .map(|config| {
+            config
+                .data_chain
+                .iter()
+                .map(|name| name.as_str().into())
+                .collect()
+        })
+        .unwrap_or_default();
+    app.native_data = if data_names.is_empty() {
+        None
+    } else {
+        Some(Arc::new(auth.data_chain(epoch, &data_names)?))
+    };
     app.native_admin = Some(Arc::new(
-        busbar_kernel::auth::native_admin::NativeAdmin::new(chains, unset),
+        busbar_kernel::auth::native_admin::NativeAdmin::new(chains, unset).with_keys(keys),
     ));
     Ok(())
 }

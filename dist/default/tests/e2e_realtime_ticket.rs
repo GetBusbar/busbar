@@ -18,10 +18,10 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, post_json, realtime, send, streams_section, Deployment, Node, Reply, Scripted,
+    bearer, post_json, realtime, realtime_section, send, Deployment, Node, Reply, Scripted,
 };
-use serde_json::{json, Value};
 
 /// A browser's offer: one audio line and one data channel, as an OpenAI Realtime client sends.
 const OFFER: &str = "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
@@ -39,13 +39,15 @@ a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
 /// provider's answer to a placed call is the plane's own suite's subject, not admission's.
 fn boot(tag: &str, provider: &Scripted) -> Node {
     realtime(Deployment::new(tag), &provider.url(""))
-        .section(&streams_section(""))
+        .section(&realtime_section(""))
         .boot()
 }
 
 /// Mint a ticket as a new key's holder.
 fn mint_ticket(node: &Node) -> String {
-    let key = node.mint(&json!({ "name": "e2e-ticket" }));
+    // Key access is deny by default: the mint's ENTITLE asks `streams:test-model`, the grant the
+    // key holds under `allowed_streams` (configuration.md).
+    let key = node.mint(&json!({ "name": "e2e-ticket", "allowed_streams": ["test-model"] }));
     let minted = post_json(
         node.data,
         "/v1/realtime/client_secrets",
@@ -54,11 +56,14 @@ fn mint_ticket(node: &Node) -> String {
     );
     assert_eq!(minted.status, 200, "the mint: {}", minted.text());
     fn find(value: &Value) -> Option<String> {
-        match value {
-            Value::String(text) if text.starts_with("ek_") => Some(text.clone()),
-            Value::Array(items) => items.iter().find_map(find),
-            Value::Object(members) => members.values().find_map(find),
-            _ => None,
+        if let Some(text) = value.as_str() {
+            text.starts_with("ek_").then(|| text.to_owned())
+        } else if let Some(items) = value.as_array() {
+            items.iter().find_map(find)
+        } else {
+            value
+                .as_object()
+                .and_then(|members| members.iter().find_map(|(_, member)| find(member)))
         }
     }
     find(&minted.json()).unwrap_or_else(|| panic!("a mint states its ticket: {}", minted.text()))

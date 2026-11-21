@@ -891,6 +891,28 @@ where
     read.map_err(|e| Error::from(e).at_path(track.path(), hops))
 }
 
+/// The deserializer [`with_value_deserializer`] hands its reader: [`deserializer`] over a tree, tracking the
+/// path to the node being read.
+pub type TrackedValue<'t> = serde_path_to_error::Deserializer<'t, 't, ValueDeserializer>;
+
+/// Run `read` over [`deserializer`]`(value)` with the path below the tree's root tracked, exactly as
+/// [`with_deserializer`] tracks a read of text: a refusal names the node it was read at (`path: message`),
+/// so a document read in memory after its text (a second, typed pass over an untyped read) names where
+/// it failed as the read of the text would have.
+pub fn with_value_deserializer<R, F>(value: Value, read: F) -> Result<R, Error>
+where
+    F: for<'t> FnOnce(TrackedValue<'t>) -> Result<R, Error>,
+{
+    let mut track = serde_path_to_error::Track::new();
+    let outer = HOPS.replace(Some(Hops::default()));
+    let read = read(serde_path_to_error::Deserializer::new(
+        deserializer(value),
+        &mut track,
+    ));
+    let hops = HOPS.replace(outer).and_then(|hops| hops.failed);
+    read.map_err(|e| e.at_path(track.path(), hops))
+}
+
 // ---- The path below an untyped node ----
 
 /// One step of the tracked path that an untyped read ([`Node`], [`Untyped`]) takes below the

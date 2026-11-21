@@ -39,7 +39,7 @@ mod stdio_tests;
 mod tests;
 
 /// One long-lived upstream connection shared by many plane sessions: a stdio child (CARRIER_STDIO) or a held
-/// HTTP request (CARRIER_HTTP, e.g. legacy MCP SSE). Key = (plane plugin, plane instance name, upstream name,
+/// HTTP request (CARRIER_HTTP, e.g. a held Server-Sent Events stream). Key = (plane plugin, plane instance name, upstream name,
 /// channel key, subject hash if CH_PER_CALLER). Core owns spawn/connect, framing (CH_FRAME_*), writes (in
 /// arrival order; with CH_SERIAL one outstanding ask at a time), the generation counter (a dead child or
 /// dropped request ends the generation: every attached session gets P_ERROR on its exchange), idle close

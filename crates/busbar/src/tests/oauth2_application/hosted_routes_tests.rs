@@ -17,9 +17,9 @@ async fn keys_application() -> Arc<busbar_kernel::state::App> {
     std::fs::write(&signing_key, hex::encode([0x71_u8; 32])).expect("write test signing input");
     std::fs::write(&operator_token, "oauth-hosted-route-operator")
         .expect("write test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "public_url": "https://busbar.example.com",
         "auth": {
             "chain": ["keys"],

@@ -38,14 +38,13 @@ async fn deployment(pool: &str) -> Arc<App> {
     let credential = directory.join("provider.key");
     std::fs::write(&credential, "unused-terminal-provider-key")
         .expect("write the normal provider credential data");
-    let deploy = kernel::config::deploy_from_deserializer(serde_json::json!({
+    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
         "providers": {"local": {"protocol": "anthropic", "base_url": "http://127.0.0.1:1", "api_key": {"file": credential}}},
-        "models": {"m": {"provider": "local"}},
-        "pools": {pool: {"members": ["m"]}},
+        "pools": {"models": {"m": {"provider": "local"}}, pool: {"members": ["m"]}},
         "auth": { "chain": [] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
+    }))
     .expect("the product deployment parses");
     let providers = std::collections::HashMap::from([(
         "local".to_owned(),

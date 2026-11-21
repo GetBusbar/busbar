@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The probe service's target over `PlanePort::probe` (IF §8.6 FB_PROBES; PLANE-DRIVER.md slice 5 leftover).
-//! [`PortProbes`] is the [`ProbeTarget`] the probe schedule drives: for one member it asks the plane for a minimal
+//! [`PortProbes`] is the target the probe schedule ([`crate::probe`]) drives: for one member it asks the plane for a minimal
 //! request in that member's dialect ([`probe_member`]), sends it through the far end, feeds the reply back and
 //! reports what the plane found. A member the plane declines to probe reports nothing; a probe that could not be
 //! run (the plane faulted, or no far end can reach the member) reports unhealthy only when the plane was asked.
@@ -16,7 +16,6 @@ use busbar_ports::plane::PlanePort;
 use super::port_charge::charge;
 use super::port_session::{Calls, Effects};
 use super::port_upstream::{probe_member, Candidate, ProbeOutcome, UpSend};
-use crate::probe::ProbeTarget;
 
 /// What a probe needs of the member walk and the far end.
 pub trait ProbeFar: Send + Sync + 'static {
@@ -71,14 +70,14 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
         self.charge = Some(port);
         self
     }
-}
 
-impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> ProbeTarget for PortProbes<K, F> {
-    fn suppressing(&self, member: usize) -> bool {
+    /// The breaker holds `member` off: the schedule's `dead` mode probes only such a member.
+    pub fn suppressing(&self, member: usize) -> bool {
         self.far.suppressing(member)
     }
 
-    async fn probe(&self, member: usize, timeout: Duration) {
+    /// Probe `member` once, within `timeout`, and report what the plane found.
+    pub async fn probe(&self, member: usize, timeout: Duration) {
         let Some(candidate) = self.far.candidate(member) else {
             return;
         };
@@ -111,4 +110,4 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> ProbeTarget for Por
 
 #[cfg(test)]
 #[path = "tests/port_probes_tests.rs"]
-mod tests;
+pub(crate) mod tests;

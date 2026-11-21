@@ -25,7 +25,7 @@ use busbar_contract::abi::host::service::{self as svc, MAX_WORK_RECORD, WORK_LIV
 use busbar_contract::abi::mechanism::call::Outcome;
 use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::records::VirtualKey;
-use busbar_contract::services::{HostServices, Later, Ran, Stored};
+use busbar_contract::services::{Later, Ran, Stored};
 
 use super::*;
 use crate::persistence::{facade::CoreStore, scoped::ScopedStore};

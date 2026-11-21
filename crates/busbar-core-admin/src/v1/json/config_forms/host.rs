@@ -29,8 +29,11 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         annotate_integer_tokens(schema);
     }
     defs.insert("Plugins".into(), loader);
-    let oauth = match busbar_kernel::oauth_as::seam::input_schema() {
-        Some(schema) => schema,
+    let oauth = match busbar_kernel::issuer::seam::input_schema() {
+        Some(schema) => serde_json::from_slice(
+            &busbar_contract::json::to_vec(&schema).expect("the owner's schema is JSON"),
+        )
+        .expect("the owner's schema is JSON"),
         None => {
             json!({"not":{},"x-busbar-supported":false,"description":"This build has no installed OAuth authorization-server input owner. Do not invent OAuth fields or send a configured block."})
         }

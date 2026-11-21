@@ -1,0 +1,29 @@
+# The fixture registry of the core-scan boundary rules (tools/ci-checks/src/core_scan_tests.rs).
+plugins:
+  - repo: busbar-plane-llm
+    kind: plane
+    alias: llm
+    vocabulary: [llm, pool, pools, model, models]
+  - repo: busbar-plane-mcp
+    kind: plane
+    alias: mcp
+    vocabulary: [mcp, tools, tool]
+  - repo: busbar-plane-a2a
+    kind: plane
+    alias: a2a
+    vocabulary: [a2a, agents, agent, card]
+  - repo: busbar-auth-sigv4
+    kind: auth
+    alias: sigv4
+    vocabulary: [sigv4]
+  - repo: busbar-auth-header
+    kind: auth
+    alias: header
+  - repo: busbar-store-sqlite
+    kind: store
+    alias: sqlite
+    vocabulary: [sqlite]
+  - repo: busbar-auth-oauth
+    kind: auth
+    alias: oauth
+    vocabulary: [oauth, dpop, cimd]

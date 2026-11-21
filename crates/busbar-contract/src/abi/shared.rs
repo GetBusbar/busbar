@@ -106,7 +106,6 @@ pub struct WireField {
 
 /// Every closed vocabulary a slot or the row carries crosses as a byte, `0` = absent where the
 pub mod code {
-    use crate::grammar::SelectorForm;
     use crate::transport::wire::{Framing, StatusAt, Unit0Trigger, WireStatusClass};
     use crate::transport::Side;
 
@@ -120,18 +119,6 @@ pub mod code {
             Some(WireStatusClass::FarEndFault) => 3,
             Some(WireStatusClass::Other) => 4,
         }
-    }
-
-    /// The inverse of [`status_class`]; `Err` for an unknown byte.
-    pub const fn status_class_of(b: u8) -> Result<Option<WireStatusClass>, u8> {
-        Ok(match b {
-            0 => None,
-            1 => Some(WireStatusClass::Success),
-            2 => Some(WireStatusClass::CallerFault),
-            3 => Some(WireStatusClass::FarEndFault),
-            4 => Some(WireStatusClass::Other),
-            other => return Err(other),
-        })
     }
 
     /// Which frame carries the status, `1..=2`; `0` = none.
@@ -165,36 +152,6 @@ pub mod code {
             Some(Unit0Trigger::Upgrade) => 5,
             Some(Unit0Trigger::Handshake) => 6,
         }
-    }
-
-    /// Every selector form, in code order: a form's code is its index here plus one.
-    pub const SELECTOR_FORMS: [SelectorForm; 13] = [
-        SelectorForm::ExactPath,
-        SelectorForm::PrefixOneLevel,
-        SelectorForm::Sni,
-        SelectorForm::ClientCertSubject,
-        SelectorForm::PathPattern,
-        SelectorForm::HeaderExact,
-        SelectorForm::HeaderPresent,
-        SelectorForm::HeaderPrefix,
-        SelectorForm::PathSuffix,
-        SelectorForm::PathContains,
-        SelectorForm::StreamName,
-        SelectorForm::Alpn,
-        SelectorForm::Port,
-    ];
-
-    /// A selector form's code, `1..=13`.
-    #[must_use]
-    pub const fn selector_form(f: SelectorForm) -> u8 {
-        let mut i = 0;
-        while i < SELECTOR_FORMS.len() {
-            if SELECTOR_FORMS[i] as u8 == f as u8 {
-                return i as u8 + 1;
-            }
-            i += 1;
-        }
-        0
     }
 
     /// Which end of a connection, `0..=1`.

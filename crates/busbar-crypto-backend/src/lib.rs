@@ -159,8 +159,8 @@ pub mod link {
     }
 }
 
-/// Legacy algorithms, for protocol use only (Postgres md5, MySQL RSA password exchange, webhook
-/// SHA-1). Always available in this backend.
+/// Legacy algorithms, for protocol use only (MD5, RSA-OAEP with SHA-1 password exchange,
+/// SHA-1 and HMAC-SHA1 signatures). Always available in this backend.
 pub mod legacy {
     pub use crate::legacy_impl::{
         hmac_sha1, md5, rsa_oaep_public_key_check, rsa_oaep_sha1_encrypt, sha1,

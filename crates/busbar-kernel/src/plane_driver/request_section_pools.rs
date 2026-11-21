@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A plane section's own `pools:` as native walks over the seat's registrations (#108; the
-//! route-classes K2 amendment, PM option B). The 1.5.5 door read the same pools.
+//! A plane's member groups as native walks over the seat's registrations (#108; the route-classes
+//! K2 amendment, PM option B), read where the plane declares they sit (`declared_groups`,
+//! D_GROUP_PATH; the block's reserved `pools:` when it declares none). The 1.5.5 door read the
+//! same pools.
 use super::*;
 
 /// Core's built-in scope kind (`ScopeRef::pool`), the only kind R5 applies to.
@@ -25,44 +27,15 @@ impl RequestRoutes {
         mut self,
         pools: BTreeMap<String, SectionPool>,
     ) -> Result<Self, AdmissionError> {
-        for (name, pool) in &pools {
-            if name.is_empty()
-                || name.chars().any(char::is_control)
-                || *name == self.instance
-                || self
-                    .registration
-                    .as_ref()
-                    .is_some_and(|registration| registration.pool == *name)
-                || self
-                    .catalog
-                    .as_ref()
-                    .is_some_and(|catalog| catalog.select(name).is_some())
-                || pool.members.is_empty()
-                || pool.members.iter().any(|member| {
-                    !self.registration.as_ref().is_some_and(|registration| {
-                        registration
-                            .members
-                            .iter()
-                            .any(|walked| &*walked.upstream == member)
-                    })
-                })
-                || pool
-                    .fallback
-                    .as_ref()
-                    .is_some_and(|fallback| fallback == name || !pools.contains_key(fallback))
-            {
-                return Err(AdmissionError::Route);
-            }
-        }
+        let section_lanes = crate::off_path::plane_request_admission::section_lanes(
+            &self.instance,
+            self.registration.as_deref(),
+            self.catalog.as_deref(),
+            &pools,
+        )?;
         // A consuming builder cannot preserve a seal that was previously minted from this object.
         self.identity = Arc::new(());
-        self.section_lanes = pools
-            .iter()
-            .map(|(name, pool)| {
-                let members = pool.members.iter().map(String::as_str);
-                (shared(name), lanes_of(&self.instance, members))
-            })
-            .collect();
+        self.section_lanes = section_lanes;
         self.section_pools = pools;
         Ok(self)
     }
@@ -75,7 +48,7 @@ impl RequestRoutes {
     /// Whether `key` may route over section pool `name` (`DoorPools::pool_granted`): an ordinary
     /// pool on its own name; a member-granted pool on any member the key grants, never on its
     /// name (#108, R5).
-    fn section_pool_admits(
+    pub(super) fn section_pool_admits(
         &self,
         key: &VirtualKey,
         selection: Option<&SelectedResources>,
@@ -155,4 +128,14 @@ impl RequestRoutes {
             }
         }
     }
+}
+
+/// One member group as the operator wrote it where its plane declares its groups: what its walk
+/// and its request admission read ([`SectionPool`]) and each member's core-owned tier, in
+/// `pool.members`' order (the walk offers the lowest tier first; a group that writes no tier is
+/// walked in its written order).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredGroup {
+    pub pool: SectionPool,
+    pub tiers: Vec<u32>,
 }

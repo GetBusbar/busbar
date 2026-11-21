@@ -198,7 +198,9 @@ impl Instance {
             tether,
         } = parts;
         Arc::new(Instance {
-            live: Arc::new(live),
+            // Every session of this instance cancels, when its handle drops, under this slot's owner/watch scope
+            // and reports what its `cancel` answered (`session_cancel`), as a chain does (`ChainGuard::cancel`).
+            live: Arc::new(live.with_cancel_scope(slot, session_cancel)),
             image,
             cell,
             epoch,
@@ -556,13 +558,17 @@ impl NeedRow {
     const FETCH: u16 = 1 << op::FETCH;
     const SECRET: u16 = 1 << op::SECRET;
     const RECORD: u16 = 1 << op::RECORD;
+    /// DESIGN-REFINE section 23: the one granted child request. Hooks only: the grant is a hook definition's
+    /// (`hooks.<name>.child_dispatch`); a hook instance without one is answered DENIED by its handler.
+    const CHILD: u16 = 1 << op::CHILD;
     /// The kind's row; `open` = an `open` chain (transport may SECRET there and nowhere else).
     pub const fn of(kind: KindCode, open: bool) -> NeedRow {
         NeedRow(match kind {
             KindCode::Store => Self::CONN | Self::SECRET,
             KindCode::Secret | KindCode::Export => Self::CONN | Self::FETCH | Self::SECRET,
             KindCode::Auth => Self::CONN | Self::FETCH | Self::SECRET | Self::RECORD,
-            KindCode::Hook | KindCode::Plane => Self::FETCH | Self::SECRET | Self::RECORD,
+            KindCode::Hook => Self::FETCH | Self::SECRET | Self::RECORD | Self::CHILD,
+            KindCode::Plane => Self::FETCH | Self::SECRET | Self::RECORD,
             KindCode::Transport if open => Self::SECRET,
             KindCode::Transport => 0,
         })
@@ -600,20 +606,36 @@ impl<N: Needs, K: Kind> ChainGuard<'_, '_, N, K> {
             let _watched = Watched::enter(self.caller.slot, ENTRY_CANCEL);
             chain.cancel()
         };
-        match status {
-            Status::OK => {}
-            Status::FAULT => {
-                report_fault(self.caller.slot, self.image_owned, FaultReason::Panic);
-            }
-            Status(other) => {
-                report_fault(
-                    self.caller.slot,
-                    self.image_owned,
-                    FaultReason::BadStatus(other),
-                );
-            }
+        cancelled(self.caller.slot, self.image_owned, status);
+    }
+}
+
+/// What a `cancel` answered: OK is nothing; FAULT (a panicking `Drop` in the plugin) or any other status is the
+/// owner's fault, reported to the sink (an instance's: quarantine and audit; an image's `open` chain: audit).
+fn cancelled(slot: u32, image_owned: bool, status: Status) {
+    match status {
+        Status::OK => {}
+        Status::FAULT => {
+            report_fault(slot, image_owned, FaultReason::Panic);
+        }
+        Status(other) => {
+            report_fault(slot, image_owned, FaultReason::BadStatus(other));
         }
     }
+}
+
+/// busbar-ffi's `CancelScope` for every instance this crate builds (GetBusbar/busbar#271): a dropped session's
+/// `cancel` runs inline as the instance's slot, under the watchdog word `ENTRY_CANCEL` and with migration denied,
+/// exactly as `ChainGuard::cancel`, and its FAULT or bad status is the instance's fault (never image-owned: a
+/// session exists only on a live instance).
+fn session_cancel(slot: u32, cancel: &mut dyn FnMut() -> Status) {
+    let _migration = crate::host_side::entry::MigrationScope::deny();
+    let status = {
+        let _owner = crate::host_side::entry::Owning::set(slot);
+        let _watched = Watched::enter(slot, ENTRY_CANCEL);
+        cancel()
+    };
+    cancelled(slot, false, status);
 }
 
 impl<N: Needs, K: Kind> Drop for ChainGuard<'_, '_, N, K> {
@@ -807,6 +829,7 @@ async fn run_one<N: Needs>(
         Need::Secret { handle } => needs.secret(cx, handle, res).await,
         Need::Record(n) => needs.record(cx, n, res).await,
         Need::Directory(n) => needs.directory(cx, n, res).await,
+        Need::Child { payload } => needs.child(cx, payload, res).await,
     }
 }
 
@@ -815,14 +838,32 @@ async fn run_one<N: Needs>(
 #[derive(Clone, Copy)]
 pub enum Need<'a> {
     Open(OpenNeed<'a>),
-    StartTls { conn: ConnId, tls: TlsMode<'a> },
-    Write { conn: ConnId, bytes: &'a [u8] },
-    Read { conn: ConnId, max: u32 },
-    Close { conn: ConnId, reusable: bool },
+    StartTls {
+        conn: ConnId,
+        tls: TlsMode<'a>,
+    },
+    Write {
+        conn: ConnId,
+        bytes: &'a [u8],
+    },
+    Read {
+        conn: ConnId,
+        max: u32,
+    },
+    Close {
+        conn: ConnId,
+        reusable: bool,
+    },
     Fetch(FetchNeed<'a>),
-    Secret { handle: u32 },
+    Secret {
+        handle: u32,
+    },
     Record(RecordNeed<'a>),
     Directory(DirNeed<'a>),
+    /// DESIGN-REFINE section 23: the payload of the one child request the calling instance's grant names.
+    Child {
+        payload: &'a [u8],
+    },
 }
 
 const INVALID: NeedErr = NeedErr::Invalid;
@@ -1010,6 +1051,14 @@ pub fn decode_need(body: &[u8]) -> Result<Need<'_>, NeedErr> {
         }
         op::RECORD => decode_record(&rec, [a0, a1, a2, a3]).map(Need::Record),
         op::DIRECTORY => decode_directory(&rec, [a0, a1, a2, a3]).map(Need::Directory),
+        op::CHILD => {
+            // The plugin names no plane, route, member, credential or URL: every field but the payload is 0.
+            ensure(
+                rec.flags == 0 && rec.a == 0 && rec.b == 0 && rec.secret == 0 && rec.trust == 0,
+            )?;
+            ensure(a1.is_empty() && a2.is_empty() && a3.is_empty())?;
+            Ok(Need::Child { payload: a0 })
+        }
         _ => Err(INVALID),
     }
 }
@@ -1279,7 +1328,8 @@ mod tests {
             ok(3, 4, 0, plain),
             Ok(Shape::Open(TlsKind::Inband(true), 0))
         ));
-        let bad: [(u32, u32, u32, [&[u8]; 4], &str); 11] = [
+        type BadRow<'a> = (u32, u32, u32, [&'a [u8]; 4], &'a str);
+        let bad: [BadRow<'_>; 11] = [
             (2, 0, 0, plain, "MUTUAL without a cert"),
             (4, 0, 0, plain, "a mode past INBAND"),
             (5 << 16, 0, 0, plain, "an egress class past 4"),

@@ -228,7 +228,7 @@ pub enum Author {
 
 /// One entry of the history: a card, and the window of instants it prices.
 #[derive(Clone, Debug)]
-pub struct CardEntry {
+pub struct PriceEntry {
     seq: HistorySeq,
     key: EntryKey,
     voided: bool,
@@ -239,7 +239,7 @@ pub struct CardEntry {
     author: Author,
 }
 
-impl CardEntry {
+impl PriceEntry {
     /// This entry's current local position, not its fleet identity.
     pub fn seq(&self) -> HistorySeq {
         self.seq
@@ -299,7 +299,7 @@ impl CardEntry {
 /// An entry before it has a number. The number is the history's to assign, never the caller's — a
 /// caller that could choose a `seq` could write over an entry that already exists.
 #[derive(Clone, Debug)]
-pub struct CardEntryDraft {
+pub struct PriceEntryDraft {
     /// The first instant the new entry prices, inclusive.
     pub effective_from: u64,
     /// The first instant it does not, exclusive. `None` is open-ended.
@@ -319,7 +319,7 @@ pub struct CardEntryDraft {
 /// the one that was written LAST, not the one that starts latest.
 #[derive(Clone, Default)]
 pub struct History {
-    entries: Vec<CardEntry>,
+    entries: Vec<PriceEntry>,
     index: Index,
 }
 
@@ -357,7 +357,7 @@ impl Index {
 }
 
 /// The entry keyed `key` in `entries` (held in key order), voided or not.
-fn by_key<'e>(entries: &'e [CardEntry], key: &EntryKey) -> Option<&'e CardEntry> {
+fn by_key<'e>(entries: &'e [PriceEntry], key: &EntryKey) -> Option<&'e PriceEntry> {
     entries
         .binary_search_by(|e| e.key.cmp(key))
         .ok()
@@ -376,7 +376,7 @@ impl History {
     /// **A SINGLE-ENTRY HISTORY**: the operator's card, effective from instant zero, open-ended,
     pub fn opening(card: RateCard, appended_at: u64) -> Self {
         let mut history = History::new();
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
             card,
@@ -388,16 +388,16 @@ impl History {
 
     /// The newest entry's number, or `None` for a history nothing has been appended to.
     pub fn head(&self) -> Option<HistorySeq> {
-        self.entries.last().map(CardEntry::seq)
+        self.entries.last().map(PriceEntry::seq)
     }
 
     /// The highest entry key, or `None` for an empty history.
     pub fn head_key(&self) -> Option<EntryKey> {
-        self.entries.last().map(CardEntry::key)
+        self.entries.last().map(PriceEntry::key)
     }
 
     /// Every entry, in key order.
-    pub fn entries(&self) -> &[CardEntry] {
+    pub fn entries(&self) -> &[PriceEntry] {
         &self.entries
     }
 
@@ -431,7 +431,7 @@ impl History {
     }
 
     /// **THE ONLY MUTATOR.** Append an entry and return its number.
-    pub fn append(&mut self, draft: CardEntryDraft) -> HistorySeq {
+    pub fn append(&mut self, draft: PriceEntryDraft) -> HistorySeq {
         let seq = HistorySeq(self.entries.len() as u64);
 
         let t_ms = self.entries.last().map_or(draft.appended_at, |head| {
@@ -439,7 +439,7 @@ impl History {
         });
         let key = EntryKey::new(t_ms, [0; 8], seq.0 as u32);
         self.index.add(key, draft.effective_from);
-        self.entries.push(CardEntry {
+        self.entries.push(PriceEntry {
             seq,
             key,
             voided: false,
@@ -455,14 +455,14 @@ impl History {
 
 impl History {
     /// **ORDERED INSERT** of an entry read from (or written to) the fleet-shared history under its
-    pub fn insert(&mut self, key: EntryKey, draft: CardEntryDraft) -> HistorySeq {
+    pub fn insert(&mut self, key: EntryKey, draft: PriceEntryDraft) -> HistorySeq {
         match self.entries.binary_search_by(|e| e.key.cmp(&key)) {
             Ok(at) => HistorySeq(at as u64),
             Err(at) => {
                 self.index.add(key, draft.effective_from);
                 self.entries.insert(
                     at,
-                    CardEntry {
+                    PriceEntry {
                         seq: HistorySeq(at as u64),
                         key,
                         voided: false,
@@ -493,7 +493,7 @@ impl History {
     }
 
     /// The entry whose key is `key`, voided or not.
-    pub fn entry(&self, key: &EntryKey) -> Option<&CardEntry> {
+    pub fn entry(&self, key: &EntryKey) -> Option<&PriceEntry> {
         by_key(&self.entries, key)
     }
 
@@ -521,7 +521,7 @@ impl History {
 /// by hand.
 #[derive(Clone, Copy)]
 pub struct HistoryView<'a> {
-    entries: &'a [CardEntry],
+    entries: &'a [PriceEntry],
     at: Option<EntryKey>,
     index: &'a Index,
 }
@@ -537,7 +537,7 @@ impl std::fmt::Debug for HistoryView<'_> {
 
 impl HistoryView<'_> {
     /// The entry this view can see whose id is `id`, voided or not: one hash and one binary search.
-    fn by_id(&self, id: &EntryId) -> Option<&CardEntry> {
+    fn by_id(&self, id: &EntryId) -> Option<&PriceEntry> {
         by_key(self.entries, self.index.ids.get(id)?)
     }
 
@@ -580,7 +580,7 @@ impl HistoryView<'_> {
     }
 
     /// The entry this view holds under `key`, voided or not: the entry a sealed record names.
-    pub fn entry_keyed(&self, key: &EntryKey) -> Option<&CardEntry> {
+    pub fn entry_keyed(&self, key: &EntryKey) -> Option<&PriceEntry> {
         by_key(self.entries, key)
     }
 }
@@ -606,7 +606,7 @@ pub fn price_era<'v>(
 impl HistoryView<'_> {
     fn card_after_amendments<'v>(
         &'v self,
-        original: &'v CardEntry,
+        original: &'v PriceEntry,
         wall_at: u64,
     ) -> (EntryKey, &'v RateCard) {
         let entry = self
@@ -632,12 +632,12 @@ impl HistoryView<'_> {
     }
 
     /// The entry this view resolved to at `t`, whole.
-    pub fn entry_at(&self, t: u64) -> Option<&CardEntry> {
+    pub fn entry_at(&self, t: u64) -> Option<&PriceEntry> {
         self.entries.iter().rev().find(|e| e.prices(t))
     }
 
     /// **THE ONE ENTRY THAT PRICES EVERY INSTANT OF `[from, until)`** (`until` `None` is open-ended),
-    pub fn sole_entry_over(&self, from: u64, until: Option<u64>) -> Option<&CardEntry> {
+    pub fn sole_entry_over(&self, from: u64, until: Option<u64>) -> Option<&PriceEntry> {
         let base = self.entry_at(from)?;
         let base_reaches_end = match (base.effective_until, until) {
             (None, _) => true,
@@ -683,7 +683,7 @@ impl HistoryView<'_> {
     }
 
     /// The entries the snapshot can see.
-    pub fn entries(&self) -> &[CardEntry] {
+    pub fn entries(&self) -> &[PriceEntry] {
         self.entries
     }
 

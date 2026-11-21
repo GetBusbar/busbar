@@ -96,7 +96,7 @@ pub enum LoginStep {
 fn submit_door(
     calls: &dyn AuthCalls,
     step: LoginStep,
-) -> Box<dyn busbar_contract::auth_calls::LoginCall> {
+) -> busbar_contract::auth_calls::LoginSettled {
     match step {
         LoginStep::Begin(request) => calls.begin_login(request),
         LoginStep::Complete(request) => calls.complete_login(request),
@@ -403,22 +403,30 @@ pub mod seam {
         pub credential_form: CredentialFormFn,
     }
 
+    /// The one hosted-login flow this build links, installed once by the composition root. It is
+    /// generic login custody: no authorization-server module owns it.
+    static HOSTED_LOGIN: std::sync::OnceLock<LoginSeam> = std::sync::OnceLock::new();
+
     pub fn install(seam: LoginSeam) {
-        crate::oauth_as::seam::install_hosted_login(seam);
+        let _ = HOSTED_LOGIN.set(seam);
+    }
+
+    fn hosted_login() -> Option<&'static LoginSeam> {
+        HOSTED_LOGIN.get()
     }
 
     pub(crate) async fn browser(
         State(handle): State<Arc<AppHandle>>,
         req: Request<Body>,
     ) -> Response {
-        match crate::oauth_as::seam::hosted_login() {
+        match hosted_login() {
             Some(seam) => (seam.browser)(handle, req).await,
             None => super::unregistered_browser_response(),
         }
     }
 
     pub(crate) async fn credential_form(handle: Arc<AppHandle>, req: Request<Body>) -> FormAnswer {
-        match crate::oauth_as::seam::hosted_login() {
+        match hosted_login() {
             Some(seam) => (seam.credential_form)(handle, req).await,
             None => Err(Box::new(req)),
         }

@@ -185,6 +185,10 @@ fn concurrent_intent_publication_cannot_erase_force() {
 #[tokio::test]
 async fn native_listener_serves_during_propagation_and_a_late_listener_observes_stop() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
     crate::tests::native_listener::with_real_server(Some, |server| async move {
         let mut lifecycle =
             Lifecycle::start(Duration::from_secs(30), ShutdownIntent::Serving, false);

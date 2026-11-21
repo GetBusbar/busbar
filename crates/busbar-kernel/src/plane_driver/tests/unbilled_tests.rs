@@ -127,6 +127,20 @@ fn refused() -> PortError {
 impl Calls for Plane {
     type Session = Live;
 
+    /// The usage classes this plane declared at describe: the only ones a session keeps (`bytes` is
+    /// declared but lane `m`'s card names no price for it).
+    fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
+        let classes: Vec<busbar_ports::plane::UsageClass> = ["input", "output", "bytes"]
+            .into_iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: class.into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (0, classes.into(), Arc::default())
+    }
+
     fn request(
         &self,
         _: &PlaneIn<'_>,
@@ -923,10 +937,12 @@ async fn unbilled_a_count_refused_done_piece_bills_the_accepted_usage_once_and_a
     );
     assert_eq!(
         *r.rows.0.lock().unwrap(),
-        [format!(
-            "plane-usage-unread unit:{UNIT} lane:m reason:unpriced refused:class"
-        )],
-        "the refused report is audited with its reason"
+        [
+            format!("usage_class_undeclared unit:{UNIT} plane: class:?ad"),
+            format!("plane-usage-unread unit:{UNIT} lane:m reason:unpriced refused:class"),
+        ],
+        "the refused class is audited once (cut and escaped: plane text never shapes the row), then \
+         the refused report with its reason"
     );
     settle_failed(&r);
     assert_eq!(
@@ -1299,10 +1315,11 @@ async fn unbilled_a_count_refused_done_piece_straddling_the_deadline_bills_the_l
         assert_settled_once(r, 7, "the last accepted report (3 + 4)").await;
         assert_eq!(
             *r.rows.0.lock().unwrap(),
-            [format!(
-                "plane-usage-unread unit:{UNIT} lane:m reason:unpriced refused:class"
-            )],
-            "the refused report is audited once, with its reason"
+            [
+                format!("usage_class_undeclared unit:{UNIT} plane: class:?utput"),
+                format!("plane-usage-unread unit:{UNIT} lane:m reason:unpriced refused:class"),
+            ],
+            "the refused class and the refused report are each audited once"
         );
     }
     assert_eq!(

@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Entitlements, tickets, host signing, signed ingress, replay claims and the KEYS_STALE refresh policy (IF §12.11).
+//! Entitlements, tickets, host signing, replay claims and the KEYS_STALE refresh policy (IF §12.11).
+//! The one Approve judgement of a caller's grant, which the request walk and ENTITLE both answer by, is [`grant`].
 //! The frozen contract is below; W1-K10's implementations: [`RequestGrants`] (entitle.rs), [`SealedTickets`]
-//! (tickets.rs), [`CoreJwsSigner`] (signer.rs), [`KeyRefresh`] (refresh.rs). The signed-ingress verifier and the
-//! replay guard live in `crate::ingress` (`signed_ingress`, `replay`).
+//! (tickets.rs), [`CoreJwsSigner`] (signer.rs), [`KeyRefresh`] (refresh.rs). The replay guard lives in
+//! `crate::ingress::replay`. Core holds no signed-ingress verifier (D6): a signed route is verified only by its
+//! bound auth instance, whose REPLAY answer is claimed through [`ReplayGuard`].
 
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::types::Pair;
 use busbar_ports::auth::Identity;
 
 use crate::plugin_records::RecordsDenied;
 
 mod entitle;
+pub mod grant;
 mod refresh;
 mod signer;
 mod tickets;
@@ -42,17 +44,36 @@ pub(crate) fn core_caller<'a>(who: &Caller<'a>, name: &'a str) -> Caller<'a> {
 #[path = "tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "tests/restricted_key_other_kind.rs"]
+mod restricted_key_other_kind;
+
 /// ENTITLE. The grant set of the verified principal (or ticket) is resolved once per request by the existing
 /// entitlement code (today's core principal grant resolver) and cached on the request; `check` is a lookup.
 pub trait Entitlements: Send + Sync + 'static {
     fn check(&self, who: &Caller<'_>, identity: &[u8], grant: &str) -> bool;
+
+    /// ENTITLE for a request whose admission judged its principal as the governed key `admitted` (a registry key,
+    /// a ticket's issuer key, or the key a role binding grants the verified identity): the answer is that key's
+    /// grant as it stands now, by the rule admission judged it. `None`: the request was not admitted as a key, and
+    /// the answer is [`Entitlements::check`]'s. The default asks `check` alone: it never widens what `check` says.
+    fn check_admitted(
+        &self,
+        who: &Caller<'_>,
+        identity: &[u8],
+        admitted: Option<&std::sync::Arc<busbar_contract::records::VirtualKey>>,
+        grant: &str,
+    ) -> bool {
+        let _ = admitted;
+        self.check(who, identity, grant)
+    }
 }
 /// MINT and AUTH_TICKET routes. A ticket is sealed with a core key (AEAD_SEAL through busbar-crypto, key in
 /// custody, shared by every replica), binds (plane plugin, plane instance **name**, ticket id, subject, scope,
 /// audience, expiry, once), and is accepted only on an AUTH_TICKET route of an instance with the same plugin and
-/// name and a matching audience, on any replica and after a restart or reconfigure. Replaces streaming's
-/// CLAIM_TICKET / `ticket.mint` / `ticket.take` (contract abi/host/service.rs `TicketMintIn`, `TicketTakeIn`) and
-/// a2a's push capability tokens. **Round 15: the record and single use are core's again**, as today: a ticket
+/// name and a matching audience, on any replica and after a restart or reconfigure. It is the one single-use
+/// credential service for every plane: a plane names only the resource the ticket admits, core issues, seals and
+/// spends it. **Round 15: the record and single use are core's again**, as today: a ticket
 /// that is MINT_ONCE or carries a record has one row in CoreStore namespace (who.plugin, who.name, "ticket"),
 /// keyed by the ticket id, TTL = the ticket's life, holding the record bytes (possibly empty).
 /// The client-facing text is `<MT_PREFIX><core marker "bbt1."><base64url sealed body>`.
@@ -126,20 +147,7 @@ pub enum SignedJws {
         signature: Box<str>,
     },
 }
-/// AUTH_SIGNED_INGRESS. Verifies the inbound request's signature with the route's configured secret (custody)
-/// under Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`; HMAC-SHA256 via the facade;
-/// 5-minute tolerance). Today's plane-llm `exchange/webhook.rs` verifier moves here.
-/// A verified request is admitted only after `ReplayGuard::claim(plane, "standard-webhooks/<ts>/<id>", 300)` wins.
-pub trait IngressVerifier: Send + Sync + 'static {
-    fn verify<'a>(
-        &'a self,
-        route_secret: &'a busbar_contract::secret_ref::SecretRef,
-        headers: &'a [Pair<'a>],
-        body: &'a [u8],
-        now_s: u64,
-    ) -> BoxFut<'a, bool>;
-}
-/// Replay claims (auth REPLAY answers, signed ingress). One atomic put-if-absent in the CoreStore namespace
+/// Replay claims (auth REPLAY answers, a bound signed route's included). One atomic put-if-absent in the CoreStore namespace
 /// (who.plugin, who.name, "replay"), visible to every replica, ttl clamped 1..=86_400 s. Ok(true) = first
 /// sighting (admit); Ok(false) = replay (refuse R_REPLAYED, audit `auth_replay`). Unavailable => refuse
 /// (fail closed). Owner K10.

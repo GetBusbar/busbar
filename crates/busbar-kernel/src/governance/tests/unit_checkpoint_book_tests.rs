@@ -144,7 +144,7 @@ fn budget_refusal(group: &str) -> LimitBlocked {
         group: group.into(),
         metric: "budget",
         window: Some("total"),
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after: None,
     }

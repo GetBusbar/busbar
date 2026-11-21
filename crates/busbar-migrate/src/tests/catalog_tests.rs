@@ -106,9 +106,12 @@ fn an_unchanged_catalog_plans_no_file() {
         &facts(),
     );
     assert_eq!(handed, None);
-    // 1b always reports the overlay it looked for (package 2); the chain itself changed nothing.
+    // 1b always reports the overlay it looked for (package 2) and, from 1.5.5, where the log filter
+    // now lives (UD-45); the chain itself changed nothing.
     assert!(
-        report.iter().all(|line| line.starts_with("overlay: ")),
+        report
+            .iter()
+            .all(|line| line.starts_with("overlay: ") || line == crate::LOG_SURFACE_LINE),
         "{report:?}"
     );
     assert!(!scratch.dir().join("providers.busbar-1.6.yaml").exists());
@@ -133,8 +136,11 @@ fn providers_file_selects_the_catalog_and_is_pointed_at_the_new_one() {
     assert_eq!(handed.as_deref(), Some(CATALOG_1_6));
     assert_eq!(
         std::fs::read_to_string(scratch.dir().join("config.yaml")).unwrap(),
-        "config_version: 1\nproviders_file: providers.busbar-1.6.yaml # the fleet's\nstore: \
-         {module: sqlite}\n"
+        format!(
+            "config_version: 1\n{}providers_file: providers.busbar-1.6.yaml # the fleet's\nstore: \
+             {{module: sqlite}}\n",
+            crate::scratch::CARRIED_LISTEN
+        )
     );
     assert_eq!(
         std::fs::read_to_string(scratch.dir().join("catalog/up.yaml")).unwrap(),

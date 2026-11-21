@@ -3,8 +3,6 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
-use std::collections::HashSet;
-use std::sync::Arc;
 
 #[tokio::test]
 async fn test_signed_mint_verify_then_delete_denies() {
@@ -23,10 +21,11 @@ async fn test_signed_mint_verify_then_delete_denies() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -35,54 +34,16 @@ async fn test_signed_mint_verify_then_delete_denies() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let url = format!("http://{addr}/api/v1/admin/keys");
 
@@ -147,10 +108,11 @@ async fn test_signed_revoke_denylists_without_deleting() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -159,54 +121,16 @@ async fn test_signed_revoke_denylists_without_deleting() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let url = format!("http://{addr}/api/v1/admin/keys");
 
@@ -289,10 +213,11 @@ async fn test_key_state_distinguishes_disable_revoke_and_tombstone() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -431,10 +356,11 @@ async fn test_list_keys_include_tombstoned() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -544,10 +470,11 @@ async fn test_signed_mint_group_none_and_pool_acl_matrix() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -556,54 +483,16 @@ async fn test_signed_mint_group_none_and_pool_acl_matrix() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
+    .await;
     let gov = app.governance.as_ref().expect("actual governance").clone();
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
     let client = reqwest::Client::new();
     let url = format!("http://{addr}/api/v1/admin/keys");
 
@@ -673,10 +562,11 @@ async fn a_repeated_key_post_keys_replays_the_first_response_byte_for_byte() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -714,13 +604,14 @@ async fn a_repeated_key_post_keys_replays_the_first_response_byte_for_byte() {
 }
 
 #[tokio::test]
-async fn test_create_key_with_aws_credential_returns_secret_once_and_hides_on_reads() {
+async fn a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret(
+) {
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_F7E3EDC8E09B";
-    const WITNESS: &str = "actual root case test_create_key_with_aws_credential_returns_secret_once_and_hides_on_reads completed";
+    const WITNESS: &str = "actual root case a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret completed";
     isolated!(CHILD, WITNESS);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings) = crate::distribution::rig::actual_store(
-        "test_create_key_with_aws_credential_returns_secret_once_and_hides_on_reads-actual-store",
+        "a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret-actual-store",
     );
     assert!(
         settings.is_object(),
@@ -730,10 +621,11 @@ async fn test_create_key_with_aws_credential_returns_secret_once_and_hides_on_re
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -746,25 +638,50 @@ async fn test_create_key_with_aws_credential_returns_secret_once_and_hides_on_re
         crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
 
-    let created = client
+    // The 1.5.5 flag is gone: the closed mint body refuses it, and writes nothing.
+    let retired = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
         .header("authorization", "Bearer admintok")
         .json(&json::json!({"name": "acme-key", "issue_aws_credential": true}))
         .send()
         .await
         .unwrap();
+    assert_eq!(retired.status().as_u16(), 400);
+
+    // An issued kind no admitted auth plugin declares is refused and writes nothing.
+    let undeclared = client
+        .post(format!("http://{addr}/api/v1/admin/keys"))
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "acme-key", "issue": ["no-such-kind"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(undeclared.status().as_u16(), 400);
+    let body = json::parse_value(&undeclared.bytes().await.unwrap()).unwrap();
+    assert!(
+        body["issued"].is_null() && body["token"].is_null(),
+        "{body}"
+    );
+
+    // The sigv4 kind is declared by the admitted sigv4 image: the mint answers the pair once.
+    let created = client
+        .post(format!("http://{addr}/api/v1/admin/keys"))
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "acme-sigv4", "issue": ["sigv4"]}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(created.status().as_u16(), 201);
     let body = json::parse_value(&created.bytes().await.unwrap()).unwrap();
-    let akid = body["aws_access_key_id"].as_str().unwrap().to_string();
-    let aws_secret = body["aws_secret_access_key"].as_str().unwrap().to_string();
-    assert!(akid.starts_with("AKIA"), "akid shape: {akid}");
-    assert_eq!(aws_secret.len(), 40, "aws secret is 40 chars");
+    let issued = &body["issued"][0];
+    assert_eq!(issued["kind"].as_str(), Some("sigv4"), "{body}");
     assert!(
-        body["token"]
+        issued["public_id"]
             .as_str()
-            .is_some_and(|t| t.starts_with("bbk_")),
-        "the signed token is returned once too"
+            .is_some_and(|s| s.starts_with("AKIA") && s.len() == 20),
+        "{body}"
     );
+    assert_eq!(issued["secret"].as_str().map(str::len), Some(40), "{body}");
 
     let plain = json::parse_value(
         &client
@@ -798,14 +715,11 @@ async fn test_create_key_with_aws_credential_returns_secret_once_and_hides_on_re
     .unwrap();
     let listed_str = listed.to_string();
     assert!(
-        !listed_str.contains(&aws_secret),
+        !listed_str.contains("secret\":"),
         "the AWS secret access key must NEVER appear in a read response: {listed_str}"
     );
     for k in listed["items"].as_array().unwrap() {
-        assert!(
-            k["aws_secret_access_key"].is_null(),
-            "list must not leak the AWS secret"
-        );
+        assert!(k["issued"].is_null(), "list must not leak the AWS secret");
         assert!(
             k["generation_hash"].is_null(),
             "list must not leak generation_hash"

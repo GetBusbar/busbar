@@ -29,7 +29,7 @@ use busbar_ports::plane::{PlaneIn, PlanePort, RouteInfo};
 use busbar_ports::{CallCx, PortError};
 
 use super::port_auth::effective_classes;
-use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord, KIND_POOL};
+use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord};
 
 /// How long the plane has to answer one admin call.
 const ADMIN_GRACE: Duration = Duration::from_secs(30);
@@ -66,6 +66,26 @@ pub struct PortRoutes {
     pub recovery: Vec<Mounted>,
     /// The OpenAPI fragment of the admin routes.
     pub admin_openapi: Option<String>,
+    /// The mutation budget class each admin route declares, read once from the fragment
+    /// ([`RATE_CLASS_EXTENSION`]); a route with none spends its path's class.
+    pub admin_rates: Vec<AdminRate>,
+}
+
+/// THE OpenAPI EXTENSION a plane writes on an operation of one of its admin routes, in its
+/// D_ADMIN_OPENAPI fragment, to declare the mutation budget class that operation spends at core's
+/// admin gate. Its one value is the config class's label (`"config"`): a plane may hold its own
+/// verb to the tighter config budget (a trust verb that reaches an operator-named endpoint and
+/// replaces the recorded observation), never loosen one. Absent: the path's class.
+const RATE_CLASS_EXTENSION: &str = "x-busbar-rate-class";
+
+/// One admin route's DECLARED mutation budget class, for the methods whose operation declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdminRate {
+    /// The D_ROUTE id.
+    pub route: u32,
+    /// The method bits whose operation declares [`Self::class`].
+    pub methods: u32,
+    pub class: crate::ratelimit::MutationClass,
 }
 
 /// Why a plane's routes cannot be mounted.
@@ -87,8 +107,17 @@ pub enum RouteRefused {
     Resources { route: u32 },
     /// ROUTE_ADMIN routes and no D_ADMIN_OPENAPI.
     AdminWithoutOpenapi,
+    /// A [`RATE_CLASS_EXTENSION`] declaration core cannot apply: on an operation no admin route of
+    /// the plane serves, on a read, or naming a class other than config.
+    AdminRate { pattern: Box<str> },
     /// More than one ROUTE_LINE route.
     TwoLines,
+    /// A data or upgrade route on a path core reserves for its issuer of credentials
+    /// (`issuer::seam::public_paths`): the plane would answer in the issuer's place.
+    Reserved { route: u32, pattern: Box<str> },
+    /// Two routes of one mounted surface that the core router cannot both mount: it would panic at
+    /// mount. Both patterns, as the plane declared them.
+    Conflict { first: Box<str>, second: Box<str> },
 }
 
 impl std::fmt::Display for RouteRefused {
@@ -108,7 +137,20 @@ impl std::fmt::Display for RouteRefused {
                 write!(f, "route {route} has invalid resource admission metadata")
             }
             Self::AdminWithoutOpenapi => f.write_str("admin routes without an OpenAPI fragment"),
+            Self::AdminRate { pattern } => write!(
+                f,
+                "admin path {pattern} declares {RATE_CLASS_EXTENSION} where core cannot apply it: \
+                 only `config`, on a mutating operation of one of the plane's admin routes"
+            ),
             Self::TwoLines => f.write_str("more than one line route"),
+            Self::Reserved { route, pattern } => write!(
+                f,
+                "route {route} claims {pattern}, a path core reserves for its issuer of credentials"
+            ),
+            Self::Conflict { first, second } => write!(
+                f,
+                "route pattern {first} conflicts with {second}: the router cannot mount both"
+            ),
         }
     }
 }
@@ -231,14 +273,192 @@ pub fn plan(
     if any_admin && admin_openapi.is_none() {
         return Err(RouteRefused::AdminWithoutOpenapi);
     }
+    refuse_reserved(
+        table.data.iter().chain(&table.upgrade),
+        &crate::issuer::seam::public_paths(),
+    )?;
+    refuse_conflicts(table.data.iter().chain(&table.upgrade))?;
+    refuse_conflicts(table.admin.iter())?;
+    table.admin_rates = declared_rates(&table.admin, admin_openapi)?;
     declare_stated_kinds(&table);
     declare_checked_kinds(port.checked_kinds());
     Ok(table)
 }
 
+/// Refuses a data or upgrade route on a path core reserves (`reserved`, the issuer's exact paths),
+/// whatever its method: the path is core's, so a plane serving any verb there would answer beside
+/// (or, where the methods meet, instead of) core. The reserved paths hold no parameter, and the
+/// router prefers a literal to a parameter, so only an equal pattern lands on one.
+fn refuse_reserved<'a>(
+    mounted: impl Iterator<Item = &'a Mounted>,
+    reserved: &[String],
+) -> Result<(), RouteRefused> {
+    for m in mounted {
+        if reserved.iter().any(|path| path.as_str() == &*m.pattern) {
+            return Err(RouteRefused::Reserved {
+                route: m.route,
+                pattern: m.pattern.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a surface whose routes the router cannot all mount, so the mount never panics. The
+/// router (matchit 0.8) holds one path tree and normalises parameter names before inserting. Walking
+/// two patterns segment by segment with their parameters normalised, equal segments continue, and
+/// differing literals, or a literal beside a parameter or catch-all (a literal wins), diverge without
+/// conflict; a parameter beside a catch-all, or two catch-alls, conflict. Two different patterns that
+/// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
+/// twice is a conflict only when the routes share a method (distinct methods merge on one path).
+fn refuse_conflicts<'a>(
+    mounted: impl Iterator<Item = &'a Mounted> + Clone,
+) -> Result<(), RouteRefused> {
+    for (i, a) in mounted.clone().enumerate() {
+        for b in mounted.clone().skip(i + 1) {
+            let clash = if a.pattern == b.pattern {
+                a.methods & b.methods != 0
+            } else {
+                patterns_conflict(&a.pattern, &b.pattern)
+            };
+            if clash {
+                return Err(RouteRefused::Conflict {
+                    first: a.pattern.clone(),
+                    second: b.pattern.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The route method bit of an OpenAPI operation key, its case ignored: the key is upper-cased in a
+/// buffer of the longest method's length (`OPTIONS`, `CONNECT`); a longer key names no method.
+fn method_bit_of(op: &str) -> u32 {
+    const LONGEST_METHOD: usize = "OPTIONS".len();
+    let mut upper = [0u8; LONGEST_METHOD];
+    let Some(held) = upper.get_mut(..op.len()) else {
+        return 0;
+    };
+    held.copy_from_slice(op.as_bytes());
+    held.make_ascii_uppercase();
+    std::str::from_utf8(held).map_or(0, busbar_contract::route::method_bit)
+}
+
+/// Whether two distinct route patterns collide in the router's path tree (see [`refuse_conflicts`]).
+fn patterns_conflict(a: &str, b: &str) -> bool {
+    enum Seg {
+        Literal(String),
+        Param,
+        CatchAll,
+    }
+    /// One segment with every `{name}` inside it written `{}`, as the router keys it.
+    fn seg(s: &str) -> Seg {
+        if s.starts_with("{*") && s.ends_with('}') {
+            return Seg::CatchAll;
+        }
+        let mut normal = String::with_capacity(s.len());
+        let mut rest = s;
+        while let Some(open) = rest.find('{') {
+            normal.push_str(&rest[..open]);
+            match rest[open..].find('}') {
+                Some(close) => {
+                    normal.push_str("{}");
+                    rest = &rest[open + close + 1..];
+                }
+                None => {
+                    rest = &rest[open..];
+                    break;
+                }
+            }
+        }
+        normal.push_str(rest);
+        if normal == "{}" {
+            Seg::Param
+        } else {
+            Seg::Literal(normal)
+        }
+    }
+    let (mut x, mut y) = (a.split('/'), b.split('/'));
+    loop {
+        match (x.next(), y.next()) {
+            (Some(p), Some(q)) => match (seg(p), seg(q)) {
+                (Seg::Literal(p), Seg::Literal(q)) => {
+                    if p != q {
+                        return false;
+                    }
+                }
+                (Seg::Literal(_), _) | (_, Seg::Literal(_)) => return false,
+                (Seg::Param, Seg::Param) => {}
+                _ => return true,
+            },
+            // One route once normalised: the two differ only by a parameter's name.
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// The budget class each of `admin`'s operations declares in the plane's admin fragment `openapi`
+/// (a JSON object keyed by admin path pattern, each a path item keyed by lowercase method). Every
+/// [`RATE_CLASS_EXTENSION`] the fragment states must be core's to apply: `"config"`, on a mutating
+/// method of an admin route whose pattern is that key; any other refuses the plane, so a
+/// declaration never silently fails to hold a verb to its budget. A fragment that is not a JSON
+/// object declares nothing.
+fn declared_rates(
+    admin: &[Mounted],
+    openapi: Option<&str>,
+) -> Result<Vec<AdminRate>, RouteRefused> {
+    use crate::ratelimit::MutationClass;
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_contract::route::method_bit;
+    let mutating = ["POST", "PUT", "PATCH", "DELETE"]
+        .into_iter()
+        .fold(0, |bits, verb| bits | method_bit(verb));
+    let fragment =
+        openapi.and_then(|text| busbar_contract::json::parse_value(text.as_bytes()).ok());
+    let mut rates: Vec<AdminRate> = Vec::new();
+    let Some(paths) = fragment
+        .as_ref()
+        .and_then(busbar_contract::json::Value::as_object)
+    else {
+        return Ok(rates);
+    };
+    for (pattern, item) in paths {
+        let Some(item) = item.as_object() else {
+            continue;
+        };
+        for (op, operation) in item {
+            let Some(declared) = operation.get(RATE_CLASS_EXTENSION) else {
+                continue;
+            };
+            let refused = || RouteRefused::AdminRate {
+                pattern: pattern.into(),
+            };
+            let bit = method_bit_of(op);
+            if bit & mutating == 0 || declared.as_str() != Some(MutationClass::Config.label()) {
+                return Err(refused());
+            }
+            let route = admin
+                .iter()
+                .find(|m| &*m.pattern == pattern && m.methods & bit != 0)
+                .ok_or_else(refused)?;
+            match rates.iter_mut().find(|rate| rate.route == route.route) {
+                Some(rate) => rate.methods |= bit,
+                None => rates.push(AdminRate {
+                    route: route.route,
+                    methods: bit,
+                    class: MutationClass::Config,
+                }),
+            }
+        }
+    }
+    Ok(rates)
+}
+
 /// The scope kinds the records of every plane mounted in this process state (their walk kind and
-/// their selected kinds), core's `pool` aside. A MIN-3 plane declares its kinds here and nowhere
-/// else, so these are the kinds a key may be granted beside the declared planes' own
+/// their selected kinds), every kind alike: none is core's. A MIN-3 plane declares its kinds here
+/// and nowhere else, so these are the kinds a key may be granted beside the declared planes' own
 /// (`governance::plane_declares_kind`). Additive for the process: a kind is never withdrawn, and
 /// a grant of a kind no mounted route states matches no route.
 static STATED_KINDS: std::sync::RwLock<std::collections::BTreeSet<Box<str>>> =
@@ -272,7 +492,7 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for kind in names {
-        if kind != KIND_POOL && !kinds.contains(kind) {
+        if !kinds.contains(kind) {
             kinds.insert(kind.into());
         }
     }
@@ -281,11 +501,16 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
 /// Add the kinds a loaded plane image's describe states, before any instance opens: each route's
 /// record built from its `D_ROUTE` and `D_ROUTE_ADMISSION` (and `D_ROUTE_RESOURCES`) exactly as
 /// [`plan`] builds it at mount, and the kinds it checks grants under that no route states
-/// (`D_CHECKED_KIND`, `checked`), so the configuration's `role_bindings.*.allowed_<kind>s` are
+/// (`D_CHECKED_KIND`, `checked`), so the configuration's `role_bindings.*.allowed_<root term>` are
 /// judged against the kinds the loaded planes will state, on the first boot as on every later one.
 /// A describe with a route that states no admission, or whose admission builds no record, declares
 /// nothing, its checked kinds included (as a refused plane declares nothing at mount).
+///
+/// `root_term` is the describe's `D_ROOT_TERM`: the plane's grant is named `allowed_<root term>`
+/// and grants every kind declared here, its routes' kinds first
+/// ([`crate::plane_grants::grant::declare_root_term`]). A describe without one names no grant.
 pub fn declare_described_kinds(
+    root_term: Option<&str>,
     routes: &[RouteInfo],
     admissions: &[wire::AdmissionItem<'_>],
     checked: &[Box<str>],
@@ -309,6 +534,15 @@ pub fn declare_described_kinds(
     }
     declare_kinds(records.iter());
     declare_checked_kinds(checked);
+    if let Some(term) = root_term {
+        crate::plane_grants::grant::declare_root_term(
+            term,
+            records
+                .iter()
+                .flat_map(|record| record.scope.kinds())
+                .chain(checked.iter().map(|kind| &**kind)),
+        );
+    }
 }
 
 /// Whether a mounted route's record states `kind`.

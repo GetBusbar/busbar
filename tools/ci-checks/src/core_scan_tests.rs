@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The core/plugin boundary rules S1-S10 (`boundary.rs`, ARCH-PLAN §4): each rule's planted violation under
+//! `tests/fixtures/core-scan/<fixture>/bad` is found at its exact file and line, and the clean twin under
+//! `<fixture>/good` passes every rule.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use super::boundary::{
+    declares_fs_need, listed_in, lock_findings, normalize, scan_core, scan_plugin_repo, words_of,
+    Vocab,
+};
+use super::fleet::vocabulary_findings;
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core-scan")
+}
+
+fn vocab() -> Vocab {
+    let yaml =
+        std::fs::read_to_string(fixtures().join("plugins.yaml")).expect("the fixture registry");
+    Vocab::new(&yaml, "")
+}
+
+fn core(fixture: &str, side: &str) -> Vec<String> {
+    scan_core(&fixtures().join(fixture).join(side), &vocab()).expect("the fixture scans")
+}
+
+fn plugin(fixture: &str, side: &str) -> Vec<String> {
+    scan_plugin_repo(&fixtures().join(fixture).join(side), &vocab()).expect("the fixture scans")
+}
+
+/// The `file:line` (or `file` for a whole-file finding) of each finding of one rule, in order, without repeats.
+fn at(findings: &[String], rule: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for finding in findings.iter().filter(|f| f.contains(rule)) {
+        let mut parts = finding.splitn(3, ':');
+        let file = parts.next().unwrap_or("");
+        let place = match parts.next() {
+            Some(line) if !line.is_empty() && line.chars().all(|c| c.is_ascii_digit()) => {
+                format!("{file}:{line}")
+            }
+            _ => file.to_string(),
+        };
+        if !out.contains(&place) {
+            out.push(place);
+        }
+    }
+    out
+}
+
+fn clean(findings: &[String]) {
+    assert!(findings.is_empty(), "the clean twin: {findings:#?}");
+}
+
+// ---- the generated vocabulary ---------------------------------------------------------------------------------
+
+#[test]
+fn core_scan_words_split_at_case_and_punctuation() {
+    assert_eq!(words_of("AgentCard"), ["agent", "card"]);
+    assert_eq!(words_of("MCPServer"), ["mcp", "server"]);
+    assert_eq!(words_of("a2a_task"), ["a2a", "task"]);
+    assert_eq!(words_of("A2aTask"), ["a2a", "task"]);
+    assert_eq!(
+        words_of("// the x-goog header"),
+        ["the", "x", "goog", "header"]
+    );
+}
+
+#[test]
+fn core_scan_a_listed_word_spans_whole_words_only() {
+    let list: BTreeMap<String, String> = ["oauth", "token_input", "ice", "card"]
+        .iter()
+        .map(|w| (normalize(w), (*w).to_string()))
+        .collect();
+    assert_eq!(listed_in(&words_of("OAuthClient"), &list), ["oauth"]);
+    assert_eq!(listed_in(&words_of("tokenInput"), &list), ["token_input"]);
+    // A word inside a longer word is not the word; the core rate card is core money (D3).
+    assert!(listed_in(&words_of("device service"), &list).is_empty());
+    assert!(listed_in(&words_of("the plane's rate_card and RateCard"), &list).is_empty());
+    assert_eq!(listed_in(&words_of("an agent card"), &list), ["card"]);
+}
+
+#[test]
+fn core_scan_vocabulary_comes_from_the_registry_and_leaves_core_words_alone() {
+    let vocab = vocab();
+    for word in [
+        "llm", "model", "models", "mcp", "tools", "a2a", "agents", "card", "sigv4",
+    ] {
+        assert!(vocab.concept.contains_key(word), "{word}");
+        assert!(vocab.branch.contains(word), "{word}");
+    }
+    assert!(vocab.concept.contains_key("busbarplanellm"));
+    // `pool(s)` is the declaring plane's word, never exempt (E18-C1); `provider(s)` is core's library (D2);
+    // a plugin alias that is a generic word (`header`) is no concept word unless the plugin declares it.
+    assert!(vocab.concept.contains_key("pool") && vocab.concept.contains_key("pools"));
+    assert!(!vocab.concept.contains_key("provider"));
+    assert!(!vocab.concept.contains_key("header"));
+    assert_eq!(
+        vocab.planes.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["a2a", "llm", "mcp"]
+    );
+}
+
+#[test]
+fn core_scan_a_plane_entry_must_declare_its_vocabulary() {
+    let yaml = std::fs::read_to_string(fixtures().join("vocab_missing_on_plane/plugins.yaml"))
+        .expect("the fixture");
+    assert_eq!(
+        vocabulary_findings(&yaml),
+        ["plugins.yaml: busbar-plane-mcp is a plane and declares no `vocabulary:`"]
+    );
+}
+
+#[test]
+fn core_scan_a_vocabulary_word_is_claimed_once_and_never_core_s() {
+    let yaml = std::fs::read_to_string(fixtures().join("vocab_claimed_twice/plugins.yaml"))
+        .expect("the fixture");
+    assert_eq!(
+        vocabulary_findings(&yaml),
+        [
+            "plugins.yaml: `Model` is claimed by busbar-plane-llm and busbar-plane-mcp",
+            "plugins.yaml: `token-input` is claimed by busbar-plane-llm and busbar-plane-mcp",
+            "plugins.yaml: busbar-plane-mcp claims `plane`, which is core's (a kind or a core word)",
+            "plugins.yaml: busbar-plane-mcp claims `providers`, which is core's (a kind or a core word)",
+        ]
+    );
+    // The fixture registry of the boundary rules is itself well formed.
+    let rules = std::fs::read_to_string(fixtures().join("plugins.yaml")).expect("the fixture");
+    assert!(vocabulary_findings(&rules).is_empty());
+}
+
+#[test]
+fn core_scan_the_real_registry_declares_a_clean_vocabulary() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    assert!(
+        vocabulary_findings(&yaml).is_empty(),
+        "{:#?}",
+        vocabulary_findings(&yaml)
+    );
+    let vocab = Vocab::new(&yaml, "");
+    for word in [
+        "llm",
+        "mcp",
+        "a2a",
+        "streams",
+        "decisions",
+        "pools",
+        "tools",
+        "agents",
+        "sigv4",
+    ] {
+        assert!(vocab.concept.contains_key(word), "{word}");
+    }
+}
+
+// ---- S1-S6: core's tree --------------------------------------------------------------------------------------------
+
+#[test]
+fn core_scan_s1_scans_the_root_crate() {
+    let found = core("s1_root_names_plugin", "bad");
+    assert_eq!(
+        at(&found, "(S1, §15 rule 8)"),
+        ["crates/busbar/src/root/pick.rs:5"],
+        "{found:#?}"
+    );
+    clean(&core("s1_root_names_plugin", "good"));
+}
+
+#[test]
+fn core_scan_s1_scans_a_path_no_crate_list_names() {
+    // MGR-C1: the scope is the whole tree but `dist/` and test code, so an unowned file is scanned.
+    let found = core("s1_unowned_path", "bad");
+    assert_eq!(
+        at(&found, "(S1, §15 rule 8)"),
+        ["tools/probe/src/main.rs:5"],
+        "{found:#?}"
+    );
+    clean(&core("s1_unowned_path", "good"));
+}
+
+#[test]
+fn core_scan_s2_finds_a_plane_named_in_a_comment() {
+    let found = core("s2_comment_names_plane", "bad");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/busbar-kernel/src/route.rs:6"],
+        "{found:#?}"
+    );
+    // The twin's test module names the plane; test code is not scanned.
+    clean(&core("s2_comment_names_plane", "good"));
+}
+
+#[test]
+fn core_scan_s2_finds_a_model_in_an_identifier() {
+    let found = core("s2_ident_names_model", "bad");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/busbar-kernel/src/walk.rs:4"],
+        "{found:#?}"
+    );
+    clean(&core("s2_ident_names_model", "good"));
+}
+
+#[test]
+fn core_scan_s2_finds_pools_even_as_a_reserved_key() {
+    let found = core("s2_pool_as_reserved_key", "bad");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/busbar-contract/src/section.rs:4"],
+        "{found:#?}"
+    );
+    clean(&core("s2_pool_as_reserved_key", "good"));
+}
+
+#[test]
+fn core_scan_s3_finds_a_match_on_a_plane_section() {
+    let found = core("s3_match_on_agents", "bad");
+    assert_eq!(
+        at(&found, "(S3 no-plane-string-branch)"),
+        ["crates/busbar-kernel/src/config/owner.rs:6"],
+        "{found:#?}"
+    );
+    clean(&core("s3_match_on_agents", "good"));
+}
+
+#[test]
+fn core_scan_s3_finds_a_plane_word_in_a_route_path() {
+    let found = core("s3_reserved_path", "bad");
+    assert_eq!(
+        at(&found, "(S3 no-plane-string-branch)"),
+        ["crates/busbar-core-admin/src/paths.rs:4"],
+        "{found:#?}"
+    );
+    clean(&core("s3_reserved_path", "good"));
+}
+
+#[test]
+fn core_scan_s4_finds_authn_reading_a_plane_block() {
+    let found = core("s4_audience_from_block", "bad");
+    assert_eq!(
+        at(&found, "(S4 auth-reads-no-plane-block)"),
+        ["crates/busbar-kernel/src/auth/audience.rs:5"],
+        "{found:#?}"
+    );
+    clean(&core("s4_audience_from_block", "good"));
+}
+
+#[test]
+fn core_scan_s5_finds_an_authn_item_in_the_plane_kind_and_a_foreign_kind() {
+    let found = core("s5_plane_auth_item", "bad");
+    assert_eq!(
+        at(&found, "(S5 abi-kind-neutral)"),
+        [
+            "crates/busbar-plugin-abi/src/kinds/plane.rs:5",
+            "crates/busbar-plugin-abi/src/kinds/model.rs"
+        ],
+        "{found:#?}"
+    );
+    // The twin keeps the retired item on the kind's retired lists only (D9).
+    clean(&core("s5_plane_auth_item", "good"));
+}
+
+#[test]
+fn core_scan_s6_finds_a_second_chain_runner() {
+    let found = core("s6_second_runner", "bad");
+    assert_eq!(
+        at(&found, "(S6 one-authn-impl)"),
+        ["crates/busbar/src/root/port_mount.rs:5"],
+        "{found:#?}"
+    );
+    clean(&core("s6_second_runner", "good"));
+}
+
+// ---- S7-S10: a plugin repository ------------------------------------------------------------------------------------
+
+#[test]
+fn core_scan_s11_finds_core_branching_on_a_linked_image() {
+    let found = core("s11_branch_on_arrival", "bad");
+    assert_eq!(
+        at(&found, "(S11 one-arrival)"),
+        [
+            "crates/busbar/src/root/native_operator.rs:6",
+            "crates/busbar-kernel/src/admission.rs:5"
+        ],
+        "{found:#?}"
+    );
+    // The twin asks the same question inside the loader's signature check, and counts dropped rows.
+    clean(&core("s11_branch_on_arrival", "good"));
+}
+
+#[test]
+fn core_scan_s7_finds_a_plane_stating_bearer() {
+    let found = plugin("s7_plane_states_bearer", "bad");
+    assert_eq!(
+        at(&found, "(S7 planes-no-auth)"),
+        ["src/lib.rs:4", "src/lib.rs:7"],
+        "{found:#?}"
+    );
+    assert_eq!(
+        found.len(),
+        3,
+        "bearer, resource_metadata, .auth: {found:#?}"
+    );
+    // The twin's `bearer` sits in a third-party payload module.
+    clean(&plugin("s7_plane_states_bearer", "good"));
+}
+
+#[test]
+fn core_scan_s8_finds_an_auth_plugin_naming_a_plane() {
+    let found = plugin("s8_auth_names_plane", "bad");
+    assert_eq!(
+        at(&found, "(S8 auth-no-planes)"),
+        ["src/lib.rs:4"],
+        "{found:#?}"
+    );
+    assert_eq!(found.len(), 2, "mcp and route: {found:#?}");
+    clean(&plugin("s8_auth_names_plane", "good"));
+}
+
+#[test]
+fn core_scan_s9_finds_a_dependency_on_ports() {
+    let found = plugin("s9_dep_on_ports", "bad");
+    assert_eq!(
+        at(&found, "(S9 plugin-deps)"),
+        ["Cargo.lock:5", "Cargo.lock:18"],
+        "{found:#?}"
+    );
+    clean(&plugin("s9_dep_on_ports", "good"));
+}
+
+#[test]
+fn core_scan_s9_finds_a_crate_from_another_plugin_repo() {
+    let found = plugin("s9_dep_other_plugin_repo", "bad");
+    assert_eq!(
+        at(&found, "(S9 plugin-deps)"),
+        ["Cargo.lock:5", "Cargo.lock:13"],
+        "{found:#?}"
+    );
+    assert!(
+        found[1].contains("another plugin's repository, busbar-transport-http"),
+        "{found:#?}"
+    );
+    clean(&plugin("s9_dep_other_plugin_repo", "good"));
+}
+
+#[test]
+fn core_scan_s9_finds_mixed_engine_revs() {
+    let engine = |rev: &str| {
+        format!("source = \"git+https://git.getbusbar.dev/GetBusbar/busbar.git?rev={rev}#{rev}\"")
+    };
+    let lock = format!(
+        "[[package]]\nname = \"busbar-plane-x\"\nversion = \"1.6.0\"\ndependencies = [\n \"busbar-plugin-abi\",\n]\n\n\
+         [[package]]\nname = \"busbar-plugin-abi\"\nversion = \"1.6.0\"\n{}\n\n\
+         [[package]]\nname = \"busbar-crypto-backend\"\nversion = \"1.6.0\"\n{}\n",
+        engine("aaaa"),
+        engine("bbbb")
+    );
+    let found = lock_findings(&lock, "busbar-plane-x");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("engine crates at 2 revs"), "{found:#?}");
+    let one = lock.replace("bbbb", "aaaa");
+    assert!(lock_findings(&one, "busbar-plane-x").is_empty());
+}
+
+#[test]
+fn core_scan_s10_grants_file_access_by_the_declared_need_not_the_repo_name() {
+    // The bad repo is busbar-store-sqlite, which the old name list let through.
+    let found = plugin("s10_fs_by_name", "bad");
+    assert_eq!(
+        at(&found, "(S10 fs-by-capability"),
+        ["src/lib.rs:5"],
+        "{found:#?}"
+    );
+    clean(&plugin("s10_fs_by_name", "good"));
+    assert!(declares_fs_need(
+        "[package.metadata.busbar]\nneeds = [\"egress\", \"filesystem\"] # the db file\n"
+    ));
+    assert!(!declares_fs_need(
+        "[package.metadata.other]\nneeds = [\"filesystem\"]\n"
+    ));
+}
+
+// ---- OAC-8: the issuance words belong to core's issuer crate only ------------------------------------------------
+
+#[test]
+fn core_scan_s2_refuses_an_oauth_word_in_the_kernel() {
+    let found = core("s2_kernel_names_oauth", "bad");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/busbar-kernel/src/proof.rs:4"],
+        "{found:#?}"
+    );
+    clean(&core("s2_kernel_names_oauth", "good"));
+}
+
+#[test]
+fn core_scan_s2_lets_the_issuer_crate_say_oauth_dpop_and_cimd() {
+    clean(&core("s2_issuer_crate_may_say_oauth", "good"));
+}
+
+#[test]
+fn core_scan_s12_the_issuer_crate_names_no_plane_even_in_tests() {
+    let found = core("s10_issuer_names_plane", "bad");
+    assert_eq!(
+        at(&found, "(S12 issuer-plane-blind)"),
+        [
+            "crates/busbar-core-oauth2/src/lib.rs:5",
+            "crates/busbar-core-oauth2/tests/audience.rs:6"
+        ],
+        "{found:#?}"
+    );
+    clean(&core("s10_issuer_names_plane", "good"));
+}
+
+#[test]
+fn core_scan_s9_an_auth_repo_carries_no_authorization_server() {
+    let found = plugin("s9_auth_serves_as", "bad");
+    assert_eq!(
+        at(&found, "(S9 plugin-deps)"),
+        ["Cargo.toml", "src/lib.rs:4"],
+        "{found:#?}"
+    );
+    clean(&plugin("s9_auth_serves_as", "good"));
+}

@@ -22,10 +22,11 @@ async fn test_api_root_unmatched_paths_speak_the_admin_envelope() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -35,7 +36,7 @@ async fn test_api_root_unmatched_paths_speak_the_admin_envelope() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let (addr, handle, _book) =
-        crate::distribution::rig::actual_root_unhydrated(document, &directory, &module).await;
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
     for path in ["/api/v1/admin/nonexistent", "/api/junk"] {
         let r = client
@@ -86,10 +87,11 @@ async fn an_unmatched_admin_path_reads_no_body() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -99,7 +101,7 @@ async fn an_unmatched_admin_path_reads_no_body() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let (addr, handle, _book) =
-        crate::distribution::rig::actual_root_unhydrated(document, &directory, &module).await;
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
     let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
     let head =
         "POST /api/v1/admin/nonexistent HTTP/1.1\r\nhost: x\r\nauthorization: Bearer admintok\r\n\
@@ -133,10 +135,11 @@ async fn test_admin_v1_admin_auth_read() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -146,7 +149,7 @@ async fn test_admin_v1_admin_auth_read() {
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
     let (addr, handle, _book) =
-        crate::distribution::rig::actual_root_unhydrated(document, &directory, &module).await;
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
     let client = reqwest::Client::new();
     let body = json::parse_value(
         &client
@@ -162,11 +165,10 @@ async fn test_admin_v1_admin_auth_read() {
     .unwrap();
     assert_eq!(body["configured"], true);
 
-    assert!(body["modules"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m == busbar_kernel::config::operator_provider()));
+    assert!(body["modules"].as_array().unwrap().iter().any(|m| m
+        == crate::distribution::rig::native_admin::bind_operator(
+            &crate::root::test_plugins::trusted_config(&directory)
+        )));
 
     handle.abort();
     println!("{WITNESS}");

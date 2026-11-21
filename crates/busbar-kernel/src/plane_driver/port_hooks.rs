@@ -96,9 +96,16 @@ impl std::fmt::Debug for HookRecords {
 #[derive(Clone, Default)]
 struct Projection {
     facts: Vec<(u32, FactVal)>,
-    /// The conversation, one wiping buffer shared by every holder (the stage, a granted call's
-    /// worker, a request tap): wiped when its last holder lets go, never copied between them.
+    /// The fields the plane stated by its declared names (PROJECT_FIELD), name → value, each name
+    /// once (a later statement replaces an earlier one).
+    fields: Vec<(Box<str>, Box<str>)>,
+    /// The content document (the plane's CONTENT, or its 1.5.5 CONVERSATION), one wiping buffer
+    /// shared by every holder (the stage, a granted call's worker, a request tap): wiped when its
+    /// last holder lets go, never copied between them.
     conversation: Option<Arc<SecureVec>>,
+    /// The type the plane declared for its CONTENT (D_CONTENT_TYPE); `None` = the document is a
+    /// CONVERSATION (`conversation1`).
+    content_type: Option<Box<str>>,
     expects: Vec<ExpectItem>,
 }
 
@@ -109,14 +116,48 @@ impl Drop for Projection {
                 wipe_text(value);
             }
         }
+        for (_, value) in &mut self.fields {
+            wipe_text(value);
+        }
     }
 }
+
+/// The field name a plane states its end user under (`records.user`): lent to a hook only under
+/// `user: ro`, as PJ_END_USER is.
+pub(super) const FIELD_END_USER: &str = "end_user";
+
+/// The field name a plane states whether the request's text was read whole under: lent to a hook
+/// only beside the content, as PJ_TEXT_COMPLETE is.
+pub(super) const FIELD_TEXT_COMPLETE: &str = "request_text_complete";
 
 /// Wipe a projected text fact's whole allocation through the counted secure wipe; the fact is
 /// left empty. A `Box<str>` becomes its `String` without a copy.
 fn wipe_text(text: &mut Box<str>) {
     let mut owned = std::mem::take(text).into_string();
     busbar_contract::secure::wipe_string(&mut owned);
+}
+
+/// Takes the one entry `held` picks out of `list`, the others keeping their order. Every key of a
+/// projection is held at most once (each statement replaces the one before it), so the first
+/// entry the key picks is its only one.
+fn take_one<T>(list: &mut Vec<T>, held: impl FnMut(&T) -> bool) -> Option<T> {
+    let at = list.iter().position(held)?;
+    list[at..].rotate_left(1);
+    list.pop()
+}
+
+/// A projected fact taken out of its projection: its text is wiped.
+fn wipe_fact(fact: Option<(u32, FactVal)>) {
+    if let Some((_, FactVal::Text(mut text))) = fact {
+        wipe_text(&mut text);
+    }
+}
+
+/// A projected field taken out of its projection: its value is wiped.
+fn wipe_field(field: Option<(Box<str>, Box<str>)>) {
+    if let Some((_, mut value)) = field {
+        wipe_text(&mut value);
+    }
 }
 
 impl Projection {
@@ -126,23 +167,24 @@ impl Projection {
                 ..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE)
                 .contains(key)
             {
-                self.facts.retain_mut(|(held, value)| {
-                    if held != key {
-                        return true;
-                    }
-                    if let FactVal::Text(text) = value {
-                        wipe_text(text);
-                    }
-                    false
-                });
+                wipe_fact(take_one(&mut self.facts, |(held, _)| held == key));
                 self.facts.push((*key, value.clone()));
             }
         }
+        for (name, value) in &answer.fields {
+            wipe_field(take_one(&mut self.fields, |(held, _)| held == name));
+            self.fields.push((name.clone(), value.clone()));
+        }
         if let Some(conversation) = &answer.conversation {
             self.conversation = Some(Arc::new(conversation.clone()));
+            self.content_type = None;
+        }
+        if let Some((content_type, content)) = &answer.content {
+            self.conversation = Some(Arc::new(content.clone()));
+            self.content_type = Some(content_type.clone());
         }
         for expected in &answer.expects {
-            self.expects.retain(|held| held.class != expected.class);
+            let _ = take_one(&mut self.expects, |held| held.class == expected.class);
             self.expects.push(expected.clone());
         }
     }
@@ -150,30 +192,28 @@ impl Projection {
     fn rewritten(&mut self, bytes: SecureVec, answer: &Answer) {
         use busbar_plugin_abi::fail::fact::*;
         self.conversation = Some(Arc::new(bytes));
-        self.facts.retain(|(key, _)| {
-            !matches!(
-                *key,
-                PJ_TOTAL_CHARS
-                    | PJ_MESSAGE_COUNT
-                    | PJ_TOOL_COUNT
-                    | PJ_SYSTEM_CHARS
-                    | PJ_TEXT_COMPLETE
-            )
-        });
+        // The counts of the content the rewrite replaced: each held at most once.
+        for stale in [
+            PJ_TOTAL_CHARS,
+            PJ_MESSAGE_COUNT,
+            PJ_TOOL_COUNT,
+            PJ_SYSTEM_CHARS,
+            PJ_TEXT_COMPLETE,
+        ] {
+            let _ = take_one(&mut self.facts, |(key, _)| *key == stale);
+        }
         self.absorb(answer);
     }
 
     fn shape(&mut self) {
-        self.facts.retain_mut(|(key, value)| {
-            if *key != busbar_plugin_abi::fail::fact::PJ_END_USER {
-                return true;
-            }
-            if let FactVal::Text(text) = value {
-                wipe_text(text);
-            }
-            false
-        });
+        wipe_fact(take_one(&mut self.facts, |(key, _)| {
+            *key == busbar_plugin_abi::fail::fact::PJ_END_USER
+        }));
+        wipe_field(take_one(&mut self.fields, |(name, _)| {
+            &**name == FIELD_END_USER
+        }));
         self.conversation = None;
+        self.content_type = None;
         self.expects.clear();
     }
 }
@@ -275,6 +315,9 @@ pub struct Call {
     pub fallbacks: Vec<Arc<Call>>,
     /// The admitted D_WORD selected by a base-policy binding; absent for ordinary gates.
     pub strategy: Option<Arc<str>>,
+    /// The hook definition's `child_dispatch` grant (DESIGN-REFINE section 23): a call made for a
+    /// unit is bound to that unit as its child's parent. `None` = the hook's CHILD step is DENIED.
+    pub child_dispatch: Option<Arc<crate::hook_child::Grant>>,
 }
 
 impl Call {

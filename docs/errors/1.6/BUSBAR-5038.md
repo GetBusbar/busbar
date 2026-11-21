@@ -8,11 +8,11 @@ slug: docs/1.6/errors/BUSBAR-5038
 
 ## What it means
 
-A plane target's circuit breaker transitioned Closed→Open because the upstream target is failing, so further dispatches fast-fail until the half-open probe recovers it. Names the specific target (every plane target shares one degenerate lane, so without this the operator would not learn WHICH server is down). Emitted once per logical trip, not per failure.
+A plane target's circuit breaker (a pool member: a model lane, an MCP server, an A2A agent) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
 
 ## How to fix it
 
-Investigate the named plane target's health (the tool, agent, or server it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
+Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
 
 ---
 

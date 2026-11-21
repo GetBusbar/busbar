@@ -56,8 +56,62 @@ pub(super) struct DataSettlement {
     retirement: Option<NativeTaskRetirement>,
     ran: bool,
     status: u16,
+    /// The dials the unit's walk made, as its session reported them.
+    attempts: u32,
+    /// The request's one arrival reading (`store::monotonic_ns`), what the answer is timed from.
+    arrived_ns: u64,
+    /// The reading at the answer's first body write: 0 until one is handed over.
+    first_write: Arc<std::sync::atomic::AtomicU64>,
     node: NativeNodeHandle,
     ordinary: Arc<NativeOrdinaryTerminalSlot>,
+    /// The answer is a refusal decided before money: the outcome the unit's line seals.
+    refused: Option<busbar_contract::caps::Outcome>,
+    /// Where the unit's request-log record goes: `None` when no export sink of the generation
+    /// takes `logs`, and nothing is built.
+    log: Option<RequestLog>,
+    /// The label facts of the unit's request answer, once its session has run.
+    labels: busbar_kernel::plane_driver::port_serve::Labels,
+}
+
+/// The generation a unit's request-log record is delivered on, and the id it carries.
+struct RequestLog {
+    app: Arc<busbar_kernel::state::App>,
+    /// The node-qualified unit id the answer is stamped with (`X-Request-Id`).
+    unit_id: Option<String>,
+}
+
+/// The outcome the unit's line seals for a refusal decided before money, read from the decision's
+/// generic refusal code (the one vocabulary every refusal source answers in, IF §12.15): a name no
+/// route serves, a key without a grant of it, a hook's veto, money, the caller's credential. A
+/// decision that is not a refusal of the caller (a failure answered as one, a code no row names)
+/// is sealed failed, never as a refusal the caller earned.
+fn refused_outcome(
+    decision: &busbar_kernel::refusal::ClientRefusal,
+) -> busbar_contract::caps::Outcome {
+    use busbar_contract::caps::{Outcome, ReasonCode, StepName};
+    use busbar_plugin_abi::fail::refused::{
+        R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_BUDGET, R_DENIED, R_EXPIRED, R_INVALID, R_NOT_FOUND,
+        R_NOT_TRUSTED, R_NO_ROUTE, R_POLICY, R_RATE_LIMITED, R_REPLAYED, R_UNSUPPORTED,
+    };
+    let (step, reason) = match decision.code {
+        R_NOT_FOUND | R_NO_ROUTE => (StepName::Route, ReasonCode::NoDestination),
+        R_DENIED => (StepName::Approve, ReasonCode::ScopeDenied),
+        // A hook's verdict is clamped to 4xx (`RefusalMap::for_hook`); a policy 5xx is core's own
+        // custody failure, not a veto.
+        R_POLICY if (400..500).contains(&decision.status) => {
+            (StepName::Approve, ReasonCode::HookVeto)
+        }
+        R_BUDGET => (StepName::Admit, ReasonCode::OverBudget),
+        R_RATE_LIMITED => (StepName::Admit, ReasonCode::RateLimited),
+        R_AUTH_REQUIRED | R_BAD_CREDENTIAL | R_EXPIRED => {
+            (StepName::Authenticate, ReasonCode::Unauthenticated)
+        }
+        R_REPLAYED => (StepName::Authenticate, ReasonCode::Replayed),
+        R_NOT_TRUSTED => (StepName::Verify, ReasonCode::Untrusted),
+        R_INVALID | R_UNSUPPORTED => (StepName::Decode, ReasonCode::DecodeFailed),
+        _ => return Outcome::Failed(StepName::Admit, ReasonCode::Internal),
+    };
+    Outcome::Refused(step, reason)
 }
 
 impl DataSettlement {
@@ -65,9 +119,29 @@ impl DataSettlement {
         Some(self.node.clone())
     }
 
+    /// The unit's request-log record, to the generation's `logs` sinks, as its answer ends: its
+    /// id, the member group it walked, how it was answered and its label facts.
+    fn export_log(&self, answered: crate::root::plane_node::Measured, pool: Option<&str>) {
+        let Some(log) = &self.log else {
+            return;
+        };
+        busbar_kernel::export::deliver_native_request_log(
+            &log.app,
+            &busbar_kernel::export::NativeRequestLog {
+                correlation_id: log.unit_id.as_deref(),
+                pool: pool.filter(|pool| !pool.is_empty()),
+                status: answered.status,
+                latency_ms: answered.total_us / 1_000,
+                labels: &self.labels,
+            },
+        );
+    }
+
     /// Elect the original terminal intent in the Node-owned slot, then attempt its one
-    /// transfer. A failed transfer retains the intent and Open; the Node pulse retries it.
-    /// Neither step is a receipt: the Node entry stays until the checkpoint R confirms.
+    /// transfer and seal the unit's one audit line with it, under the Node entry, so its
+    /// checkpoint is never judged before the line exists (MONEY-CKPT-SEAL). A failed transfer or
+    /// stage retains the intent and Open; the Node pulse retries it. Neither step is a receipt:
+    /// the Node entry stays until the checkpoint R confirms.
     fn ordinary_terminal(
         &self,
         request: &busbar_kernel::plane_driver::request_admission::AdmittedRequest,
@@ -76,7 +150,9 @@ impl DataSettlement {
         self.ordinary
             .request_terminal(request, end)
             .map_err(|_| InputError::Invalid)?;
-        let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
+        if !self.node.seal_ended() {
+            let _ = self.billing.drive_ordinary_terminal(&self.ordinary);
+        }
         Ok(())
     }
 
@@ -123,7 +199,11 @@ impl DataSettlement {
         let work_failed = if let Some(work) = self.work.take() {
             match work.await {
                 Ok(Ok(served)) => {
-                    let (served, retirement) = served.into_parts();
+                    let (mut served, retirement) = served.into_parts();
+                    if let Served::Ran(ran) = &mut served {
+                        self.attempts = ran.attempts;
+                        self.labels = std::mem::take(&mut ran.labels);
+                    }
                     self.ran = matches!(served, Served::Ran(_));
                     self.retirement = Some(retirement);
                     false
@@ -136,8 +216,43 @@ impl DataSettlement {
         } else {
             false
         };
+        // The answer's last frame is handed over once its delivery's terminal joined: the one
+        // reading that ends its timing.
+        let ended_ns = busbar_kernel::store::monotonic_ns();
         if snapshot.terminal.is_none() || delivery.reader().snapshot() != *snapshot {
             return Err(InputError::Invalid);
+        }
+        // A REFUSAL DECIDED BEFORE MONEY: no unit was admitted and nothing is billed. Its
+        // registered delivery retires the unit, whose one line seals the refusal; the unit then
+        // leaves the Node as a served one does, with no money to join.
+        if let Some(outcome) = self.refused {
+            if self.authority.admitted().is_some()
+                || self.authority.execution().is_some()
+                || delivery.admission().is_some()
+                || delivery.reader().key() != delivery.key()
+            {
+                return Err(InputError::Invalid);
+            }
+            let sealed = delivery.reader().record().and_then(|record| {
+                busbar_kernel_audit::DeliveryFacts::new(
+                    record.state,
+                    record.reason,
+                    record.body_bytes,
+                )
+            });
+            let first_write = self.first_write.load(std::sync::atomic::Ordering::Acquire);
+            let answered = crate::root::plane_node::Measured::of(
+                self.status,
+                self.arrived_ns,
+                (first_write != 0).then_some(first_write),
+                ended_ns,
+            );
+            self.node
+                .refused(delivery.key().unit, snapshot, sealed, answered, outcome)?;
+            self.export_log(answered, None);
+            // Staged now, as an admitted unit's end is; the Node pulse retries a step that fails.
+            let _ = self.node.seal_ended();
+            return Ok(());
         }
         let admitted = self.authority.admitted().ok_or(InputError::Invalid)?;
         let original = delivery.admission().ok_or(InputError::Invalid)?;
@@ -152,8 +267,30 @@ impl DataSettlement {
         }
         let mut end = end_of(u32::from(self.status), self.ran);
         end.cut = matches!(snapshot.terminal, Some(DeliveryTerminal::Failed(_)));
+        // THE DELIVERY RECORD (OPEN-3 18): the verdict is final (its terminal is checked above),
+        // and the connection froze its record with it; the unit's line seals it. It never stands
+        // in the way of the unit's settlement: a record the audit's tags could not state is sealed
+        // as none, never guessed.
+        let sealed = delivery.reader().record().and_then(|record| {
+            busbar_kernel_audit::DeliveryFacts::new(record.state, record.reason, record.body_bytes)
+        });
+        let first_write = self.first_write.load(std::sync::atomic::Ordering::Acquire);
+        let answered = crate::root::plane_node::Measured::of(
+            self.status,
+            self.arrived_ns,
+            (first_write != 0).then_some(first_write),
+            ended_ns,
+        );
         // Delivered output retired at delivery: the verified snapshot is the physical proof.
-        self.node.delivered(snapshot, self.ran, work_failed)?;
+        self.node.delivered(
+            snapshot,
+            sealed,
+            answered,
+            self.attempts,
+            self.ran,
+            work_failed,
+        )?;
+        self.export_log(answered, Some(admitted.request.pool()));
         // This first cohort uses the adopted ordinary DATA callback. Selected activation
         // requires its finite route ceiling and actual Node audit admission producer.
         if admitted.selected.is_some() {
@@ -271,11 +408,30 @@ pub(super) fn refusal_response(
     let mut items = items.into_iter();
     let Some(ToClient::Head {
         status,
-        fields: values,
+        fields: mut values,
     }) = items.next()
     else {
         return Err(InputError::Invalid);
     };
+    // A refusal is a whole answer (head, body pieces, end; no trailers): state its length, so it
+    // leaves under Content-Length and not chunked, unless its head already states one.
+    let rest = items.as_slice();
+    if !rest
+        .iter()
+        .any(|item| matches!(item, ToClient::Trailers(_)))
+        && !values
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(b"content-length"))
+    {
+        let length: usize = rest
+            .iter()
+            .map(|item| match item {
+                ToClient::Body(bytes) => bytes.len(),
+                _ => 0,
+            })
+            .sum();
+        values.push((b"content-length".to_vec(), length.to_string().into_bytes()));
+    }
     let (headers, head_credit) = fields(source, values).map_err(|_| InputError::Capacity)?;
     let status = StatusCode::from_u16(status).map_err(|_| InputError::Invalid)?;
     let mut response = Response::new(Body::new(RefusalBody {
@@ -302,6 +458,9 @@ struct DataBody {
     ended: Arc<std::sync::atomic::AtomicBool>,
     trailer_credit: Option<StorageCredit>,
     failed: bool,
+    /// Where a unit's answer keeps the reading of its first body write (`None`: no unit times
+    /// this answer).
+    first_write: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 impl http_body::Body for DataBody {
     type Data = Bytes;
@@ -318,6 +477,16 @@ impl http_body::Body for DataBody {
             Poll::Ready(Some(item)) => {
                 if item.trailers.is_some() {
                     self.trailer_credit = item.trailers;
+                }
+                // The first body write: one reading, kept once (a later write never moves it).
+                if let Some(first) = self
+                    .first_write
+                    .take_if(|_| item.frame.data_ref().is_some_and(|bytes| !bytes.is_empty()))
+                {
+                    first.store(
+                        busbar_kernel::store::monotonic_ns(),
+                        std::sync::atomic::Ordering::Release,
+                    );
                 }
                 Poll::Ready(Some(Ok(item.frame)))
             }
@@ -343,10 +512,22 @@ struct SinkState {
     body: Option<tokio_util::sync::PollSender<BodyItem>>,
     trailers: bool,
 }
+/// How a session's plane is charged for a breach only this HTTP projection can see (the port's one
+/// `charge` entry: its instance is quarantined and `plugin_fault` audited).
+pub(super) type PlaneFault = Arc<dyn Fn(busbar_plugin_abi::fail::FaultReason) + Send + Sync>;
+
+/// The plane fault of `seat`: its port's `charge`.
+pub(super) fn plane_fault(seat: &PortSeat) -> PlaneFault {
+    let port = seat.driver.port();
+    Arc::new(move |reason| port.charge(reason))
+}
+
 struct Sink {
     source: StorageSource,
     state: Mutex<SinkState>,
     ended: Arc<std::sync::atomic::AtomicBool>,
+    /// Charges the plane whose session writes to this sink.
+    fault: PlaneFault,
 }
 
 fn fields(source: &StorageSource, fields: HeadFields) -> Result<(HeaderMap, StorageCredit), ()> {
@@ -382,6 +563,15 @@ fn fields(source: &StorageSource, fields: HeadFields) -> Result<(HeaderMap, Stor
     Ok((map, credit))
 }
 
+/// Whether the HTTP wire can carry a head: an HTTP status, every field name a token and every
+/// value a field value.
+fn wire_fit(status: u16, values: &HeadFields) -> bool {
+    StatusCode::from_u16(status).is_ok()
+        && values.iter().all(|(name, value)| {
+            HeaderName::from_bytes(name).is_ok() && HeaderValue::from_bytes(value).is_ok()
+        })
+}
+
 impl Sink {
     /// One item, whose body room (if it needs any) is already reserved.
     fn put(&self, state: &mut SinkState, item: ToClient) -> Result<(), ()> {
@@ -390,6 +580,12 @@ impl Sink {
                 status,
                 fields: values,
             } => {
+                // A head the HTTP wire cannot carry is the plane's fault: nothing of it is
+                // published and its plane is charged, once.
+                if !wire_fit(status, &values) {
+                    (self.fault)(busbar_plugin_abi::fail::FaultReason::OnceRule);
+                    return Err(());
+                }
                 let (headers, credit) = fields(&self.source, values)?;
                 state
                     .head
@@ -537,6 +733,16 @@ pub(super) fn refuse_prepared(
                 request_id: binding.invocation().request_id().get(),
             }),
         )?
+    } else if let RouteTarget::Plane(target) = binding.route().target() {
+        // Before verification: core's row, in the route's dialect where its plane renders every
+        // refusal there (D_REFUSAL_ENVELOPE).
+        super::answer::before_verification(
+            &binding,
+            refusal,
+            route.challenge(),
+            seat,
+            target.mounted().route,
+        )?
     } else {
         super::answer::core(&binding, refusal, false, "", route.challenge())?
     };
@@ -574,7 +780,8 @@ impl ClientProducer {
 }
 
 impl ClientPipe {
-    pub(super) fn open(source: StorageSource) -> (Self, ClientProducer) {
+    /// `fault`: how the plane whose session writes to this pipe is charged ([`plane_fault`]).
+    pub(super) fn open(source: StorageSource, fault: PlaneFault) -> (Self, ClientProducer) {
         let (head_tx, head) = oneshot::channel();
         let (body_tx, body) = mpsc::channel(1);
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -586,6 +793,7 @@ impl ClientPipe {
                 trailers: false,
             }),
             ended: ended.clone(),
+            fault,
         });
         (
             Self {
@@ -607,6 +815,7 @@ impl ClientPipe {
             ended: self.ended,
             trailer_credit: None,
             failed: false,
+            first_write: None,
         }));
         *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
         *response.headers_mut() = headers;
@@ -723,8 +932,9 @@ pub(super) async fn prepare_for(
     let authorized = request
         .complete(authorization)
         .map_err(|_| InputError::Invalid)?;
-    let mut allocation =
-        NativeDataAllocation::register(authorized).map_err(|_| InputError::Invalid)?;
+    let mut allocation = NativeDataAllocation::register(authorized)
+        .map_err(|_| InputError::Invalid)?
+        .with_downgrades(billing.governance());
     let classes = seat.driver.usage_classes();
     let fee_units = seat.driver.fee_units();
     let (native_node, unit, ordinary) = node
@@ -739,10 +949,16 @@ pub(super) async fn prepare_for(
             Some(handle) => DataPrepareError::HeldNode { error, handle },
             None => DataPrepareError::Input(error),
         })?;
+    // The id the unit's sealed record carries: every answer of this unit is stamped with it.
+    let unit_id = node.unit_id(unit.ctx.key);
     let result: Result<DataResponse, InputError> = async {
         let callback_billing = billing.clone();
         let callback_slot = ordinary.clone();
         let callback_node = node.clone();
+        // The wait a windowed block states, set once by the admission callback; a block with no
+        // window leaves it empty (as `port_mount` carries it).
+        let retry_after = Arc::new(Mutex::new(None::<u64>));
+        let callback_retry_after = Arc::clone(&retry_after);
         let journal = unit.journal.clone();
         let pending = Arc::new(
             allocation
@@ -763,7 +979,12 @@ pub(super) async fn prepare_for(
                         )
                         .map_err(|error| match error {
                             NativeAdmissionError::Blocked(blocked) => {
-                                crate::root::port_mount::blocked_client(&blocked).0
+                                let (refusal, wait) =
+                                    crate::root::port_mount::blocked_client(&blocked);
+                                *callback_retry_after
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
+                                refusal
                             }
                             _ => unavailable(),
                         })?;
@@ -808,6 +1029,7 @@ pub(super) async fn prepare_for(
                 trailers: false,
             }),
             ended: ended.clone(),
+            fault: plane_fault(&seat),
         });
         // An upgrade request's caller side: this same sink until the plane commits with a 101, the
         // session's messages after it (`listener_native_handover.rs`).
@@ -826,6 +1048,9 @@ pub(super) async fn prepare_for(
             Some(pipe) => pipe.clone(),
             None => sink.clone(),
         };
+        // The walk's route step, kept only when the route headers are on (UD-34).
+        let seen = crate::root::port_mount::route_seen();
+        let client = crate::root::port_mount::seeing(client, seen.as_ref());
         let authority = pending.clone();
         let response_source = lease.storage().clone();
         let mut work = tokio::spawn(async move {
@@ -853,6 +1078,7 @@ pub(super) async fn prepare_for(
                         carrier: seat.carrier.clone(),
                         intents: seat.intents.clone(),
                         models: Vec::new(),
+                        deadline: Some(deadline),
                     },
                     authority,
                 )
@@ -890,18 +1116,25 @@ pub(super) async fn prepare_for(
                 ordinary
                     .request_terminal(&admitted.request, end_of(502, ran))
                     .map_err(|_| InputError::Invalid)?;
-                let _ = billing.drive_ordinary_terminal(&ordinary);
+                // Transferred and sealed together: the checkpoint never waits on its line.
+                if !native_node.seal_ended() {
+                    let _ = billing.drive_ordinary_terminal(&ordinary);
+                }
             }
             return Err(InputError::Invalid);
         };
         let mut output_authority = None;
-        let (response, status, ran, work, retirement) = match head {
+        let mut refused = None;
+        let first_write = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut attempts = 0;
+        let (mut response, status, ran, work, retirement) = match head {
             Ok((status, headers, credit)) => {
                 let mut response = Response::new(Body::new(DataBody {
                     receiver: body_rx,
                     ended,
                     trailer_credit: None,
                     failed: false,
+                    first_write: Some(Arc::clone(&first_write)),
                 }));
                 let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
                 *response.status_mut() = status;
@@ -921,8 +1154,13 @@ pub(super) async fn prepare_for(
                     .and_then(Result::ok)
                     .map(NativeServed::into_parts);
                 match result {
-                    Some((Served::Refused(refused), retirement)) => {
-                        let response = refusal_response(refused.items, &response_source)?;
+                    Some((Served::Refused(decided), retirement)) => {
+                        refused = Some(refused_outcome(&decided.decision));
+                        let mut response = refusal_response(decided.items, &response_source)?;
+                        let wait = *retry_after
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        crate::root::port_mount::retry_header(&mut response, wait);
                         let status = response.status().as_u16();
                         let physical = retirement.refuse().map_err(|_| InputError::Invalid)?;
                         output_authority = Some(DataAuthority::Refused(physical));
@@ -931,6 +1169,9 @@ pub(super) async fn prepare_for(
                     result => {
                         let (ran, retirement) = match result {
                             Some((served, retirement)) => {
+                                if let Served::Ran(ran) = &served {
+                                    attempts = ran.attempts;
+                                }
                                 (matches!(served, Served::Ran(_)), Some(retirement))
                             }
                             None => (false, None),
@@ -942,6 +1183,14 @@ pub(super) async fn prepare_for(
                 }
             }
         };
+        // The unit's request-log record is built only for a generation with a `logs` sink.
+        let log = busbar_kernel::export::wants_request_log(binding.app()).then(|| RequestLog {
+            app: Arc::clone(binding.app()),
+            unit_id: unit_id.as_ref().map(ToString::to_string),
+        });
+        // Whole, streamed or refused, the answer names its unit (an upstream's own id is replaced).
+        crate::root::port_mount::stamp_request_id(response.headers_mut(), unit_id);
+        crate::root::port_mount::stamp_route(response.headers_mut(), route, seen.as_deref());
         if output_authority.is_none() && pending.execution().is_none() {
             return Err(InputError::Invalid);
         }
@@ -956,8 +1205,14 @@ pub(super) async fn prepare_for(
                 retirement,
                 ran,
                 status,
+                attempts,
+                arrived_ns: mono_ns,
+                first_write,
                 node: native_node.clone(),
                 ordinary: ordinary.clone(),
+                refused,
+                log,
+                labels: Vec::new(),
             }),
         })
     }
@@ -991,6 +1246,7 @@ mod tests {
                 trailers: false,
             }),
             ended: ended.clone(),
+            fault: Arc::new(|reason| panic!("a valid answer charged its plane: {reason:?}")),
         };
         // The producer is a task on this same runtime: it waits for the body's one slot, it does not block.
         let producer = tokio::spawn(async move {
@@ -1011,6 +1267,7 @@ mod tests {
             ended,
             trailer_credit: None,
             failed: false,
+            first_write: None,
         };
         assert_eq!(
             body.frame().await.unwrap().unwrap().into_data().unwrap(),
@@ -1036,11 +1293,237 @@ mod tests {
             ended: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             trailer_credit: None,
             failed: false,
+            first_write: None,
         };
         drop(sender);
         assert_eq!(
             body.frame().await.unwrap().unwrap_err().kind(),
             std::io::ErrorKind::UnexpectedEof
         );
+    }
+
+    type Charged = Arc<Mutex<Vec<busbar_plugin_abi::fail::FaultReason>>>;
+
+    /// A client pipe whose plane's charges are kept.
+    fn charging() -> (Charged, ClientPipe, ClientProducer) {
+        let charged = Charged::default();
+        let into = Arc::clone(&charged);
+        let (pipe, producer) = ClientPipe::open(
+            source(),
+            Arc::new(move |reason| into.lock().unwrap().push(reason)),
+        );
+        (charged, pipe, producer)
+    }
+
+    fn head(status: u16, fields: &[(&str, &str)]) -> ToClient {
+        ToClient::Head {
+            status,
+            fields: fields
+                .iter()
+                .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+                .collect(),
+        }
+    }
+
+    /// UPG-FIX-7: a whole core refusal (head, body, end) states its length and so is not chunked;
+    /// a head that states one keeps it, and an answer with trailers states none.
+    #[test]
+    fn a_whole_refusal_states_its_content_length() {
+        let length = |items: Vec<ToClient>| {
+            refusal_response(items, &source())
+                .unwrap()
+                .headers()
+                .get(axum::http::header::CONTENT_LENGTH)
+                .map(|value| value.to_str().unwrap().to_owned())
+        };
+        let json = [("content-type", "application/json")];
+        assert_eq!(
+            length(vec![
+                head(401, &json),
+                ToClient::Body(b"{\"error\":".to_vec()),
+                ToClient::Body(b"{}}".to_vec()),
+                ToClient::End,
+            ]),
+            Some("12".to_owned())
+        );
+        assert_eq!(
+            length(vec![
+                head(403, &[("content-length", "3")]),
+                ToClient::Body(b"abc".to_vec()),
+                ToClient::End,
+            ]),
+            Some("3".to_owned())
+        );
+        assert_eq!(
+            length(vec![
+                head(401, &json),
+                ToClient::Body(b"abc".to_vec()),
+                ToClient::Trailers(vec![(b"x".to_vec(), b"y".to_vec())]),
+                ToClient::End,
+            ]),
+            None
+        );
+    }
+
+    /// PROOF-093-F:86 (cut-root/TESTS.tsv:355, owed by P095): a whole native answer is sent under the
+    /// length its head states (the plane's own content-length goes out with it, its body whole), and a
+    /// streamed one states none and goes out piece by piece, each piece as the plane wrote it.
+    #[tokio::test]
+    async fn a_whole_answer_is_sent_under_its_length_and_a_stream_piece_by_piece() {
+        for (fields, length) in [
+            (
+                &[
+                    ("content-type", "application/json"),
+                    ("content-length", "11"),
+                ][..],
+                Some("11"),
+            ),
+            (&[("content-type", "text/event-stream")][..], None),
+        ] {
+            let (charged, mut pipe, producer) = charging();
+            let sink = producer.sink();
+            let mut items = vec![
+                head(200, fields),
+                ToClient::Body(b"hello ".to_vec()),
+                ToClient::Body(b"world".to_vec()),
+                ToClient::End,
+            ];
+            let unit = tokio::spawn(async move {
+                std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await
+            });
+            let stated = (&mut pipe.head).await.expect("a head");
+            let response = pipe.response(stated);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(axum::http::header::CONTENT_LENGTH)
+                    .map(|value| value.to_str().unwrap()),
+                length,
+                "the length stated, or none"
+            );
+            let mut body = response.into_body();
+            let mut pieces = Vec::new();
+            while let Some(frame) = body.frame().await {
+                pieces.push(frame.unwrap().into_data().unwrap());
+            }
+            assert_eq!(pieces, ["hello ", "world"], "piece by piece, as written");
+            assert!(unit.await.unwrap());
+            drop(producer);
+            assert!(charged.lock().unwrap().is_empty());
+        }
+    }
+
+    /// PROOF-093-F:87 (cut-root/TESTS.tsv:356, owed by P095): a native streamed answer takes its next
+    /// piece from the session only once the client's body took the piece before it (a window of one):
+    /// the session's write of the second piece waits, and the piece stays the session's, until then.
+    #[tokio::test]
+    async fn an_ingress_write_waits_for_the_body_to_take_the_piece_before_it() {
+        let (_charged, mut pipe, producer) = charging();
+        let sink = producer.sink();
+        let mut first = vec![head(200, &[]), ToClient::Body(b"a".to_vec())];
+        assert!(
+            std::future::poll_fn(|cx| sink.poll_items(cx, &mut first)).await,
+            "the head and the first piece fit the window"
+        );
+        let stated = (&mut pipe.head).await.expect("a head");
+        let mut body = pipe.response(stated).into_body();
+        let mut second = vec![ToClient::Body(b"b".to_vec())];
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(
+            sink.poll_items(&mut cx, &mut second).is_pending(),
+            "the second write waits while the first piece is untaken"
+        );
+        assert_eq!(second.len(), 1, "and the session still holds its piece");
+        let taken = body.frame().await.expect("a frame").expect("data");
+        assert_eq!(taken.into_data().expect("bytes"), "a");
+        assert!(
+            std::future::poll_fn(|cx| sink.poll_items(cx, &mut second)).await,
+            "taken: the second write resolves"
+        );
+        assert!(second.is_empty());
+        let taken = body.frame().await.expect("a frame").expect("data");
+        assert_eq!(taken.into_data().expect("bytes"), "b");
+        drop(producer);
+    }
+
+    /// PROOF-093-F:88 (cut-root/TESTS.tsv:357, owed by P095): after its head, a native unit runs on
+    /// whether or not its body is read: the response is published with its head while its body is
+    /// unread, the unit's write past the window waits, and the unit itself is not held: its own timer
+    /// ends that wait and it runs to its end.
+    #[tokio::test]
+    async fn after_its_head_the_unit_runs_whether_or_not_its_body_is_read() {
+        let (_charged, mut pipe, producer) = charging();
+        let sink = producer.sink();
+        let (told, said) = oneshot::channel();
+        let unit = tokio::spawn(async move {
+            let mut items = vec![
+                head(200, &[("content-type", "text/event-stream")]),
+                ToClient::Body(b"one".to_vec()),
+            ];
+            assert!(
+                std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await,
+                "the first piece fits the window"
+            );
+            let mut more = vec![ToClient::Body(b"two".to_vec())];
+            let stalled = tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                std::future::poll_fn(|cx| sink.poll_items(cx, &mut more)),
+            )
+            .await;
+            let _ = told.send((stalled.is_err(), more.len()));
+        });
+        let stated = (&mut pipe.head).await.expect("a head");
+        // The response is published; its body is never read.
+        let response = pipe.response(stated);
+        assert_eq!(response.status(), StatusCode::OK);
+        let (stalled, untaken) = tokio::time::timeout(std::time::Duration::from_secs(5), said)
+            .await
+            .expect("the unit ran on with its body unread")
+            .expect("the unit said how its write went");
+        assert!(
+            stalled,
+            "the second write waited on the unread body until the unit's own timer"
+        );
+        assert_eq!(
+            untaken, 1,
+            "nothing past the window was taken from the unit"
+        );
+        unit.await.expect("the unit ran to its end");
+        drop((response, producer));
+    }
+
+    /// PROOF-093-F:91 (cut-root/TESTS.tsv:360, owed by P095): a native head the HTTP wire cannot carry
+    /// (a status outside HTTP's, a field name that is no token, a field value with a line break) is the
+    /// plane's fault: nothing of it is published (the request is answered as the gateway failure, with
+    /// none of the plane's fields: `prepare_for`'s unpublished-head arm), the session is told its client
+    /// takes nothing, and the plane is charged once.
+    #[tokio::test]
+    async fn an_ingress_head_the_wire_cannot_carry_is_a_plane_fault() {
+        for bad in [
+            head(200, &[("bad name", "v"), ("x-kept", "k")]),
+            head(200, &[("x-split", "a\r\nb")]),
+            head(0, &[("x-kept", "k")]),
+            head(1000, &[("x-kept", "k")]),
+        ] {
+            let (charged, pipe, producer) = charging();
+            let sink = producer.sink();
+            let mut items = vec![bad, ToClient::Body(b"x".to_vec()), ToClient::End];
+            assert!(
+                !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await,
+                "the session is told nothing more of its answer can go out"
+            );
+            // The session's end closes its producer, as `prepare_for`'s task does.
+            producer.close();
+            let ClientPipe { head, .. } = pipe;
+            assert!(
+                head.await.is_err(),
+                "no head is published: the answer is the gateway failure, not the plane's head"
+            );
+            assert_eq!(
+                *charged.lock().unwrap(),
+                [busbar_plugin_abi::fail::FaultReason::OnceRule],
+                "the plane is charged, once"
+            );
+        }
     }
 }

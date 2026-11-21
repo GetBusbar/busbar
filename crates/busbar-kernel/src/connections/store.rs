@@ -33,6 +33,9 @@ use busbar_ports::{CallCx, PortError};
 
 use super::callback::CallbackAnswer;
 use super::pkce;
+
+#[path = "connect_url.rs"]
+pub(super) mod connect_url;
 use crate::plane_grants::{core_caller, core_name};
 use crate::plugin_records::{CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope};
 use crate::upstreams::{UpstreamAuth, Upstreams};
@@ -54,8 +57,24 @@ const GRANT_KEY: &[u8] = b"grant/";
 /// The opened auth instances a caller connection can run its login through, by configured instance name. The
 /// boot's auth instances answer it; an instance that is not open answers `None` (BEGIN refuses, STATUS answers
 /// CONN_NONE).
-pub trait ConnectLogins: Send + Sync + 'static {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>>;
+#[derive(Default)]
+pub struct ConnectLogins(std::collections::BTreeMap<Box<str>, Arc<dyn AuthPort>>);
+
+impl ConnectLogins {
+    /// The opened instances' ports, by configured instance name.
+    pub fn new<N: Into<Box<str>>>(ports: impl IntoIterator<Item = (N, Arc<dyn AuthPort>)>) -> Self {
+        Self(
+            ports
+                .into_iter()
+                .map(|(name, port)| (name.into(), port))
+                .collect(),
+        )
+    }
+
+    /// The port of the opened instance named `instance`; `None` when it is not open.
+    pub fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
+        self.0.get(instance).cloned()
+    }
 }
 
 /// AES-256-CTR + HMAC-SHA256 under keys derived from core's at-rest key.
@@ -150,6 +169,23 @@ fn subject_scope(subject: &str) -> Scope {
     }
 }
 
+/// One field of a raw query, decoded; the first when it repeats.
+fn query_field(query: &str, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+}
+
+/// A browser request's one reading of the node's monotonic clock and the deadline set from it (the browser
+/// request has none of core's).
+fn browser_deadline() -> (u64, Instant) {
+    let mono_ns = crate::store::monotonic_ns();
+    (
+        mono_ns,
+        busbar_contract::mono_instant::instant_at(mono_ns) + CALLBACK_DEADLINE,
+    )
+}
+
 /// A caller for a namespace core addresses by name alone (the callback has no plane chain).
 fn named_caller<'a>(plugin: &'a str, name: &'a str, deadline: Instant) -> Caller<'a> {
     Caller {
@@ -162,6 +198,7 @@ fn named_caller<'a>(plugin: &'a str, name: &'a str, deadline: Instant) -> Caller
         deadline,
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -215,7 +252,7 @@ pub struct StoreConnections<R> {
     records: R,
     seal: Seal,
     upstreams: Arc<dyn Upstreams>,
-    logins: Arc<dyn ConnectLogins>,
+    logins: Arc<ConnectLogins>,
     /// `server.public_url`, without a trailing `/`: the origin BEGIN's `redirect_uri` and `return_to` are judged on.
     public_url: Box<str>,
 }
@@ -228,7 +265,7 @@ impl<R: PluginRecords> StoreConnections<R> {
         records: R,
         at_rest_key: &[u8],
         upstreams: Arc<dyn Upstreams>,
-        logins: Arc<dyn ConnectLogins>,
+        logins: Arc<ConnectLogins>,
         public_url: &str,
     ) -> Option<Self> {
         Some(Self {
@@ -336,11 +373,37 @@ impl<R: PluginRecords> StoreConnections<R> {
             .await
     }
 
-    /// Takes the login row of `state_key` once: read, then read-and-delete in one commit, so exactly one
-    /// callback on any replica redeems it. `None` = unknown, expired, spent or not openable.
-    async fn take_login(&self, state_key: &str, deadline: Instant) -> Option<LoginRow> {
-        let ns = named_caller(LOGIN_PLUGIN, LOGIN_NAME, deadline);
-        let key = state_key.as_bytes();
+    /// Keeps `plain` sealed under `binding` as row `key` of core's own namespace `name`, for [`LOGIN_TTL_S`].
+    async fn put_sealed(
+        &self,
+        name: &str,
+        key: &str,
+        binding: &[u8],
+        plain: &[u8],
+        deadline: Instant,
+    ) -> Result<(), RecordsDenied> {
+        let sealed = self
+            .seal
+            .seal(binding, plain)
+            .ok_or(RecordsDenied::Unavailable)?;
+        let ns = named_caller(LOGIN_PLUGIN, name, deadline);
+        self.records
+            .put(&ns, Scope::default(), key.as_bytes(), &sealed, LOGIN_TTL_S)
+            .await
+    }
+
+    /// Takes row `key` of core's own namespace `name` once: read, then read-and-delete in one commit, so
+    /// exactly one caller on any replica redeems it; opened under `binding`. `None` = unknown, expired, spent or
+    /// not openable.
+    async fn take_sealed(
+        &self,
+        name: &str,
+        key: &str,
+        binding: &[u8],
+        deadline: Instant,
+    ) -> Option<SecureVec> {
+        let ns = named_caller(LOGIN_PLUGIN, name, deadline);
+        let key = key.as_bytes();
         let mut row = None::<Vec<u8>>;
         let found = self
             .records
@@ -365,7 +428,15 @@ impl<R: PluginRecords> StoreConnections<R> {
             CommitOutcome::Applied => {}
             CommitOutcome::Conflict { .. } => return None,
         }
-        let plain = self.seal.open(&login_binding(state_key)?, &row)?;
+        self.seal.open(binding, &row)
+    }
+
+    /// Takes the login row of `state_key` once ([`Self::take_sealed`]).
+    async fn take_login(&self, state_key: &str, deadline: Instant) -> Option<LoginRow> {
+        let binding = login_binding(state_key)?;
+        let plain = self
+            .take_sealed(LOGIN_NAME, state_key, &binding, deadline)
+            .await?;
         LoginRow::decode(&plain)
     }
 
@@ -377,17 +448,29 @@ impl<R: PluginRecords> StoreConnections<R> {
     pub async fn callback(&self, path: &str, query: &str) -> CallbackAnswer {
         // The callback's one reading of the node's monotonic clock: the deadline is set from it
         // and the plane is handed it.
-        let mono_ns = crate::store::monotonic_ns();
-        let deadline = busbar_contract::mono_instant::instant_at(mono_ns) + CALLBACK_DEADLINE;
-        let Some(state_key) = url::form_urlencoded::parse(query.as_bytes())
-            .find(|(k, _)| k == "state")
-            .map(|(_, v)| v.into_owned())
-        else {
+        let (mono_ns, deadline) = browser_deadline();
+        let Some(row) = self.take_callback(query, deadline).await else {
             return CallbackAnswer::SecurityCheck;
         };
-        let Some(row) = self.take_login(&state_key, deadline).await else {
-            return CallbackAnswer::SecurityCheck;
-        };
+        self.complete(row, path, query, mono_ns, deadline).await
+    }
+
+    /// The login row the callback's `state` names, taken once ([`Self::take_login`]).
+    async fn take_callback(&self, query: &str, deadline: Instant) -> Option<LoginRow> {
+        let state_key = query_field(query, "state")?;
+        self.take_login(&state_key, deadline).await
+    }
+
+    /// COMPLETE of a taken login `row` on the callback `path`: runs the upstream's auth instance, stores the
+    /// GRANT and answers where to send the browser.
+    async fn complete(
+        &self,
+        row: LoginRow,
+        path: &str,
+        query: &str,
+        mono_ns: u64,
+        deadline: Instant,
+    ) -> CallbackAnswer {
         let Some((auth, port)) = self.binding(&row.upstream) else {
             return CallbackAnswer::Failed;
         };
@@ -439,21 +522,21 @@ impl<R: PluginRecords> StoreConnections<R> {
 
 /// Grants are custody: stored encrypted (core at-rest key), keyed by (plane plugin, plane instance **name**,
 /// caller subject hash, configured upstream name), never by a runtime id, so they survive restart, reconfigure
-/// and replicas. Never shown to any plane. Today's mcp door_connections / outbound_* services.
+/// and replicas. Never shown to any plane: a plane holds only the opaque connection state core answers.
 /// Round 21: "the upstream's configured auth instance" is `UpstreamDef.auth.instance` (§12.1); an upstream with
 /// no `auth`, or whose instance did not declare FB_LOGIN_REDIRECT, answers BEGIN `Err(RecordsDenied::Invalid)` and STATUS
-/// CONN_NONE. The implementing plugin is auth-oauth's `oauth-connection` style (§8.3 caller connections).
+/// CONN_NONE. The implementing instance is whichever auth-kind instance the upstream binds, through its
+/// caller-mode outbound style (§8.3 caller connections).
 impl<R: PluginRecords> StoreConnections<R> {
     /// BEGIN: runs the upstream's configured auth instance `login(Begin{connect: Some(upstream), redirect_uri:
     /// <public_url + UpstreamAuth.connect_callback>, ..})` with a core state key; the callback lands on the
     /// route K10 mounts at `connect_callback` (round 21: so the operator's registered `redirect_uri` keeps
     /// working; a path another listener claim already holds refuses CONFIG under §12.26), which runs COMPLETE,
     /// stores the GRANT and redirects to `return_to`. Returns the URL for the plane to send the caller to.
-    /// Round 22: K10 mints `code_verifier` (32 random bytes, base64url), its S256 `code_challenge`, the state key
-    /// and the nonce with hosted_login's own two functions (`random_b64url`, `code_challenge_s256`, moved to one
-    /// `busbar-core-oauth2::pkce` module both call, on `busbar_crypto::fill`/`digest`), passes L_CODE_CHALLENGE and
+    /// Round 22: core mints `code_verifier` (32 random bytes, base64url), its S256 `code_challenge`, the state key
+    /// and the nonce with [`super::pkce`] (on `busbar_crypto::fill`/`digest`), passes L_CODE_CHALLENGE and
     /// L_NONCE on BEGIN, keeps the verifier and nonce in its own login state beside the plugin's STATE (core
-    /// custody, encrypted, TTL as hosted_login's cookie), and passes L_CODE_VERIFIER and L_NONCE on COMPLETE.
+    /// custody, encrypted, TTL as the hosted login cookie's), and passes L_CODE_VERIFIER and L_NONCE on COMPLETE.
     pub fn begin<'a>(
         &'a self,
         who: &'a Caller<'_>,
@@ -475,13 +558,13 @@ impl<R: PluginRecords> StoreConnections<R> {
             let state_key =
                 pkce::random_b64url(pkce::STATE_BYTES).ok_or(RecordsDenied::Unavailable)?;
             let nonce = pkce::random_b64url(pkce::STATE_BYTES).ok_or(RecordsDenied::Unavailable)?;
-            // The node's monotonic clock, read once for this BEGIN and handed to the auth plugin;
-            // the deadline stays the caller's own.
+            // The caller's one clock reading for this operation (the node's monotonic clock), handed to
+            // the auth plugin; the deadline stays the caller's own.
             let cx = CallCx {
                 deadline: who.deadline,
                 request_id: 0,
                 stack: who.stack,
-                mono_ns: crate::store::monotonic_ns(),
+                mono_ns: who.reading(crate::store::monotonic_ns),
             };
             let answer = port
                 .login(
@@ -514,20 +597,14 @@ impl<R: PluginRecords> StoreConnections<R> {
             };
             let plain = row.encode().ok_or(RecordsDenied::TooLarge)?;
             let binding = login_binding(&state_key).ok_or(RecordsDenied::TooLarge)?;
-            let sealed = self
-                .seal
-                .seal(&binding, plain.as_slice())
-                .ok_or(RecordsDenied::Unavailable)?;
-            let ns = named_caller(LOGIN_PLUGIN, LOGIN_NAME, who.deadline);
-            self.records
-                .put(
-                    &ns,
-                    Scope::default(),
-                    state_key.as_bytes(),
-                    &sealed,
-                    LOGIN_TTL_S,
-                )
-                .await?;
+            self.put_sealed(
+                LOGIN_NAME,
+                &state_key,
+                &binding,
+                plain.as_slice(),
+                who.deadline,
+            )
+            .await?;
             Ok(url)
         })
     }

@@ -608,6 +608,22 @@ fn listener_needs_from(
         let candidate = candidates
             .get(selection.candidate)
             .ok_or_else(|| format!("{}: no such candidate", selection.instance))?;
+        if candidate.kind == KindCode::Plane
+            && !candidate
+                .needs
+                .iter()
+                .any(|need| need.direction == DIRECTION_INBOUND && need.target_from == "ingress")
+        {
+            let (settings, base) = settings(candidate, &selection.instance)?;
+            if settings.key_names().iter().any(|key| key == "ingress") {
+                return Err(format!(
+                    "{base}.ingress: names a listener that never opens; plane `{}` declares no \
+                     inbound listener on `ingress`. Remove the block, or serve it on the root \
+                     `listen` address",
+                    candidate.name
+                ));
+            }
+        }
         if !candidate
             .needs
             .iter()
@@ -662,7 +678,10 @@ fn listener_needs_from(
                         || (old.owner != BindOwner::Root || binding.max_conns_explicit)
                             && old.max_conns != bind.max_conns
                     {
-                        return Err(format!("{}: inbound declaration is incompatible with physical listener {}; configure a different listen address or matching TLS and connection limits", bind.at, old.at));
+                        return Err(format!(
+                            "{}: inbound declaration is incompatible with physical listener {}; configure a different listen address or matching TLS and connection limits",
+                            bind.at, old.at
+                        ));
                     }
                     old.at.clone()
                 } else {
@@ -892,9 +911,11 @@ pub(crate) fn start_scan() -> StartScan {
 
 /// Stage 2: the start installation, every duty the start scan had except one: it admits no
 /// dropped-in secret module onto the live axis (a read takes its grammar from phase 1; bootstrap
-/// admission puts the set on the axis).
+/// admission puts the set on the axis). `prepare_refused` is the start-stage image prepare's refusal: when
+/// the scan itself did not refuse, it is the start refusal, so nothing is admitted and every reader answers it.
 pub(crate) fn install_start(
     scan: StartScan,
+    prepare_refused: Option<String>,
 ) -> Option<&'static crate::root::loader::PluginRegistry> {
     let StartScan { plugins, scanned } = scan;
     if let Some(plugins) = &plugins {
@@ -904,6 +925,13 @@ pub(crate) fn install_start(
         let _ = START_REFUSAL.set(refusal);
         None
     });
+    let judged = match prepare_refused {
+        Some(refusal) => {
+            let _ = START_REFUSAL.set(refusal);
+            None
+        }
+        None => judged,
+    };
     let (registry, sugars) = match judged {
         Some(Judged { registry, sugars }) => {
             let _ = START_SKIPS.set(skip_lines(registry.skipped()));
@@ -922,7 +950,7 @@ pub(crate) fn install_start(
             registry.as_ref().map(owners_of).unwrap_or_default(),
             START_SKIPS.get().cloned().unwrap_or_default(),
         )),
-        (None, None) => linked_grammar().map_err(busbar_kernel::config::GrammarRefusal),
+        (None, None) => Ok(linked_grammar()),
     };
     let _ = START_JUDGED.set(StartJudged { grammar });
     let registry = registry?;
@@ -995,16 +1023,96 @@ fn judge(plugins: &PluginsCfg) -> Result<Judged, String> {
 
 /// The registry build's scan, alone: no data dir (the high-water marks are neither read nor
 /// written), no native-image record, no admission.
+///
+/// Pin first (docs/plugins.md, "Bootstrap artifacts need an operator archive pin"): every archive
+/// in the directory that `plugins.fetch` pins is compared with its pin, by the `plugins.fetch`
+/// check itself, before the scan reads it. An archive whose bytes are not the pinned ones refuses
+/// the scan there: its signature is never checked, and nothing of it is described, probed,
+/// opened or listed as admitted. Order per archive: pin, then signature, then load. Nothing is
+/// fetched or written here.
 fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
-    let scan = Scan {
-        policy: trust_policy(plugins, env!("CARGO_PKG_VERSION"))
-            .map_err(|e| format!("plugins.trust is invalid: {e}"))?,
-        data_dir: None,
-        dir: plugins
-            .enabled
-            .then_some(std::path::Path::new(&plugins.dir)),
-    };
-    super::loader::boot::registry(Build { scan: Some(scan) }, &mut |_| {})
+    let policy = trust_policy(plugins, env!("CARGO_PKG_VERSION"))
+        .map_err(|e| format!("plugins.trust is invalid: {e}"))?;
+    let dir = plugins
+        .enabled
+        .then_some(std::path::Path::new(&plugins.dir));
+    let mut pinned = Vec::new();
+    if let Some(dir) = dir {
+        let mut refused = Vec::new();
+        let targets = plugins
+            .fetch_targets()
+            .map_err(|e| format!("plugins.fetch is invalid: {e}"))?;
+        for target in targets {
+            if target.sha256.is_none() || !dir.join(&target.filename).is_file() {
+                continue;
+            }
+            let file = target.filename.escape_debug().to_string();
+            let spec = super::loader::FetchSpec {
+                url: target.url,
+                sha256: target.sha256,
+                filename: target.filename,
+            };
+            // The pinned branch answers from the installed bytes alone when they match the pin;
+            // only a mismatch reaches the download, which the scan never makes.
+            let not_fetched = |_: &str| -> Result<Vec<u8>, String> {
+                Err(
+                    "the installed archive is not the one its sha256 pin names, and the scan \
+                     fetches nothing: remove it so plugins.fetch downloads the pinned archive, \
+                     or install the intended signed archive and update its sha256 pin together"
+                        .to_owned(),
+                )
+            };
+            match super::loader::fetch_plugins(dir, std::slice::from_ref(&spec), true, &not_fetched)
+            {
+                Ok(_) => pinned.push(spec.filename),
+                Err(errors) => refused.extend(
+                    errors
+                        .into_iter()
+                        .map(|error| format!("\"{file}\": {error}")),
+                ),
+            }
+        }
+        if !refused.is_empty() {
+            return Err(format!(
+                "plugins.fetch failed before plugins.dir was scanned: an archive is not the one \
+                 its sha256 pin names, so it is refused before its signature is checked and \
+                 nothing of it is read further:\n  - {}",
+                refused.join("\n  - ")
+            ));
+        }
+    }
+    let registry = super::loader::boot::registry(
+        Build {
+            scan: Some(Scan {
+                policy,
+                data_dir: None,
+                dir,
+            }),
+        },
+        &mut |_| {},
+    )?;
+    // The scan keeps each archive's own bytes: a pinned file replaced between its pin check and
+    // the scan is refused by the digest of the bytes the scan retained.
+    for row in registry
+        .loadable()
+        .iter()
+        .filter(|row| pinned.contains(&row.file))
+    {
+        busbar_kernel::appbuild::validate_bootstrap_archive(
+            &row.manifest.name,
+            &row.file,
+            row.archive_sha256.as_deref(),
+            plugins,
+        )
+        .map_err(|refusal| {
+            format!(
+                "plugins.fetch failed after plugins.dir was scanned: \"{}\" changed after its \
+                 sha256 pin was checked, so it is refused: {refusal}",
+                row.file.escape_debug()
+            )
+        })?;
+    }
+    Ok(registry)
 }
 
 /// Test fixtures that read a document outside any read path: the words the live secret axis
@@ -1019,13 +1127,9 @@ pub(crate) fn axis_test_grammar() -> busbar_kernel::config::Grammar {
 }
 
 /// The grammar of a read that loads no plugin: the linked secret rows' words alone.
-fn linked_grammar() -> Result<busbar_kernel::config::Grammar, String> {
+pub(crate) fn linked_grammar() -> busbar_kernel::config::Grammar {
     let sugars = crate::root::native_secrets::NATIVE.sugars();
-    Ok(busbar_kernel::config::Grammar::new(
-        sugars,
-        std::collections::BTreeMap::new(),
-        Vec::new(),
-    ))
+    busbar_kernel::config::Grammar::new(sugars, std::collections::BTreeMap::new(), Vec::new())
 }
 
 /// Every admitted module of `registry` by name: its version, where it comes from and its trust.
@@ -1177,20 +1281,22 @@ pub(crate) fn classify_against(
         .iter()
         .filter(|row| row.manifest.kind == "plane" && !known.iter().any(|name| row.is_module(name)))
     {
+        // Every admitted plane image this process did not register at start is judged, whatever
+        // names it: a MIN-3 image is named by its stamp and carries no door Statement, so gating on
+        // a Statement would let a first section of a dropped-in native plane escape the restart
+        // refusal.
         let image = row.archive_sha256.clone().unwrap_or_default();
-        if let Ok(Some(_)) = row.candidate() {
-            let instance = match row.manifest.alias.as_str() {
-                "" => row.manifest.name.clone(),
-                alias => alias.to_owned(),
-            };
-            push(
-                ItemKind::Section,
-                vec![instance],
-                &row.manifest.name,
-                &image,
-                &Standing::Unregistered,
-            );
-        }
+        let instance = match row.manifest.alias.as_str() {
+            "" => row.manifest.name.clone(),
+            alias => alias.to_owned(),
+        };
+        push(
+            ItemKind::Section,
+            vec![instance],
+            &row.manifest.name,
+            &image,
+            &Standing::Unregistered,
+        );
     }
     items
 }
@@ -1246,6 +1352,37 @@ fn skip_lines(skipped: &[crate::root::loader::SkippedPlugin]) -> Vec<String> {
         lines.push(format!("\u{2026} and {more} more (busbar --list-plugins)"));
     }
     lines
+}
+
+/// The configured `plugins:` block process start judged and admitted a registry from. `None`: no
+/// block, `enabled: false`, or the start scan admitted nothing.
+pub(crate) fn start_plugins() -> Option<&'static PluginsCfg> {
+    BASE_BOOTSTRAP_PLUGINS.get()
+}
+
+/// The start scan's line for the dropped-in `kind` archive that answers to `module` and was not
+/// admitted: which file, which check refused it (its signature and trust check: an archive whose
+/// pin does not match refuses process start before any signature is checked), the fixed reason
+/// class and the remedy. Never the plugin-controlled reason text, a key or a digest. `None`: the
+/// start scan skipped no such archive.
+pub(crate) fn not_admitted_line(kind: &str, module: &str) -> Option<String> {
+    let skipped = REGISTRY
+        .get()?
+        .skipped()
+        .iter()
+        .find(|skipped| skipped.manifest.kind == kind && skipped.manifest.answers_to(module))?;
+    let line = skipped.skip_line().unwrap_or_else(|| {
+        format!(
+            "\"{}\" (kind {kind}) was not admitted: {}",
+            skipped.file.escape_debug(),
+            skipped.kind.code()
+        )
+    });
+    Some(format!(
+        "{line} (refused by its signature and trust check: install an archive signed by a \
+         publisher plugins.trust.publishers trusts for it; busbar --list-plugins shows each \
+         archive's standing)"
+    ))
 }
 
 /// The refusal a configuration reader answers when process start's scan of `plugins.dir` failed:
@@ -1374,6 +1511,9 @@ pub(crate) struct BookPreparation {
     lease_watch: Option<LeaseWatch>,
     node_lease_task: Option<NodeLeaseTask>,
     node_lease: Option<Arc<busbar_kernel::persistence::boot_identity::NodeLease>>,
+    /// Whether this book binds and boots the rate-card history (`ROOT_CARD`) itself: always, but for
+    /// a test that bound that history over its own Store calls first ([`book_over_kept_prices`]).
+    binds_prices: bool,
 }
 struct LeaseWatch {
     stop: tokio::sync::watch::Receiver<bool>,
@@ -1455,6 +1595,7 @@ impl BookPreparation {
             lease_watch: None,
             node_lease_task: None,
             node_lease: None,
+            binds_prices: true,
         })
     }
     async fn finish(
@@ -1518,7 +1659,8 @@ impl BookPreparation {
             deployment_id,
         );
         // ADMIN-API-1.6 17: the node announces itself in the audit feed, naming the explicit open
-        // posture (`auth: { chain: [] }`) it booted in (#358).
+        // posture (`auth: { chain: [anonymous] }`: the built-in `anonymous` member alone; an
+        // empty chain is refused at load) it booted in (#358).
         let mut posture: Vec<&str> = Vec::new();
         if app.auth.is_open() {
             posture.push("open_relay");
@@ -1528,6 +1670,29 @@ impl BookPreparation {
         busbar_kernel::audit::events::engine_event(busbar_kernel::audit::events::node_boot(
             &posture,
         ));
+        // #331: a Store found behind this node's restore witness was restored to an older backup.
+        let restore = self.taken.as_ref().map(|taken| taken.restore);
+        if let Some(check) = restore {
+            if let Some(rewind) = check.rewind {
+                tracing::error!(
+                    restore_epoch = check.band.epoch,
+                    detected_at = check.band.at,
+                    witnessed_seq = rewind.witnessed_seq,
+                    stored_seq = rewind.stored_seq,
+                    recorded_here = rewind.recorded_here,
+                    "the Store was restored to an older backup: everything it held after the \
+                     backup point is gone. The config generation moves to the restore epoch's \
+                     band and single-use claims issued before now are refused; re-apply the lost \
+                     admin changes from the exported audit stream (operations guide, restoring \
+                     from a backup)"
+                );
+                if rewind.recorded_here {
+                    busbar_kernel::audit::events::engine_event(
+                        busbar_kernel::audit::events::store_restored(check, rewind),
+                    );
+                }
+            }
+        }
         // ADMIN-API-1.6 6.1: boot publishes through the same compare-and-set as every later
         // publication, so a restart never repeats a generation the previous process served.
         if let Some(live) = busbar_kernel::persistence::boot_identity::live() {
@@ -1557,7 +1722,9 @@ impl BookPreparation {
             .map_err(|error| format!("native journal admission refused: {error:?}"))?,
         );
         self.phase = BookPhase::BindPrices;
-        super::kernel::ROOT_CARD.keep_in_store(self.core.clone(), node)?;
+        if self.binds_prices {
+            super::kernel::ROOT_CARD.keep_in_store(self.core.clone(), node)?;
+        }
         self.phase = BookPhase::BuildDurability;
         self.durability = Some(
             super::durability::build_on_store(
@@ -1571,7 +1738,9 @@ impl BookPreparation {
             .map_err(|error| format!("the native boot journal could not be opened: {error}"))?,
         );
         self.phase = BookPhase::BootPrices;
-        super::kernel::ROOT_CARD.boot_bound_store().await?;
+        if self.binds_prices {
+            super::kernel::ROOT_CARD.boot_bound_store().await?;
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -1649,6 +1818,18 @@ impl BookPreparation {
             .restore_amendments(&app.amendments, self.token.as_ref().unwrap())
             .await?;
         super::durability::report_operator_breaks(durability).await;
+        if let Some((check, rewind)) = restore
+            .and_then(|check| check.rewind.map(|rewind| (check, rewind)))
+            .filter(|(_, rewind)| rewind.recorded_here)
+        {
+            let node_seq =
+                super::durability::record_store_restore(durability, check, rewind).await?;
+            tracing::warn!(
+                node_seq,
+                restore_epoch = check.band.epoch,
+                "journal carries the StoreRestore record of the detected restore"
+            );
+        }
         self.governance.bind_deployment_caller_ref(bound.caller_ref);
         super::records_capture::warn_unkeyed();
         self.shared = Some(Arc::new(std::sync::Mutex::new(
@@ -1756,6 +1937,27 @@ pub async fn book(
     .map(|(book, _)| book)
 }
 
+/// The boot book over a rate-card history the caller already bound and booted (`ROOT_CARD`, over
+/// its own Store calls, as a test that injects price-history faults does): every other phase is the
+/// production book's, so the node it serves has its journal, response-intent signer and audit. A
+/// history that is not bound yet is refused: a book never serves without one.
+#[cfg(test)]
+pub(crate) async fn book_over_kept_prices(
+    app: &busbar_kernel::state::App,
+    store: &str,
+) -> Result<super::durability::NodeBook, BookFailure> {
+    if !super::kernel::ROOT_CARD.keeps_store() {
+        return Err(BookFailure::unstarted(
+            "the caller has not bound the rate-card history".into(),
+        ));
+    }
+    let mut preparation = BookPreparation::new(app).map_err(BookFailure::unstarted)?;
+    preparation.binds_prices = false;
+    Box::pin(preparation.finish(app, store))
+        .await
+        .map(|(book, _)| book)
+}
+
 /// Start the existing lease watcher before boot recovery, then transfer that
 /// exact task alongside the book into the retained serving candidate.
 pub(crate) async fn book_with_lease_watch(
@@ -1801,7 +2003,8 @@ fn locate_provider_destination_with(
     installed: &[crate::root::min3_framers::InstalledCarrier],
     present: &dyn Fn(&str) -> bool,
 ) -> Result<busbar_kernel::config_validate::ProviderDestination, String> {
-    let located = busbar_core_connector::native_dial::locate(target)?;
+    let located = busbar_core_connector::native_dial::locate(target)
+        .map_err(|refused| refused.to_string())?;
     let carriers = crate::root::min3_framers::assignment(assigned, installed, present)?;
     carriers
         .get(located.carrier)

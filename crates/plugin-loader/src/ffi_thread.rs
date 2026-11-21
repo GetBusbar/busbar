@@ -19,7 +19,7 @@
 //! #2  start_thread () at pthread_create.c:453
 //! ```
 //!
-//! Captured from a core dump of `store-mysql`'s plugin e2e and reproduced on `store-sqlite`'s. On
+//! Captured from a core dump of a networked store's plugin e2e and reproduced on a local file store's. On
 //! `ubuntu-latest` x86_64 it fires on 12 of 150 e2e runs at `--test-threads=8`.
 //!
 //! # Why the fix is here and not at the `dlopen`

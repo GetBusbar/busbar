@@ -17,25 +17,28 @@
 mod common;
 mod e2e_support;
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    abstain, chat_answer, gate_hook, llm, post_json, realtime, reject, streams_section, Deployment,
-    Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
+    abstain, chat_answer, gate_hook, llm, post_json, realtime, realtime_section, reject,
+    Deployment, Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,
 };
-use serde_json::{json, Value};
 
 const REFUSAL: &str = "refused by the e2e gate";
 
 /// Every string in `value` that starts with `prefix`.
 fn strings_starting(value: &Value, prefix: &str, found: &mut Vec<String>) {
-    match value {
-        Value::String(text) if text.starts_with(prefix) => found.push(text.clone()),
-        Value::Array(items) => items
+    if let Some(text) = value.as_str() {
+        if text.starts_with(prefix) {
+            found.push(text.to_owned());
+        }
+    } else if let Some(items) = value.as_array() {
+        items
             .iter()
-            .for_each(|item| strings_starting(item, prefix, found)),
-        Value::Object(members) => members
-            .values()
-            .for_each(|member| strings_starting(member, prefix, found)),
-        _ => {}
+            .for_each(|item| strings_starting(item, prefix, found));
+    } else if let Some(members) = value.as_object() {
+        members
+            .iter()
+            .for_each(|(_, member)| strings_starting(member, prefix, found));
     }
 }
 
@@ -47,7 +50,12 @@ fn a_refusing_gate_answers_a_billed_route_before_any_money_moves() {
     let node = llm("gate-billed", &upstream, Some(&gate))
         .section("groups:\n  once:\n    limits:\n      - { requests: 1, per: total }\n")
         .boot();
-    let key = node.mint(&json!({ "name": "e2e-gate-billed", "group": "once" }));
+    // Granted the pool it calls: a key naming no pool reaches none (1.6 one-grant rule).
+    let key = node.mint(&json!({
+        "name": "e2e-gate-billed",
+        "group": "once",
+        "allowed_pools": ["e2e"]
+    }));
 
     let refused = post_json(node.data, "/v1/chat/completions", &key.token, CHAT);
 
@@ -97,9 +105,9 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
         // The mint dials nobody: a provider that is not there is never missed.
         &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
     )
-    .plugin("hook", WEBREQUEST_HOOK_IMAGE)
+    .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
     .section(&gate_hook(&gate))
-    .section(&streams_section("  hooks: [gate]\n"))
+    .section(&realtime_section("  hooks: [gate]\n"))
     .boot();
     let key = node.mint(&json!({ "name": "e2e-gate-unbilled" }));
     let mint = br#"{"session":{"type":"realtime","model":"test-model"}}"#;
@@ -134,9 +142,60 @@ fn a_refusing_gate_answers_an_unbilled_route_before_anything_is_minted() {
         "a served mint states one ticket: {}",
         served.text()
     );
+    // The one record of this key is the gate's refusal (`unbilled_hook_refusal_is_audited`): the
+    // served mint opened no unit and nothing of either request used anything.
+    let records = node.records_of(&key);
     assert!(
-        node.records_of(&key).is_empty(),
-        "a route that bills nothing opened a unit: {:?}",
+        records.len() <= 1
+            && records.iter().all(|record| record["outcome"] == "refused"
+                && record["reason"]["hook"] == "gate"
+                && record["usage"]["classes"] == json!({})),
+        "a route that bills nothing opened a unit: {records:?}"
+    );
+}
+
+/// A gate's refusal on a route that opens no unit is written to the durable audit record, not
+/// only logged: one line under the caller's key, refused for the hook's veto, naming the hook
+/// that refused and the status the caller was answered, with no usage and nothing billed.
+#[test]
+fn unbilled_hook_refusal_is_audited() {
+    let gate = Scripted::start(200, &reject(451, REFUSAL));
+    let node = realtime(
+        Deployment::new("gate-unbilled-audit"),
+        &format!("http://127.0.0.1:{}", e2e_support::closed_port()),
+    )
+    .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
+    .section(&gate_hook(&gate))
+    .section(&realtime_section("  hooks: [gate]\n"))
+    .boot();
+    let key = node.mint(&json!({ "name": "e2e-gate-unbilled-audit" }));
+    let mint = br#"{"session":{"type":"realtime","model":"test-model"}}"#;
+
+    let refused = post_json(node.data, "/v1/realtime/client_secrets", &key.token, mint);
+    assert_eq!(refused.status, 451, "the gate's status: {}", refused.text());
+
+    let record = node.settled_where(&key, |record| record["outcome"] == "refused");
+    assert_eq!(record["reason"]["code"], "hook_veto", "{record}");
+    assert_eq!(
+        record["reason"]["hook"], "gate",
+        "the record names the hook: {record}"
+    );
+    assert_eq!(
+        record["status"], 451,
+        "the status the caller was answered: {record}"
+    );
+    assert_eq!(record["op_class"], "data", "{record}");
+    assert_eq!(
+        record["usage"]["classes"],
+        json!({}),
+        "a refusal before money used nothing: {record}"
+    );
+    assert_eq!(record["usage"]["fee_count"], 0, "{record}");
+    assert!(record.get("billing").is_none(), "nothing billed: {record}");
+    assert_eq!(
+        node.records_of(&key).len(),
+        1,
+        "one refusal, one line: {:?}",
         node.records_of(&key)
     );
 }

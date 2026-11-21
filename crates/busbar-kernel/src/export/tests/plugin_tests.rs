@@ -399,7 +399,12 @@ fn a_sink_that_will_not_open_refuses_naming_the_instance() {
 
 #[test]
 fn a_plugin_sink_sheds_deliveries_beyond_its_inflight_cap() {
-    assert_eq!(MAX_INFLIGHT_PLUGIN_DELIVERIES, 64);
+    assert_eq!(
+        MAX_INFLIGHT_PLUGIN_DELIVERIES,
+        busbar_plugin_loader::export_pump::MAX_QUEUED_LINES,
+        "the default admission is the pump's own queue bound"
+    );
+    assert_eq!(MAX_INFLIGHT_PLUGIN_DELIVERIES, 4096);
     let fill = |a: &Admission, n: usize| -> Vec<_> {
         (0..n)
             .map(|i| {
@@ -435,6 +440,27 @@ fn a_plugin_sink_sheds_deliveries_beyond_its_inflight_cap() {
     assert!(zero.gate.try_enter().is_none());
 
     assert!(!Admission::of("k9-tail", Some((false, 0, String::new()))).live);
+}
+
+#[test]
+fn default_admission_is_per_instance_and_a_healthy_instance_accepts_a_full_queue() {
+    let queue = busbar_plugin_loader::export_pump::MAX_QUEUED_LINES;
+    let first = Admission::of("k9-tail", None);
+    let second = Admission::of("k9-tail", None);
+    let held: Vec<_> = (0..queue)
+        .map(|i| {
+            first
+                .gate
+                .try_enter()
+                .unwrap_or_else(|| panic!("line {i} is within the pump queue bound"))
+        })
+        .collect();
+    assert!(first.gate.try_enter().is_none(), "past the bound is shed");
+    assert!(
+        second.gate.try_enter().is_some(),
+        "a second instance of the same module is not starved by the first"
+    );
+    drop(held);
 }
 
 #[test]
@@ -661,6 +687,7 @@ impl ExportAxis for DeclaringAxis {
         _: &str,
         _: &str,
         _: &busbar_contract::plugin_settings::ResolvedSettings,
+        _: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<busbar_contract::export_calls::Probed> {
         None
     }
@@ -1003,7 +1030,12 @@ fn export_restart_metadata_compares_boot_membership_module_and_effective_project
     let mut narrowed = desired.clone();
     narrowed.streams = Some(vec!["events".into()]);
     assert!(definition_requires_restart("sink", boot, Some(&narrowed)));
-    narrowed.fields = Some(vec!["seq".into(), "ts".into(), "prev_hash".into()]);
+    narrowed.fields = Some(vec![
+        "seq".into(),
+        "ts".into(),
+        "prev_hash".into(),
+        "node_id".into(),
+    ]);
     let events_projection = resolve_projection(
         "sink",
         "neutral-sink",
@@ -1418,6 +1450,7 @@ impl ExportAxis for FirstPartyOnly {
         _: &str,
         _: &str,
         _: &busbar_contract::plugin_settings::ResolvedSettings,
+        _: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<busbar_contract::export_calls::Probed> {
         let metrics = ExportStream::ALL
             .iter()
@@ -1539,4 +1572,31 @@ fn a_third_party_metrics_sink_never_serves_metrics() {
         );
         assert!(recorder.is_some());
     }
+}
+
+/// UD-64: a 1.5.5 setup whose exporter was linked in (`prometheus`) meets a build with no export
+/// plugin installed. The refusal never prints an empty list of modules: it says no installed plugin
+/// answers to the word and to install the plugin that does.
+#[test]
+fn an_unknown_exporter_with_no_export_plugin_installed_names_what_to_install() {
+    let mut errors = Vec::new();
+    let configured = configured_instance(
+        "metrics",
+        &def("prometheus"),
+        Projection::default(),
+        None,
+        false,
+        Vec::new,
+        &mut errors,
+    );
+    assert!(configured.is_none());
+    assert_eq!(
+        errors,
+        vec![crate::diagnostics::coded::config_export_invalid(
+            "export.metrics.module: unknown exporter 'prometheus': no installed export plugin \
+             provides `prometheus`; installed: none. Install the export plugin that answers to \
+             `prometheus` (its identity or a former name)"
+        )
+        .to_string()]
+    );
 }

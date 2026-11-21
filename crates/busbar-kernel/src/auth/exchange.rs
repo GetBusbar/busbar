@@ -8,11 +8,11 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+use super::native_data::DataRefused;
 use super::self_keys::{
     admit_self_mint, issue_key, DeterministicEd25519Keys, ExchangeError, HandleProvisioner,
     IssuedKey, SelfMint,
 };
-use super::AuthMiddleware;
 use crate::diagnostics::{diag_error, TOKEN_EXCHANGE_MINT_FAILED};
 
 pub(crate) const AUTH_TOKEN_PATH: &str = "/auth/token";
@@ -28,26 +28,21 @@ pub(crate) async fn exchange(
         Err(req) => *req,
     };
 
-    let candidate = app.auth.exchange_token(req.headers());
-
-    // Always judged: a bound token must never be swapped for an unbound key, AS or not.
-    let judged = crate::auth::dpop::judge(
-        &app,
-        req.method(),
-        req.uri().path(),
-        req.headers(),
-        crate::auth::dpop::Surface::Exchange,
-    )
-    .await;
-    // A proven token is read in place off the request's head; the chain below only reads it.
-    let candidate: Option<std::borrow::Cow<'_, str>> = match judged {
-        crate::auth::dpop::SenderConstraint::Unconstrained => {
-            candidate.map(std::borrow::Cow::Owned)
-        }
-        crate::auth::dpop::SenderConstraint::Proven(token) => {
-            Some(std::borrow::Cow::Borrowed(token))
-        }
-        crate::auth::dpop::SenderConstraint::Refused(reason) => {
+    // Always judged: a bound token must never be swapped for an unbound key, AS or not. A
+    // sender-constrained presentation no proof can help (no authorization server), or a bound
+    // token presented as a bearer, is refused here and told why; a DPoP presentation this
+    // deployment can prove is proven once, by the data chain's judgement below.
+    let provable = app.issuer.is_some() && crate::auth::dpop::dpop_token(req.headers()).is_some();
+    if !provable {
+        if let crate::auth::dpop::SenderConstraint::Refused(reason) = crate::auth::dpop::judge(
+            &app,
+            req.method(),
+            req.uri().path(),
+            req.headers(),
+            crate::auth::dpop::Surface::Exchange,
+        )
+        .await
+        {
             if let Some(admission) = req.extensions().get::<crate::inbound::RequestAdmission>() {
                 admission.refuse(
                     busbar_contract::caps::StepName::Authenticate,
@@ -55,25 +50,59 @@ pub(crate) async fn exchange(
                 );
             }
             // With no authorization server no proof can help, so the caller is told so.
-            let reason = if app.oauth_as.is_none() {
+            let reason = if app.issuer.is_none() {
                 crate::auth::dpop::Refusal::Unverifiable
             } else {
                 reason
             };
             return refusal(&ExchangeError::SenderConstraint(reason));
         }
+    }
+
+    // BA-F-9: the head is judged by the deployment's data chain alone (`App::native_data`), on the
+    // head the native listener charged for this request. With either missing nobody is verified.
+    let (Some(chain), Some(snapshot)) = (
+        app.native_data.clone(),
+        req.extensions()
+            .get::<Arc<crate::inbound::request_snapshot::ChargedRequestSnapshot>>()
+            .cloned(),
+    ) else {
+        return refusal(&ExchangeError::Unauthorized);
     };
-    let (judged, _, claim) = AuthMiddleware::judge_chain_on_request_path_naming(
-        &app.auth,
-        candidate.as_deref(),
-        &crate::auth::ChainHead::of(&req),
-        app.governance.clone(),
+    // The operation's one monotonic reading, and one wall reading for its key policy.
+    let mono_ns = crate::store::monotonic_ns();
+    let cx = busbar_ports::CallCx {
+        deadline: busbar_contract::mono_instant::instant_at(mono_ns) + super::AUTH_ADMISSION_WAIT,
+        request_id: 0,
+        stack: Default::default(),
+        mono_ns,
+    };
+    let prepared = match super::native_data::judge_head(
+        &app,
+        &chain,
+        snapshot,
         None,
+        app.public_url.as_deref(),
+        cx,
     )
-    .await;
-    let verdict = match exchange_verdict_result(judged) {
-        Ok(verdict) => verdict,
-        Err(response) => return *response,
+    .await
+    {
+        Ok(prepared) => prepared,
+        Err(refused) => return judged_refusal(refused),
+    };
+    // A core-signed key is never exchanged; the open relay's principal is nobody's identity.
+    if prepared.core_key().is_some() {
+        return refusal(&ExchangeError::StaticKeyPresented);
+    }
+    if prepared.is_anonymous() || prepared.fresh(crate::store::now()).is_err() {
+        return refusal(&ExchangeError::Unauthorized);
+    }
+    let identity = prepared.identity();
+    let verdict = super::ChainVerdict::Identified {
+        module: prepared.provider_text(),
+        principal: super::principal_of_identity(identity),
+        resolved: None,
+        signed_authority: None,
     };
 
     // CA-5 (IF §12.29): a principal whose linked subject is INACTIVE in a provisioning instance that links this
@@ -103,7 +132,12 @@ pub(crate) async fn exchange(
         &app.mint_policy,
         app.self_key_ttl_secs,
         app.governance.as_ref(),
-        claim,
+        async {
+            matches!(
+                prepared.claim_classified().await,
+                super::native_admin::NativeReplayClaim::Claimed
+            )
+        },
     )
     .await
     {
@@ -127,25 +161,13 @@ pub(crate) async fn exchange(
     }
 }
 
-fn exchange_verdict_result(
-    judged: Result<super::ChainVerdict, super::VerifierUnavailable>,
-) -> Result<super::ChainVerdict, Box<Response>> {
-    match judged {
-        Ok(verdict) => Ok(verdict),
-        Err(super::VerifierUnavailable::NoVerdict) => Err(Box::new(
-            crate::limits::admission::inbound_overloaded_response(),
-        )),
-        Err(super::VerifierUnavailable::Overloaded) => Ok(super::ChainVerdict::Denied),
-    }
-}
-
 async fn admit_exchange_mint<'a>(
     verdict: &'a super::ChainVerdict,
     bindings: &crate::config::RoleBindings,
     policy: &crate::governance::mint_policy::MintPolicy,
     default_ttl: u64,
     governance: Option<&Arc<crate::governance::GovState>>,
-    claim: Option<super::PendingClaim>,
+    claim: impl std::future::Future<Output = bool>,
 ) -> Result<(SelfMint<'a>, &'a str, Arc<crate::governance::GovState>), ExchangeError> {
     let admitted = admit_self_mint(verdict, bindings, policy, default_ttl)?;
     let super::ChainVerdict::Identified {
@@ -159,12 +181,23 @@ async fn admit_exchange_mint<'a>(
             "governance is disabled: cannot mint keys",
         )));
     };
-    if let Some(claim) = claim {
-        if !claim.win().await {
-            return Err(ExchangeError::Unauthorized);
-        }
+    // The identity's replay claim is won last, after every decision that could still refuse.
+    if !claim.await {
+        return Err(ExchangeError::Unauthorized);
     }
     Ok((admitted, provider.as_str(), gov))
+}
+
+/// The answer to an exchange the data chain did not verify: a verifier (or the gateway) that
+/// could not answer is not a denial (503 with `Retry-After`, never 401); anything else is the one
+/// 401.
+fn judged_refusal(refused: DataRefused) -> Response {
+    match refused {
+        DataRefused::Unavailable | DataRefused::Capacity => {
+            crate::limits::admission::inbound_overloaded_response()
+        }
+        _ => refusal(&ExchangeError::Unauthorized),
+    }
 }
 
 /// The once-shown mint response, borrowed from the issued key, in member order. The key stays

@@ -3,7 +3,7 @@
 
 //! REGISTRATION IS NOT A PRIVILEGE ESCALATION PATH.
 //!
-//! This is the most dangerous surface on this plane, and the danger is not subtle: RFC 7591 lets an
+//! This is the most dangerous surface of the issuer, and the danger is not subtle: RFC 7591 lets an
 //! unauthenticated caller create a client, and the client it creates is the thing that later asks
 //! for a token. If what it may ask for is decided by what it wrote on its own registration, then
 //! "register yourself" and "grant yourself" are the same act.
@@ -24,11 +24,11 @@
 //! ## Registration is bounded, and what it creates does not outlive its use
 //!
 //! An unauthenticated registration WRITES a client, and `oauth-as` gives a client no expiry, so an
-//! open endpoint is unbounded growth unless something bounds it. Two things do, and both are this
-//! plane's:
+//! open endpoint is unbounded growth unless something bounds it. Two things do, and both are the
+//! issuer's:
 //!
 //! 1. **A throttle.** Registration is bounded by the node's registration budget
-//!    (`plane::Registrations`), carried from one config generation to the next, so a reload hands
+//!    (`issuer::Registrations`), carried from one config generation to the next, so a reload hands
 //!    no caller a fresh budget: at most 60 registrations ADMITTED a minute per process (the
 //!    library's derivation is at its `rate_limit` module). A registration refused, or a body that
 //!    does not parse, spends none of it, so one caller's refusals cannot close registration for

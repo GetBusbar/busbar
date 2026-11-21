@@ -1,31 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The RFC 9449 proof a protected resource of this deployment asks this server to judge for the
-//! URL the resource states (`AsPlane::prove_dpop`, the seam's `prove_dpop`): each field wrong is
-//! refused for its own reason, and only a whole proof for this request, this token and this
-//! token's key is proven, once.
+//! The RFC 9449 proof presented with a sender-constrained token at a route of this deployment,
+//! judged by the issuer for the URL the request was received at (`Issuer::prove`, and the seam's
+//! `judge`, which answers the same judgement as one verdict): each field wrong is refused for its
+//! own reason, and only a whole proof for this request, this token and this token's key is
+//! proven, once.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use base64::Engine as _;
 use busbar_contract::crypto::ecdsa_p256;
-use busbar_kernel::oauth_as::seam::{DpopAtResource, DpopPresentation, DpopRefused, DpopVerdict};
-use oauth_as::client::{Client, ClientAuth, ClientId};
-use oauth_as::grant::GrantType;
-use oauth_as::scope::ScopeSet;
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_kernel::issuer::seam::IssuerVerdict;
 use oauth_as::store::Storage as _;
-use serde_json::{json, Value};
 
 use crate::config::OauthAsCfg;
-
-const ISSUER: &str = "https://as.example.com";
-const RESOURCE: &str = "https://gw.example.com/mcp";
-const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
-const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-const CLIENT_ID: &str = "native-dpop-test-client";
+use crate::issuer::{ProofAt, ProofRefused, ProofVerdict};
+use crate::testkit::{Serving, PUBLIC_URL as ISSUER, RESOURCE};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -93,96 +85,27 @@ impl Key {
     }
 }
 
-async fn plane() -> Arc<crate::plane::AsPlane> {
+async fn plane() -> Serving {
     let config = OauthAsCfg {
-        issuer: ISSUER.into(),
         default_grant: vec!["read".into()],
         ..Default::default()
     };
-    let block = busbar_contract::yaml::to_value(
-        config.authoring(&busbar_kernel::test_hooks::tokens::seal()),
-    )
-    .expect("owner config serializes");
-    let plane = crate::plane::seam_build::<crate::NoConnections>(
-        block,
-        Vec::new(),
-        vec![RESOURCE.to_string()],
-        None,
-        crate::testkit::memory_store().await,
-        crate::testkit::ADMIN_ORIGIN.to_string(),
-    )
-    .await
-    .expect("the owner seam builds over the store")
-    .downcast::<crate::plane::AsPlane>()
-    .unwrap_or_else(|_| panic!("the owner seam returns its plane"));
-    let scope = ScopeSet::parse("read").expect("scope");
-    plane
-        .server()
-        .register_client(Client {
-            client_id: ClientId::new(CLIENT_ID),
-            auth: ClientAuth::Public,
-            grant_types: vec![GrantType::AuthorizationCode, GrantType::RefreshToken],
-            redirect_uris: vec![REDIRECT_URI.into()],
-            allowed_scopes: scope.clone(),
-            default_scopes: scope,
-            name: None,
-            registration: None,
-        })
-        .await
-        .expect("the store registers the client");
-    plane
+    let issuer = Serving::over(Some(&config), crate::testkit::memory_store().await).await;
+    crate::testkit::register_client(&issuer).await;
+    issuer
 }
 
 /// An access token for [`RESOURCE`]: bound to `key` (RFC 9449 s5: the token request carried its
 /// proof) or, with none, an ordinary bearer.
-async fn token(plane: &crate::plane::AsPlane, key: Option<&Key>) -> String {
-    let request = oauth_as::authorization::AuthorizationRequest::from_pairs(vec![
-        ("response_type", "code"),
-        ("client_id", CLIENT_ID),
-        ("redirect_uri", REDIRECT_URI),
-        ("code_challenge", CHALLENGE),
-        ("code_challenge_method", "S256"),
-        ("resource", RESOURCE),
-    ]);
-    let validated = plane
-        .server()
-        .validate_authorization_request(&request)
-        .await
-        .expect("request validates");
-    let code = plane
-        .server()
-        .issue_authorization_code(oauth_as::server::UserApproval::granted(
-            &validated,
-            "busbar-operator",
-        ))
-        .await
-        .expect("the approved request mints a code");
+async fn token(plane: &crate::issuer::Issuer, key: Option<&Key>) -> String {
     let proof = key.map(|key| key.proof("POST", &format!("{ISSUER}/token"), None, now()));
-    let mut context = oauth_as::server::TokenRequestContext::default();
-    if let Some(proof) = proof.as_deref() {
-        context = context.with_dpop_proof(proof);
-    }
-    plane
-        .server()
-        .token_with_context(
-            oauth_as::server::TokenRequest::AuthorizationCode {
-                client_id: ClientId::new(CLIENT_ID),
-                client_secret: None,
-                code: code.code,
-                redirect_uri: Some(REDIRECT_URI.into()),
-                code_verifier: Some(VERIFIER.into()),
-            },
-            context,
-        )
-        .await
-        .expect("the approved code exchanges")
-        .access_token
+    crate::testkit::code_token(plane, Some(RESOURCE), proof.as_deref()).await
 }
 
 /// One `POST` to [`RESOURCE`] presenting `token` with `proof`.
-async fn judged(plane: &crate::plane::AsPlane, token: &str, proof: &str) -> DpopVerdict {
+async fn judged(plane: &crate::issuer::Issuer, token: &str, proof: &str) -> ProofVerdict {
     plane
-        .prove_dpop(DpopAtResource {
+        .prove(ProofAt {
             method: "POST",
             htu: RESOURCE,
             token,
@@ -191,18 +114,27 @@ async fn judged(plane: &crate::plane::AsPlane, token: &str, proof: &str) -> Dpop
         .await
 }
 
-/// One `GET /stats` at the door, which states only its path.
-fn at_door<'a>(token: &'a str, proof: &'a str) -> DpopPresentation<'a> {
-    DpopPresentation {
-        method: "GET",
-        path: "/stats",
-        token,
-        proof,
-    }
+/// Core's one question about `token` presented under the `DPoP` scheme with `proof`, for
+/// `method url`.
+async fn judged_whole(
+    issuer: &Serving,
+    method: &str,
+    url: &str,
+    token: &str,
+    proof: &str,
+) -> IssuerVerdict {
+    let authorization = format!("DPoP {token}");
+    issuer
+        .judge(
+            method,
+            url,
+            &[("authorization", authorization.as_str()), ("dpop", proof)],
+        )
+        .await
 }
 
-fn refused(reason: DpopRefused) -> DpopVerdict {
-    DpopVerdict::Refused(reason)
+fn refused(reason: ProofRefused) -> ProofVerdict {
+    ProofVerdict::Refused(reason)
 }
 
 #[tokio::test]
@@ -215,16 +147,19 @@ async fn a_whole_proof_for_this_request_is_proven() {
         "a token request that carried a proof mints a token bound to its key"
     );
     let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), now());
-    assert_eq!(judged(&plane, &access, &proof).await, DpopVerdict::Proven);
+    assert_eq!(judged(&plane, &access, &proof).await, ProofVerdict::Proven);
     // RFC 3986 s6.2.2.1: scheme and host compare without case; a query or a fragment in the
     // claimed `htu` is ignored (RFC 9449 s4.3 (9)).
     let relaxed = key.proof(
         "POST",
-        "HTTPS://GW.EXAMPLE.COM/mcp?cursor=1#top",
+        "HTTPS://GW.EXAMPLE.COM/resource/a?cursor=1#top",
         Some(&ath(&access)),
         now(),
     );
-    assert_eq!(judged(&plane, &access, &relaxed).await, DpopVerdict::Proven);
+    assert_eq!(
+        judged(&plane, &access, &relaxed).await,
+        ProofVerdict::Proven
+    );
 }
 
 #[tokio::test]
@@ -233,27 +168,30 @@ async fn a_proof_is_spent_by_its_first_use() {
     let key = Key::new();
     let access = token(&plane, Some(&key)).await;
     let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), now());
-    assert_eq!(judged(&plane, &access, &proof).await, DpopVerdict::Proven);
+    assert_eq!(judged(&plane, &access, &proof).await, ProofVerdict::Proven);
     assert_eq!(
         judged(&plane, &access, &proof).await,
-        refused(DpopRefused::Replayed),
+        refused(ProofRefused::Replayed),
         "the same jti under the same key is never proven twice"
     );
-    // The door's judgement and the native path's spend one store: a proof proven by either is
-    // spent for both.
+    // Core's one question and the proof's own judgement spend one store: a proof proven by
+    // either is spent for both.
     let htu = format!("{ISSUER}/stats");
     let other = key.proof("GET", &htu, Some(&ath(&access)), now());
-    assert!(plane.verify_dpop(at_door(&access, &other)).await);
+    assert!(matches!(
+        judged_whole(&plane, "GET", &htu, &access, &other).await,
+        IssuerVerdict::Live(issued) if issued.bound
+    ));
     assert_eq!(
         plane
-            .prove_dpop(DpopAtResource {
+            .prove(ProofAt {
                 method: "GET",
                 htu: &htu,
                 token: &access,
                 proof: &other,
             })
             .await,
-        refused(DpopRefused::Replayed)
+        refused(ProofRefused::Replayed)
     );
 }
 
@@ -266,7 +204,7 @@ async fn a_proof_for_another_method_is_refused() {
         let proof = key.proof(htm, RESOURCE, Some(&ath(&access)), now());
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Method),
+            refused(ProofRefused::Method),
             "htm {htm}: RFC 9110 s9.1 methods are case sensitive"
         );
     }
@@ -278,19 +216,19 @@ async fn a_proof_for_another_url_is_refused() {
     let key = Key::new();
     let access = token(&plane, Some(&key)).await;
     for htu in [
-        "https://gw.example.com/mcp/",
-        "https://gw.example.com/MCP",
+        "https://gw.example.com/resource/a/",
+        "https://gw.example.com/RESOURCE/a",
         "https://gw.example.com/other",
-        "http://gw.example.com/mcp",
-        "https://gw.example.com:8443/mcp",
-        "https://evil.example.com/mcp",
-        "https://as.example.com/mcp",
-        "/mcp",
+        "http://gw.example.com/resource/a",
+        "https://gw.example.com:8443/resource/a",
+        "https://evil.example.com/resource/a",
+        "https://as.example.com/resource/a",
+        "/resource/a",
     ] {
         let proof = key.proof("POST", htu, Some(&ath(&access)), now());
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Uri),
+            refused(ProofRefused::Uri),
             "htu {htu}"
         );
     }
@@ -308,7 +246,7 @@ async fn a_proof_outside_the_iat_window_is_refused() {
         let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), iat);
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Stale),
+            refused(ProofRefused::Stale),
             "iat {iat}"
         );
     }
@@ -318,13 +256,13 @@ async fn a_proof_outside_the_iat_window_is_refused() {
     );
     assert_eq!(
         judged(&plane, &access, &absent).await,
-        refused(DpopRefused::Stale)
+        refused(ProofRefused::Stale)
     );
     for iat in [now() - age + 30, now() + ahead - 30] {
         let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), iat);
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            DpopVerdict::Proven,
+            ProofVerdict::Proven,
             "iat {iat} is inside the window"
         );
     }
@@ -345,7 +283,7 @@ async fn a_proof_without_a_usable_jti_is_refused() {
         let proof = key.sign(&key.header(), &claims);
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Jti),
+            refused(ProofRefused::Jti),
             "jti {jti}: a proof that cannot be remembered can be sent again"
         );
     }
@@ -362,7 +300,7 @@ async fn a_proof_for_another_access_token_is_refused() {
         let proof = key.proof("POST", RESOURCE, claimed.as_deref(), now());
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::AccessTokenHash),
+            refused(ProofRefused::AccessTokenHash),
             "ath {claimed:?}"
         );
     }
@@ -378,7 +316,7 @@ async fn a_proof_under_another_key_is_refused() {
     let proof = stranger.proof("POST", RESOURCE, Some(&ath(&access)), now());
     assert_eq!(
         judged(&plane, &access, &proof).await,
-        refused(DpopRefused::KeyBinding),
+        refused(ProofRefused::KeyBinding),
         "the proof key's thumbprint is not the token's cnf.jkt"
     );
     // The thief names the owner's key in the header and signs with its own.
@@ -390,7 +328,7 @@ async fn a_proof_under_another_key_is_refused() {
     );
     assert_eq!(
         judged(&plane, &access, &forged).await,
-        refused(DpopRefused::Signature)
+        refused(ProofRefused::Signature)
     );
 }
 
@@ -403,7 +341,7 @@ async fn an_unbound_token_is_never_proven() {
     let proof = key.proof("POST", RESOURCE, Some(&ath(&bearer)), now());
     assert_eq!(
         judged(&plane, &bearer, &proof).await,
-        refused(DpopRefused::KeyBinding),
+        refused(ProofRefused::KeyBinding),
         "a bearer token gains nothing from the DPoP scheme: it names no key to prove"
     );
 }
@@ -423,7 +361,7 @@ async fn a_symmetric_or_absent_algorithm_is_refused() {
         );
         assert_eq!(
             judged(&plane, &access, &proof).await,
-            refused(DpopRefused::Algorithm),
+            refused(ProofRefused::Algorithm),
             "alg {alg}: only ES256 and PS256 prove possession here"
         );
     }
@@ -437,7 +375,7 @@ async fn a_symmetric_or_absent_algorithm_is_refused() {
     );
     assert_eq!(
         judged(&plane, &access, &oct).await,
-        refused(DpopRefused::ProofKey)
+        refused(ProofRefused::ProofKey)
     );
 }
 
@@ -461,21 +399,21 @@ async fn a_jwt_that_is_not_a_proof_is_refused() {
         }
         assert_eq!(
             judged(&plane, &access, &key.sign(&header, &claims)).await,
-            refused(DpopRefused::NotAProof),
+            refused(ProofRefused::NotAProof),
             "typ {typ}"
         );
     }
     let no_key = key.sign(&json!({ "typ": "dpop+jwt", "alg": "ES256" }), &claims);
     assert_eq!(
         judged(&plane, &access, &no_key).await,
-        refused(DpopRefused::ProofKey)
+        refused(ProofRefused::ProofKey)
     );
     let long = "x".repeat(5000);
     for garbage in ["", "not-a-proof", "a.b.c", long.as_str(), access.as_str()] {
         assert!(
             matches!(
                 judged(&plane, &access, garbage).await,
-                DpopVerdict::Refused(_)
+                ProofVerdict::Refused(_)
             ),
             "{} bytes are not a proof",
             garbage.len()
@@ -497,41 +435,59 @@ async fn a_token_its_issuer_no_longer_holds_is_refused_with_a_good_proof() {
     let proof = key.proof("POST", RESOURCE, Some(&ath(&access)), now());
     assert_eq!(
         judged(&plane, &access, &proof).await,
-        refused(DpopRefused::NotHeld)
+        refused(ProofRefused::NotHeld)
     );
     // A refused presentation spends nothing: a proof is spent only by being proven.
     let held = token(&plane, Some(&key)).await;
     let proof = key.proof("POST", RESOURCE, Some(&ath(&held)), now());
     assert_eq!(
         plane
-            .prove_dpop(DpopAtResource {
+            .prove(ProofAt {
                 method: "POST",
                 htu: "https://gw.example.com/other",
                 token: &held,
                 proof: &proof,
             })
             .await,
-        refused(DpopRefused::Uri)
+        refused(ProofRefused::Uri)
     );
-    assert_eq!(judged(&plane, &held, &proof).await, DpopVerdict::Proven);
+    assert_eq!(judged(&plane, &held, &proof).await, ProofVerdict::Proven);
 }
 
 #[tokio::test]
-async fn the_door_still_judges_a_proof_for_its_own_origin() {
+async fn the_judge_proves_a_bound_token_once_and_only_with_its_proof() {
     let plane = plane().await;
     let key = Key::new();
     let access = token(&plane, Some(&key)).await;
-    let good = key.proof(
-        "GET",
-        &format!("{ISSUER}/stats"),
-        Some(&ath(&access)),
-        now(),
-    );
-    assert!(plane.verify_dpop(at_door(&access, &good)).await);
-    assert!(
-        !plane.verify_dpop(at_door(&access, &good)).await,
+    let url = format!("{ISSUER}/stats");
+    let good = key.proof("GET", &url, Some(&ath(&access)), now());
+    assert!(matches!(
+        judged_whole(&plane, "GET", &url, &access, &good).await,
+        IssuerVerdict::Live(issued) if issued.bound && issued.audience == RESOURCE
+    ));
+    assert_eq!(
+        judged_whole(&plane, "GET", &url, &access, &good).await,
+        IssuerVerdict::Dead,
         "single use, as before"
     );
     let elsewhere = key.proof("GET", RESOURCE, Some(&ath(&access)), now());
-    assert!(!plane.verify_dpop(at_door(&access, &elsewhere)).await);
+    assert_eq!(
+        judged_whole(&plane, "GET", &url, &access, &elsewhere).await,
+        IssuerVerdict::Dead
+    );
+    let bearer = format!("Bearer {access}");
+    assert_eq!(
+        plane
+            .judge("GET", &url, &[("authorization", bearer.as_str())])
+            .await,
+        IssuerVerdict::Dead,
+        "a bound token presented as a bearer, with no proof, is dead"
+    );
+    let unbound = token(&plane, None).await;
+    let proof = key.proof("GET", &url, Some(&ath(&unbound)), now());
+    assert_eq!(
+        judged_whole(&plane, "GET", &url, &unbound, &proof).await,
+        IssuerVerdict::Dead,
+        "an unbound token under the DPoP scheme is dead"
+    );
 }

@@ -42,6 +42,92 @@ pub fn decode_listener_slots<'a>(
     Ok(slots.into())
 }
 
+/// 1.6 growth (E01, DESIGN-REFINE R9): decode and judge the D_SCHEME, D_UPGRADE_WORD, D_MESSAGES,
+/// D_OWNED_HEAD and D_IDLE items. Refused (DescribeInvalid at the caller): a port of 0, a scheme outside
+/// `[a-z][a-z0-9+.-]{0,31}` or stated twice, unknown SCH_* flags, more than 8 schemes, more than 4 upgrade
+/// words, a word stated twice or not an HTTP token, more than one D_MESSAGES or one with a body, more than 16
+/// owned fields, a field stated twice or not lowercase `[a-z0-9-]{1,128}`, more than one D_IDLE or one with
+/// a body.
+pub fn decode_declares<'a>(
+    items: impl IntoIterator<Item = (u16, &'a [u8])>,
+) -> Result<crate::transport::TransportDeclares, RecErr> {
+    use busbar_plugin_abi::transport::{SchemeRec, SCH_DATAGRAM, SCH_TLS};
+    let le32 = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let mut schemes: Vec<crate::transport::DeclaredScheme> = Vec::new();
+    let mut words: Vec<Box<str>> = Vec::new();
+    let mut owned: Vec<Box<str>> = Vec::new();
+    let mut messages = false;
+    let mut idle = false;
+    let bad = |ok: bool| if ok { Ok(()) } else { Err(RecErr::Size) };
+    for (item, bytes) in items {
+        match item {
+            tag::D_SCHEME => {
+                let head = core::mem::size_of::<SchemeRec>();
+                bad(bytes.len() > head)?;
+                // SchemeRec: two little-endian u32 (default_port, flags), then the scheme text.
+                let rec = SchemeRec {
+                    default_port: le32(bytes, 0),
+                    flags: le32(bytes, 4),
+                };
+                let scheme = core::str::from_utf8(&bytes[head..]).map_err(|_| RecErr::Utf8)?;
+                let b = scheme.as_bytes();
+                bad(rec.default_port != 0
+                    && rec.default_port <= 65_535
+                    && rec.flags & !(SCH_TLS | SCH_DATAGRAM) == 0
+                    && (1..=32).contains(&b.len())
+                    && b[0].is_ascii_lowercase()
+                    && b.iter().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || b"+.-".contains(c)
+                    })
+                    && schemes.len() < 8
+                    && !schemes.iter().any(|s| s.scheme.as_ref() == scheme))?;
+                schemes.push(crate::transport::DeclaredScheme {
+                    scheme: scheme.into(),
+                    default_port: rec.default_port as u16,
+                    tls: rec.flags & SCH_TLS != 0,
+                    datagram: rec.flags & SCH_DATAGRAM != 0,
+                });
+            }
+            tag::D_UPGRADE_WORD => {
+                let word = core::str::from_utf8(bytes).map_err(|_| RecErr::Utf8)?;
+                // An HTTP token (RFC 9110 §5.6.2), compared case-insensitively, so held lowercase.
+                let tchar = |c: u8| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c);
+                bad((1..=64).contains(&word.len())
+                    && word.bytes().all(tchar)
+                    && words.len() < 4
+                    && !words.iter().any(|w| w.eq_ignore_ascii_case(word)))?;
+                words.push(word.to_ascii_lowercase().into());
+            }
+            tag::D_MESSAGES => {
+                bad(bytes.is_empty() && !messages)?;
+                messages = true;
+            }
+            tag::D_OWNED_HEAD => {
+                let field = core::str::from_utf8(bytes).map_err(|_| RecErr::Utf8)?;
+                bad((1..=128).contains(&field.len())
+                    && field
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                    && owned.len() < 16
+                    && !owned.iter().any(|f| f.as_ref() == field))?;
+                owned.push(field.into());
+            }
+            tag::D_IDLE => {
+                bad(bytes.is_empty() && !idle)?;
+                idle = true;
+            }
+            _ => {}
+        }
+    }
+    Ok(crate::transport::TransportDeclares {
+        schemes: schemes.into(),
+        upgrade_words: words.into(),
+        messages,
+        owned_head: owned.into(),
+        idle,
+    })
+}
+
 pub fn encode_path(w: &mut impl Writer, path: u32, flags: u32, addr: &str) -> Result<(), Full> {
     w.put_pod_tail(tag::EVENT_PATH, &PathRec { path, flags }, addr.as_bytes())
 }

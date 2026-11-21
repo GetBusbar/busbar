@@ -66,10 +66,9 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -85,7 +84,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");
@@ -97,8 +96,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_install_limits()
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
-    document["models"] = json::json!({"m0":{"provider":"test-provider","max_concurrent":4}});
-    document["pools"] = json::json!({"p":{"members":[{"model":"m0"}]}});
+    document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
@@ -221,10 +219,9 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let token_path = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&token_path, "admintok-v1").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -240,7 +237,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential")
         .expect("write actual provider input");
-    let protocol = busbar_kernel::plane_driver::dispatch::provider_dialects()
+    let protocol = crate::dist_root_install::provider_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual linked OpenAI provider dialect");
@@ -252,8 +249,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
         .expect("actual provider definition"),
     )]);
     document["providers"] = json::json!({"test-provider":{"api_key":{"file":upstream_key}}});
-    document["models"] = json::json!({"m0":{"provider":"test-provider","max_concurrent":4}});
-    document["pools"] = json::json!({"p":{"members":[{"model":"m0"}]}});
+    document["pools"] = json::json!({"models": {"m0":{"provider":"test-provider","max_concurrent":4}}, "p":{"members":[{"model":"m0"}]}});
     let config_path = dir.join("config.json");
     let providers_path = dir.join("providers.json");
     std::fs::write(&providers_path, json::to_vec_pretty(&definitions).unwrap()).unwrap();
@@ -326,7 +322,7 @@ async fn test_admin_v1_config_settings_persist_failure_does_not_rotate_gov_crede
         .put(format!("http://{addr}/api/v1/admin/config/settings"))
         .header("authorization", "Bearer admintok-v1")
         .header("content-type", "application/json")
-        .body(json::json!({ "per_request_fee": 42 }).to_string())
+        .body(json::json!({ "routing": { "default_policy_timeout_ms": 42 } }).to_string())
         .send()
         .await
         .unwrap();

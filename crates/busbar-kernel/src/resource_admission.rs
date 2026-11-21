@@ -558,13 +558,14 @@ impl FrozenRequest {
                         .filter(|pair| lent(pair.name.get()))
                         .copied()
                         .collect();
+                    let query = crate::plane_driver::port::lent_query(view.query);
                     let input = busbar_ports::plane::PlaneIn {
                         route: self.route,
                         flags: 0,
                         auth: 0,
                         method: view.method,
                         path: view.path,
-                        query: view.query,
+                        query: &query,
                         headers: &headers,
                         identity: &[],
                         request_id: self.invocation.request_id().get(),
@@ -589,13 +590,14 @@ impl FrozenRequest {
             })
             .filter(|pair| pair.as_ref().map_or(true, |pair| lent(pair.name.get())))
             .collect::<Result<_, ResourceError>>()?;
+        let query = crate::plane_driver::port::lent_query(self.query());
         let input = busbar_ports::plane::PlaneIn {
             route: self.route,
             flags: 0,
             auth: 0,
             method: self.method(),
             path: self.path(),
-            query: self.query(),
+            query: &query,
             headers: &headers,
             identity: &[],
             request_id: self.invocation.request_id().get(),
@@ -632,13 +634,17 @@ impl SelectedResources {
     pub fn inventory(&self) -> &Arc<ResourceInventory> {
         &self.inventory
     }
-    /// Every selected tuple is within the key's grant. An empty selection never admits (K1).
+    /// Every selected tuple is within the key's grant, judged by the one Approve rule the walk and
+    /// ENTITLE judge by ([`crate::plane_grants::grant::Grants::permits`]): deny by default, `["*"]`
+    /// alone is every item of its kind, an admin credential holds no data-plane grant. An empty
+    /// selection never admits (K1).
     pub fn scope_allowed(&self, key: &VirtualKey) -> bool {
+        let grants = crate::plane_grants::grant::Grants::of(key);
         !self.scopes.is_empty()
             && self
                 .scopes
                 .iter()
-                .all(|(kind, value)| key.scope_allowed(kind, value))
+                .all(|(kind, value)| grants.permits(kind, value))
     }
     /// The admitted descriptors of the selected tuples only.
     fn selected_descriptors(&self) -> impl Iterator<Item = &AdmittedForwardDescriptor> {

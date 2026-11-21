@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! CONNECT-URL (E01 D7 second half, NEEDS 424): core mints `RF_CONNECT_URL`, and only the subject it was minted
+//! for, verified at the visit, begins the upstream login, once.
+
+use std::borrow::Cow;
+
+use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_POLICY};
+use busbar_plugin_abi::plane::{tag, RefusalRec, CONN_READY};
+use busbar_plugin_abi::records::{Records, Reply};
+
+use super::*;
+use crate::auth::native_chain::ANONYMOUS;
+use crate::refusal::ClientRefusal;
+
+const PREFIX: &str = "https://busbar.example/auth/connect?id=";
+
+fn query(url: &str) -> &str {
+    url.split_once('?').map_or("", |(_, q)| q)
+}
+
+fn begun(rig: &Rig) -> bool {
+    rig.seen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .state_key
+        .is_some()
+}
+
+#[tokio::test]
+async fn a_connect_url_is_on_public_url_and_names_nothing_of_the_caller() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let url = conns
+        .connect_url(&plane(), "alice", "github")
+        .await
+        .expect("a URL for a named subject and a connectable upstream");
+    assert!(url.starts_with(PREFIX), "{url}");
+    assert!(url.len() <= CONNECT_URL_MAX);
+    assert!(!url.contains("alice") && !url.contains("github") && !url.contains("plane-mcp"));
+    let other = conns
+        .connect_url(&plane(), "alice", "github")
+        .await
+        .expect("a second URL");
+    assert_ne!(url, other, "every refusal mints its own id");
+    assert!(!begun(&rig), "minting a URL begins no login");
+}
+
+#[tokio::test]
+async fn the_subject_it_was_minted_for_is_sent_to_the_upstream_login() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let who = plane();
+    let url = conns
+        .connect_url(&who, "alice", "github")
+        .await
+        .expect("URL");
+    let VisitAnswer::Redirect { location } = conns.visit(query(&url), "alice").await else {
+        panic!("the subject itself is redirected to the upstream login");
+    };
+    assert!(
+        location.starts_with("https://as.example/authorize?"),
+        "{location}"
+    );
+    assert_eq!(
+        rig.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .connect
+            .as_deref(),
+        Some("github")
+    );
+    let state_key = rig.state_key();
+    let answer = conns
+        .callback(CALLBACK, &format!("code=abc&state={state_key}"))
+        .await;
+    assert!(
+        matches!(answer, CallbackAnswer::Connected { .. }),
+        "{answer:?}"
+    );
+    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+}
+
+#[tokio::test]
+async fn another_subject_cannot_redeem_it_and_spends_it() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let url = conns
+        .connect_url(&plane(), "alice", "github")
+        .await
+        .expect("URL");
+    assert_eq!(
+        conns.visit(query(&url), "mallory").await,
+        VisitAnswer::SecurityCheck
+    );
+    assert!(!begun(&rig), "no login is begun for another subject");
+    assert_eq!(
+        conns.visit(query(&url), "alice").await,
+        VisitAnswer::SecurityCheck,
+        "a link opened by anyone else is spent"
+    );
+    assert!(!begun(&rig));
+}
+
+#[tokio::test]
+async fn the_anonymous_visitor_is_refused() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let url = conns
+        .connect_url(&plane(), "alice", "github")
+        .await
+        .expect("URL");
+    assert_eq!(
+        conns.visit(query(&url), ANONYMOUS).await,
+        VisitAnswer::SecurityCheck
+    );
+    assert_eq!(
+        conns.visit(query(&url), "").await,
+        VisitAnswer::SecurityCheck
+    );
+    assert!(!begun(&rig));
+}
+
+#[tokio::test]
+async fn it_is_redeemed_once_on_any_replica() {
+    let rig = Rig::new().await;
+    let minted_on = rig.replica();
+    let visited_on = rig.replica();
+    let url = minted_on
+        .connect_url(&plane(), "alice", "github")
+        .await
+        .expect("URL");
+    assert!(matches!(
+        visited_on.visit(query(&url), "alice").await,
+        VisitAnswer::Redirect { .. }
+    ));
+    assert_eq!(
+        minted_on.visit(query(&url), "alice").await,
+        VisitAnswer::SecurityCheck,
+        "spent on every replica"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_or_missing_id_is_the_security_check() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    assert_eq!(conns.visit("", "alice").await, VisitAnswer::SecurityCheck);
+    assert_eq!(
+        conns
+            .visit("id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "alice")
+            .await,
+        VisitAnswer::SecurityCheck
+    );
+    assert!(!begun(&rig));
+}
+
+#[tokio::test]
+async fn no_url_for_the_anonymous_or_an_upstream_without_a_caller_connection() {
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let who = plane();
+    for (subject, upstream) in [
+        (ANONYMOUS, "github"),
+        ("", "github"),
+        ("alice", "plain"),
+        ("alice", "noredirect"),
+        ("alice", "open"),
+        ("alice", "unknown"),
+    ] {
+        assert_eq!(
+            conns.connect_url(&who, subject, upstream).await,
+            Err(RecordsDenied::Invalid),
+            "{subject}/{upstream}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_url_without_public_url() {
+    let rig = Rig::new().await;
+    let conns = StoreConnections::new(
+        crate::plugin_records::StoreRecords::new(Arc::clone(&rig.store)),
+        &AT_REST,
+        Arc::clone(&rig.upstreams),
+        Arc::clone(&rig.logins),
+        "",
+    )
+    .expect("a 32-byte at-rest key");
+    assert_eq!(
+        conns.connect_url(&plane(), "alice", "github").await,
+        Err(RecordsDenied::Invalid)
+    );
+}
+
+/// Seats for plane instances `tools` (of `plane-mcp`, the instance `plane()` names) and `agents`.
+fn seats(rig: &Rig, tools_plugin: &str) -> ConnectSeats<StoreRecords> {
+    let mut seats = ConnectSeats::default();
+    seats.insert("plane-a2a", "agents", Arc::new(rig.replica()));
+    seats.insert(tools_plugin, "tools", Arc::new(rig.replica()));
+    seats
+}
+
+#[tokio::test]
+async fn the_seats_begin_and_complete_through_the_instance_the_url_names() {
+    let rig = Rig::new().await;
+    let seats = seats(&rig, "plane-mcp");
+    let conns = rig.replica();
+    let who = plane();
+    let url = conns
+        .connect_url(&who, "alice", "github")
+        .await
+        .expect("URL");
+    assert_eq!(
+        seats.visit(query(&url), "mallory").await,
+        VisitAnswer::SecurityCheck
+    );
+    assert!(!begun(&rig));
+    let url = conns
+        .connect_url(&who, "alice", "github")
+        .await
+        .expect("URL");
+    assert!(matches!(
+        seats.visit(query(&url), "alice").await,
+        VisitAnswer::Redirect { .. }
+    ));
+    let state_key = rig.state_key();
+    let answer = seats
+        .callback(CALLBACK, &format!("code=abc&state={state_key}"))
+        .await;
+    assert!(
+        matches!(answer, CallbackAnswer::Connected { .. }),
+        "{answer:?}"
+    );
+    assert_eq!(conns.status(&who, "alice", "github").await, CONN_READY);
+    assert_eq!(
+        seats
+            .callback(CALLBACK, &format!("code=abc&state={state_key}"))
+            .await,
+        CallbackAnswer::SecurityCheck,
+        "a login state is redeemed once"
+    );
+}
+
+#[tokio::test]
+async fn a_row_of_an_instance_now_of_another_plugin_is_not_begun() {
+    let rig = Rig::new().await;
+    let seats = seats(&rig, "plane-other");
+    let url = rig
+        .replica()
+        .connect_url(&plane(), "alice", "github")
+        .await
+        .expect("URL");
+    assert_eq!(seats.visit(query(&url), "alice").await, VisitAnswer::Failed);
+    assert!(!begun(&rig));
+    assert_eq!(
+        ConnectSeats::<StoreRecords>::default()
+            .visit(query(&url), "alice")
+            .await,
+        VisitAnswer::SecurityCheck,
+        "no seat at all answers nothing"
+    );
+}
+
+fn refusal(code: u32) -> ClientRefusal {
+    ClientRefusal {
+        status: 403,
+        code,
+        text: Cow::Borrowed("a connection to the upstream is required"),
+    }
+}
+
+#[test]
+fn the_refusal_is_followed_by_the_url() {
+    let url = format!("{PREFIX}abc");
+    let mut out = Reply::new();
+    connect_required(&mut out, &refusal(R_CONNECT_REQUIRED), &url).expect("fits");
+    let recs: Vec<_> = Records::new(out.as_bytes()).flatten().collect();
+    assert_eq!(recs.len(), 2);
+    assert_eq!(recs[0].tag, tag::REFUSAL);
+    let (head, _) = recs[0].pod_tail::<RefusalRec>().expect("REFUSAL");
+    assert_eq!((head.status, head.code), (403, R_CONNECT_REQUIRED));
+    assert_eq!(recs[1].tag, tag::RF_CONNECT_URL);
+    assert_eq!(recs[1].text().expect("TEXT"), url);
+}
+
+#[test]
+fn only_connect_required_carries_a_url_and_never_an_oversized_one() {
+    let mut other = Reply::new();
+    connect_required(&mut other, &refusal(R_POLICY), &format!("{PREFIX}abc")).expect("fits");
+    let mut long = Reply::new();
+    let oversized = format!("{PREFIX}{}", "a".repeat(CONNECT_URL_MAX));
+    connect_required(&mut long, &refusal(R_CONNECT_REQUIRED), &oversized).expect("fits");
+    for out in [other, long] {
+        let tags: Vec<u16> = Records::new(out.as_bytes())
+            .flatten()
+            .map(|r| r.tag)
+            .collect();
+        assert_eq!(tags, vec![tag::REFUSAL]);
+    }
+}

@@ -44,6 +44,10 @@ pub struct AuthAdapter<N: Needs> {
     issued_kind: Option<Box<str>>,
     /// D_BODY_MAX, if declared: the most body bytes the image's credential covers.
     body_max: Option<u64>,
+    /// D_CHALLENGE, if declared (1.6 growth).
+    challenge: Option<Box<str>>,
+    /// D_CARRIER* (1.6 growth).
+    carriers: Box<[busbar_ports::auth::DeclaredCarrier]>,
     errors: &'static ErrorBook,
     /// The undeclared-ERROR WARN latch (`ErrorBook::resolve`).
     undeclared: AtomicBool,
@@ -51,22 +55,26 @@ pub struct AuthAdapter<N: Needs> {
 
 impl<N: Needs> AuthAdapter<N> {
     /// `describe` = the image's describe records (D_CRED_HEADER*, D_ISSUED_KIND?, D_ISSUED_SHAPE?,
-    /// D_BODY_MAX?);
+    /// D_BODY_MAX?, D_CHALLENGE?, D_CARRIER*);
     pub fn new(
         proxy: Proxy,
         needs: Arc<N>,
         describe: Records<'_>,
         errors: &'static ErrorBook,
     ) -> Result<Self, RecErr> {
-        let cred_headers = decode_cred_headers(describe)?;
         let issued_kind = enc::decode_issued_shape(describe)?.map(|(kind, _)| kind);
         let body_max = decode_body_max(describe, proxy.instance().facts)?;
+        let challenge = decode_challenge(describe)?;
+        let carriers = decode_carriers(describe)?;
+        let cred_headers = header_carriers(decode_cred_headers(describe)?, &carriers);
         Ok(AuthAdapter {
             proxy,
             needs,
             cred_headers,
             issued_kind,
             body_max,
+            challenge,
+            carriers,
             errors,
             undeclared: AtomicBool::new(false),
         })
@@ -134,6 +142,14 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
 
     fn cred_headers(&self) -> &[Box<str>] {
         &self.cred_headers
+    }
+
+    fn challenge(&self) -> Option<&str> {
+        self.challenge.as_deref()
+    }
+
+    fn carriers(&self) -> &[busbar_ports::auth::DeclaredCarrier] {
+        &self.carriers
     }
 
     fn body_max(&self) -> Option<u64> {
@@ -301,6 +317,7 @@ fn caller(inst: &Instance, cx: CallCx) -> Caller<'_> {
         deadline: cx.deadline,
         stack: cx.stack,
         out_of_process: false,
+        mono_ns: cx.mono_ns,
         limits: inst.limits,
     }
 }
@@ -384,6 +401,112 @@ pub fn decode_cred_headers(describe: Records<'_>) -> Result<Box<[Box<str>]>, Rec
         }
     }
     Ok(names.into())
+}
+
+/// D_CHALLENGE? (1.6 growth, E01): the `WWW-Authenticate` text the image states for a 401 on a route its instance
+/// is bound to. At most one, and only text `challenge_ok` accepts (1..=256 bytes, brace words `{public_url}` and
+/// `{mount}` only): anything else is a describe the loader refuses.
+pub fn decode_challenge(describe: Records<'_>) -> Result<Option<Box<str>>, RecErr> {
+    let mut stated: Option<Box<str>> = None;
+    for rec in describe {
+        let rec = rec?;
+        if rec.tag != t::D_CHALLENGE {
+            continue;
+        }
+        let text = rec.text()?;
+        if stated.is_some() || !abi::challenge_ok(text) {
+            return Err(RecErr::Size);
+        }
+        stated = Some(Box::from(text));
+    }
+    Ok(stated)
+}
+
+/// The header fields an image reads a credential from: its D_CRED_HEADER names, then the DC_FIELD of every header
+/// D_CARRIER it declares (proof carriers included: a proof is withheld from planes like a credential), once each. So
+/// every core reader of `cred_headers` (strip set, verdict cache key, head scans) honours a D_CARRIER image today,
+/// and phase 2 only drops the D_CRED_HEADER half.
+pub fn header_carriers(
+    cred_headers: Box<[Box<str>]>,
+    carriers: &[busbar_ports::auth::DeclaredCarrier],
+) -> Box<[Box<str>]> {
+    let mut names = cred_headers.into_vec();
+    for carrier in carriers
+        .iter()
+        .filter(|c| c.place == busbar_ports::auth::CarrierPlace::Header)
+    {
+        if !names.iter().any(|n| **n == *carrier.field) {
+            names.push(carrier.field.clone());
+        }
+    }
+    names.into()
+}
+
+/// The most D_CARRIER items one image states (busbar-plugin-abi auth `D_CARRIER`: at most 16).
+const MAX_CARRIERS: usize = 16;
+
+/// D_CARRIER* (1.6 growth, E01): CarrierRec { place CF_HEADER | CF_QUERY | CF_COOKIE, flags CF_PROOF? } + nested
+/// DC_FIELD (lowercase `[a-z0-9_-]{1,128}`, exactly one, first) and DC_SCHEME? (`[A-Za-z0-9._-]{1,32}`). At most
+/// 16, one per (place, field). Any other shape is a describe the loader refuses.
+pub fn decode_carriers(
+    describe: Records<'_>,
+) -> Result<Box<[busbar_ports::auth::DeclaredCarrier]>, RecErr> {
+    use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
+    let mut out: Vec<DeclaredCarrier> = Vec::new();
+    for rec in describe {
+        let rec = rec?;
+        if rec.tag != t::D_CARRIER {
+            continue;
+        }
+        let (head, nested) = rec.pod_tail::<abi::CarrierRec>()?;
+        let place = match head.place {
+            abi::CF_HEADER => CarrierPlace::Header,
+            abi::CF_QUERY => CarrierPlace::Query,
+            abi::CF_COOKIE => CarrierPlace::Cookie,
+            _ => return Err(RecErr::Reserved),
+        };
+        if head.flags & !abi::CF_PROOF != 0 {
+            return Err(RecErr::Reserved);
+        }
+        let mut inner = Records::new(nested);
+        let field = match inner.next() {
+            Some(Ok(r)) if r.tag == t::DC_FIELD => r.text()?,
+            Some(Err(e)) => return Err(e),
+            _ => return Err(RecErr::Truncated),
+        };
+        let field_ok =
+            |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
+        if !(1..=128).contains(&field.len()) || !field.bytes().all(field_ok) {
+            return Err(RecErr::Size);
+        }
+        let scheme = match inner.next() {
+            None => None,
+            Some(Ok(r)) if r.tag == t::DC_SCHEME => {
+                let word = r.text()?;
+                let word_ok =
+                    |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-';
+                if !(1..=32).contains(&word.len()) || !word.bytes().all(word_ok) {
+                    return Err(RecErr::Size);
+                }
+                Some(Box::from(word))
+            }
+            Some(Ok(r)) => return Err(RecErr::Unknown(r.tag)),
+            Some(Err(e)) => return Err(e),
+        };
+        if let Some(extra) = inner.next() {
+            return Err(extra.map_or_else(|e| e, |r| RecErr::Unknown(r.tag)));
+        }
+        if out.len() == MAX_CARRIERS || out.iter().any(|c| c.place == place && *c.field == *field) {
+            return Err(RecErr::Size);
+        }
+        out.push(DeclaredCarrier {
+            place,
+            field: Box::from(field),
+            scheme,
+            proof: head.flags & abi::CF_PROOF != 0,
+        });
+    }
+    Ok(out.into())
 }
 
 /// D_BODY_MAX (auth 4.0): the most body bytes the image's credential covers. At most one, a Pod
@@ -834,6 +957,145 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    fn carrier(w: &mut Reply, place: u32, flags: u32, field: &str, scheme: Option<&str>) {
+        let mut inner = Reply::new();
+        inner.put_text(t::DC_FIELD, field).unwrap();
+        if let Some(scheme) = scheme {
+            inner.put_text(t::DC_SCHEME, scheme).unwrap();
+        }
+        w.put_pod_tail(
+            t::D_CARRIER,
+            &abi::CarrierRec { place, flags },
+            inner.as_bytes(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_challenge_and_carriers_an_image_declares_are_surfaced() {
+        use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
+        // NEEDS ARCH-E02 310: the 401 challenge and the carriers come from the bound instance's describe.
+        let mut w = Reply::new();
+        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        w.put_text(
+            t::D_CHALLENGE,
+            "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource{mount}\"",
+        )
+        .unwrap();
+        carrier(&mut w, abi::CF_HEADER, 0, "authorization", Some("DPoP"));
+        carrier(&mut w, abi::CF_HEADER, abi::CF_PROOF, "dpop", None);
+        carrier(&mut w, abi::CF_QUERY, 0, "access_token", None);
+        assert_eq!(
+            decode_challenge(recs(&w)).unwrap().as_deref(),
+            Some("Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource{mount}\"")
+        );
+        assert_eq!(
+            &*decode_carriers(recs(&w)).unwrap(),
+            &[
+                DeclaredCarrier {
+                    place: CarrierPlace::Header,
+                    field: Box::from("authorization"),
+                    scheme: Some(Box::from("DPoP")),
+                    proof: false,
+                },
+                DeclaredCarrier {
+                    place: CarrierPlace::Header,
+                    field: Box::from("dpop"),
+                    scheme: None,
+                    proof: true,
+                },
+                DeclaredCarrier {
+                    place: CarrierPlace::Query,
+                    field: Box::from("access_token"),
+                    scheme: None,
+                    proof: false,
+                },
+            ]
+        );
+        // An image stating neither surfaces neither.
+        let mut w = Reply::new();
+        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        assert_eq!(decode_challenge(recs(&w)).unwrap(), None);
+        assert!(decode_carriers(recs(&w)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn header_carriers_join_the_cred_headers_every_core_reader_uses() {
+        let mut w = Reply::new();
+        w.put_text(t::D_CRED_HEADER, "authorization").unwrap();
+        carrier(&mut w, abi::CF_HEADER, 0, "authorization", Some("DPoP"));
+        carrier(&mut w, abi::CF_HEADER, abi::CF_PROOF, "dpop", None);
+        carrier(&mut w, abi::CF_HEADER, 0, "x-corp-key", None);
+        carrier(&mut w, abi::CF_QUERY, 0, "access_token", None);
+        let carriers = decode_carriers(recs(&w)).unwrap();
+        let got = header_carriers(decode_cred_headers(recs(&w)).unwrap(), &carriers);
+        assert_eq!(
+            got.iter().map(|n| &**n).collect::<Vec<_>>(),
+            ["authorization", "dpop", "x-corp-key"],
+            "header carriers once each, proof included, a query carrier is no header"
+        );
+        // An image stating only D_CARRIER is read exactly as one stating D_CRED_HEADER.
+        let mut w = Reply::new();
+        carrier(&mut w, abi::CF_HEADER, 0, "x-api-key", None);
+        let carriers = decode_carriers(recs(&w)).unwrap();
+        let got = header_carriers(decode_cred_headers(recs(&w)).unwrap(), &carriers);
+        assert_eq!(&*got, &[Box::<str>::from("x-api-key")]);
+    }
+
+    #[test]
+    fn a_malformed_challenge_or_carrier_is_refused() {
+        // Two challenges; a brace word core does not substitute; an empty text.
+        let mut w = Reply::new();
+        w.put_text(t::D_CHALLENGE, "Bearer").unwrap();
+        w.put_text(t::D_CHALLENGE, "Bearer").unwrap();
+        assert_eq!(decode_challenge(recs(&w)).unwrap_err(), RecErr::Size);
+        for bad in ["Bearer realm=\"{route}\"", ""] {
+            let mut w = Reply::new();
+            w.put_text(t::D_CHALLENGE, bad).unwrap();
+            assert_eq!(
+                decode_challenge(recs(&w)).unwrap_err(),
+                RecErr::Size,
+                "{bad:?}"
+            );
+        }
+        // An unknown place or flag.
+        let mut w = Reply::new();
+        carrier(&mut w, 4, 0, "authorization", None);
+        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Reserved);
+        let mut w = Reply::new();
+        carrier(&mut w, abi::CF_HEADER, 2, "authorization", None);
+        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Reserved);
+        // A field that is not lowercase, a scheme word with a space.
+        let mut w = Reply::new();
+        carrier(&mut w, abi::CF_HEADER, 0, "Authorization", None);
+        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Size);
+        let mut w = Reply::new();
+        carrier(&mut w, abi::CF_HEADER, 0, "authorization", Some("Bearer x"));
+        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Size);
+        // No field.
+        let mut w = Reply::new();
+        w.put_pod_tail(
+            t::D_CARRIER,
+            &abi::CarrierRec {
+                place: abi::CF_HEADER,
+                flags: 0,
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Truncated);
+        // The same carrier twice; more than 16.
+        let mut w = Reply::new();
+        carrier(&mut w, abi::CF_HEADER, 0, "x-key", None);
+        carrier(&mut w, abi::CF_HEADER, 0, "x-key", None);
+        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Size);
+        let mut w = Reply::new();
+        for i in 0..=MAX_CARRIERS {
+            carrier(&mut w, abi::CF_HEADER, 0, &format!("x-key-{i}"), None);
+        }
+        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Size);
     }
 
     #[test]

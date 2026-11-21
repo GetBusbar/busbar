@@ -12,6 +12,10 @@ pub const INFLIGHT_KEY: &str = "max_inflight_deliveries";
 /// The in-flight bound of an export instance whose settings state none: 1.5.5's default for its
 pub const DEFAULT_INFLIGHT: u32 = 64;
 
+/// Lines one export instance holds queued before the next line is shed: the export pump's own bound, and the
+/// kernel's default per-instance delivery admission when a plugin states none.
+pub const MAX_QUEUED_LINES: usize = 4096;
+
 /// One metric family of a host recorder's snapshot, in the recorder's render order. The loader
 /// lowers it to `crate::abi::export::ScrapeFamily` for the `scrape` op.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -224,9 +228,53 @@ pub type Probed = (Option<Vec<u8>>, Vec<String>, Option<RecorderRequirements>);
 /// must answer `CHECK_PHASE_RECORDER` after validated OPEN, including during config probes.
 pub const EXT_RECORDER_REQUIREMENTS: &str = "recorder.requirements";
 
-/// Immutable startup requirements for the host-owned metrics recorder. These are a
-/// kind declaration, never the exporter's opaque operator settings. The host retains
-/// its fixed series/bucket bounds and applies the declared per-key projection limit.
+/// The settings-schema keyword by which an export image marks one direct root-level, public
+/// (`x-busbar-public`) setting of its own as stating one field of its D_RECORDER declaration for
+/// the instance; the keyword's value names the field, `"retention_seconds"` or
+/// `"key_gauge_limit"`. The instance's value there replaces the declared field; a setting the
+/// instance leaves out keeps the declared value. Core reads no other setting of the bag, and
+/// honours the declaration for a first-party image only, as before. An image that marks nothing
+/// has exactly its declaration.
+pub const RECORDER_SETTING: &str = "x-busbar-recorder";
+
+/// The settings `schema` marks with [`RECORDER_SETTING`], as (setting, field) pairs.
+///
+/// # Errors
+/// A mark on a setting that is not declared public, or a mark that is not a string.
+pub fn recorder_marks(schema: &crate::json::Value) -> Result<Vec<(String, String)>, String> {
+    use crate::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    let mut marks = Vec::new();
+    let properties = schema
+        .get("properties")
+        .and_then(crate::json::Value::as_object);
+    for (setting, property) in properties.into_iter().flat_map(|members| members.iter()) {
+        let Some(mark) = property.get(RECORDER_SETTING) else {
+            continue;
+        };
+        let Some(field) = mark.as_str() else {
+            return Err(format!(
+                "its settings schema: {RECORDER_SETTING} on '{setting}' is not a field name"
+            ));
+        };
+        if property
+            .get(crate::settings_public::PUBLIC_MARK)
+            .and_then(crate::json::Value::as_bool)
+            != Some(true)
+        {
+            return Err(format!(
+                "its settings schema: {RECORDER_SETTING} on '{setting}' marks a setting that is not \
+                 declared public"
+            ));
+        }
+        marks.push((setting.to_owned(), field.to_owned()));
+    }
+    Ok(marks)
+}
+
+/// Immutable startup requirements for the host-owned metrics recorder: the image's kind
+/// declaration (D_RECORDER), with any field its schema marks with [`RECORDER_SETTING`] taken from
+/// that public setting of the instance. The host retains its fixed series/bucket bounds and
+/// applies the declared per-key projection limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecorderRequirements {
@@ -243,6 +291,47 @@ impl RecorderRequirements {
             return Err("recorder retention_seconds must be positive".into());
         }
         Ok(())
+    }
+
+    /// The declaration as the instance's public `settings` state it: each field a mark (from
+    /// [`recorder_marks`]) names takes that setting's value; a setting left out keeps the declared
+    /// field.
+    ///
+    /// # Errors
+    /// A mark naming no recorder field, or a marked value that is not an unsigned integer that fits.
+    pub fn with_settings(
+        mut self,
+        marks: &[(String, String)],
+        settings: &crate::json::Map,
+    ) -> Result<Self, String> {
+        use crate::json::JsonValueTrait as _;
+        for (setting, field) in marks {
+            let Some(value) = settings.get(setting) else {
+                continue;
+            };
+            let Some(stated) = value.as_u64() else {
+                return Err(format!(
+                    "settings.{setting}: the recorder's {field} is not an unsigned integer"
+                ));
+            };
+            match field.as_str() {
+                "retention_seconds" => self.retention_seconds = stated,
+                "key_gauge_limit" => {
+                    self.key_gauge_limit = usize::try_from(stated).map_err(|_| {
+                        format!(
+                            "settings.{setting}: the recorder's key_gauge_limit {stated} does not fit \
+                             this host"
+                        )
+                    })?;
+                }
+                other => {
+                    return Err(format!(
+                        "settings.{setting}: {RECORDER_SETTING} names no recorder field '{other}'"
+                    ))
+                }
+            }
+        }
+        Ok(self)
     }
 }
 
@@ -266,11 +355,14 @@ pub fn recorder_protocol(extensions: &[u8]) -> Result<bool, String> {
 /// THE EXPORT AXIS, as the kernel asks it: every `kind: export` row the composition root admitted
 pub trait ExportAxis: Send + Sync {
     /// `None` when no `kind: export` row names `module`; else what [`Probed`] states, asked while
+    /// judging `read` (as [`Self::linked`]): an admitted image of that generation answers whether it is
+    /// linked or dropped in, through this one lookup.
     fn probe(
         &self,
         module: &str,
         instance: &str,
         settings: &crate::plugin_settings::ResolvedSettings,
+        read: Option<&(dyn core::any::Any + Send + Sync)>,
     ) -> Option<Probed>;
 
     /// The sink's own checks across every configured `instances` of `module`, at `phase`
@@ -316,7 +408,10 @@ pub trait ExportAxis: Send + Sync {
     }
 
     /// The `module:` words of the export rows this build LINKS, in the order the composition root
-    fn linked_modules(&self) -> Vec<String> {
+    /// Judged under `read` (as [`Self::probe`]): every admitted export image of that generation, linked
+    /// or dropped in.
+    fn linked_modules(&self, read: Option<&(dyn core::any::Any + Send + Sync)>) -> Vec<String> {
+        let _ = read;
         Vec::new()
     }
 
@@ -330,6 +425,20 @@ pub trait ExportAxis: Send + Sync {
     fn reference_fields(&self, module: &str) -> Vec<String> {
         let _ = module;
         Vec::new()
+    }
+
+    /// The settings `module`'s image marks with [`RECORDER_SETTING`] ([`recorder_marks`]), judged
+    /// under `read` (as [`Self::probe`]); none: its D_RECORDER stands as declared.
+    ///
+    /// # Errors
+    /// The image's settings schema marks a setting it may not.
+    fn recorder_settings(
+        &self,
+        module: &str,
+        read: Option<&(dyn core::any::Any + Send + Sync)>,
+    ) -> Result<Vec<(String, String)>, String> {
+        let _ = (module, read);
+        Ok(Vec::new())
     }
 }
 

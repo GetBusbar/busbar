@@ -72,6 +72,8 @@ enum It {
     Usage(&'static str, u64),
     Audit(&'static str),
     Fact(u32, &'static str),
+    /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
+    Conversation(&'static [u8]),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -107,6 +109,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 source: SRC_REPORTED,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
+            It::Conversation(bytes) => PlaneOut::Conversation(bytes),
             It::Audit(action) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
                 action,
@@ -124,6 +127,8 @@ type PieceLog = Mutex<Vec<(u32, u32, u32, Vec<u8>)>>;
 #[derive(Default)]
 struct Plane {
     usage_facts: u64,
+    /// The usage classes the plane declared at describe: the only ones a session keeps.
+    classes: &'static [&'static str],
     resource_scoped: bool,
     request: Vec<It>,
     upstream: Mutex<VecDeque<Vec<It>>>,
@@ -131,8 +136,13 @@ struct Plane {
     end: Vec<It>,
     fault_pieces: bool,
     piece_log: PieceLog,
-    /// The conversations the plane was asked to rewrite its request to, one entry per call.
+    /// The conversations the plane rewrote its request to, one entry per applied rewrite.
     rewrites: Mutex<Vec<Vec<u8>>>,
+    /// `rewrite` answers R_INVALID: the hook's rewrite does not fit this request (IF 8.6), and the
+    /// plane keeps the original.
+    rewrite_unfit: bool,
+    /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
+    fact_keys: Vec<(u32, u32, Box<str>)>,
 }
 
 fn nope() -> PortError {
@@ -147,11 +157,24 @@ impl Calls for Plane {
     type Session = Live;
 
     fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
-        (self.usage_facts, Arc::default(), Arc::default())
+        let classes: Vec<busbar_ports::plane::UsageClass> = self
+            .classes
+            .iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: (*class).into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (self.usage_facts, classes.into(), Arc::default())
     }
 
     fn resource_scoped(&self, _: u32) -> bool {
         self.resource_scoped
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &self.fact_keys
     }
 
     fn request(
@@ -195,6 +218,13 @@ impl Calls for Plane {
         conversation: &[u8],
         _: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        if self.rewrite_unfit {
+            return Err(PortError::Refused {
+                code: busbar_plugin_abi::fail::refused::R_INVALID,
+                text: "the rewrite does not fit the request".into(),
+                error: None,
+            });
+        }
         self.rewrites.lock().unwrap().push(conversation.to_vec());
         Ok(())
     }
@@ -346,6 +376,8 @@ struct Walk {
     failed: usize,
     /// The Retry-After the walk states once it is exhausted.
     wait: Option<u32>,
+    /// Why the walk sent nothing (a `FACT_UNSENT` value), once it is exhausted.
+    unsent: Option<u32>,
     /// The walk an admitted request resolves against (the egress walk's own, made for its unit).
     request: Option<crate::plane_driver::request_admission::RequestWalk>,
 }
@@ -373,6 +405,9 @@ impl Members for Walk {
     }
     fn retry_after(&self) -> Option<u32> {
         self.wait
+    }
+    fn unsent(&self) -> Option<u32> {
+        self.unsent
     }
 }
 
@@ -584,6 +619,7 @@ fn a_local_answer_is_served_with_its_audit_rows_and_billed_as_an_end() {
     let plane = Plane {
         request: vec![It::Respond(201), It::Body(b"x"), It::End],
         end: vec![It::Usage("tokens", 5), It::Audit("did_it")],
+        classes: &["tokens"],
         ..Plane::default()
     };
     let books = Log::default();
@@ -623,6 +659,54 @@ fn the_end_user_a_plane_projects_reaches_the_books() {
     let books = Log::default();
     run(&silent, None, &books).unwrap();
     assert_eq!(*books.0.lock().unwrap(), ["ended End classes=0"]);
+}
+
+/// FK-LABEL-FACTS (D_FACT_KEY, docs/plugin-interface-1.6-growth.md): the label facts of the
+/// plane's request answer reach the session's [`super::Ran`] under the names the plane declared,
+/// in the order stated, so the unit's request-log record can carry them as `attr.<name>`. A fact
+/// whose key is not declared FK_LABEL is not one, and a label stated twice keeps its first value.
+#[test]
+fn the_request_answers_label_facts_reach_the_units_record() {
+    use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+    use busbar_ports::FactVal;
+    let plane = Plane {
+        fact_keys: vec![
+            (0x300, FK_TEXT | FK_LABEL, "ingress".into()),
+            (0x301, FK_TEXT, "unlabelled".into()),
+            (0x302, FK_TEXT | FK_LABEL, "op".into()),
+        ],
+        request: vec![
+            It::Fact(0x302, "chat"),
+            It::Fact(0x301, "kept-out"),
+            It::Fact(0x300, "anthropic"),
+            It::Fact(0x302, "second"),
+            It::Respond(200),
+            It::End,
+        ],
+        ..Plane::default()
+    };
+    let books = Log::default();
+    let ran = run(&plane, None, &books).unwrap();
+    assert_eq!(
+        ran.labels,
+        vec![
+            (Box::<str>::from("op"), FactVal::Text("chat".into())),
+            (
+                Box::<str>::from("ingress"),
+                FactVal::Text("anthropic".into())
+            ),
+        ]
+    );
+
+    let unlabelled = Plane {
+        request: vec![It::Fact(0x300, "anthropic"), It::Respond(200), It::End],
+        ..Plane::default()
+    };
+    let ran = run(&unlabelled, None, &Log::default()).unwrap();
+    assert!(
+        ran.labels.is_empty(),
+        "a plane that declares no label fact has none"
+    );
 }
 
 #[test]
@@ -692,6 +776,59 @@ fn an_exhausted_walk_tells_the_plane_and_serves_what_it_renders_else_cores_refus
         "core's own refusal: {items:?}"
     );
     assert_eq!(items.last().map(String::as_str), Some("end"));
+}
+
+/// PROOF-093-C row 154 (the piece half of far_end_tests'
+/// `a_walk_that_exhausted_with_nothing_sent_names_why_on_its_refused_piece`): the P_EXHAUSTED piece is the
+/// REFUSAL and, when the walk states why nothing was sent, one FACT(FACT_UNSENT) naming that class after it;
+/// a walk that states none hands the REFUSAL alone. The client's answer is the same either way.
+#[test]
+fn an_exhausted_piece_names_why_nothing_was_sent() {
+    use busbar_plugin_abi::fail::fact::FACT_UNSENT;
+    use busbar_plugin_abi::fail::unsent::UN_AUTH_FAILED;
+    use busbar_plugin_abi::records::{FactRec, Records};
+    let piece = |unsent: Option<u32>| {
+        let plane = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        let mut walk = Walk {
+            unsent,
+            ..Walk::default()
+        };
+        let ran = run(&plane, Some(&mut walk), &Log::default()).unwrap();
+        assert!(ran.exhausted);
+        let log = plane.piece_log.lock().unwrap().clone();
+        assert_eq!((log[0].0, log[0].2), (FROM_CORE, P_EXHAUSTED));
+        let records: Vec<(u16, Vec<u8>)> = Records::new(&log[0].3)
+            .map(|rec| {
+                let rec = rec.expect("a well-framed piece");
+                (rec.tag, rec.body.to_vec())
+            })
+            .collect();
+        (records, statuses(&ran.client))
+    };
+    let (named, named_client) = piece(Some(UN_AUTH_FAILED));
+    let (plain, plain_client) = piece(None);
+    assert_eq!(plain.len(), 1, "no class stated: the REFUSAL alone");
+    assert_eq!(plain[0].0, busbar_plugin_abi::plane::tag::REFUSAL);
+    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!(named[0], plain[0], "the REFUSAL is unchanged");
+    assert_eq!(named[1].0, busbar_plugin_abi::records::tag::FACT);
+    let fact = busbar_plugin_abi::records::Rec {
+        tag: named[1].0,
+        body: &named[1].1,
+    }
+    .pod::<FactRec>()
+    .expect("FactRec");
+    assert_eq!(
+        (fact.key, fact.value),
+        (FACT_UNSENT, u64::from(UN_AUTH_FAILED))
+    );
+    assert_eq!(
+        named_client, plain_client,
+        "the client's answer is the same"
+    );
 }
 
 #[test]
@@ -828,7 +965,7 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
         kernel_verb_only: false,
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&["tokens"]);
     usage
         .answer(
             "tokens",
@@ -865,6 +1002,174 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
         .last()
         .unwrap()
         .starts_with("cancelled"));
+}
+
+/// A unit served under plane `plane-x`, member `b`: what the books passed on, in order.
+#[derive(Default)]
+struct Laned(Mutex<Vec<String>>);
+
+impl MoneySeam for Laned {
+    fn checkpoint(&self, _: &UnitCtx, units: &[UnitCount]) -> Checkpoint {
+        let counts: Vec<(u32, u64)> = units.iter().map(|u| (u.class, u.amount)).collect();
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("checkpoint {counts:?}"));
+        Checkpoint::Continue
+    }
+    fn cancelled(&self, _: &UnitCtx, bill: &CancelBill) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("cancelled {:?}", bill.cause));
+    }
+    fn finished(&self, _: &UnitCtx) {
+        self.0.lock().unwrap().push("finished".into());
+    }
+    fn unread(&self, _: &UnitCtx, reason: ReasonCode) -> bool {
+        self.0.lock().unwrap().push(format!("unread {reason:?}"));
+        true
+    }
+    fn lane(&self, _: &UnitCtx) -> Option<String> {
+        Some(format!("plane-x{}b", crate::governance::PLANE_LANE_SEP))
+    }
+    fn abandoned(&self, _: &UnitCtx, _: Ended) {}
+}
+
+/// Every audit row as `action resource outcome`.
+#[derive(Default)]
+struct Rows(Mutex<Vec<String>>);
+
+impl AuditSink for Rows {
+    fn record(&self, action: &str, resource: &str, outcome: &'static str, _: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{action} {resource} {outcome}"));
+    }
+}
+
+/// One local-answer session whose request answer states `tokens` 5 (declared) and whose end answer
+/// states `end`, over the production unit books: what the seam took and what was audited.
+fn undeclared_session(
+    end: Vec<It>,
+) -> (Result<super::Ran, SessionError>, Vec<String>, Vec<String>) {
+    let seam = Arc::new(Laned::default());
+    let rows = Arc::new(Rows::default());
+    let money = PortMoney::new(
+        Arc::clone(&seam) as Arc<dyn MoneySeam>,
+        Arc::from(vec!["tokens".to_string()]),
+        Arc::clone(&rows) as Arc<dyn AuditSink>,
+    );
+    let ctx = UnitCtx {
+        call: busbar_contract::caps::CallId::UNBOUND,
+        key: UnitKey::new(9),
+        origin: OriginKind::Client,
+        session: None,
+        generation: Generation::FIRST,
+        admin_listener: false,
+        kernel_verb_only: false,
+    };
+    let books = UnitBooks::new(&money, &ctx, Some("alice"));
+    let plane = Plane {
+        request: vec![
+            It::Usage("tokens", 5),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        end,
+        classes: &["tokens"],
+        ..Plane::default()
+    };
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32]));
+    let refusals = CoreRefusals::new();
+    let ran = run_session(
+        &plane,
+        &req(),
+        b"{}",
+        Drive {
+            resolver: &resolver,
+            members: None,
+            send: None,
+            dialect: "openai",
+            refusals: &refusals,
+            effects: &Quiet,
+            books: &books,
+            carrier: None,
+        },
+    );
+    let taken = seam.0.lock().unwrap().clone();
+    let audited = rows.0.lock().unwrap().clone();
+    (ran, taken, audited)
+}
+
+/// NEEDS 142 (USAGE-BOUND): a report naming a class the plane did not declare is refused (the unit
+/// ends refused, nothing of that report is priced), audited once as `usage_class_undeclared` with the
+/// plane and the class, and the usage accepted before bills exactly once (P087B).
+#[test]
+fn usage_class_undeclared_is_refused_and_audited_once_with_the_plane_and_class() {
+    let (ran, taken, audited) =
+        undeclared_session(vec![It::Usage("tokens", 7), It::Usage("images", 2)]);
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::Violation(
+                crate::plane_driver::port_session::Violation::Usage(
+                    crate::plane_driver::usage::UsageInvalid::Class
+                )
+            ))
+        ),
+        "the undeclared class refused the session: {ran:?}"
+    );
+    assert_eq!(
+        taken,
+        [
+            "checkpoint [(0, 5)]",
+            "unread Unpriced",
+            "checkpoint [(0, 5)]",
+            "finished"
+        ],
+        "the accepted 5 bills once; nothing of the refused report (tokens 7, images 2) is taken"
+    );
+    let sep = crate::governance::PLANE_LANE_SEP;
+    assert_eq!(
+        audited,
+        [
+            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+        ],
+        "one undeclared row naming the plane and the class, then the unread row"
+    );
+}
+
+/// A flood of distinct undeclared classes is refused at the first: one row, for that class only,
+/// and a class past the describe's name limit is cut to it (64 bytes).
+#[test]
+fn usage_class_undeclared_flood_is_audited_once_and_the_class_is_cut_to_the_name_limit() {
+    let long: &'static str = Box::leak("x".repeat(100).into_boxed_str());
+    let mut end = vec![It::Usage(long, 1)];
+    for at in 0..100 {
+        end.push(It::Usage(
+            Box::leak(format!("flood_{at}").into_boxed_str()),
+            1,
+        ));
+    }
+    let (ran, _, audited) = undeclared_session(end);
+    assert!(ran.is_err(), "the undeclared class refused the session");
+    let undeclared: Vec<_> = audited
+        .iter()
+        .filter(|row| row.starts_with("usage_class_undeclared "))
+        .collect();
+    assert_eq!(
+        undeclared,
+        [&format!(
+            "usage_class_undeclared unit:9 plane:plane-x class:{} rejected",
+            "x".repeat(64)
+        )],
+        "audited once, the class cut to 64 bytes, no later class named"
+    );
 }
 
 #[tokio::test]
@@ -1366,6 +1671,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
         on_empty: crate::config::PolicyOnError::Reject,
         fallbacks: Vec::new(),
         strategy: Some(Arc::from("cheapest")),
+        child_dispatch: None,
     });
     let base = fixture.selected.clone();
     let context = fixture.context.clone();
@@ -1507,6 +1813,9 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
             principal: Some(Arc::new(busbar_contract::records::VirtualKey {
                 id: "over-budget".into(),
                 enabled: true,
+                allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                    crate::plane_grants::grant::ALL_ITEMS,
+                )]),
                 ..Default::default()
             })),
             depth: 0,
@@ -1522,16 +1831,16 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
     // wants ("m") is a walk the key may take: the walk resolves, so the money is what refuses.
     let request_walk = RequestWalk::new(&context).unwrap();
     let routes = {
-        use crate::config::{self, providers, Grammar};
+        use crate::config::{self, providers};
         use crate::plane_driver::provider_catalog::ProviderPlane;
-        let grammar = Grammar::empty();
+        let grammar = crate::tests::pools_grammar("seat");
         let definitions = providers::catalog_from_str(
             "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
             &grammar,
         )
         .unwrap();
         let deployment = config::deploy_from_yaml_str(
-            "providers:\n  provider: {api_key: none}\nmodels:\n  m:\n    provider: provider\n    upstream_model: wire-m\n",
+            "providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n",
             &grammar,
         )
         .unwrap();
@@ -1543,12 +1852,14 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
                 image: "image".into(),
                 dialects: ["wire".into()].into(),
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+                member_paths: vec!["/models/*".into()],
+                group_paths: vec!["/*".into()],
             }],
         )
         .unwrap();
         RequestRoutes::new(
             "seat",
-            None,
+            Some(Arc::from("pool")),
             Some(Arc::new(resolved.catalogs.remove("seat").unwrap())),
             None,
         )

@@ -40,7 +40,6 @@ async fn a_txn_that_declares_no_plan_swaps_nothing() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -126,7 +125,6 @@ async fn a_failed_persist_swaps_nothing() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -221,7 +219,6 @@ async fn concurrent_transactions_never_lose_a_swap() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -321,7 +318,6 @@ async fn cancelling_a_handler_future_does_not_release_the_mutation_domain() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -449,35 +445,20 @@ async fn plugin_install_is_serialized_by_the_mutation_domain() {
     let operator = crate::root::test_plugins::bind_operator();
     let document = serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
         "auth": { "chain": [], "admin_auth": [operator] },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document.clone(),
-        &crate::root::boot::axis_test_grammar(),
+    let (mut app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document.clone(),
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .without_overlay()
+        .without_book(),
     )
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (mut app, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        None,
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-    )
-    .await
-    .expect("the actual product builds the swap deployment");
-    limits.stage_boot();
+    .await;
     let boot_calls = app
         .governance
         .as_ref()
@@ -491,13 +472,6 @@ async fn plugin_install_is_serialized_by_the_mutation_domain() {
         .boot_in_store(None)
         .await
         .expect("the actual rate history boots before rates are committed");
-    limits
-        .keep()
-        .await
-        .expect("the booted actual rates and limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
     let dir = directory.clone();
     let calls = app
         .governance
@@ -509,11 +483,9 @@ async fn plugin_install_is_serialized_by_the_mutation_domain() {
         busbar_kernel::config::overlay::OverlayStore::from_core(calls)
             .expect("actual Store overlay"),
     );
-    let (_data, admin, handle) =
-        busbar_kernel::build_split_routers_with_limits(Arc::new(app), 1 << 20, 0, false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, admin).await });
+    let served = prepared.serve(app).await;
+    let handle = std::sync::Arc::clone(served.handle());
+    let (addr, server, _book) = served.into_parts();
     let hold = Duration::from_millis(300);
     let holder = {
         let handle = handle.clone();

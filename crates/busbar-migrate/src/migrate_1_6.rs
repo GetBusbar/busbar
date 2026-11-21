@@ -7,7 +7,11 @@
 //! (§A3 1t). `module:` values and settings bags are left as written: plugins own them (step 2).
 //!
 //! Not here, by the dead-pass rule: nothing converts a marker's input (1a refuses it) or a section a
-//! plane owns (`tools:`, `agents:`: their plane's own `migrate`).
+//! plane owns (`tools:`, `agents:`: their plane's own `migrate`). Two things are taken out of a 1.5.5
+//! `tools:` section, both core's own: its approved tool digests, which 1.6.0 keeps in core's `trust:`
+//! ([`carry_tool_approvals`]), and each registration's upstream credential (`token_exchange:`/`aud:`,
+//! `oauth:`), which 1.6.0 keeps as core's `auth` (`crate::upstream_auth_1_5`); the rest of the section
+//! is left for the plane.
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
@@ -33,13 +37,19 @@ pub(crate) fn run(
     retire_metadata_carve_outs(root, report);
     crate::retired_carriers::drop_retired(root, resolved, report);
     migrate_plugin_trust(root, resolved, report)?;
+    carry_tool_approvals(root, resolved, report);
+    crate::upstream_auth_1_5::carry(root, resolved, report)?;
     drop_overlay_selector(root, report);
-    retire_route_policy_header(root, resolved, report)?;
+    move_login_client_to_settings(root, report)?;
+    // `advanced.response_headers.route_policy` (true or false) is carried as written (owner, UD-34):
+    // 1.6.0 reads it, and core moves the block to `telemetry.response_headers` at load.
+    carry_worker_threads(root, resolved, report);
     unfold_zero_cache_write(root, resolved, report);
     drop_hostless_metadata_entries(root, resolved, report);
     price_open_units(root, facts, report)?;
     bind_ungoverned_principals(root, report);
-    crate::former_builtins::report_plugins(resolved, report);
+    keep_pool_reach(root, report);
+    crate::former_builtins::report_plugins(resolved, facts.moves.modules.as_deref(), report);
     Ok(())
 }
 
@@ -97,6 +107,163 @@ fn migrate_plugin_trust(
     Ok(())
 }
 
+/// The 1.5.5 section of tool server registrations, and the `trust:` section key their approvals are
+/// filed under in 1.6.0 (`trust.<section key>.<upstream>`, docs/configuration.md `### trust`).
+const TOOL_SECTION: &str = "tools";
+/// The members of a 1.5.5 `tools:` section that are not a registration.
+pub(crate) const TOOL_SECTION_MEMBERS: [&str; 6] = [
+    "hooks",
+    "upstream_credentials",
+    "endpoint",
+    "routes",
+    "pools",
+    "usage_observations",
+];
+/// A 1.5.5 registration's approved tools, and each tool's approved digest within it.
+const TOOL_APPROVALS: &str = "tools_allow";
+const TOOL_DIGEST: &str = "schema_hash";
+/// A 1.5.5 registration's pin, and the out-of-band key its authenticity root is (absent: no root).
+const TOOL_PIN: &str = "pin";
+const TOOL_PIN_KEY: &str = "key";
+/// Core's approvals section, and the item digests of one upstream's approval.
+const TRUST: &str = "trust";
+const TRUST_ITEMS: &str = "items";
+
+/// 1.5.5 approved a tool at `tools.<server>.tools_allow.<tool>.schema_hash`; 1.6.0 keeps every
+/// approval in core's trust, `trust.tools.<server>.items.<tool>`, the one place core's Approve reads,
+/// and the old slot is no approval. Each digest moves, as written; decided on the resolved value:
+///
+/// - a `sha256:` digest is filed there. An approval already held there is the operator's in core's
+///   home and is kept; the 1.5.5 digest is removed and reported, never written over it.
+/// - at a registration with no authenticity root (no `pin.key`, `unpinned`) 1.5.5 approved nothing:
+///   removed and reported, never filed.
+/// - a blank one approved nothing and is removed.
+/// - any other text matched no tool 1.5.5 was offered, so it approved nothing: removed and reported.
+///   The tool stays allowed and is refused until it is approved, as it was.
+///
+/// Nothing is refused and nothing is served that 1.5.5 did not serve. A current section (`format:`
+/// written) is the plane's and is left as written. The report names places, never a digest.
+fn carry_tool_approvals(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
+    let Some(Value::Map(section)) = root.get_key(TOOL_SECTION) else {
+        return;
+    };
+    if section.contains_key("format") {
+        return;
+    }
+    let mut approvals: Vec<(String, String, Value)> = Vec::new();
+    for (server, def) in section {
+        let (Some(server), Value::Map(def)) = (server.as_str(), def) else {
+            continue;
+        };
+        if TOOL_SECTION_MEMBERS.contains(&server) {
+            continue;
+        }
+        let Some(Value::Map(allowed)) = def.get_key(TOOL_APPROVALS) else {
+            continue;
+        };
+        for (tool, entry) in allowed {
+            let (Some(tool), Value::Map(entry)) = (tool.as_str(), entry) else {
+                continue;
+            };
+            if let Some(written) = entry.get_key(TOOL_DIGEST) {
+                approvals.push((server.to_owned(), tool.to_owned(), written.clone()));
+            }
+        }
+    }
+    for (server, tool, written) in approvals {
+        let old = format!("{TOOL_SECTION}.{server}.{TOOL_APPROVALS}.{tool}.{TOOL_DIGEST}");
+        let new = format!("{TRUST}.{TOOL_SECTION}.{server}.{TRUST_ITEMS}.{tool}");
+        let registration = resolved.at(TOOL_SECTION).at(server.as_str());
+        let digest = registration
+            .at(TOOL_APPROVALS)
+            .at(tool.as_str())
+            .at(TOOL_DIGEST)
+            .as_str()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        // 1.5.5 approved nothing at a registration with no authenticity root (a pin with no key):
+        // its digests move nowhere, or 1.6.0 would serve what 1.5.5 refused.
+        let rooted = registration
+            .at(TOOL_PIN)
+            .at(TOOL_PIN_KEY)
+            .as_str()
+            .is_some_and(|key| !key.trim().is_empty());
+        // A blank digest approved nothing: it is removed, and nothing moves.
+        let approved = busbar_kernel::trust::plane_book::digest_of(&digest).is_some();
+        if approved && !rooted {
+            report.push(format!(
+                "{old} removed: `{TOOL_SECTION}.{server}` has no authenticity root \
+                 (`{TOOL_PIN}.{TOOL_PIN_KEY}`), so 1.5.5 approved nothing there; the tool stays \
+                 allowed and is refused until the registration is pinned and the tool approved at \
+                 `{new}`"
+            ));
+        } else if approved {
+            let Some(items) = trust_items(root, &server) else {
+                report.push(format!(
+                    "{old} kept: `{TRUST}.{TOOL_SECTION}.{server}` is written as something other \
+                     than a mapping, so the approval cannot be filed at `{new}`, the only place \
+                     1.6.0 approves the tool"
+                ));
+                continue;
+            };
+            if items.contains_key(tool.as_str()) {
+                report.push(format!(
+                    "{old} removed: `{new}` already holds the operator's approval in core's \
+                     trust, which 1.6.0 reads and keeps"
+                ));
+            } else {
+                items.push((Value::from(tool.as_str()), written));
+                report.push(format!(
+                    "{old} moved to `{new}`: 1.6.0 keeps tool approvals in core's trust"
+                ));
+            }
+        } else if !digest.is_empty() {
+            report.push(format!(
+                "{old} removed: it is not a `sha256:` digest, so it approved nothing; the tool \
+                 stays allowed and is refused until it is approved at `{new}`"
+            ));
+        }
+        remove_tool_digest(root, &server, &tool);
+    }
+}
+
+/// `trust.tools.<server>.items`, each level created when absent; `None` when one is written as
+/// something other than a mapping (the boot's strict parse names it).
+fn trust_items<'a>(root: &'a mut Pairs, server: &str) -> Option<&'a mut Pairs> {
+    if root.get_key(TRUST).is_none() {
+        crate::patch::schema_insert(root, TRUST, Value::Map(Pairs::new()));
+    }
+    let mut at: &mut Pairs = root;
+    for key in [TRUST, TOOL_SECTION, server, TRUST_ITEMS] {
+        let slot = at.entry_or_insert_with(key, || Value::Map(Pairs::new()));
+        if slot.is_null() {
+            *slot = Value::Map(Pairs::new());
+        }
+        let Value::Map(inner) = slot else {
+            return None;
+        };
+        at = inner;
+    }
+    Some(at)
+}
+
+/// Remove `tools.<server>.tools_allow.<tool>.schema_hash`, keeping the tool allowed.
+fn remove_tool_digest(root: &mut Pairs, server: &str, tool: &str) {
+    let Some(section) = mapping_mut(root, TOOL_SECTION) else {
+        return;
+    };
+    let Some(def) = mapping_mut(section, server) else {
+        return;
+    };
+    let Some(allowed) = mapping_mut(def, TOOL_APPROVALS) else {
+        return;
+    };
+    if let Some(entry) = mapping_mut(allowed, tool) {
+        remove_kept(entry, TOOL_DIGEST);
+    }
+}
+
 /// Remove `key`, keeping the order of the rest (the patch writer never reorders an entry).
 pub(crate) fn remove_kept(m: &mut Pairs, key: &str) -> Option<Value> {
     let at = m.iter().position(|(k, _)| k.as_str() == Some(key))?;
@@ -108,6 +275,82 @@ fn mapping_mut<'a>(m: &'a mut Pairs, key: &str) -> Option<&'a mut Pairs> {
         Some(Value::Map(inner)) => Some(inner),
         _ => None,
     }
+}
+
+/// The 1.5.5 login client keys under `identity-providers.<name>.browser_login`.
+const LOGIN_CLIENT_KEYS: [&str; 2] = ["client_id", "client_secret"];
+
+/// 1.5.5's hosted-login client credentials (`identity-providers.<name>.browser_login.client_id` /
+/// `.client_secret`) are the auth instance's own settings in 1.6.0 (KR-I9): core keeps no login
+/// client key. Each moves, as written (a secret stays the same reference, never resolved), into the
+/// definition's `settings`; the `browser_login` block stays, since its presence is the hosted-login
+/// button. A `settings` key of the same name that already holds the same value is kept; one that
+/// holds a different value is refused, naming the definition and the key, never a value, because
+/// either choice would silently change which client signs in.
+fn move_login_client_to_settings(
+    root: &mut Pairs,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(defs) = mapping_mut(root, "identity-providers") else {
+        return Ok(());
+    };
+    for (name, def) in defs.iter_mut() {
+        let Value::Map(def) = def else {
+            continue;
+        };
+        let name = name.as_str().unwrap_or_default();
+        let Some(login) = mapping_mut(def, "browser_login") else {
+            continue;
+        };
+        let moving: Vec<(&str, Value)> = LOGIN_CLIENT_KEYS
+            .iter()
+            .filter_map(|key| login.get_key(*key).map(|value| (*key, value.clone())))
+            .collect();
+        if moving.is_empty() {
+            continue;
+        }
+        if let Some(settings) = def.get_key("settings") {
+            if !settings.is_null() && settings.as_mapping().is_none() {
+                return Err(Refusal::Config(format!(
+                    "identity-providers.{name}.settings must be a mapping to receive the login \
+                     client keys that 1.6.0 reads there"
+                )));
+            }
+            for (key, value) in &moving {
+                if settings.get(*key).is_some_and(|held| held != value) {
+                    return Err(Refusal::Config(format!(
+                        "identity-providers.{name}: browser_login.{key} and settings.{key} differ; \
+                         1.6.0 reads the login client only from settings: keep one value under \
+                         settings.{key} and remove browser_login.{key}"
+                    )));
+                }
+            }
+        }
+        if let Some(login) = mapping_mut(def, "browser_login") {
+            for key in LOGIN_CLIENT_KEYS {
+                remove_kept(login, key);
+            }
+        }
+        if def.get_key("settings").is_some_and(Value::is_null) {
+            def.insert_key("settings", Value::Map(Pairs::new()));
+        }
+        let Value::Map(settings) =
+            def.entry_or_insert_with("settings", || Value::Map(Pairs::new()))
+        else {
+            continue;
+        };
+        for (key, value) in moving {
+            report.push(format!(
+                "identity-providers.{name}.browser_login.{key} moved to \
+                 identity-providers.{name}.settings.{key}: the login client is the auth \
+                 instance's own setting in 1.6.0"
+            ));
+            if !settings.contains_key(key) {
+                settings.insert_key(key, value);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `config.overlay` selected 1.5.5's overlay file; the fold (1b, 1c) has read it by now, and 1.6.0
@@ -124,46 +367,24 @@ fn drop_overlay_selector(root: &mut Pairs, report: &mut Vec<String>) {
     }
 }
 
-/// The remedy a 1.5.5 config that turned the route-policy headers on is refused with.
-pub(crate) const ROUTE_POLICY_REMOVED: &str =
-    "`advanced.response_headers.route_policy` was removed \
-     in 1.6.0: Busbar no longer names the routing policy or member in response headers. The \
-     deciding policy and the answering member are on the unit record (`GET \
-     /api/v1/admin/records`, `hooks` and the attempt's member). Delete the key.";
-
-/// `advanced.response_headers.route_policy` is removed in 1.6.0 (DES-NATIVE-HOOKS-PARITY r3 §C,
-/// ARC-5). The overlay is already folded in, so this covers config.yaml and the settings overlay
-/// alike. `false` (the 1.5.5 default, no header) is dropped and reported; `true` refuses the boot
-/// with the remedy, since 1.6.0 can no longer emit what the operator turned on. Decided on the
-/// resolved value.
-fn retire_route_policy_header(
-    root: &mut Pairs,
-    resolved: &Value,
-    report: &mut Vec<String>,
-) -> Result<(), Refusal> {
-    let Some(value) = resolved
-        .at("advanced")
-        .at("response_headers")
-        .get("route_policy")
-    else {
-        return Ok(());
-    };
-    if value.as_bool() != Some(false) {
-        return Err(Refusal::Config(ROUTE_POLICY_REMOVED.into()));
+/// `advanced.worker_threads` is carried unchanged: 1.6.0 reads a positive count as 1.5.5 did. The
+/// one value 1.5.5 ran differently is `0`, which it warned about and ignored (running the default
+/// count) and 1.6.0 refuses; it is removed and reported, so the default count runs as before.
+/// Decided on the resolved value (a `${WORKERS}` that resolves to 0 is the same value).
+fn carry_worker_threads(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
+    if resolved.at("advanced").at("worker_threads").as_u64() != Some(0) {
+        return;
     }
-    let Some(headers) = mapping_mut(root, "advanced")
-        .and_then(|advanced| mapping_mut(advanced, "response_headers"))
-    else {
-        return Ok(());
-    };
-    if remove_kept(headers, "route_policy").is_some() {
-        report.push(
-            "advanced.response_headers.route_policy: false removed; 1.6.0 names no routing policy \
-             or member in a response header"
-                .into(),
-        );
+    if let Some(advanced) = mapping_mut(root, "advanced") {
+        if remove_kept(advanced, "worker_threads").is_some() {
+            report.push(
+                "advanced.worker_threads: 0 removed (1.5.5 ignored it and ran the default worker \
+                 count; 1.6.0 refuses 0); the default count, one data worker per CPU core the \
+                 process may use, runs as before"
+                    .into(),
+            );
+        }
     }
-    Ok(())
 }
 
 /// A root `rate_card.<model>.cache_write_utok: 0` is the 1.5.5 spelling of "no separate write
@@ -307,6 +528,28 @@ pub(crate) fn escape_control(text: &str) -> String {
         .collect()
 }
 
+/// 1.5.5's card priced an omitted `cache_write_utok` at the lane's `input_utok` (docs/configuration.md
+/// `rate_card`). Before the card moves to a plane's own card, where an unpriced class is not
+/// defaulted, that rate is written out on every lane that omits it, the input's value as written
+/// (a reference stays a reference), so no figure changes. One line per lane.
+pub(crate) fn spell_write_rate(card: &mut Pairs, report: &mut Vec<String>) {
+    for (lane, entry) in card.iter_mut() {
+        let Value::Map(fields) = entry else { continue };
+        if fields.contains_key("cache_write_utok") {
+            continue;
+        }
+        let Some(input) = fields.get_key("input_utok").cloned() else {
+            continue;
+        };
+        fields.insert_key("cache_write_utok", input);
+        report.push(format!(
+            "rate_card.{}.cache_write_utok: written at input_utok, the rate 1.5.5 billed cache \
+             writes at when the lane named none",
+            escape_control(lane.as_str().unwrap_or_default())
+        ));
+    }
+}
+
 /// A write tier's rate key and, when exact, the rate value and its rendering.
 type WriteRate = (&'static str, Option<(Value, String)>);
 
@@ -339,7 +582,13 @@ fn write_unit_rate(lane: &str, entry: &Pairs, missing: &[&str]) -> Result<WriteR
         }
         return Err(refusal);
     }
-    let rate = source
+    Ok((key, exact_rate(source)))
+}
+
+/// A card rate (micro-units per unit) as the exact `UnitRate` value the 1.6.0 card holds, and its
+/// rendering; `None` when it is not a number the card can hold exactly.
+pub(crate) fn exact_rate(source: &Value) -> Option<(Value, String)> {
+    source
         .as_f64()
         .and_then(busbar_kernel_ledger::cost::representable_nano_rate)
         .map(busbar_kernel_ledger::cost::UnitRate::from_nanos)
@@ -352,8 +601,7 @@ fn write_unit_rate(lane: &str, entry: &Pairs, missing: &[&str]) -> Result<WriteR
                     .unwrap_or_default(),
             };
             (value, shown)
-        });
-    Ok((key, rate))
+        })
 }
 
 /// 1.6.0 requires every billable unit of the fallback plane to be priced; a 1.5.5 lane billed the
@@ -435,9 +683,55 @@ fn price_open_units(
     Ok(())
 }
 
+/// The 1.5.5 grant key a role binding and a stored key carried; 1.5.5 judged no other kind.
+pub(crate) const POOL_GRANT: &str = "allowed_pools";
+/// The 1.6.0 spelling of "every item of the kind".
+pub(crate) const EVERY: &str = "*";
+
+/// KEY ACCESS = DENY BY DEFAULT (owner, ARCH-DECISIONS.md §7): in 1.6.0 a binding with no
+/// `allowed_*` reaches nothing, and in 1.5.5 (only the LLM plane) an omitted `allowed_pools` was
+/// every pool. Each role binding that states none gains `allowed_pools: ["*"]`, so it reaches what it
+/// reached; a stated list is kept exactly, and no other kind is written. One line names them all.
+fn keep_pool_reach(root: &mut Pairs, report: &mut Vec<String>) {
+    let Some(bindings) =
+        mapping_mut(root, "auth").and_then(|auth| mapping_mut(auth, "role_bindings"))
+    else {
+        return;
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for (provider, roles) in bindings.iter_mut() {
+        let (Some(provider), Value::Map(roles)) = (provider.as_str(), roles) else {
+            continue;
+        };
+        for (role, binding) in roles.iter_mut() {
+            let (Some(role), Value::Map(fields)) = (role.as_str(), binding) else {
+                continue;
+            };
+            if fields.contains_key(POOL_GRANT) {
+                continue;
+            }
+            fields.insert_key(POOL_GRANT, Value::Array(vec![Value::from(EVERY)]));
+            kept.push(format!(
+                "{}.\"{}\"",
+                escape_control(provider),
+                escape_control(role)
+            ));
+        }
+    }
+    if !kept.is_empty() {
+        report.push(format!(
+            "auth.role_bindings: `{POOL_GRANT}: [\"{EVERY}\"]` written on {} (no `{POOL_GRANT}` on \
+             1.5.5 meant every pool, and 1.6.0 grants nothing a binding does not name); review and \
+             narrow them",
+            kept.join(", ")
+        ));
+    }
+}
+
 /// 1.5.5 admitted a principal of a non-`keys` chain provider with no grant; 1.6.0 refuses one
-/// (401) unless a binding grants it. Each such provider gains an empty `"*"` binding, which keeps
-/// 1.5.5's access, unless it has one.
+/// (401) unless a binding grants it. Each such provider gains a `"*"` binding granting every pool
+/// (`allowed_pools: ["*"]`: a binding that names no grant reaches nothing, ARCH-DECISIONS §7), which
+/// keeps 1.5.5's access, unless it has one.
 fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
     let role = busbar_kernel::config::auth::UNGOVERNED_ROLE;
     let Some(auth) = mapping_mut(root, "auth") else {
@@ -467,16 +761,19 @@ fn bind_ungoverned_principals(root: &mut Pairs, report: &mut Vec<String>) {
             continue;
         }
         let had_roles = !table.is_empty();
-        table.insert_key(role, Value::Map(Pairs::new()));
+        let mut every_pool = Pairs::new();
+        every_pool.insert_key(POOL_GRANT, Value::Array(vec![Value::from(EVERY)]));
+        table.insert_key(role, Value::Map(every_pool));
         let who = if had_roles {
             "a principal it identifies that asserts no roles"
         } else {
             "every principal it identifies"
         };
         report.push(format!(
-            "auth.role_bindings.{provider}.\"{role}\": added an empty binding (every pool, no \
-             group, no budget). 1.5.5 admitted {who} with no grant; 1.6.0 refuses such a principal \
-             (401) unless a binding grants it, and this binding keeps 1.5.5's access"
+            "auth.role_bindings.{provider}.\"{role}\": added a binding granting every pool (no \
+             group, no budget). 1.5.5 admitted {who} with no grant; 1.6.0 refuses \
+             such a principal (401) unless a binding grants it, and a binding that names no grant \
+             reaches nothing, so this binding keeps 1.5.5's access"
         ));
         report.push(
             busbar_kernel::diagnostics::coded::migrate_ungoverned_binding_added(

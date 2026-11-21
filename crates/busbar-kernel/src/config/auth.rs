@@ -60,9 +60,8 @@ pub struct IdentityProviderCfg {
     #[serde(default)]
     pub token: Option<SecretRef>,
     /// HOSTED-LOGIN parameters (freeze blocker). The 1.5.2 `auth.methods:` block FOLDED into this
-    /// definition: `browser_login` is inherently per-provider (a client id/secret belongs to ONE
-    /// IdP registration), so a separate parallel map was duplicate structure whose two halves could
-    /// disagree. PRESENCE of this block is what puts a button on the hosted login page; a provider
+    /// definition: `browser_login` is inherently per-provider, so a separate parallel map was
+    /// duplicate structure whose two halves could disagree. PRESENCE of this block is what puts a button on the hosted login page; a provider
     /// without it is headless-only (still usable via `POST /auth/token`).
     #[serde(default)]
     pub browser_login: Option<BrowserLoginCfg>,
@@ -144,10 +143,7 @@ impl IdentityProviderCfg {
             module: &self.module,
             max_admin_scope: &self.max_admin_scope,
             token: self.token.as_ref().map(|value| value.authoring(seal)),
-            browser_login: self
-                .browser_login
-                .as_ref()
-                .map(|value| value.authoring(seal)),
+            browser_login: self.browser_login.as_ref(),
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
             provisioning: self.provisioning.as_ref(),
@@ -222,9 +218,9 @@ impl AuthChainEntry {
 /// An unbound role grants NOTHING (fail closed). Limits live on the bound `group`, never here.
 ///
 /// Unknown keys are refused at parse, as `deny_unknown_fields` refused them: the one family of
-/// keys beyond the named fields is a plane grant (`allowed_{kind}s`, a list of names), held in
-/// [`RoleBindingCfg::plane_grants`]; whether an installed plane declares its kind is validation's
-/// to say (`config_validate`).
+/// keys beyond the named fields is a plane grant (`allowed_<root term>`, a list of names), held in
+/// [`RoleBindingCfg::plane_grants`]; whether a loaded plane declares that root term is
+/// validation's to say (`config_validate`).
 #[derive(Debug, Deserialize, Serialize, Clone, Default, PartialEq)]
 pub struct RoleBindingCfg {
     /// DATA-PLANE grant: pools this role may target. OMITTED = ALL pools;
@@ -253,8 +249,9 @@ pub struct RoleBindingCfg {
     /// (fail closed: a typo'd verb must never sit inert while the operator believes it granted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verbs: Option<busbar_contract::json::Value>,
-    /// DATA-PLANE grants of the plane-declared scope kinds (W9), each under its frozen wire field
-    /// `allowed_{kind}s` (a tool plane's server and tool kinds, an agent plane's `agent`, ...) and
+    /// DATA-PLANE grants of the plane-declared scope kinds (W9), each under its plane's grant name
+    /// `allowed_<root term>` (`allowed_tools`, `allowed_agents`, ...: the root term as the plane
+    /// declares it, never pluralised by core; it grants every kind that plane declares) and
     /// three-state exactly as `allowed_pools` is, read as ONE grant with it
     /// ([`RoleBindingCfg::scope_grant`]). Empty (no such field) on every 1.5.5 binding, and then
     /// serialized as nothing.
@@ -268,14 +265,37 @@ fn plane_grant_fields<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
+    plane_grants_beside(de, "`allowed_pools`, `group`, `admin_scope`, `verbs`")
+}
+
+/// A mint ceiling's plane grants: the keys beyond its named fields (see [`plane_grants_beside`]).
+fn ceiling_grant_fields<'de, D>(
+    de: D,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    plane_grants_beside(de, "`max_ttl`, `allowed_pools`, `binding_modes`")
+}
+
+/// The plane grants (`allowed_<root term>`, each a list of names) among the keys a struct leaves
+/// beyond its named fields `own`. Any other key is refused, naming `own`, as `deny_unknown_fields`
+/// refused it: a typo'd key must fail the parse, never sit inert.
+fn plane_grants_beside<'de, D>(
+    de: D,
+    own: &str,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
     use serde::de::Error as _;
     let raw = std::collections::BTreeMap::<String, busbar_contract::json::Value>::deserialize(de)?;
     let mut grants = std::collections::BTreeMap::new();
     for (field, value) in raw {
-        if crate::governance::plane_grant_kind(&field).is_none() {
+        if !crate::governance::is_plane_grant_field(&field) {
             return Err(D::Error::custom(format!(
-                "unknown field `{field}`, expected one of `allowed_pools`, `group`, \
-                 `admin_scope`, `verbs`, or a plane grant `allowed_<kind>s`"
+                "unknown field `{field}`, expected one of {own}, or a plane grant \
+                 `allowed_<root term>`"
             )));
         }
         let names = value
@@ -305,21 +325,44 @@ pub enum VerbGrant {
     Named(Vec<String>),
 }
 
+/// One kind's grant out of a binding's fields (its plane's `allowed_<root term>`), three-state: `None` = the field is absent
+/// (every value of the kind), `Some([])` = none, `Some(list)` = exactly those. The kind is a
+/// plane-declared resource kind; core reads every kind the same way.
+fn kind_grant<'a>(
+    kind: &str,
+    allowed_pools: &'a Option<Vec<String>>,
+    plane_grants: &'a std::collections::BTreeMap<String, Vec<String>>,
+) -> Option<&'a [String]> {
+    let field = crate::plane_grants::grant::grant_field(kind)?;
+    match field.as_str() {
+        "allowed_pools" => allowed_pools.as_deref(),
+        _ => plane_grants.get(&field).map(Vec::as_slice),
+    }
+}
+
 impl RoleBindingCfg {
+    /// This binding's grant of one plane-declared resource kind (its plane's `allowed_<root term>`), read the same
+    /// way for every kind. See [`kind_grant`].
+    pub fn kind_grant(&self, kind: &str) -> Option<&[String]> {
+        kind_grant(kind, &self.allowed_pools, &self.plane_grants)
+    }
+
     pub fn scope_grant(&self) -> Option<Vec<busbar_contract::records::ScopeRef>> {
         let plane = (!self.plane_grants.is_empty()).then(|| {
             self.plane_grants
                 .iter()
                 .filter_map(|(field, names)| {
-                    crate::governance::plane_grant_kind(field).map(|kind| (kind, names))
+                    crate::governance::plane_grant_kinds(field).map(|kinds| (kinds, names))
                 })
-                .flat_map(|(kind, names)| {
-                    names
-                        .iter()
-                        .map(move |value| busbar_contract::records::ScopeRef {
-                            kind: kind.clone(),
-                            value: value.clone(),
-                        })
+                .flat_map(|(kinds, names)| {
+                    kinds.into_iter().flat_map(move |kind| {
+                        names
+                            .iter()
+                            .map(move |value| busbar_contract::records::ScopeRef {
+                                kind: kind.clone(),
+                                value: value.clone(),
+                            })
+                    })
                 })
                 .collect()
         });
@@ -388,21 +431,33 @@ impl BindingMode {
 /// DELEGATED minter holding that role may ever mint — the config-side DEFINITION of the ceiling whose
 /// CORE-SIDE enforcement (`MintPolicy::check_mint`, `admin/mod.rs`) mitigates the compromised-app-admin
 /// threat (review H2/H3). All fields optional; an omitted ceiling for a role imposes no additional cap here.
-/// `deny_unknown_fields`: a typo'd cap key must fail boot, never silently widen the ceiling.
+/// Unknown keys are refused at parse, as `deny_unknown_fields` refused them (a typo'd cap key must
+/// fail boot, never silently widen the ceiling): the one family of keys beyond the named fields is a
+/// plane grant (`allowed_<root term>`), held in [`MintCeilingCfg::plane_grants`].
+///
+/// The grant cap is one grammar for every kind (`governance::mint_policy::RoleCeiling`): a ceiling
+/// stating no grant field caps no grant; a ceiling stating any grant field (`allowed_pools` or a
+/// plane grant) allows only the kinds those fields grant and, under each, only the listed names
+/// (`[]` = none, `["*"]` = every name of the kind).
 #[derive(Debug, Deserialize, Clone, Default, PartialEq, Serialize)]
-#[serde(deny_unknown_fields, default)]
+#[serde(default)]
 pub struct MintCeilingCfg {
     /// The longest TTL this role may mint, a duration string (`"7d"`, `"24h"`, …) parsed by
     /// `parse_duration_secs`. Absent ⇒ no ceiling-specific cap (the block-level `max_ttl` still applies).
     pub max_ttl: Option<String>,
-    /// The pools this role may mint tokens against — 3-state, matching `allowed_pools` everywhere:
-    /// OMITTED (`None`) = ALL pools; explicit `[]` = NO pools; `[list]` = exactly those. The ceiling
-    /// is an upper bound: an enforced mint must request a subset.
+    /// The pool grant this role may mint against, the `pools` root term's `allowed_<root term>`,
+    /// capped as every other grant field is (see the type's doc).
     pub allowed_pools: Option<Vec<String>>,
     /// The binding modes this role may mint. Absent ⇒ the block-level `binding_modes` applies. Present,
     /// it narrows the block-level list: every entry must be one the block-level list allows (refused
     /// at validation), and a mint must satisfy both.
     pub binding_modes: Option<Vec<BindingMode>>,
+    /// The plane grants this role may mint against, each under its plane's grant name
+    /// `allowed_<root term>` exactly as a role binding writes it ([`RoleBindingCfg::plane_grants`]).
+    /// Whether a loaded plane declares that root term is validation's to say (`config_validate`).
+    /// Empty on every 1.5.5 ceiling, and then serialized as nothing.
+    #[serde(flatten, deserialize_with = "ceiling_grant_fields")]
+    pub plane_grants: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// The `auth.policy:` block (1.6.0, ADDITIVE) — operator-authored token-mint POLICY, the config half
@@ -435,60 +490,26 @@ pub struct AuthPolicyCfg {
 
 /// Per-provider browser-login parameters (`identity-providers.<name>.browser_login:`). PRESENCE of
 /// this block is what makes a provider show a button on the hosted login page; a provider WITHOUT it
-/// is headless-only (still usable via `POST /auth/token`). Names the confidential-client secret the
-/// plugin is lent at `open` for its own code→token exchange (the host keeps none of it; see
-/// `client_secret`). `deny_unknown_fields`: a typo here (e.g. `client_secrets:`) must fail boot, not
-/// silently disable the button.
-#[derive(Debug, Deserialize, Clone, PartialEq)]
+/// is headless-only (still usable via `POST /auth/token`). `deny_unknown_fields`: a typo here must
+/// fail boot, not silently disable the button.
+///
+/// The login client's own credentials (`client_id`, `client_secret`) are NOT core keys (KR-I9,
+/// KA-F49): they are the auth instance's settings (`identity-providers.<name>.settings`), which the
+/// plugin declares and core resolves like any other settings secret. A `client_id`/`client_secret`
+/// written here is refused as an unknown field naming the key; the upgrade from 1.5.5 moves both into
+/// the definition's `settings`.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserLoginCfg {
-    /// The OAuth/OIDC confidential-client secret, a SECRET REFERENCE. OPTIONAL: only the REDIRECT
-    /// (OAuth-family) flow is a confidential client that needs one — a CREDENTIAL method (LDAP/AD-bind)
-    /// has none. Enforced per the method's `login_kind` at build (`login_kind == Redirect` ⇒ REQUIRED;
-    /// `== Credential` ⇒ must be ABSENT). Resolved and LENT to the plugin at `open` (the Statement's
-    /// `client_secret` secret reference), which makes its own token exchange with it; the host keeps
-    /// none of it.
-    #[serde(default)]
-    pub client_secret: Option<SecretRef>,
-    /// The OAuth client id advertised on the authorize URL. Optional here (an IdP-specific plugin may
-    /// carry its own); shown on the login button when present.
-    #[serde(default)]
-    pub client_id: Option<String>,
     /// This provider's per-account failure ceiling for credential sign-in (1..=100), overriding
     /// `auth.login_limits.per_account.max_failures`. Set it below the directory's lockout
     /// threshold: `max_failures × ceil(directory reset window / failure_window) < threshold`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_failures: Option<u32>,
     /// This provider's failure window (`15m`, `1h`; 1m..=24h), overriding
     /// `auth.login_limits.per_account.window`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_window: Option<String>,
-}
-impl BrowserLoginCfg {
-    /// Borrow the exact authoring representation under concrete kernel authority.
-    pub fn authoring<'a>(
-        &'a self,
-        seal: &'a busbar_contract::caps::KernelSeal,
-    ) -> impl Serialize + 'a {
-        #[derive(Serialize)]
-        struct View<'a, F0: Serialize> {
-            client_secret: F0,
-            client_id: &'a Option<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            max_failures: &'a Option<u32>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            failure_window: &'a Option<String>,
-        }
-        View {
-            client_secret: self
-                .client_secret
-                .as_ref()
-                .map(|value| value.authoring(seal)),
-            client_id: &self.client_id,
-            max_failures: &self.max_failures,
-            failure_window: &self.failure_window,
-        }
-    }
 }
 
 /// One RESOLVED hosted-login method — the projection of an `identity-providers:` definition that
@@ -520,10 +541,7 @@ impl AuthMethodCfg {
         }
         View {
             module: &self.module,
-            browser_login: self
-                .browser_login
-                .as_ref()
-                .map(|value| value.authoring(seal)),
+            browser_login: self.browser_login.as_ref(),
             settings: self.settings.authoring(seal),
         }
     }
@@ -573,6 +591,9 @@ pub struct AuthDeployCfg {
     /// Core-owned outbound credential custody policy (IF §12.18).
     #[serde(default)]
     pub outbound: OutboundCredentialCfg,
+    /// The bounds on unused one-time tokens (see [`OneTimeTokensCfg`]). Absent: the defaults.
+    #[serde(default)]
+    pub one_time_tokens: OneTimeTokensCfg,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -606,6 +627,38 @@ impl OutboundCredentialCfg {
             mint_deadline_s: self.mint_deadline_s,
             max_keys_per_instance: self.max_keys_per_instance,
             max_hold_s: self.max_hold_s,
+        }
+        .checked()
+    }
+}
+
+/// `auth.one_time_tokens`: the bounds on unused one-time tokens core's native issuer holds. The bound
+/// always applies; the defaults (256 per key, 4,096 per node) are the 1.6 ticket custody's
+/// (ed9b07727e). Checked at load: each at least 1, the per-key bound within the per-node one.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct OneTimeTokensCfg {
+    /// The most unused one-time tokens one issuer key holds on one node.
+    pub max_unused_per_key: u32,
+    /// The most unused one-time tokens one node holds across every key.
+    pub max_unused_per_node: u32,
+}
+
+impl Default for OneTimeTokensCfg {
+    fn default() -> Self {
+        let caps = crate::auth::native_ticket::TicketCaps::DEFAULT;
+        Self {
+            max_unused_per_key: u32::try_from(caps.per_key).unwrap_or(u32::MAX),
+            max_unused_per_node: u32::try_from(caps.per_node).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+impl OneTimeTokensCfg {
+    pub fn resolve(self) -> Result<crate::auth::native_ticket::TicketCaps, &'static str> {
+        crate::auth::native_ticket::TicketCaps {
+            per_key: usize::try_from(self.max_unused_per_key).unwrap_or(usize::MAX),
+            per_node: usize::try_from(self.max_unused_per_node).unwrap_or(usize::MAX),
         }
         .checked()
     }
@@ -716,6 +769,7 @@ impl Default for AuthDeployCfg {
             login_limits: LoginLimitsCfg::default(),
             verdict_cache: VerdictCacheCfg::default(),
             outbound: OutboundCredentialCfg::default(),
+            one_time_tokens: OneTimeTokensCfg::default(),
         }
     }
 }
@@ -729,6 +783,8 @@ pub struct AuthCfg {
     pub unknown_key_refresh_s: u64,
     /// The authored native verifier cache policy, retained for config round trips.
     pub verdict_cache: VerdictCacheCfg,
+    /// `auth.one_time_tokens` as written, retained for config round trips (checked into `Min3Config`).
+    pub one_time_tokens: OneTimeTokensCfg,
     /// Whether guarded admin mutations require `If-Match`; copied from the direct `auth` key.
     pub require_if_match: Option<bool>,
     /// The key-signing key: a SECRET REFERENCE resolving to the ed25519 signing key busbar
@@ -771,6 +827,7 @@ impl AuthCfg {
             outbound: &'a OutboundCredentialCfg,
             unknown_key_refresh_s: u64,
             verdict_cache: &'a VerdictCacheCfg,
+            one_time_tokens: &'a OneTimeTokensCfg,
             require_if_match: &'a Option<bool>,
             signing_key: F0,
             chain: F1,
@@ -784,6 +841,7 @@ impl AuthCfg {
             outbound: &self.outbound,
             unknown_key_refresh_s: self.unknown_key_refresh_s,
             verdict_cache: &self.verdict_cache,
+            one_time_tokens: &self.one_time_tokens,
             require_if_match: &self.require_if_match,
             signing_key: self.signing_key.as_ref().map(|value| value.authoring(seal)),
             chain: self
@@ -814,6 +872,7 @@ impl AuthCfg {
             outbound: OutboundCredentialCfg::default(),
             unknown_key_refresh_s: 30,
             verdict_cache: VerdictCacheCfg::default(),
+            one_time_tokens: OneTimeTokensCfg::default(),
             require_if_match: None,
             signing_key: None,
             chain: vec![],
@@ -836,11 +895,44 @@ impl AuthCfg {
     /// The 1.5 `token:` on the operator-backed entry, if any: refused by validation (OPERATOR-FROM-
     /// ADMITTED-AUTH §3.5) and kept only as the 1.5 migration source. Nothing at runtime reads it.
     pub fn operator_token_ref(&self) -> Option<&SecretRef> {
+        self.operator_token().map(|(_, reference)| reference)
+    }
+
+    /// [`Self::operator_token_ref`] with the provider name of the entry that holds it (its
+    /// `identity-providers:` key), so a refusal over the reference names the instance, never its source.
+    pub fn operator_token(&self) -> Option<(&str, &SecretRef)> {
         self.admin_auth
             .iter()
             .chain(self.chain.iter())
             .find(|e| names_operator(&e.module))
-            .and_then(|e| e.token.as_ref())
+            .and_then(|e| e.token.as_ref().map(|token| (e.name.as_str(), token)))
+    }
+
+    /// The request fields core's built-in `keys` reader takes a core-issued key from: the data
+    /// chain's `keys` entry's `settings.carriers` (a list of lowercase field names, operator config),
+    /// or [`crate::issued::KeyCarriers::default`] when the chain has no `keys` entry or it names
+    /// none. A malformed list is refused, never narrowed or widened.
+    pub fn key_carriers(&self) -> Result<crate::issued::KeyCarriers, String> {
+        let Some(entry) = self.chain.iter().find(|e| e.module == KEYS_MODULE) else {
+            return Ok(crate::issued::KeyCarriers::default());
+        };
+        let at = format!("identity-providers.{}.settings.carriers", entry.name);
+        let seal = crate::seal::acquire();
+        let doc = busbar_contract::json::to_value(&entry.settings.authoring(&seal))
+            .map_err(|error| format!("{at}: {error}"))?;
+        let Some(listed) = doc.get("carriers") else {
+            return Ok(crate::issued::KeyCarriers::default());
+        };
+        let names = listed
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str())
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| format!("{at} must be a list of field names"))?;
+        crate::issued::KeyCarriers::configured(&names).map_err(|error| format!("{at}: {error}"))
     }
 
     pub fn usable_mint_path(&self) -> bool {
@@ -900,3 +992,7 @@ pub fn default_admin_auth() -> Vec<AuthChainEntry> {
         .map(AuthChainEntry::bare)
         .collect()
 }
+
+#[cfg(test)]
+#[path = "tests/no_core_oauth_root.rs"]
+mod no_core_oauth_root;

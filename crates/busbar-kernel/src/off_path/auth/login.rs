@@ -20,18 +20,35 @@ pub(crate) fn missing_login_axis(name: &str, module: &str) -> String {
     login_module_refusal(name, module, &reason)
 }
 
+/// A provider whose module an admitted native (MIN-3) auth image answers, and which asks for
+/// hosted login with a `browser_login:` block: this build serves no native hosted login.
+pub(crate) fn native_login_unserved(name: &str, module: &str) -> String {
+    format!(
+        "identity-providers.{name}.browser_login: hosted login is not served for the native \
+         `kind: auth` image '{module}'; remove `browser_login` to use '{name}' as a verifier only"
+    )
+}
+
 impl LoginMethods {
-    /// The hosted login methods: every method's module is refused once its settings resolve (no
-    /// `kind: auth` plugin answers it), so a build with methods refuses and one without has none.
+    /// The hosted login methods. A provider whose module an admitted native auth image answers and
+    /// which has no `browser_login` block is no hosted-login ask (no button, no `begin`, no
+    /// credential form): its instance is opened by the root's native chain, so it is no method
+    /// here. Any other method is refused: a native image's `browser_login` ask (no native hosted
+    /// login is served), else once its settings resolve (no `kind: auth` plugin answers it). So a
+    /// build with a hosted-login ask refuses and one without has none.
     pub(crate) fn build_on(
         cfg: &AuthCfg,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
-        if let Some((name, mc)) = cfg.methods.iter().next() {
+        let ask = cfg.methods.iter().find(|(_, mc)| {
+            mc.browser_login.is_some() || !crate::preflight::native_auth_answers(&mc.module)
+        });
+        if let Some((name, mc)) = ask {
+            if crate::preflight::native_auth_answers(&mc.module) {
+                return Err(native_login_unserved(name, &mc.module));
+            }
             crate::auth::instances::provider_settings(
-                cfg,
-                name,
                 &mc.module,
                 &mc.settings,
                 registry,
@@ -239,14 +256,14 @@ impl TrustedProxies {
                 Ok(net) => nets.push(net),
                 Err(busbar_contract::net::IpNetError::HostBitsSet) => {
                     return Err(format!(
-                    "client_address.trusted_proxies[{i}]: `{entry}` sets address bits past its prefix \
+                        "client_address.trusted_proxies[{i}]: `{entry}` sets address bits past its prefix \
                          length; write the network address"
-                ))
+                    ));
                 }
                 Err(busbar_contract::net::IpNetError::NotNetwork) => {
                     return Err(format!(
                         "client_address.trusted_proxies[{i}]: `{entry}` is not an IP address or a CIDR"
-                    ))
+                    ));
                 }
             }
         }

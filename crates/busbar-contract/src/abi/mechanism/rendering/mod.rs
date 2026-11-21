@@ -305,7 +305,6 @@ pub unsafe fn render(st: &Statement) -> Result<Vec<u8>, RenderError> {
     Ok(o.0)
 }
 
-use busbar_artifact_metadata::rendering::In;
 pub use busbar_artifact_metadata::rendering::{
     read, Read, ReadBlob, ReadFamily, ReadMeasurementClass, ReadNeed, Unreadable,
 };

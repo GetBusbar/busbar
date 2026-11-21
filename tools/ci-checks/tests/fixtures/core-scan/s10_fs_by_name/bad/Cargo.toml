@@ -1,0 +1,3 @@
+[package]
+name = "busbar-store-sqlite"
+version = "1.6.0"

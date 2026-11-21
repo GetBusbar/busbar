@@ -66,8 +66,8 @@ pub(crate) fn declaration_of(reg: &'static PlaneRegistration) -> PlaneDeclaratio
         subject_noun: reg.subject_noun,
         admin_noun: reg.admin_noun,
         audit_kind: reg.audit_kind,
-        card_signing_domain: reg.signing.map(|(d, _)| d),
-        card_kid_prefix: reg.signing.map(|(_, p)| p),
+        signing_domain: reg.signing.map(|(d, _)| d),
+        signing_kid_prefix: reg.signing.map(|(_, p)| p),
         owned_config_sections: reg.owns.as_slice(),
         billable_classes: billable_classes_of(reg),
         class_parents: reg.class_parents.as_slice(),
@@ -882,7 +882,6 @@ pub(crate) fn door_hooks(named: bool, owns: bool, admin: bool) -> PlaneHooks {
         viewer: None,
         retain_verify_gates: None,
         default_section: Some(default_section),
-        resolve_provider: None,
     }
 }
 

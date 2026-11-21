@@ -42,8 +42,9 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
         crate::root::kernel::ROOT_CARD.history().is_none(),
         "a raw notification cannot publish unconfirmed prices"
     );
-    let fields = crate::root::kernel::CardForm::of(&raw, &crate::root::kernel::card_from_raw(&raw))
-        .to_fields();
+    let fields =
+        crate::root::kernel::PriceTableForm::of(&raw, &crate::root::kernel::card_from_raw(&raw))
+            .to_fields();
     crate::root::kernel::ROOT_CARD.card_applied(&fields, "actual rate-holder boot witness");
     crate::root::kernel::ROOT_CARD
         .keep_in_store(crate::root::real_store::core().await, 7)
@@ -108,8 +109,9 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
         present: true,
         plane_fees: &Default::default(),
     };
-    let fields = crate::root::kernel::CardForm::of(&raw, &crate::root::kernel::card_from_raw(&raw))
-        .to_fields();
+    let fields =
+        crate::root::kernel::PriceTableForm::of(&raw, &crate::root::kernel::card_from_raw(&raw))
+            .to_fields();
     busbar_kernel::rate_apply::prepare_with_origin(
         &fields,
         &raw,

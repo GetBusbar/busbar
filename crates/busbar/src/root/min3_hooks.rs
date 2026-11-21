@@ -17,6 +17,20 @@ pub(crate) struct Plan {
 
 impl Plan {
     pub(crate) fn capture(cfg: &RootCfg, instances: &[Configured]) -> Result<Self, String> {
+        Self::capture_over(
+            cfg,
+            cfg.grammar.provider_catalogs().map(|catalogs| &**catalogs),
+            instances,
+        )
+    }
+
+    /// [`Self::capture`] over the provider `catalogs` this configuration resolved (`None`: no plane
+    /// keeps provider-backed members).
+    fn capture_over(
+        cfg: &RootCfg,
+        catalogs: Option<&busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs>,
+        instances: &[Configured],
+    ) -> Result<Self, String> {
         let mut inputs = BTreeMap::new();
         for instance in instances.iter().filter(|one| one.kind == KindCode::Plane) {
             let name = &instance.name;
@@ -25,17 +39,32 @@ impl Plan {
             }
             inputs.insert(
                 name.clone(),
-                Inputs::capture(cfg, name.clone(), Some(name.clone()))?,
+                Inputs::capture_walking(
+                    cfg,
+                    name.clone(),
+                    Some(name.clone()),
+                    catalogs.and_then(|catalogs| catalogs.get(name.as_str())),
+                )?,
             );
         }
-        // A pool attachment cannot disappear because no native seat walks that pool.
-        for (name, pool) in &cfg.pools {
-            if (!pool.gates.is_empty() || pool.policy.native_name().is_some())
-                && !inputs.contains_key(name)
-            {
-                return Err(format!(
-                    "native hook pool `{name}` has no configured plane walk"
-                ));
+        // A pool attachment cannot disappear because no native seat walks that pool: every pool of a
+        // plane's provider catalog is the plane's own, so that plane's seat must run its hooks.
+        for (instance, plan) in catalogs.into_iter().flat_map(|catalogs| catalogs.iter()) {
+            for pool in plan.pools().values() {
+                let busbar_kernel::plane_driver::provider_catalog::RouteKind::NamedPool(name) =
+                    &pool.kind
+                else {
+                    continue;
+                };
+                if (!pool.config.gates.is_empty() || pool.config.policy.native_name().is_some())
+                    && !inputs
+                        .get(instance)
+                        .is_some_and(|seat: &Inputs| seat.walks_pool(name))
+                {
+                    return Err(format!(
+                        "native hook pool `{name}` of plane `{instance}` has no configured plane walk"
+                    ));
+                }
             }
         }
         Ok(Self { inputs })
@@ -190,12 +219,18 @@ pub(super) async fn open(
     records: Records,
     directory: Directory,
 ) -> Result<Opened, OpenError> {
+    // The reservation keeps the operator's `module` word, which may be a `former_names` word; the
+    // descriptor and the frozen word catalog are keyed by the admitted image's canonical identity.
+    let identity = built
+        .registry
+        .identity_of(prepared.identity())
+        .ok_or_else(|| OpenError::Unknown("reserved hook lost its admitted image".into()))?;
     let described = built
         .registry
-        .described(prepared.identity())
+        .described(&identity)
         .ok_or_else(|| OpenError::Unknown("reserved hook lost its admitted descriptor".into()))?;
     let who = Namespace {
-        plugin: Arc::from(prepared.identity()),
+        plugin: Arc::from(identity),
         name: Arc::from(prepared.name()),
         instance: prepared.id(),
         slot: prepared.slot(),

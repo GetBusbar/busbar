@@ -8,10 +8,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use busbar_contract::section::{
-    MODEL_PROVIDER_KEY, POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, RESERVED_MODELS_KEY,
-    RESERVED_POOLS_KEY,
-};
 use busbar_contract::yaml::MappingExt;
 use busbar_kernel::state::App;
 
@@ -295,9 +291,28 @@ impl busbar_kernel::appbuild::RootRules for Rules {
         Ok(())
     }
 
+    /// A native publication hands its dormant workers to the running owner: a copy of the serving
+    /// App (its workers already running, its auth chains bound to the serving epoch) is refused
+    /// before persistence instead of reaching that hand-over.
+    fn check_publication(&self, app: &App) -> Result<(), String> {
+        if self.native_listeners.is_some() {
+            let generation = crate::root::min3_candidate::generation(app)?;
+            if generation.native.config_version != app.config_version
+                || !generation.has_prepared_workers()
+            {
+                return Err(
+                    "this change was not built as a fresh configuration generation: \
+                            native candidate has no complete generation with dormant workers"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn check(&self, cfg: &busbar_kernel::config::RootCfg) -> Result<(), String> {
         self.reader.check(cfg)?;
-        offline_root_rules(cfg).map_err(|e| e.join("\n"))
+        crate::root::door_steps::offline_root_rules(cfg).map_err(|e| e.join("\n"))
     }
 
     fn destinations_applied(&self, destinations: &busbar_kernel::config::Destinations) {
@@ -311,16 +326,6 @@ impl busbar_kernel::appbuild::RootRules for Rules {
     ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
         Some(crate::root::plane_node::fee_debt_owner())
     }
-}
-
-/// The composition root's rules that read only the resolved config: no I/O, no loaded plugin
-/// state. Boot/apply (`Rules::check`) and `--validate` both run exactly this, so they agree.
-pub(crate) fn offline_root_rules(cfg: &busbar_kernel::config::RootCfg) -> Result<(), Vec<String>> {
-    kernel_sections(cfg).map_err(|e| vec![e])?;
-    if let Some(url) = cfg.public_url.as_deref() {
-        busbar_core_admin::config::validate_public_url(url, &cfg.blocked_metadata_hosts)?;
-    }
-    Ok(())
 }
 
 /// Project the kernel-owned configuration without passing JSON's arbitrary-precision
@@ -353,111 +358,15 @@ pub(crate) fn kernel_sections(
         );
         providers.insert_key(Value::from(name.clone()), Value::Map(m));
     }
-    let mut models = Pairs::new();
-    for (name, model) in &cfg.models {
-        let mut m = Pairs::new();
-        m.insert_key(
-            Value::from(MODEL_PROVIDER_KEY),
-            Value::from(model.provider.clone()),
-        );
-        opt(
-            &mut m,
-            "upstream_model",
-            model.upstream_model.clone().map(Value::from),
-        );
-        opt(
-            &mut m,
-            "default_max_tokens",
-            model.default_max_tokens.map(Value::from),
-        );
-        opt(&mut m, "reasoning", model.reasoning.map(Value::from));
-        opt(
-            &mut m,
-            "prompt_caching",
-            model.prompt_caching.map(Value::from),
-        );
-        models.insert_key(Value::from(name.clone()), Value::Map(m));
-    }
-    let mut pools = Pairs::new();
-    for (name, pool) in &cfg.pools {
-        let members = pool
-            .members
-            .iter()
-            .map(|member| {
-                let mut m = Pairs::new();
-                m.insert_key(
-                    Value::from(POOL_MEMBER_MODEL_KEY),
-                    Value::from(member.model.clone()),
-                );
-                opt(&mut m, "reasoning", member.reasoning.map(Value::from));
-                opt(
-                    &mut m,
-                    "context_max",
-                    member.context_max.map(|n| Value::from(n as u64)),
-                );
-                Value::Map(m)
-            })
-            .collect();
-        let mut p = Pairs::new();
-        p.insert_key(Value::from(POOL_MEMBERS_KEY), Value::Array(members));
-        if let Some(busbar_kernel::config::pools::OnExhaustedCfg::FallbackPool(fallback)) =
-            &pool.on_exhausted
-        {
-            p.insert_key(
-                Value::from(ON_EXHAUSTED_KEY),
-                section_map([(FALLBACK_POOL_KEY, Value::from(fallback.clone()))]),
-            );
-        }
-        if let Some(header) = pool.affinity.as_ref().and_then(|a| a.header_name.as_ref()) {
-            p.insert_key(
-                Value::from("affinity"),
-                section_map([("header_name", Value::from(header.clone()))]),
-            );
-        }
-        pools.insert_key(Value::from(name.clone()), Value::Map(p));
-    }
-    let limits = section_map([
-        (
-            "default_max_tokens",
-            Value::from(cfg.limits.default_max_tokens),
-        ),
-        (
-            "request_body_max_bytes",
-            Value::from(cfg.limits.request_body_max_bytes as u64),
-        ),
-        (
-            "reasoning_effort_budgets",
-            section_map([
-                (
-                    "minimal",
-                    Value::from(cfg.limits.reasoning_effort_budgets.minimal),
-                ),
-                ("low", Value::from(cfg.limits.reasoning_effort_budgets.low)),
-                (
-                    "medium",
-                    Value::from(cfg.limits.reasoning_effort_budgets.medium),
-                ),
-                (
-                    "high",
-                    Value::from(cfg.limits.reasoning_effort_budgets.high),
-                ),
-            ]),
-        ),
-    ]);
+    let limits = section_map([(
+        "request_body_max_bytes",
+        Value::from(cfg.limits.request_body_max_bytes as u64),
+    )]);
     if !providers.is_empty() {
         out.insert(
             busbar_contract::plugin::Kind::Transport.root(),
             Value::Map(providers),
         );
-    }
-    let required = |key: &'static str| {
-        busbar_kernel::plane_driver::registry::plane_decls()
-            .iter()
-            .any(|d| d.required_config_sections.contains(&key))
-    };
-    if !models.is_empty() || !pools.is_empty() || required(RESERVED_MODELS_KEY) {
-        out.insert(RESERVED_MODELS_KEY, Value::Map(models));
-        out.insert(RESERVED_POOLS_KEY, Value::Map(pools));
     }
     out.insert("limits", limits);
     Ok(out)

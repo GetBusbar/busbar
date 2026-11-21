@@ -13,8 +13,8 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::{
-    merge_list, Caller, CredentialRead, DiskDest, HookAsk, HostServices, Later, NestAsk, Ran,
-    Reading, RecordsList, Stored,
+    merge_list, Caller, CredentialRead, DiskDest, HookAsk, Later, NestAsk, Ran, Reading,
+    RecordsList, Stored,
 };
 
 #[path = "host_observations.rs"]
@@ -25,6 +25,7 @@ mod recovery_runtime;
 pub(crate) use recovery_runtime::recovery_binding_of;
 pub(crate) use recovery_runtime::ActiveSet;
 pub use recovery_runtime::RecoveryWork;
+pub(crate) use recovery_runtime::CALLERS;
 
 pub const QUEUE_FULL: &str = "the record write queue is full";
 
@@ -226,6 +227,44 @@ const DEST_JUDGE_OPERATOR_INFRASTRUCTURE: &str = "BUSBAR-6014: dest.judge refuse
      operator-infrastructure egress class: that class belongs to a target the operator configured, \
      never to a host a plugin names; judge it in the default or open-web class";
 
+/// BUSBAR-6014: `dest.judge` refuses an egress class outside the defined `EGRESS_*` set. The guard
+/// refuses private addresses only for the classes it knows, so an undefined class fails CLOSED here:
+/// refused before the guard is asked, no address returned.
+const DEST_JUDGE_UNDEFINED_CLASS: &str = "BUSBAR-6014: dest.judge refuses an undefined \
+     egress class: judge a destination in the default, provider, open-web or loopback-allowed class";
+
+/// Whether `class` is one of the defined `EGRESS_*` classes.
+const fn defined_egress_class(class: u32) -> bool {
+    use busbar_contract::conn::codes::{
+        EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE,
+        EGRESS_PROVIDER,
+    };
+    matches!(
+        class,
+        EGRESS_DEFAULT
+            | EGRESS_PROVIDER
+            | EGRESS_OPERATOR_INFRASTRUCTURE
+            | EGRESS_OPEN_WEB
+            | EGRESS_LOOPBACK_ALLOWED
+    )
+}
+
+/// Logs and audits a plugin's `dest.judge` ABI-rule refusal, once per process.
+fn flag_dest_judge_refusal(what: &str) {
+    if !DEST_JUDGE_CLASS_FLAGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
+            "a plugin asked dest.judge under {what}; refused (logged once per process)"
+        );
+        crate::audit::auditlog::record_plugin_refusal(
+            crate::audit::auditlog::PluginRefusal::Op,
+            "plugin",
+            "dest.judge",
+            "BUSBAR-6014",
+        );
+    }
+}
+
 /// Whether the refusal of a plugin's operator-infrastructure `dest.judge` was already logged and
 /// audited (once per process: the service carries no caller).
 static DEST_JUDGE_CLASS_FLAGGED: std::sync::atomic::AtomicBool =
@@ -320,13 +359,13 @@ impl Drop for Owed {
     }
 }
 
-struct TrustSightOwed {
-    permit: Option<crate::trust::book::DecisionPermit>,
-    later: Option<Later>,
+pub(crate) struct TrustSightOwed {
+    pub(crate) permit: Option<crate::trust::book::DecisionPermit>,
+    pub(crate) later: Option<Later>,
 }
 
 impl TrustSightOwed {
-    fn answer(mut self, answer: Stored) {
+    pub(crate) fn answer(mut self, answer: Stored) {
         drop(self.permit.take());
         if let Some(later) = self.later.take() {
             later(answer);
@@ -461,7 +500,7 @@ fn native_record_found(value: Vec<u8>) -> Stored {
     stored
 }
 
-fn submit_async(
+pub(crate) fn submit_async(
     pool: &dyn Offload,
     later: Later,
     job: impl std::future::Future<Output = Stored> + Send + 'static,
@@ -886,6 +925,8 @@ impl Drop for WorkOpening {
 type NativeClaimKey = (Arc<str>, RecordSchemaId, String);
 #[derive(Clone, Copy)]
 struct NativeClaimAttempt {
+    /// The earliest instant an earlier spend of the key binds this claim (store seconds).
+    issued_at: u64,
     expires_at: u64,
     pending: Option<crate::persistence::scoped::PendingClaim>,
     driving: bool,
@@ -912,15 +953,16 @@ type TrustDecisionKey = (
     busbar_contract::services::Incarnation,
     busbar_contract::abi::mechanism::ticket::Ticket,
 );
-const NO_TRUST_DECISION_GRANT: &str = "this call has no core-issued trust decision grant";
+pub(crate) const NO_TRUST_DECISION_GRANT: &str =
+    "this call has no core-issued trust decision grant";
 
 /// The counterparty a trust decision grant is bound to: an entry of the granted instance's own
 /// trust facts, shared rather than copied.
-struct GrantedCounterparty {
+pub(crate) struct GrantedCounterparty {
     facts: Arc<InstanceFacts>,
     index: usize,
-    authority: TrustDecisionAuthority,
-    request_id: Option<String>,
+    pub(crate) authority: TrustDecisionAuthority,
+    pub(crate) request_id: Option<String>,
 }
 
 /// THE ADMIN AUTHORITY a plane-relayed trust decision runs under (r3 §4.2a, condition B-C1).
@@ -937,7 +979,7 @@ pub struct TrustDecisionAuthority {
 }
 
 impl TrustDecisionAuthority {
-    fn admits(&self, ruling: Ruling) -> bool {
+    pub(crate) fn admits(&self, ruling: Ruling) -> bool {
         match ruling {
             Ruling::Approve => self.approve,
             Ruling::Revoke => self.revoke,
@@ -945,7 +987,7 @@ impl TrustDecisionAuthority {
     }
 }
 impl GrantedCounterparty {
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         self.facts
             .trust
             .get(self.index)
@@ -973,16 +1015,17 @@ pub struct KernelServices {
     observations: observations_runtime::ObservationRuntime,
     outbound: crate::host_outbound::Custody,
     origin: Instant,
-    wall_ms: WallMs,
+    pub(crate) wall_ms: WallMs,
 
     mono_ns: Option<MonoNs>,
     instances: Mutex<HashMap<Arc<str>, Arc<InstanceFacts>>>,
-    native_invocations: Mutex<std::collections::HashSet<busbar_contract::services::Incarnation>>,
-    trust_decisions: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
+    native_invocations: Mutex<foldhash::HashSet<busbar_contract::services::Incarnation>>,
+    pub(crate) trust_decisions: Mutex<HashMap<TrustDecisionKey, GrantedCounterparty>>,
     record_bootstrap: Mutex<Option<crate::host_record_bootstrap::Bootstrap>>,
-    native_record_bootstrap: Mutex<HashMap<Arc<str>, crate::host_record_bootstrap::Bootstrap>>,
+    pub(crate) native_record_bootstrap:
+        Mutex<HashMap<Arc<str>, crate::host_record_bootstrap::Bootstrap>>,
     records: Option<Records>,
-    persistence: Option<Arc<crate::persistence::facade::CoreStore>>,
+    pub(crate) persistence: Option<Arc<crate::persistence::facade::CoreStore>>,
     native_claims: NativeClaims,
     pool: Option<Arc<dyn Offload>>,
     pending: Arc<PendingRecords>,
@@ -991,7 +1034,7 @@ pub struct KernelServices {
 
     chains: Arc<crate::host_chains::ChainBook>,
     signer: Option<Arc<dyn SignKey>>,
-    trust: Arc<TrustBook>,
+    pub(crate) trust: Arc<TrustBook>,
 
     trust_resync: Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)>,
     /// Store upkeep jobs admitted to the pool and not yet finished or dropped unrun: `drain`
@@ -999,7 +1042,7 @@ pub struct KernelServices {
     upkeep: Arc<std::sync::atomic::AtomicUsize>,
 
     judge: Option<Arc<dyn DestJudge>>,
-    demotions: Option<Demotions>,
+    pub(crate) demotions: Option<Demotions>,
 
     work: Arc<WorkBook>,
     recovery: recovery_runtime::RecoveryRuntime,
@@ -1013,8 +1056,6 @@ pub struct KernelServices {
     disk: Arc<crate::host_disk::DiskLane>,
 
     sessions: crate::channels::line_carriers::LineCarriers,
-
-    verify: crate::host_verify::VerifyBook,
 
     credentials: Option<Arc<dyn CredentialRead>>,
 
@@ -1066,14 +1107,14 @@ pub struct Decided {
     pub audited: bool,
 }
 
-struct TrustDecision {
+pub(crate) struct TrustDecision {
     permit: crate::trust::book::DecisionPermit,
     fact: crate::trust::book::RulingRow,
     record: Arc<DemotionRecord>,
     clear: Vec<String>,
 }
 impl TrustDecision {
-    async fn finish(self) -> Result<KeyRow, TrustRefused> {
+    pub(crate) async fn finish(self) -> Result<KeyRow, TrustRefused> {
         match self
             .record
             .keep_decision_attempt(&self.fact, &self.clear)
@@ -1090,130 +1131,60 @@ impl TrustDecision {
     }
 }
 
-/// Step 7: the one typed trust row for this attempt, whatever it came to (r3 §5.2).
-fn audit_decision(
-    attempt: &DecisionAttempt,
-    key: &str,
-    result: Result<KeyRow, TrustRefused>,
-    at_ms: u64,
-) -> Decided {
-    let (outcome, reason) = decision_outcome(&result);
-    let action = match attempt.ruling {
-        Ruling::Approve => "trust_approve",
-        Ruling::Revoke => "trust_revoke",
-    };
-    let (decided_at, op_id) = match &result {
-        Err(TrustRefused::Unknown { op_id, decided_at }) => {
-            (Some(*decided_at), Some(hex::encode(op_id)))
+/// A trust row's flattened key, `instance/counterparty[/item]`: written straight into the audit
+/// row that names it, and compared piece by piece, never spelled into a String of its own.
+#[derive(Clone, Copy)]
+pub(crate) struct TrustKey<'a> {
+    instance: &'a str,
+    counterparty: &'a str,
+    item: Option<&'a str>,
+}
+
+pub(crate) fn trust_key<'a>(
+    instance: &'a str,
+    counterparty: &'a str,
+    item: Option<&'a str>,
+) -> TrustKey<'a> {
+    TrustKey {
+        instance,
+        counterparty,
+        item,
+    }
+}
+
+impl TrustKey<'_> {
+    /// Whether `key` is exactly this key's text.
+    fn is(&self, key: &str) -> bool {
+        let Some(rest) = key
+            .strip_prefix(self.instance)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| rest.strip_prefix(self.counterparty))
+        else {
+            return false;
+        };
+        match self.item {
+            Some(item) => rest.strip_prefix('/') == Some(item),
+            None => rest.is_empty(),
         }
-        _ => (None, None),
-    };
-    let data = busbar_contract::json::json!({
-        "key": key,
-        "instance": attempt.instance,
-        "counterparty": attempt.counterparty,
-        "item": attempt.item,
-        "ruling": action,
-        "reviewed": attempt.reviewed,
-        "approved": result.as_ref().ok().and_then(|row| row.approved.clone()),
-        "decided_by": attempt.actor,
-        "decided_at": decided_at,
-        "attempt": op_id,
-        "reason": reason,
-    });
-    crate::audit_ring::AUDIT.record_row_at(
-        trust_audit_row(
-            action,
-            &attempt.resource,
-            outcome,
-            &attempt.actor,
-            attempt.request_id.clone(),
-            attempt.operation.clone(),
-            &data,
-        ),
-        at_ms,
-    );
-    Decided {
-        result,
-        audited: true,
     }
 }
 
-/// The audit `outcome` and `reason` of one attempt's result.
-fn decision_outcome(result: &Result<KeyRow, TrustRefused>) -> (&'static str, &'static str) {
-    use crate::audit_ring::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
-    match result {
-        Ok(_) => (OUTCOME_APPLIED, ""),
-        Err(TrustRefused::Unknown { .. }) => (OUTCOME_DEGRADED, "outcome_unknown"),
-        Err(why) => (OUTCOME_REJECTED, why.reason()),
+impl std::fmt::Display for TrustKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.instance, self.counterparty)?;
+        if let Some(item) = self.item {
+            write!(f, "/{item}")?;
+        }
+        Ok(())
     }
 }
 
-/// The typed trust audit row (r3 §5.2): fixed members only, never pin material.
-fn trust_audit_row(
-    action: &str,
-    resource: &str,
-    outcome: &str,
-    actor: &DecidedBy,
-    request_id: Option<String>,
-    operation: Option<String>,
-    data: &busbar_contract::json::Value,
-) -> crate::audit::auditlog::AuditRowInput {
-    crate::audit::auditlog::AuditRowInput {
-        action: action.to_string(),
-        resource: resource.to_string(),
-        outcome: outcome.to_string(),
-        principal: actor.principal().to_string(),
-        request_id,
-        idempotency_key: operation,
-        kind: Some("core".to_string()),
-        instance: Some("trust".to_string()),
-        data: busbar_contract::json::to_string(data)
-            .ok()
-            .and_then(|text| crate::audit_ring::AuditData::from_json(&text).ok())
-            .unwrap_or_default(),
-        ..Default::default()
+impl serde::Serialize for TrustKey<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
-fn trust_key(instance: &str, counterparty: &str, item: Option<&str>) -> String {
-    match item {
-        Some(item) => format!("{instance}/{counterparty}/{item}"),
-        None => format!("{instance}/{counterparty}"),
-    }
-}
-
-/// Emit the kernel's own trust event (a drift demotion, a quarantine or its clear) as a typed row
-/// with `principal = kernel` (r3 §5.2, condition B-C3). Request context is `None`: kernel events
-/// carry none (condition B-C2).
-fn kernel_trust_row(
-    action: &str,
-    (instance, counterparty, item): (&str, &str, Option<&str>),
-    outcome: &'static str,
-    reason: &str,
-    at_ms: u64,
-) {
-    let data = busbar_contract::json::json!({
-        "key": trust_key(instance, counterparty, item),
-        "instance": instance,
-        "counterparty": counterparty,
-        "item": item,
-        "decided_by": DecidedBy::Kernel,
-        "reason": reason,
-    });
-    crate::audit_ring::AUDIT.record_row_at(
-        trust_audit_row(
-            action,
-            "kernel:trust",
-            outcome,
-            &DecidedBy::Kernel,
-            None,
-            None,
-            &data,
-        ),
-        at_ms,
-    );
-}
 fn trust_refused(why: Undecided) -> TrustRefused {
     match why {
         Undecided::NoSuchKey => TrustRefused::NoSuchKey,
@@ -1224,7 +1195,7 @@ fn trust_refused(why: Undecided) -> TrustRefused {
         Undecided::Unverified => TrustRefused::Unverified,
     }
 }
-fn trust_decision_answer(result: Result<KeyRow, TrustRefused>) -> Stored {
+pub(crate) fn trust_decision_answer(result: Result<KeyRow, TrustRefused>) -> Stored {
     Stored::ready(match result {
         Ok(row) => decided_code(row.state),
         Err(TrustRefused::NoSuchKey | TrustRefused::Ambiguous) => svc::UNDECIDED_UNKNOWN,
@@ -1239,9 +1210,9 @@ fn trust_decision_answer(result: Result<KeyRow, TrustRefused>) -> Stored {
     })
 }
 
-struct Demotions {
-    record: Arc<DemotionRecord>,
-    default_instance: Option<Arc<str>>,
+pub(crate) struct Demotions {
+    pub(crate) record: Arc<DemotionRecord>,
+    pub(crate) default_instance: Option<Arc<str>>,
 }
 
 struct TrustResync(Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicBool)>);
@@ -1324,7 +1295,6 @@ impl KernelServices {
             )),
             disk: inputs.disk,
             sessions: crate::channels::line_carriers::LineCarriers::new(),
-            verify: crate::host_verify::VerifyBook::default(),
             outbound: crate::host_outbound::Custody::default(),
             credentials: Some(inputs.credentials),
             tickets: inputs.tickets,
@@ -1368,7 +1338,6 @@ impl KernelServices {
             )),
             disk: Arc::default(),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
-            verify: crate::host_verify::VerifyBook::default(),
             outbound: crate::host_outbound::Custody::default(),
             credentials: None,
             tickets: None,
@@ -1602,7 +1571,7 @@ impl KernelServices {
     }
 
     #[must_use]
-    pub fn work_bounds_of(&self, instance: &str) -> WorkBounds {
+    fn work_bounds_of(&self, instance: &str) -> WorkBounds {
         self.bounds_of
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1655,34 +1624,12 @@ impl KernelServices {
         self
     }
 
-    pub fn native_first_start(&self) -> Option<Arc<crate::persistence::first_start::FirstStart>> {
+    pub(crate) fn native_first_start(
+        &self,
+    ) -> Option<Arc<crate::persistence::first_start::FirstStart>> {
         self.persistence
             .as_ref()
             .and_then(|store| store.first_start())
-    }
-
-    /// Only the selected initial caller may initialize records during READY. Native
-    /// ownership, not an empty scan or a principal grant, supplies this finite authority.
-    pub async fn bind_native_record_bootstrap(&self, caller: &Caller) -> Result<(), &'static str> {
-        let Some(proof) = self.native_first_start() else {
-            return Ok(());
-        };
-        if proof.published().await {
-            return Ok(());
-        }
-        let Some(grant) = crate::host_record_bootstrap::Bootstrap::native(&proof, caller).await?
-        else {
-            return Ok(());
-        };
-        let mut grants = self
-            .native_record_bootstrap
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if grants.contains_key(caller.namespace().as_ref()) {
-            return Err("native record bootstrap caller already bound");
-        }
-        grants.insert(Arc::clone(caller.namespace()), grant);
-        Ok(())
     }
 
     pub fn revoke_native_record_bootstrap(&self, caller: &Caller) -> Result<(), &'static str> {
@@ -1774,21 +1721,7 @@ impl KernelServices {
         self
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn with_demotions(
-        mut self,
-        demotions: Arc<DemotionRecord>,
-        default_instance: &str,
-    ) -> Self {
-        self.demotions = Some(Demotions {
-            record: demotions,
-            default_instance: Some(Arc::from(default_instance)),
-        });
-        self
-    }
-
-    fn pool(&self) -> Option<&dyn Offload> {
+    pub(crate) fn pool(&self) -> Option<&dyn Offload> {
         self.pool.as_deref()
     }
 
@@ -1872,7 +1805,7 @@ impl KernelServices {
         };
         let (rows, decided) = snapshot.map_or_else(
             || (Vec::new(), Vec::new()),
-            |snapshot| (snapshot.demotions, snapshot.decisions),
+            |snapshot| (snapshot.demotions, snapshot.rulings),
         );
         let mut instances = self.lock_instances();
         if self
@@ -1970,7 +1903,7 @@ impl KernelServices {
             Some((counterparty, r.recorded_at.saturating_mul(1000)))
         });
         self.trust
-            .admit_with_decisions(&key, facts.trust.iter().cloned(), replayed, &decided);
+            .admit_with_rulings(&key, facts.trust.iter().cloned(), replayed, &decided);
         instances.insert(key, Arc::new(facts));
         Ok(())
     }
@@ -2013,65 +1946,24 @@ impl KernelServices {
             .map(|d| Arc::clone(&d.record))
     }
 
-    /// THE ADMIN DECISION (`POST /trust/approve|revoke`, r3 §4.1–§4.2). `reviewed` is what the
-    /// operator reviewed; there is no key-only path. Exactly one typed audit row is written for
-    /// every call (r3 §5.2), and [`Decided::audited`] says so.
-    pub async fn trust_rule_by(
-        &self,
-        key: &str,
-        ruling: Ruling,
-        reviewed: Reviewed<'_>,
-        actor: &str,
-        operation: Option<&str>,
-    ) -> Decided {
-        // The decision's one reading of the host clock: its stamp and its audit row's.
-        let at_ms = (self.wall_ms)();
-        let resource = match ruling {
-            Ruling::Approve => "/api/v1/admin/trust/approve",
-            Ruling::Revoke => "/api/v1/admin/trust/revoke",
-        };
-        let mut attempt = DecisionAttempt {
-            instance: String::new(),
-            counterparty: String::new(),
-            item: None,
-            ruling,
-            reviewed: Some(match reviewed {
-                Reviewed::Seen(digest) => Some(digest.to_string()),
-                Reviewed::Unsighted => None,
-            }),
-            actor: DecidedBy::Principal {
-                id: actor.to_string(),
-            },
-            operation: operation.map(str::to_string),
-            request_id: crate::admin::gate::request_id_in_scope(),
-            resource: resource.to_string(),
-        };
-        // Step 1 before any book access: custody is process-global, so a refusal here says nothing
-        // about any key.
-        let Some(record) = self.trust_decision_record() else {
-            return audit_decision(&attempt, key, Err(TrustRefused::Unavailable), at_ms);
-        };
-        // Step 2: a flattened key must name exactly one row; the first of two matches would let an
-        // upstream choose the row by naming a tool.
-        let mut matching = self.trust.rows().into_iter().filter(|r| r.key() == key);
-        let Some(found) = matching.next() else {
-            return audit_decision(&attempt, key, Err(TrustRefused::NoSuchKey), at_ms);
-        };
-        if matching.next().is_some() {
-            return audit_decision(&attempt, key, Err(TrustRefused::Ambiguous), at_ms);
-        }
-        attempt.instance = found.instance;
-        attempt.counterparty = found.counterparty;
-        attempt.item = found.item;
-        let result = match self.prepare_decision(&attempt, Some(reviewed), record, at_ms) {
-            Ok(decision) => decision.finish().await,
-            Err(why) => Err(why),
-        };
-        audit_decision(&attempt, key, result, at_ms)
+    /// THE NATIVE PLANES' TRUST BOOK (IF §12.14): this kernel's own judge over the same durable decision
+    /// record, so a decision made through the admin trust verbs and a plane's SIGHT/TRUST_* read and write one
+    /// book, and the record's re-read ([`Self::trust_resync_tick`]) brings another replica's decisions into it.
+    /// `None` while no Store is attached to the record: no decision could be kept, so no plane is given a book
+    /// and every native trust check answers unknown (fail closed).
+    #[must_use]
+    pub fn plane_trust_book(&self) -> Option<crate::trust::plane_book::CoreTrustBook> {
+        let record = self.trust_decision_record()?;
+        Some(crate::trust::plane_book::CoreTrustBook::new(
+            Arc::clone(&self.trust),
+            record,
+            Arc::new(crate::trust::plane_book::TrustAudit::tracing()),
+            crate::store::now_ms,
+        ))
     }
 
     /// Steps 3–4: the permit, the review check under it, and the stamp.
-    fn prepare_decision(
+    pub(crate) fn prepare_decision(
         &self,
         attempt: &DecisionAttempt,
         reviewed: Option<Reviewed<'_>>,
@@ -2135,15 +2027,15 @@ impl KernelServices {
         let Ok(kept) = record.kept().await else {
             return Resolution::Unknown;
         };
-        let Some(row) = kept.decisions.into_iter().find(|row| {
-            trust_key(&row.instance, &row.counterparty, row.item.as_deref()) == key
+        let Some(row) = kept.rulings.into_iter().find(|row| {
+            trust_key(&row.instance, &row.counterparty, row.item.as_deref()).is(key)
                 && row.decided_at == Some(decided_at)
                 && row.operation.as_deref() == operation
                 && !row.demoted
         }) else {
             return Resolution::Unknown;
         };
-        let snapshot = self.trust.decision_snapshot();
+        let snapshot = self.trust.ruling_snapshot();
         self.trust
             .resync_decided(&snapshot, std::slice::from_ref(&row));
         let in_force = self.trust.rows().into_iter().find(|current| {
@@ -2672,7 +2564,6 @@ impl KernelServices {
                 _ = at.tick() => {
                     self.flush_tick();
                     self.sweep_claims_tick();
-                    self.verify_tick();
                     self.trust_resync_tick();
                     let wall = std::time::UNIX_EPOCH
                         + std::time::Duration::from_millis((self.wall_ms)());
@@ -2721,8 +2612,8 @@ impl KernelServices {
         let upkeep = Upkeep::admit(&self.upkeep);
         pool.run_async(Box::pin(async move {
             let (_resync, _upkeep) = (resync, upkeep);
-            let snapshot = trust.decision_snapshot();
-            match record.decisions().await {
+            let snapshot = trust.ruling_snapshot();
+            match record.rulings().await {
                 Ok(rows) => trust.resync_decided(&snapshot, &rows),
                 Err(why) => crate::diagnostics::diag_warn!(
                     crate::diagnostics::REVOCATION_RESYNC_FAILED,
@@ -2733,10 +2624,6 @@ impl KernelServices {
                 ),
             }
         }));
-    }
-
-    pub fn verify_tick(&self) {
-        self.verify.expire((self.wall_ms)());
     }
 
     pub fn drain(&self, deadline: std::time::Duration) -> bool {
@@ -2751,7 +2638,7 @@ impl KernelServices {
         self.instances.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn facts(&self, caller: &Caller) -> Option<Arc<InstanceFacts>> {
+    pub(crate) fn facts(&self, caller: &Caller) -> Option<Arc<InstanceFacts>> {
         let facts = self.lock_instances().get(caller.namespace()).cloned()?;
         if self
             .native_record_bootstrap
@@ -2887,7 +2774,7 @@ pub const FILL_OUT_OF_RANGE: &str = "a fill asks for 1 to MAX_RANDOM_FILL bytes"
 
 pub(crate) const NO_RANDOMNESS: &str = "the OS randomness source failed";
 
-fn failed(why: &'static str) -> Stored {
+pub(crate) fn failed(why: &'static str) -> Stored {
     Stored {
         outcome: Outcome::Failed,
         bytes: Vec::new(),
@@ -3006,24 +2893,11 @@ pub fn claim_token(instance: &str, kind: &str, key: &[u8]) -> String {
     hex::encode(minted.bytes())
 }
 
-impl HostServices for KernelServices {
-    fn usage_observation_output_allowed(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
-        unit: Option<u64>,
-    ) -> bool {
-        self.observation_output_allowed(caller, ticket, unit)
-    }
-    fn usage_observation_retire(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
-        unit: Option<u64>,
-    ) {
-        self.observation_retire(caller, ticket, unit);
-    }
-    fn usage_observation_input(
+/// THE HOST SERVICES, as the kernel serves them: one inherent method per service, called by the
+/// loader's dispatcher for every instance it opened.
+impl KernelServices {
+    /// Host-only input for a plane's observation extension. No grant is the default.
+    pub fn usage_observation_input(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
@@ -3031,7 +2905,8 @@ impl HostServices for KernelServices {
     ) -> Option<Vec<u8>> {
         self.observation_input(caller, ticket, unit)
     }
-    fn usage_observation_submit(
+    /// Submit a plane observation under its invocation authority.
+    pub fn usage_observation_submit(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
@@ -3041,7 +2916,8 @@ impl HostServices for KernelServices {
     ) -> Result<(), &'static str> {
         self.observation_submit(caller, ticket, unit, observation, done)
     }
-    fn usage_observation_scope(
+    /// Bind or create a durable observation scope under this invocation.
+    pub fn usage_observation_scope(
         &self,
         caller: &Caller,
         ticket: busbar_contract::abi::mechanism::ticket::Ticket,
@@ -3052,31 +2928,8 @@ impl HostServices for KernelServices {
         self.observation_scope_request(caller, ticket, unit, request, done)
     }
 
-    fn observe_chain_life(
-        &self,
-        caller: &Caller,
-        kind: u32,
-        scope: &[u8],
-        done: crate::host_records::ChainLifeAcked,
-    ) -> Result<(), &'static str> {
-        KernelServices::observe_chain_life(self, caller, kind, scope, done)
-    }
-
-    fn supports_record_transactions(&self) -> bool {
-        KernelServices::supports_record_transactions(self)
-    }
-
-    fn conditional_record_transaction(
-        &self,
-        caller: &Caller,
-        unit: Option<u64>,
-        candidate: crate::host_records::ConditionalCandidate,
-        acked: crate::host_records::ConditionalAcked,
-    ) -> Result<(), &'static str> {
-        self.record_transaction(caller, unit, candidate, acked)
-    }
-
-    fn inspect(
+    /// Negotiated generic host observations (work handles, carrier sessions) of `caller`.
+    pub fn inspect(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -3125,7 +2978,8 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn now(&self) -> Reading {
+    /// `clock.now`: the kernel's one clock. Never pends.
+    pub fn now(&self) -> Reading {
         let wall = crate::store::now_ns();
         let mono_ns = self
             .mono_ns
@@ -3137,26 +2991,19 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn dest_judge(&self, dest: &str, class: u32, flags: u32, later: Option<Later>) -> Ran {
+    /// `dest.judge`: judge `dest` against egress class `class`'s rules.
+    pub fn dest_judge(&self, dest: &str, class: u32, flags: u32, later: Option<Later>) -> Ran {
         let resolve = flags & svc::DEST_RESOLVE != 0;
         let refuse_private = flags & svc::DEST_REFUSE_PRIVATE != 0;
         let explain = flags & svc::DEST_EXPLAIN != 0;
 
         if class == busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE {
-            if !DEST_JUDGE_CLASS_FLAGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                crate::diagnostics::diag_warn!(
-                    crate::diagnostics::PLUGIN_CALL_REFUSED_ABI_RULE,
-                    "a plugin asked dest.judge under the operator-infrastructure egress class; \
-                     refused (logged once per process)"
-                );
-                crate::audit::auditlog::record_plugin_refusal(
-                    crate::audit::auditlog::PluginRefusal::Op,
-                    "plugin",
-                    "dest.judge",
-                    "BUSBAR-6014",
-                );
-            }
+            flag_dest_judge_refusal("the operator-infrastructure egress class");
             return Ran::Now(Stored::refused(DEST_JUDGE_OPERATOR_INFRASTRUCTURE));
+        }
+        if !defined_egress_class(class) {
+            flag_dest_judge_refusal("an undefined egress class");
+            return Ran::Now(Stored::refused(DEST_JUDGE_UNDEFINED_CLASS));
         }
         let Some(j) = &self.judge else {
             return Ran::Now(Stored::refused(NO_DEST_JUDGE));
@@ -3192,7 +3039,8 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn records_get(&self, caller: &Caller, kind: &str, key: &[u8], later: Later) -> Ran {
+    /// `records.get`: `caller`'s record of `kind` under `key`, its own queued writes first.
+    pub fn records_get(&self, caller: &Caller, kind: &str, key: &[u8], later: Later) -> Ran {
         match self.native_records(caller, kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
@@ -3210,7 +3058,7 @@ impl HostServices for KernelServices {
                 return submit_async(pool, later, async move {
                     match records.rows.get(schema, &key).await {
                         Ok(Some(value)) => {
-                            native_record_found(value.expose(&crate::seal::lend()).clone())
+                            native_record_found(value.into_exposed(&crate::seal::lend()))
                         }
                         Ok(None) => Stored::ready(svc::ABSENT),
                         Err(_) => failed(STORE_FAILED),
@@ -3222,7 +3070,8 @@ impl HostServices for KernelServices {
         Ran::Now(self.unbound(caller, kind))
     }
 
-    fn records_list(&self, caller: &Caller, list: RecordsList, later: Later) -> Ran {
+    /// `records.list`: `caller`'s records of `kind` under `prefix`, after `after`, in key order.
+    pub fn records_list(&self, caller: &Caller, list: RecordsList, later: Later) -> Ran {
         match self.native_records(caller, &list.kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
@@ -3270,7 +3119,7 @@ impl HostServices for KernelServices {
                                 return failed(STORE_FAILED);
                             }
                             key.drain(..scope);
-                            rows.push((key, value.expose(&crate::seal::lend()).clone()));
+                            rows.push((key, value.into_exposed(&crate::seal::lend())));
                         }
                         cursor = page.next;
                         if cursor.is_none() {
@@ -3289,7 +3138,8 @@ impl HostServices for KernelServices {
         Ran::Now(self.unbound(caller, &list.kind))
     }
 
-    fn records_claim(
+    /// `records.claim`: put `key` of `kind` if absent, standing `ttl_ms` (never `0`).
+    pub fn records_claim(
         &self,
         caller: &Caller,
         kind: &str,
@@ -3308,10 +3158,13 @@ impl HostServices for KernelServices {
             let Some(pool) = self.pool() else {
                 return Ran::Now(failed(NO_POOL));
             };
-            let Some(expires_ms) = (self.wall_ms)().checked_add(ttl_ms) else {
+            let wall_ms = (self.wall_ms)();
+            let Some(expires_ms) = wall_ms.checked_add(ttl_ms) else {
                 return Ran::Now(Stored::refused(EXPIRY_OVERFLOW));
             };
             let expires_at = expires_ms.div_ceil(1000);
+            // A spend of the same key binds this claim when it fell inside the window before now.
+            let issued_at = wall_ms.saturating_sub(ttl_ms) / 1000;
             if store
                 .register_claim_scope(caller.namespace(), kind)
                 .is_err()
@@ -3336,6 +3189,7 @@ impl HostServices for KernelServices {
                 let attempt = claims
                     .entry(claim_key.clone())
                     .or_insert(NativeClaimAttempt {
+                        issued_at,
                         expires_at,
                         pending: None,
                         driving: false,
@@ -3363,7 +3217,12 @@ impl HostServices for KernelServices {
                     Some(pending) => scoped.retry_claim(kind.as_str(), pending).await,
                     None => {
                         scoped
-                            .redeem(kind.as_str(), token, attempt.expires_at)
+                            .redeem_since(
+                                kind.as_str(),
+                                token,
+                                attempt.issued_at,
+                                attempt.expires_at,
+                            )
                             .await
                     }
                 };
@@ -3418,7 +3277,8 @@ impl HostServices for KernelServices {
         Ran::Now(Stored::unserved(NO_STORE))
     }
 
-    fn sign(&self, caller: &Caller, data: &[u8]) -> Stored {
+    /// `sign`: sign `data` under `caller`'s declared signing domain.
+    pub fn sign(&self, caller: &Caller, data: &[u8]) -> Stored {
         let Some(facts) = self.facts(caller) else {
             return Stored::refused(NOT_ADMITTED);
         };
@@ -3446,7 +3306,14 @@ impl HostServices for KernelServices {
         stored
     }
 
-    fn trust_sight(&self, caller: &Caller, counterparty: &str, hash: &str, later: Later) -> Ran {
+    /// `trust.sight`: judge `hash`, the catalogue `counterparty` reports, against the trust state.
+    pub fn trust_sight(
+        &self,
+        caller: &Caller,
+        counterparty: &str,
+        hash: &str,
+        later: Later,
+    ) -> Ran {
         // The sighting's one reading of the host clock: its judgement and its audit row's.
         let at_ms = (self.wall_ms)();
         let durable = match (self.demotions.as_ref(), self.pool()) {
@@ -3487,69 +3354,25 @@ impl HostServices for KernelServices {
             return Ran::Now(answer);
         };
 
-        let record = Arc::clone(&d.record);
-        let key = demotion_key(caller.namespace(), counterparty);
-        // The settle job outlives this call, and the counterparty's name is the plugin's for the
-        // call only: the job keeps one copy of it, for its audit row and (the default instance)
-        // its unprefixed row. The instance's name is its caller's shared one.
-        let (audit_instance, audit_counterparty) =
-            (Arc::clone(caller.namespace()), counterparty.to_string());
-
-        let unprefixed = d.default_instance.as_ref() == Some(caller.namespace());
+        // Only a sighting that changes the counterparty's trust state (a demotion or its clear)
+        // reaches here: its durable settlement and audit row are off the request path.
         let owed = TrustSightOwed {
             permit: Some(permit),
             later: Some(later),
         };
-        pool.run_async(Box::pin(async move {
-            let settled = if effect == Effect::Demote {
-                crate::trust::demotion::settle(&record, &key, crate::trust::TrustState::Quarantined)
-                    .await
-            } else {
-                let result = crate::trust::demotion::settle(
-                    &record,
-                    &key,
-                    crate::trust::TrustState::Approved,
-                )
-                .await;
-                match (result, unprefixed) {
-                    (Ok(()), true) => {
-                        crate::trust::demotion::settle(
-                            &record,
-                            &audit_counterparty,
-                            crate::trust::TrustState::Approved,
-                        )
-                        .await
-                    }
-                    (result, _) => result,
-                }
-            };
-            // The kernel's own trust events are audited like an operator's (conditions B-N3,
-            // B-C3): the quarantine, and the automatic clear that restores the counterparty.
-            let action = if effect == Effect::Demote {
-                "trust_quarantine"
-            } else {
-                "trust_unquarantine"
-            };
-            let at = (&*audit_instance, audit_counterparty.as_str(), None);
-            if let Err(error) = settled {
-                tracing::error!(%error,"the durable trust demotion could not be settled");
-                kernel_trust_row(
-                    action,
-                    at,
-                    crate::audit_ring::OUTCOME_DEGRADED,
-                    "not_kept",
-                    at_ms,
-                );
-                owed.answer(failed(DECISION_UNKEPT));
-            } else {
-                kernel_trust_row(action, at, crate::audit_ring::OUTCOME_APPLIED, "", at_ms);
-                owed.answer(answer);
-            }
-        }));
-        Ran::Later
+        crate::off_path::host_services::settle_sighting(
+            (d, pool),
+            caller,
+            counterparty,
+            effect,
+            owed,
+            answer,
+            at_ms,
+        )
     }
 
-    fn records_secret(&self, kind: &str, id: &str, _later: Later) -> Ran {
+    /// `records.secret`: the secret of the host-held credential `id` of `kind`.
+    pub fn records_secret(&self, kind: &str, id: &str, _later: Later) -> Ran {
         let Some(credentials) = self.credentials.as_ref() else {
             return Ran::Now(Stored::refused(NO_CREDENTIAL_SOURCE));
         };
@@ -3579,14 +3402,16 @@ impl HostServices for KernelServices {
         })
     }
 
-    fn disk_append(&self, dest: &DiskDest, bytes: Vec<u8>, later: Later) -> Ran {
+    /// `disk.append`: append `bytes` to the destination the host bound, on its bounded disk lane.
+    pub fn disk_append(&self, dest: &DiskDest, bytes: Vec<u8>, later: Later) -> Ran {
         match self.disk.submit(dest.clone(), bytes, later) {
             Ok(()) => Ran::Later,
             Err(report) => Ran::Now(report.stored()),
         }
     }
 
-    fn session_emit(&self, caller: &Caller, session: u64, bytes: &[u8]) -> Stored {
+    /// `session.emit`: write `bytes`, unsolicited, on the open carrier session `session`.
+    pub fn session_emit(&self, caller: &Caller, session: u64, bytes: &[u8]) -> Stored {
         let Some(principal) = self.sessions.emit(caller.incarnation(), session, bytes) else {
             return Stored::refused(SESSION_NOT_OPEN);
         };
@@ -3609,7 +3434,9 @@ impl HostServices for KernelServices {
         Stored::ready(0)
     }
 
-    fn outbound_authorize(
+    /// Publish, bind, revoke or prepare scoped outbound custody. READY is a nonzero scalar revision
+    /// or `1` for preparation; prepared bodies are consumed by one secured governed dispatch.
+    pub fn outbound_authorize(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -3662,7 +3489,8 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn ticket_mint(
+    /// `ticket.mint`: mint a ticket for the principal of `unit`.
+    pub fn ticket_mint(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -3719,7 +3547,8 @@ impl HostServices for KernelServices {
         })
     }
 
-    fn ticket_take(&self, _caller: &Caller, unit: Option<u64>) -> Stored {
+    /// `ticket.take`: the record of the ticket that admitted `unit`, once.
+    pub fn ticket_take(&self, _caller: &Caller, unit: Option<u64>) -> Stored {
         match unit.and_then(|u| self.units.take_ticket(u)) {
             Some(Some(record)) => Stored {
                 bytes: record,
@@ -3731,7 +3560,8 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn random_fill(&self, len: u64) -> Stored {
+    /// `random.fill`: `len` bytes from the kernel's CSPRNG.
+    pub fn random_fill(&self, len: u64) -> Stored {
         if len == 0 || len > svc::MAX_RANDOM_FILL {
             return Stored::refused(FILL_OUT_OF_RANGE);
         }
@@ -3746,7 +3576,8 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn trust_unreached(&self, caller: &Caller, counterparty: &str) -> Stored {
+    /// `trust.sight` with `TRUST_UNREACHABLE`: the plane could not reach `counterparty`.
+    pub fn trust_unreached(&self, caller: &Caller, counterparty: &str) -> Stored {
         match self.trust.last_verdict(caller.namespace(), counterparty) {
             Ok(sight) => Stored::ready(sight_code(sight)),
             Err(Unjudged::UnknownInstance) => Stored::refused(NOT_ADMITTED),
@@ -3754,85 +3585,8 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn trust_decide(
-        &self,
-        caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
-        key: busbar_contract::services::TrustKeyRef<'_>,
-        expected: Option<&str>,
-        approve: bool,
-        later: Later,
-    ) -> Ran {
-        if self.facts(caller).is_none() {
-            return Ran::Now(Stored::refused(NOT_ADMITTED));
-        }
-        // The decision's one reading of the host clock: its stamp and its audit row's.
-        let at_ms = (self.wall_ms)();
-        let ruling = if approve {
-            Ruling::Approve
-        } else {
-            Ruling::Revoke
-        };
-        // The grant carries the admin authority it was lent under (condition B-C1): no grant, a
-        // grant for another counterparty, or one whose verbs do not admit this ruling decides
-        // nothing.
-        let granted = self
-            .trust_decisions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(caller.incarnation().clone(), ticket))
-            .filter(|granted| granted.name() == key.counterparty)
-            .map(|granted| (granted.authority.clone(), granted.request_id.clone()));
-        let Some((authority, request_id)) = granted.filter(|(a, _)| a.admits(ruling)) else {
-            return Ran::Now(Stored::refused(NO_TRUST_DECISION_GRANT));
-        };
-        let key_text = trust_key(caller.namespace(), key.counterparty, key.item);
-        let attempt = DecisionAttempt {
-            instance: caller.namespace().to_string(),
-            counterparty: key.counterparty.to_string(),
-            item: key.item.map(str::to_string),
-            ruling,
-            reviewed: expected.map(|d| Some(d.to_string())),
-            actor: DecidedBy::Instance {
-                instance: caller.namespace().to_string(),
-                principal: authority.principal,
-            },
-            operation: None,
-            request_id,
-            resource: format!("plane:{}", caller.namespace()),
-        };
-        // No key-only approve through the plugin interface either (r3 §4.2c). A revoke without a
-        // reviewed digest stays unconditional: it can never trust anything.
-        let reviewed = match (ruling, expected) {
-            (Ruling::Approve, None) => {
-                let decided = audit_decision(&attempt, &key_text, Err(TrustRefused::Stale), at_ms);
-                return Ran::Now(trust_decision_answer(decided.result));
-            }
-            (_, Some(digest)) => Some(Reviewed::Seen(digest)),
-            (Ruling::Revoke, None) => None,
-        };
-        let Some(record) = self.trust_decision_record() else {
-            let decided =
-                audit_decision(&attempt, &key_text, Err(TrustRefused::Unavailable), at_ms);
-            return Ran::Now(trust_decision_answer(decided.result));
-        };
-        let work = match self.prepare_decision(&attempt, reviewed, record, at_ms) {
-            Ok(work) => work,
-            Err(why) => {
-                let decided = audit_decision(&attempt, &key_text, Err(why), at_ms);
-                return Ran::Now(trust_decision_answer(decided.result));
-            }
-        };
-        let Some(pool) = self.pool() else {
-            return Ran::Now(Stored::refused(NO_POOL));
-        };
-        submit_async(pool, later, async move {
-            let result = work.finish().await;
-            trust_decision_answer(audit_decision(&attempt, &key_text, result, at_ms).result)
-        })
-    }
-
-    fn trust_state(&self, caller: &Caller, counterparty: &str) -> Stored {
+    /// `trust.state`: the kernel's trust state of `counterparty` and its items.
+    pub fn trust_state(&self, caller: &Caller, counterparty: &str) -> Stored {
         let all = self.trust.rows();
         let rows = || {
             all.iter().filter(|r| {
@@ -3871,7 +3625,8 @@ impl HostServices for KernelServices {
         stored
     }
 
-    fn trust_sight_item(
+    /// `trust.sight_item`: record the digest `item` of `counterparty` is offered at now.
+    pub fn trust_sight_item(
         &self,
         caller: &Caller,
         counterparty: &str,
@@ -3924,7 +3679,7 @@ impl HostServices for KernelServices {
                     );
                     match record.keep_decision(&fact, now).await {
                         Ok(()) => {
-                            kernel_trust_row(
+                            crate::off_path::host_services::kernel_trust_row(
                                 "trust_demote",
                                 at,
                                 crate::audit_ring::OUTCOME_APPLIED,
@@ -3935,7 +3690,7 @@ impl HostServices for KernelServices {
                         }
                         Err(error) => {
                             tracing::error!(%error,"an item's drift demotion could not be kept; it holds in this process");
-                            kernel_trust_row(
+                            crate::off_path::host_services::kernel_trust_row(
                                 "trust_demote",
                                 at,
                                 crate::audit_ring::OUTCOME_DEGRADED,
@@ -3952,7 +3707,8 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn trust_serves(
+    /// `trust.serves`: THE KERNEL'S APPROVE as a query: whether `counterparty` serves `item`.
+    pub fn trust_serves(
         &self,
         caller: &Caller,
         counterparty: &str,
@@ -3970,7 +3726,8 @@ impl HostServices for KernelServices {
         })
     }
 
-    fn trust_due(&self, caller: &Caller) -> Stored {
+    /// `trust.due`: the counterparties of `caller` the kernel's tick marked for re-verification.
+    pub fn trust_due(&self, caller: &Caller) -> Stored {
         let Some(names) = self.trust.due(caller.namespace()) else {
             return Stored::refused(NOT_ADMITTED);
         };
@@ -3986,7 +3743,8 @@ impl HostServices for KernelServices {
         stored
     }
 
-    fn trust_verify(&self, caller: &Caller, cp: &str, payload: &[u8], sigs: &[u8]) -> Stored {
+    /// `trust.verify`: verify `sigs` (a JSON array as the document wrote it; empty = none).
+    pub fn trust_verify(&self, caller: &Caller, cp: &str, payload: &[u8], sigs: &[u8]) -> Stored {
         let key = match self.trust.root_key(caller.namespace(), cp) {
             Ok(Some(key)) => key,
             Ok(None) => return Stored::refused(NO_ROOT_KEY),
@@ -4011,13 +3769,21 @@ impl HostServices for KernelServices {
         }
     }
 
-    fn unit_nest(&self, _caller: &Caller, _unit: Option<u64>, _ask: NestAsk, _later: Later) -> Ran {
+    /// `unit.nest`: run `ask` as a nested unit, a child of `unit`.
+    pub fn unit_nest(
+        &self,
+        _caller: &Caller,
+        _unit: Option<u64>,
+        _ask: NestAsk,
+        _later: Later,
+    ) -> Ran {
         // The legacy crossing has no invocation authority. MIN-3 dispatch uses
         // InvocationContext; numeric request IDs cannot recover that authority.
         Ran::Now(Stored::refused(NEST_NO_UNIT))
     }
 
-    fn work_open(
+    /// `work.open`: open a durable work handle of `kind` (a record kind `caller` declared).
+    pub fn work_open(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -4035,13 +3801,14 @@ impl HostServices for KernelServices {
                 let Some(facts) = self.facts(caller) else {
                     return Ran::Now(Stored::refused(NOT_ADMITTED));
                 };
-                if !facts
+                let Some(schema) = facts
                     .record_kinds
                     .iter()
-                    .any(|schema| schema.as_str() == kind)
-                {
+                    .find(|schema| schema.as_str() == kind)
+                    .copied()
+                else {
                     return Ran::Now(Stored::refused(NOT_A_KIND));
-                }
+                };
                 if record.len() > svc::MAX_WORK_RECORD {
                     return Ran::Now(Stored::refused(work_refusal::TOO_LONG));
                 }
@@ -4051,7 +3818,8 @@ impl HostServices for KernelServices {
                 let book = Arc::clone(&self.work);
                 let bounds = self.work_bounds_of(caller.namespace());
                 let wall_ms = Arc::clone(&self.wall_ms);
-                let kind = busbar_contract::kept::Text::from(Arc::<str>::from(kind));
+                // The kind by its declared schema's own fixed name: named, never copied.
+                let kind = busbar_contract::kept::Text::fixed(schema.as_str());
                 let record = record.to_vec();
                 let owed = Owed(Some(later));
                 let pool = Arc::clone(&writer.pool);
@@ -4116,7 +3884,14 @@ impl HostServices for KernelServices {
         Ran::Now(self.work_unbound(caller))
     }
 
-    fn work_find(&self, caller: &Caller, unit: Option<u64>, reference: &[u8], later: Later) -> Ran {
+    /// `work.find`: the handle `reference` names, within `caller` and the principal of `unit`.
+    pub fn work_find(
+        &self,
+        caller: &Caller,
+        unit: Option<u64>,
+        reference: &[u8],
+        later: Later,
+    ) -> Ran {
         match self.native_work_writer(caller) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(writer)) => {
@@ -4171,7 +3946,9 @@ impl HostServices for KernelServices {
         Ran::Now(self.work_unbound(caller))
     }
 
-    fn work_status(&self, caller: &Caller, reference: &[u8], later: Later) -> Ran {
+    /// `work.status`: only the status of a reference in the caller's instance namespace. Requires
+    /// no unit and discloses no principal, handle, or record. Only SETTLED proves success.
+    pub fn work_status(&self, caller: &Caller, reference: &[u8], later: Later) -> Ran {
         match self.native_work_writer(caller) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(writer)) => {
@@ -4201,7 +3978,8 @@ impl HostServices for KernelServices {
         Ran::Now(self.work_unbound(caller))
     }
 
-    fn work_settle(
+    /// `work.settle`: settle `caller`'s live handle `handle` with its final `record`.
+    pub fn work_settle(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -4255,7 +4033,14 @@ impl HostServices for KernelServices {
         Ran::Now(self.work_unbound(caller))
     }
 
-    fn work_resume(&self, caller: &Caller, unit: Option<u64>, handle: u64, _later: Later) -> Ran {
+    /// `work.resume`: bind `caller`'s handle `handle` to `unit`.
+    pub fn work_resume(
+        &self,
+        caller: &Caller,
+        unit: Option<u64>,
+        handle: u64,
+        _later: Later,
+    ) -> Ran {
         if self.facts(caller).is_none() {
             return Ran::Now(Stored::refused(NOT_ADMITTED));
         }
@@ -4274,23 +4059,8 @@ impl HostServices for KernelServices {
         )
     }
 
-    fn verify_lookup(&self, caller: &Caller, key: &[u8], later: Later) -> Ran {
-        if self.facts(caller).is_none() {
-            return Ran::Now(Stored::refused(NOT_ADMITTED));
-        }
-        self.verify
-            .lookup(caller.namespace(), key, (self.wall_ms)(), later)
-    }
-
-    fn verify_store(&self, caller: &Caller, key: &[u8], entry: &[u8], ttl_ms: u64) -> Stored {
-        if self.facts(caller).is_none() {
-            return Stored::refused(NOT_ADMITTED);
-        }
-        self.verify
-            .store(caller.namespace(), key, entry, ttl_ms, (self.wall_ms)())
-    }
-
-    fn content_scan(
+    /// `content.scan`: pass `content` through the gates the unit `unit` binds.
+    pub fn content_scan(
         &self,
         caller: &Caller,
         unit: Option<u64>,
@@ -4317,7 +4087,8 @@ impl HostServices for KernelServices {
         Ran::Later
     }
 
-    fn hook_call(&self, caller: &Caller, unit: Option<u64>, ask: HookAsk, later: Later) -> Ran {
+    /// `hook.call`: run `ask` over the hook stage the unit `unit` binds.
+    pub fn hook_call(&self, caller: &Caller, unit: Option<u64>, ask: HookAsk, later: Later) -> Ran {
         let stage = match self.stage_of(caller, unit) {
             Ok(stage) => stage,
             Err(refused) => return Ran::Now(refused),
@@ -4344,7 +4115,8 @@ impl HostServices for KernelServices {
         Ran::Later
     }
 
-    fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
+    /// `snapshot.read`: the host's metric families of `scope`.
+    pub fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
         // Capture the crossing's owned authorization before moving onto an async task.
         let read = crate::export::scrape::read(scope);
         let Some(pool) = self.pool() else {
@@ -4426,6 +4198,10 @@ impl KernelServices {
         target: Destination<'_>,
         done: Judged,
     ) -> Option<Result<SocketAddr, u64>> {
+        // Fail closed on a class outside the EGRESS_* set: the guard knows only the defined ones.
+        if !defined_egress_class(target.egress_class) {
+            return Some(Err(svc::DEST_NO_HOST));
+        }
         let pin = |v: Admitted| v.map(|(addr, _)| addr).map_err(|r| r.verdict);
         match &self.judge {
             Some(j) => j
@@ -4442,6 +4218,9 @@ impl KernelServices {
         class: u32,
         done: Judged,
     ) -> Option<Result<SocketAddr, u64>> {
+        if !defined_egress_class(class) {
+            return Some(Err(svc::DEST_NO_HOST));
+        }
         if !dest.contains("://") {
             return self.judge_destination(
                 Destination {
@@ -4536,40 +4315,29 @@ pub fn distrust_code(why: Distrust) -> u64 {
 }
 
 #[cfg(test)]
-#[path = "tests/host_stage_tests.rs"]
-mod host_stage_tests;
-
-#[cfg(test)]
 #[path = "tests/host_chains_tests.rs"]
 mod chain_tests;
 
-/// Core-owned authority issuer for the loader's validated bindings. The root wires
-/// this provider; plugins cannot depend on the kernel or receive this value.
-pub fn caller_binding() -> Arc<dyn busbar_contract::services::CallerBinding> {
-    struct Binding;
-    impl busbar_contract::services::CallerBinding for Binding {
-        fn bind(
-            &self,
-            namespace: Arc<str>,
-            kind: busbar_contract::kinds::codes::KindCode,
-        ) -> Caller {
-            Caller::issue(&crate::seal::acquire(), namespace, kind)
-        }
+/// Core-owned authority issuer for the loader's validated bindings. Only the kernel makes one
+/// ([`caller_binding`]); plugins cannot depend on the kernel or receive this value, and it cannot
+/// manufacture a [`Caller`] without the concrete root seal.
+#[derive(Debug)]
+pub struct CallerBinding(());
+
+impl CallerBinding {
+    /// Called only after kind and descriptor validation. Each call issues a fresh incarnation.
+    pub fn bind(
+        &self,
+        namespace: Arc<str>,
+        kind: busbar_contract::kinds::codes::KindCode,
+    ) -> Caller {
+        Caller::issue(&crate::seal::acquire(), namespace, kind)
     }
-    Arc::new(Binding)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl TrustDecisionAuthority {
-    /// An authority admitting both rulings, as the admin gate builds one for a full grant.
-    #[must_use]
-    pub fn for_test() -> Self {
-        Self {
-            principal: "op".to_string(),
-            approve: true,
-            revoke: true,
-        }
-    }
+/// The kernel's caller issuer for the loader's validated bindings.
+pub fn caller_binding() -> CallerBinding {
+    CallerBinding(())
 }
 
 #[cfg(any(test, feature = "test-support"))]

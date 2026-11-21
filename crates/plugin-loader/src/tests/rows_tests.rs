@@ -204,3 +204,102 @@ fn reference_slots_are_the_reference_fields_the_statement_names() {
     assert!(rows.reference_slots("nope").is_empty());
     std::fs::remove_dir_all(dir).expect("remove the scratch directory");
 }
+
+/// SECRET-SLOTS-DECL: a native image carries no Statement; the positions its slots answer are the
+/// D_SECRET_PATH and D_REF_PATH pointers its admitted describe declared, for exactly its bytes, as
+/// settings paths. An image no admission described declares nothing, so its references stay refused.
+#[test]
+fn a_native_images_slots_are_the_positions_its_describe_declared() {
+    use busbar_plugin_abi::records::tag;
+    let described = crate::instance::Described {
+        kind: busbar_plugin_abi::types::KindCode::Auth,
+        methods: 0,
+        facts: 0,
+        items: vec![
+            (tag::D_SECRET_PATH, b"/signing_secret".to_vec()),
+            (tag::D_SECRET_PATH, b"/hosts/*/pass~1word".to_vec()),
+            (tag::D_REF_PATH, b"/base_url".to_vec()),
+            (tag::D_SECRET_PATH, b"".to_vec()),
+            (tag::D_SECRET_PATH, b"/dotted.key".to_vec()),
+        ],
+        schema: None,
+        metrics: Vec::new(),
+    };
+    let digest = [0x5a; 32];
+    crate::cold::rows::record_declared(&digest, &described);
+    assert_eq!(
+        crate::cold::rows::declared(&hex::encode(digest), tag::D_SECRET_PATH),
+        vec!["signing_secret".to_string(), "hosts.*.pass/word".to_string()],
+        "exactly the declared secret positions, in describe order; none a settings path cannot name"
+    );
+    assert_eq!(
+        crate::cold::rows::declared(&hex::encode(digest).to_uppercase(), tag::D_REF_PATH),
+        vec!["base_url".to_string()],
+        "the reference positions apart, by either spelling of the digest"
+    );
+    assert!(
+        crate::cold::rows::declared(&hex::encode([0x5b; 32]), tag::D_SECRET_PATH).is_empty(),
+        "an image no admission described declares nothing"
+    );
+    assert!(crate::cold::rows::declared("not a digest", tag::D_SECRET_PATH).is_empty());
+}
+
+/// HOOK-NATIVE-STATUS (#456, DES-NATIVE-HOOKS-PARITY §B.2(8)): an admitted image's settings schema is the live
+/// one its describe declared (D_SCHEMA), not the text its Statement or manifest carries; `GET /hooks/{name}/schema`
+/// and the kind describe read it from the row. An image no admission described keeps the stated schema.
+#[test]
+fn an_admitted_images_row_schema_is_the_schema_its_describe_declared() {
+    let dir = scratch("described-schema");
+    drop_in(
+        &dir,
+        &test_key(),
+        "schemaful.tar.gz",
+        "schemaful",
+        rendering("schemaful", &[], None),
+    );
+    drop_in(
+        &dir,
+        &test_key(),
+        "undescribed.tar.gz",
+        "undescribed",
+        rendering("undescribed", &[], None),
+    );
+    let reg = admitted(&dir, &["schemaful", "undescribed"], &[]);
+    let stated = PluginRows::resolve(&reg, "undescribed")
+        .expect("row")
+        .settings_schema;
+    let sha256 = &crate::PluginRegistry::resolve(&reg, "schemaful")
+        .expect("admitted")
+        .manifest
+        .sha256;
+    let digest: [u8; 32] = hex::decode(sha256)
+        .expect("hex digest")
+        .try_into()
+        .expect("32 bytes");
+    let live = r#"{"type":"object","properties":{"threshold":{"type":"integer"}}}"#;
+    let described = crate::instance::Described {
+        kind: busbar_plugin_abi::types::KindCode::Hook,
+        methods: 0,
+        facts: 0,
+        items: Vec::new(),
+        schema: Some(live.into()),
+        metrics: Vec::new(),
+    };
+    crate::cold::rows::record_declared(&digest, &described);
+    assert_eq!(
+        PluginRows::resolve(&reg, "schemaful")
+            .expect("row")
+            .settings_schema
+            .as_deref(),
+        Some(live),
+        "the admitted describe's D_SCHEMA is the row's schema"
+    );
+    assert_eq!(
+        PluginRows::resolve(&reg, "undescribed")
+            .expect("row")
+            .settings_schema,
+        stated,
+        "an image no admission described keeps its stated schema"
+    );
+    std::fs::remove_dir_all(dir).expect("remove the scratch directory");
+}

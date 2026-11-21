@@ -486,18 +486,18 @@ pub struct Row {
 /// for its 503 (`native_data.rs` `refuse`).
 const UNAVAILABLE: u32 = R_POLICY;
 
-pub const TEXT_FULL: &str = "The gateway is at capacity. Please retry shortly.";
+const TEXT_FULL: &str = "The gateway is at capacity. Please retry shortly.";
 pub const TEXT_UNVERIFIED: &str = "authentication required";
-pub const TEXT_UNAVAILABLE: &str = "service temporarily unavailable";
+const TEXT_UNAVAILABLE: &str = "service temporarily unavailable";
 pub const TEXT_NO_ROUTE: &str = "the requested resource was not found";
 pub const TEXT_WRONG_METHOD: &str = "method not allowed for this resource";
 pub const TEXT_TOO_LARGE: &str = "request too large";
-pub const TEXT_TRAILERS: &str = "request trailers are not accepted";
-pub const TEXT_DENIED: &str = "Your API key does not have permission to access this resource.";
-pub const TEXT_DISABLED: &str = "This API key is disabled.";
-pub const TEXT_REPLAYED: &str = "this request was already received";
-pub const TEXT_NOT_AN_UPGRADE: &str = "this route accepts only a websocket upgrade request";
-pub const TEXT_NO_WEBSOCKET: &str = "no transport on this listener can carry a websocket upgrade";
+const TEXT_TRAILERS: &str = "request trailers are not accepted";
+const TEXT_DENIED: &str = "Your API key does not have permission to access this resource.";
+const TEXT_DISABLED: &str = "This API key is disabled.";
+const TEXT_REPLAYED: &str = "this request was already received";
+pub const TEXT_NOT_AN_UPGRADE: &str = "this route accepts only an upgrade request";
+pub const TEXT_NO_UPGRADE_TRANSPORT: &str = "no transport on this listener can carry an upgrade";
 
 impl Refusal {
     /// The row. `verified`: the caller was verified before this refusal, so a plane may render it;
@@ -675,7 +675,7 @@ impl Refusal {
                 status: 501,
                 code: R_UNSUPPORTED,
                 by: plane,
-                text: Some(TEXT_NO_WEBSOCKET),
+                text: Some(TEXT_NO_UPGRADE_TRANSPORT),
                 ..base
             },
             Self::Draining => Row {

@@ -40,11 +40,11 @@ fn the_limits_a_door_plane_is_handed_carry_the_operators_translate_cap() {
             .as_u64()
     };
     assert_eq!(
-        handed("providers: {}\nmodels: {}\nlimits:\n  request_body_max_bytes: 131072\n"),
+        handed("providers: {}\nlimits:\n  request_body_max_bytes: 131072\n"),
         Some(131_072)
     );
     assert_eq!(
-        handed("providers: {}\nmodels: {}\n"),
+        handed("providers: {}\n"),
         Some(busbar_contract::codec::TRANSLATE_BODY_MAX_BYTES_DEFAULT as u64)
     );
 }
@@ -56,49 +56,23 @@ fn numeric_projection_config() -> busbar_kernel::config::RootCfg {
             .expect("provider");
     let defs = std::collections::HashMap::from([("p".to_string(), def)]);
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "providers:\n  p:\n    api_key: {env: BUSBAR_TEST_KEY}\nmodels:\n  over:\n    provider: p\n  plain:\n    provider: p\n",
-            &crate::root::boot::axis_test_grammar(),
-    ).expect("deployment");
+        "providers:\n  p:\n    api_key: {env: BUSBAR_TEST_KEY}\n",
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("deployment");
     busbar_kernel::config::resolve(&deploy, &defs).expect("resolved configuration")
 }
 
 #[test]
 fn kernel_sections_preserve_numeric_scalars_in_every_projected_section() {
     let mut cfg = numeric_projection_config();
-    cfg.models.get_mut("over").unwrap().default_max_tokens = Some(u32::MAX);
-    let mut pool: busbar_kernel::config::pools::PoolCfg =
-        busbar_contract::yaml::from_str("members: [{model: over}, {model: plain}]").expect("pool");
-    pool.members[0].context_max = Some(usize::MAX);
-    cfg.pools.insert("all".into(), pool);
-    cfg.limits.default_max_tokens = u32::MAX;
     cfg.limits.request_body_max_bytes = usize::MAX;
-    cfg.limits.reasoning_effort_budgets = busbar_kernel::config::limits::ReasoningEffortBudgets {
-        minimal: 1,
-        low: 1024,
-        medium: 8192,
-        high: u32::MAX,
-    };
     cfg.providers.get_mut("p").unwrap().table.insert("numbers".into(),
         serde_json::from_str(r#"{"unsigned":18446744073709551615,"signed":-9007199254740993,"nested":[0.1,null,1.2500,1e2]}"#).expect("exact JSON"));
     let sections = super::kernel_sections(&cfg).expect("projectable configuration");
-    let models = &sections[busbar_contract::section::RESERVED_MODELS_KEY];
-    assert_eq!(
-        models.at("over").at("default_max_tokens").as_u64(),
-        Some(u64::from(u32::MAX))
-    );
-    assert!(models.at("plain").get("default_max_tokens").is_none());
-    let members = sections[busbar_contract::section::RESERVED_POOLS_KEY]
-        .at("all")
-        .at("members");
-    assert_eq!(
-        members.at(0).at("context_max").as_u64(),
-        Some(usize::MAX as u64)
-    );
-    assert!(members.at(1).get("context_max").is_none());
-    let expected: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(&format!(
-        "default_max_tokens: {}\nrequest_body_max_bytes: {}\nreasoning_effort_budgets: {{minimal: 1, low: 1024, medium: 8192, high: {}}}",
-        u32::MAX, usize::MAX, u32::MAX,
-    )).expect("exact limits");
+    let expected: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(&format!("request_body_max_bytes: {}", usize::MAX,))
+            .expect("exact limits");
     assert_eq!(sections["limits"], expected);
     let numbers = sections[busbar_contract::plugin::Kind::Transport.root()]
         .at("p")
@@ -177,31 +151,155 @@ fn provider_decimal_projection_retains_declared_decimal_semantics() {
     );
 }
 
-#[test]
-fn a_models_protocol_override_is_handed_to_the_plane() {
+/// The plane `llm` keeping its own members and groups in `block` (written under its own term, the
+/// instance name here), resolved with its provider catalog: the configuration and that catalog.
+fn plane_owned(
+    block: &str,
+) -> (
+    busbar_kernel::config::RootCfg,
+    busbar_kernel::plane_driver::provider_catalog::CatalogPlan,
+) {
+    use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
     crate::root::linked::register_stores();
-    let def: busbar_kernel::config::ProviderDef =
-        busbar_contract::yaml::from_str("protocol: dialect-a\nbase_url: http://127.0.0.1:9\n")
-            .expect("a def");
-    let defs = std::collections::HashMap::from([("p".to_string(), def)]);
+    let grammar =
+        busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new())
+            .with_items(vec![Item {
+                kind: ItemKind::Section,
+                name: "llm".to_owned(),
+                module: "stub-llm".to_owned(),
+                image: "linked".to_owned(),
+                standing: Standing::Counts,
+            }]);
+    let defs = busbar_kernel::config::providers::catalog_from_str(
+        "p:\n  protocol: dialect-a\n  base_url: https://127.0.0.1:9/api\n",
+        &grammar,
+    )
+    .expect("a def");
+    let indented: String = block.lines().map(|line| format!("  {line}\n")).collect();
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: memory}\nproviders:\n  p:\n    api_key: { env: BUSBAR_TEST_KEY }\n\
-         models:\n  over:\n    provider: p\n    protocol: dialect-b\n  plain:\n    provider: p\n",
-        &crate::root::boot::axis_test_grammar(),
+        &format!("store: {{module: memory}}\nproviders:\n  p: {{api_key: none}}\nllm:\n{indented}"),
+        &grammar,
     )
     .expect("parses");
-    let cfg = busbar_kernel::config::resolve(&deploy, &defs).expect("resolves");
+    let mut resolved = busbar_kernel::config::resolve_with_provider_planes(
+        &deploy,
+        &defs,
+        &[
+            busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
+                instance: "llm".into(),
+                image: "stub-llm".into(),
+                dialects: ["dialect-a".to_owned(), "dialect-b".to_owned()].into(),
+                schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+                member_paths: vec!["/models/*".to_owned()],
+                group_paths: Vec::new(),
+            },
+        ],
+    )
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let plan = resolved
+        .catalogs
+        .remove("llm")
+        .expect("the plane's catalog");
+    (resolved.config, plan)
+}
+
+/// The resolved target the plane is handed for its own member `member`, walked as itself.
+fn own_target<'a>(
+    plan: &'a busbar_kernel::plane_driver::provider_catalog::CatalogPlan,
+    walk: &str,
+    member: &str,
+) -> &'a busbar_kernel::plane_driver::provider_catalog::ResolvedMember {
+    let key = plan.select(walk).expect("the walk routes on its plane");
+    let sep = busbar_kernel::governance::PLANE_LANE_SEP;
+    plan.target(key, &format!("llm{sep}{member}"))
+        .expect("its target")
+}
+
+#[test]
+fn core_projects_no_models_or_pools_section_of_its_own() {
+    // ROOT-TERM-CUT: models and pools are the plane's own block, handed to it as written; the
+    // kernel-owned projection names neither, so it can never shadow a plane stating `pools`.
+    let (cfg, _) = plane_owned("models:\n  m: {provider: p}\n");
     let sections = super::kernel_sections(&cfg).expect("projectable sections");
-    let models = sections
-        .get(busbar_contract::section::RESERVED_MODELS_KEY)
-        .expect("the models section");
+    for key in [
+        busbar_contract::section::RESERVED_MODELS_KEY,
+        busbar_contract::section::RESERVED_POOLS_KEY,
+    ] {
+        assert!(sections.get(key).is_none(), "core projected `{key}`");
+    }
+}
+
+#[test]
+fn a_planes_own_member_numbers_reach_its_targets_exactly() {
+    let (_, plan) = plane_owned(&format!(
+        "models:\n  over: {{provider: p, default_max_tokens: {}}}\n  plain: {{provider: p}}\n\
+         pools:\n  all:\n    members: [{{model: over, context_max: {}}}, {{model: plain}}]\n",
+        u32::MAX,
+        usize::MAX,
+    ));
+    let over = own_target(&plan, "all", "over");
+    assert_eq!(over.context_max, Some(usize::MAX));
+    let param = |target: &busbar_kernel::plane_driver::provider_catalog::ResolvedMember,
+                 name: &str| {
+        target
+            .params
+            .iter()
+            .find(|(key, _)| &**key == name)
+            .map(|(_, value)| value.to_string())
+    };
     assert_eq!(
-        models.at("over").at("protocol").as_str(),
-        Some("dialect-b"),
-        "{models:?}"
+        param(over, "default_max_tokens"),
+        Some(u32::MAX.to_string())
+    );
+    let plain = own_target(&plan, "all", "plain");
+    assert_eq!(plain.context_max, None);
+    assert_eq!(param(plain, "default_max_tokens"), None);
+}
+
+#[test]
+fn a_models_protocol_override_is_handed_to_the_plane() {
+    let (_, plan) = plane_owned(
+        "models:\n  over:\n    provider: p\n    protocol: dialect-b\n  plain:\n    provider: p\n",
+    );
+    assert_eq!(own_target(&plan, "over", "over").dialect, "dialect-b");
+    assert_eq!(
+        own_target(&plan, "plain", "plain").dialect,
+        "dialect-a",
+        "a model naming no protocol speaks its provider's"
+    );
+}
+
+/// A pool member written as a mapping that names no entry (`{weight: 3}`, no `model`) refuses the load,
+/// naming the pool and the member's position: it never vanishes and leaves the pool a smaller one.
+#[test]
+fn pool_member_map_without_a_name_is_refused() {
+    let read = |section: &str| {
+        let value: busbar_contract::yaml::Value =
+            busbar_contract::yaml::from_str(section).expect("the section parses");
+        crate::root::plane_seats::section_pools(
+            &std::collections::BTreeMap::from([("llm", value)]),
+            &std::collections::BTreeMap::new(),
+        )
+    };
+    let refused = read("models:\n  m: {}\npools:\n  p:\n    members: [{model: m}, {weight: 3}]\n")
+        .expect_err("a member that names no entry refuses the load instead of vanishing");
+    assert!(
+        refused.contains("/pools/p"),
+        "the refusal names the pool where it is written: {refused}"
     );
     assert!(
-        models.at("plain").get("protocol").is_none(),
-        "a model naming no protocol states none: {models:?}"
+        refused.contains("member 1 names no entry"),
+        "the refusal names the member: {refused}"
     );
+
+    // The kernel's own read of a pool member holds the same: a mapping with no `model` is no member.
+    let member =
+        busbar_contract::yaml::from_str::<busbar_kernel::config::PoolMember>("weight: 3\n")
+            .expect_err("a member mapping with no `model` is refused");
+    assert!(member.to_string().contains("model"), "{member}");
+
+    let named =
+        read("models:\n  m: {}\n  n: {}\npools:\n  p:\n    members: [{model: m}, {model: n}]\n")
+            .expect("named members read");
+    assert!(named["llm"].contains_key("p"), "the named pool is read");
 }

@@ -254,6 +254,8 @@ pub async fn admit_in_process(directory: &Path) -> Owner {
         true,
     )
     .expect("native in-process storage authority");
+    let deadline =
+        std::time::Instant::now() + busbar_kernel::persistence::startup::FIRST_START_STALL;
     loop {
         use busbar_kernel::persistence::startup::Progress;
         match startup
@@ -263,6 +265,22 @@ pub async fn admit_in_process(directory: &Path) -> Owner {
         {
             Progress::Advanced => {}
             Progress::Admitted => break,
+            Progress::Pending => {
+                // Waiting out another first-start owner is a process that left without handing
+                // its first start over: a fault, never waited out here.
+                if let Some(waiting) = startup.waiting_on() {
+                    panic!(
+                        "in-process writer waits on a first-start owner that did not hand over: {waiting:?}"
+                    );
+                }
+                // A busy or uncertain submit: the same Startup reconciles its own candidate on the
+                // next advance, as boot does (root/boot.rs), never allocating a replacement.
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "in-process writer still pending after the first-start window"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
             other => panic!("in-process writer not admitted: {other:?}"),
         }
     }

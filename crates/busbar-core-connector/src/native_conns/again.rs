@@ -14,8 +14,7 @@
 //! * The request's head stays with the engine while a redial is still possible
 //!   (`redial::keeps_head`), and its sealed values never leave their slots; both are wiped the
 //!   moment it is not.
-//! * What was decided is kept on the exchange (`evidence`, `charge`) for the walk's breaker and
-//!   the unit's record: a proxy failure and a redial charge no provider.
+//! * What was decided is kept on the exchange (`evidence`) for the unit's record.
 //!
 //! DECLARED by `native_conns.rs`, whose `Exchange` carries these fields and calls these functions:
 //!
@@ -27,7 +26,6 @@
 //! resend: bool,                    // the connector must judge and dial again before the next poll
 //! sealed: Option<Slots>,           // sealed values handed back for the next head
 //! evidence: SmallVec<[Recorded; 2]>,   // one entry per attempt, in order
-//! charge: bool,                    // the final failure charges the provider
 //! ```
 //!
 //! and `Connector` this one:
@@ -44,7 +42,7 @@ use std::task::Waker;
 
 use busbar_contract::conn::ConnError;
 
-use super::{error_of, shared, Exchange, PendingDial, State};
+use super::{error_of, shared, DialBound, Exchange, PendingDial, State};
 use crate::conns::native_dial::NativeFailure;
 use crate::conns::Answer;
 use crate::outbound::delivery;
@@ -116,7 +114,6 @@ impl Exchange {
                 return ConnError::Pending;
             }
         }
-        self.charge = decision.charge;
         self.let_go_of_head(true);
         let error = error_of(failure);
         self.failed = Some(error);
@@ -128,6 +125,12 @@ impl Exchange {
     /// and in `read` after each piece): the head, the body's share and the sealed values are let
     /// go of as soon as the request can no longer be sent again. `force` = the exchange is over.
     pub(super) fn let_go_of_head(&mut self, force: bool) {
+        // Already let go of: the head, the body's share and the sealed values went together, and the
+        // stream's values were wiped then (a stream is opened only for a head still held). Nothing is
+        // left to decide, so a piece read after that asks the connection nothing.
+        if self.sending.is_none() {
+            return;
+        }
         let (stream, redialled) = (self.stream, self.redialled);
         // Not sent at all yet (no connection, or no stream): the head is still to go.
         let keeps = !force
@@ -164,12 +167,6 @@ impl Exchange {
     /// final failure with what was sent).
     pub(crate) fn evidence(&self) -> &[Recorded] {
         &self.evidence
-    }
-
-    /// Whether the final failure charges the provider's breaker. A proxy failure, the engine's
-    /// own refused head and a redial do not.
-    pub(crate) fn charges(&self) -> bool {
-        self.charge
     }
 }
 
@@ -276,7 +273,15 @@ impl crate::conns::Connector {
                 return Err(error);
             }
         };
-        exchange.state = State::Judging { answer, dial, via };
+        // The fresh attempt's own dial bound, from this redial's one clock reading: its judgement, connect and
+        // handshake are spent from it (the request's whole bound still holds the exchange).
+        let bound = DialBound::new(crate::clock::now(), dial.open_timeout);
+        exchange.state = State::Judging {
+            answer,
+            dial,
+            via,
+            bound,
+        };
         self.count_redial();
         waker.wake_by_ref();
         Ok(())

@@ -14,20 +14,17 @@ pub(crate) mod instances {
 
     use busbar_contract::auth_calls::AuthCalls;
 
-    /// The settings one provider's instance opens with: its definition's settings resolved, plus the
-    /// login-only additions when the provider has a `browser_login` block (the same values the plugin
-    /// received in its login role; a role-local override cannot exist, `resolve_auth`). `settings_err`
-    /// words a resolution refusal in the calling role's terms.
+    /// The settings one provider's instance opens with: its definition's settings resolved (the
+    /// login client's credentials are among them, never a core key). `settings_err` words a
+    /// resolution refusal in the calling role's terms.
     pub(crate) fn provider_settings(
-        cfg: &crate::config::AuthCfg,
-        provider: &str,
         module: &str,
         settings: &busbar_contract::plugin_settings::Settings,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
         settings_err: impl FnOnce(String) -> String,
     ) -> Result<busbar_contract::plugin_settings::ResolvedSettings, String> {
-        let mut resolved = crate::config::secret::resolve_settings(
+        crate::config::secret::resolve_settings(
             settings,
             &registry.secret_slots(module),
             &registry.reference_slots(module),
@@ -35,22 +32,7 @@ pub(crate) mod instances {
             secret_resolver,
             &busbar_contract::config_time::ConfigScope::config_time(),
         )
-        .map_err(settings_err)?;
-        if let Some(cid) = login_block(cfg, provider, module).and_then(|bl| bl.client_id.as_ref()) {
-            resolved.default_text("client_id", cid.clone());
-        }
-        Ok(resolved)
-    }
-
-    fn login_block<'c>(
-        cfg: &'c crate::config::AuthCfg,
-        provider: &str,
-        module: &str,
-    ) -> Option<&'c crate::config::BrowserLoginCfg> {
-        cfg.methods
-            .get(provider)
-            .filter(|mc| mc.module == module)
-            .and_then(|mc| mc.browser_login.as_ref())
+        .map_err(settings_err)
     }
 
     /// The admin flush: every instance `admin` and `chain` hold for `provider` (all, for `None`) is
@@ -116,6 +98,134 @@ pub(crate) mod effect {
                 self.original_headers().clone(),
                 &self.admin_verdict().door,
             )
+        }
+    }
+}
+
+/// A self-serve key's mint (`auth::self_keys`): run by a token exchange's issue or refresh, once
+/// per mint, never per data request. It provisions the personal budget group, then mints.
+pub(crate) mod self_keys {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+
+    use crate::auth::self_keys::{
+        DeterministicEd25519Keys, ExchangeError, IssuedKey, SelfGroupProvisioner,
+    };
+    use crate::auth::Principal;
+    use crate::governance::GovState;
+
+    impl DeterministicEd25519Keys<'_> {
+        /// Provision `principal`'s personal budget group under the team, then mint (or rotate,
+        /// per `op`) its key for `ttl`.
+        pub(crate) async fn mint(
+            &self,
+            principal: &Principal,
+            ttl: Duration,
+            op: crate::governance::SelfMintOp,
+        ) -> Result<IssuedKey, ExchangeError> {
+            let now = busbar_kernel::store::now();
+            let exp = now.saturating_add(ttl.as_secs());
+            self.provisioner
+                .ensure_leaf(
+                    crate::cold::auth::keys::self_group(&principal.id),
+                    &self.team,
+                )
+                .await
+                .map_err(|detail| ExchangeError::MintFailed(detail.into()))?;
+
+            mint_provisioned_self_key(
+                Arc::clone(&self.gov),
+                op,
+                principal,
+                &self.provider,
+                self.allowed_scopes.as_deref(),
+                exp,
+                now,
+            )
+            .await
+        }
+    }
+
+    pub(crate) async fn mint_provisioned_self_key(
+        gov: Arc<GovState>,
+        op: crate::governance::SelfMintOp,
+        principal: &Principal,
+        provider: &str,
+        allowed_scopes: Option<&[busbar_contract::records::ScopeRef]>,
+        exp: u64,
+        now: u64,
+    ) -> Result<IssuedKey, ExchangeError> {
+        // The subject and the provider are lent to the mint; only the minted key's own scope list
+        // is made here, because the key record keeps it.
+        let allowed_scopes = allowed_scopes.map(<[busbar_contract::records::ScopeRef]>::to_vec);
+        let (binding, token) = crate::governance::mint_self_offloaded(
+            gov,
+            op,
+            &principal.id,
+            provider,
+            allowed_scopes,
+            exp,
+            now,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::governance::SelfMintError::Refused(reason) => ExchangeError::Held(reason),
+            crate::governance::SelfMintError::Store(e) => {
+                ExchangeError::MintFailed(e.to_string().into())
+            }
+        })?;
+        Ok(IssuedKey {
+            secret: busbar_contract::redacted::Secret::new(token),
+            key_id: binding.id,
+            group: binding.group.unwrap_or_default(),
+            exp,
+        })
+    }
+
+    /// The one concrete [`SelfGroupProvisioner`]: the self-serve mint's group provision, through
+    /// the config transaction.
+    pub(crate) struct HandleProvisioner {
+        handle: Arc<crate::state::AppHandle>,
+        actor: String,
+    }
+
+    impl HandleProvisioner {
+        pub(crate) fn new(handle: Arc<crate::state::AppHandle>, actor: String) -> Self {
+            Self { handle, actor }
+        }
+    }
+
+    #[async_trait]
+    impl SelfGroupProvisioner for HandleProvisioner {
+        async fn ensure_leaf(&self, leaf: String, parent: &str) -> Result<(), String> {
+            // The transaction's body runs here, in this call: it reads the parent and the actor in
+            // place. Only a provision that installs the group keeps names (the leaf, handed in, and
+            // the actor, copied once for the persist that outlives this call).
+            let actor = self.actor.as_str();
+            crate::config::transaction::config_transaction(&self.handle, move |txn| {
+                let current = txn.app();
+
+                let Some(installed) = crate::governance::group_provision::plan_mint_group(
+                    current,
+                    &leaf,
+                    Some(parent),
+                    actor,
+                )?
+                else {
+                    return Ok(txn.done(()));
+                };
+
+                let persist = crate::governance::group_provision::persist_provisioned_group_async(
+                    installed.clone(),
+                    leaf,
+                    actor.to_owned(),
+                );
+                Ok(txn.commit_async(installed, persist, ()))
+            })
+            .await
+            .map_err(|e: crate::config::transaction::TxnError| e.message())
         }
     }
 }

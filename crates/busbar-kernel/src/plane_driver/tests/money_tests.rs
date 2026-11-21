@@ -772,6 +772,93 @@ async fn a_unit_naming_no_lane_keeps_its_route_entry() {
     );
 }
 
+/// G:52 (MONEY). Billing off (no `rate_card:` at all) is a free proxy, never an ungoverned one: a
+/// native unit is admitted and served, writes exactly the metering counts row the same unit writes
+/// on a billed deployment, its spend reads zero, and its group's limit still refuses the next one.
+#[tokio::test]
+async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_governs() {
+    const TOKENS: u64 = 1_000_000;
+    let groups = BTreeMap::from([(
+        "g".to_string(),
+        GroupCfg {
+            enabled: true,
+            limits: vec![LimitCfg {
+                selected: None,
+                metric: LimitMetric::Requests,
+                amount: 1,
+                per: Some(LimitWindow::Month),
+                scope: None,
+                on_exhaust: None,
+                downgrade_to: None,
+            }],
+            ..Default::default()
+        },
+    )]);
+    let card = BTreeMap::from([(
+        "m".to_string(),
+        crate::config::RateEntryCfg {
+            input_utok: 1.0,
+            output_utok: 1.0,
+            ..Default::default()
+        },
+    )]);
+    let mut counts = Vec::new();
+    for (billed, cost) in [
+        (false, CostModel::resolve_parts(None, 0, &groups)),
+        (true, CostModel::resolve_parts(Some(&card), 0, &groups)),
+    ] {
+        let mut r = rig(None, 0, ExhaustionMode::FinishUnit).await;
+        assert_eq!(cost.pricing_enabled(), billed);
+        r.cost = Arc::new(cost);
+        r.unit.cost = r.cost.clone();
+        admit(&r);
+        assert_eq!(
+            r.money.checkpoint(&ctx(1), &reported(TOKENS)),
+            Checkpoint::Continue,
+            "billed={billed}: the unit runs"
+        );
+        r.money.served(&ctx(1), "m", "acme");
+        r.money.settle_end(UnitKey::new(1), 200);
+        let rows = metering_rows(&r).await;
+        assert_eq!(rows.len(), 1, "billed={billed}: one metering row: {rows:?}");
+        let row = &rows[0];
+        counts.push((
+            row.key_id.clone(),
+            row.model.clone(),
+            row.provider.clone(),
+            row.scale,
+            row.tokens_input,
+            row.tokens_output,
+            row.tokens_cache_read,
+            row.tokens_cache_write,
+            row.requests,
+            row.billable_requests,
+            row.key_group_at_use.clone(),
+            row.usage_units.clone(),
+        ));
+        let (tokens, spend) = usage(&r).await;
+        assert_eq!(
+            tokens,
+            Count::from(TOKENS),
+            "billed={billed}: every token is ledgered"
+        );
+        if billed {
+            assert!(spend > 0, "the billed deployment prices the unit: {spend}");
+        } else {
+            assert_eq!(spend, 0, "billing off: the unit's spend reads zero");
+        }
+        assert!(
+            r.gov.try_admit(&r.cost, &r.key, "", NOW).is_err(),
+            "billed={billed}: the group's one request a month is spent: the next is refused"
+        );
+    }
+    assert_eq!(
+        counts[0], counts[1],
+        "billing off writes exactly the counts row a billed deployment writes"
+    );
+    assert_eq!(counts[0].8, 1, "one request on the row");
+}
+
 #[tokio::test]
 async fn an_undelivered_end_meters_nothing() {
     let r = rig(None, 0, ExhaustionMode::FinishUnit).await;
@@ -2991,6 +3078,55 @@ async fn an_uncounted_native_unit_nothing_ran_under_is_charged_nothing() {
         Count::from(0u64),
         "and still bills no usage"
     );
+}
+
+/// PROOF-006 / PROOF-082 (LEDGER M-4), ON THE FEE RULE EVERY NATIVE SEAT BILLS UNDER
+/// (`FeeRefund::PlaneFeeUnits`: root `listener_native_data.rs`, `port_mount.rs`). The rule
+/// decided for PROOF-006 is v1.5.5's (`an_estimated_local_unit_is_still_charged`): a local answer
+/// that reported only an estimate is a delivered request and is still charged it, so it counts
+/// against every request limit. An estimate bills no usage and is no report of a fee unit, so
+/// the plane's flat fee is not kept for it.
+#[tokio::test]
+async fn an_estimate_only_native_local_answer_keeps_its_request_under_the_plane_fee_rule() {
+    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    admit(&r);
+    let estimated = [UnitCount {
+        class: INPUT,
+        source: UNITS_ESTIMATED,
+        amount: 500,
+    }];
+    let _ = r.money.checkpoint(&ctx(1), &estimated);
+    r.money.settle_end_as(
+        UnitKey::new(1),
+        crate::plane_driver::port_billing::end_of(200, true),
+    );
+    let (tokens, spend) = usage(&r).await;
+    assert_eq!(tokens, Count::from(0u64), "an estimate bills no usage");
+    assert_eq!(requests(&r).await, 1, "its request stays charged");
+    assert_eq!(
+        spend, 0,
+        "an estimate reports no fee unit, so no fee is kept"
+    );
+    assert_eq!(r.money.open_units(), 0, "its money facts closed at its end");
+}
+
+/// LEDGER M-3, the seam half of the case the listener settles as ran (a native session that
+/// answered with no count), on the native fee rule: it is charged no money (no usage, its fee
+/// back) and its request stays counted against the key's limits, as the owner ruled for a count
+/// that bills nothing (count_tokens, 19 Nov 17:47: "counted as a request, no token billing").
+#[tokio::test]
+async fn an_uncounted_native_local_answer_that_ran_is_charged_no_money_and_keeps_its_request() {
+    let r = rig_with(None, 5, ExhaustionMode::FinishUnit, plane_fees()).await;
+    admit(&r);
+    r.money.settle_end_as(
+        UnitKey::new(1),
+        crate::plane_driver::port_billing::end_of(200, true),
+    );
+    let (tokens, spend) = usage(&r).await;
+    assert_eq!(tokens, Count::from(0u64), "nothing was reported");
+    assert_eq!(spend, 0, "no fee unit was reported, so no fee is kept");
+    assert_eq!(requests(&r).await, 1, "a unit that ran counts its request");
+    assert_eq!(r.money.open_units(), 0, "its money facts closed at its end");
 }
 
 /// MONEY-OWED `an_ungrouped_key_is_authed_but_unlimited_and_admission_never_blocks`: a key with

@@ -120,6 +120,11 @@ impl Admits for SocketAdmits {
             match self.listener.accept().await {
                 Ok((stream, peer)) => {
                     self.backoff.reset();
+                    // TCP_NODELAY on every accepted connection, as 1.5.5 set it; a socket that refuses
+                    // it is served anyway.
+                    if let Err(e) = stream.set_nodelay(true) {
+                        tracing::debug!(error = %e, %peer, "{}: set_nodelay failed; continuing", self.scheme);
+                    }
                     if let Ok(stream) = stream.into_std() {
                         return Admitted {
                             stream,

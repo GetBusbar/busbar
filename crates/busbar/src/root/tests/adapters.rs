@@ -98,6 +98,103 @@ fn the_breakers_classification_never_moves_with_the_number_beside_the_fault_read
     }
 }
 
+/// OWED-095 G:39 (cut-root/TESTS.tsv:494): a plane's semantic rate-limit verdict (fault reading
+/// `RateLimit`, its wait, beside a number in the vendor's own numbering) drives the stored cooldown
+/// ladder exactly as a rate limit recorded directly does, step for step: the same trips, streak,
+/// state and window, on the seat's breaker unit. The number is never read: a 429 beside a
+/// `Transient` reading is a transient fault, not a rate limit.
+#[test]
+fn semantic_rate_limit_preserves_the_store_ladder_without_reading_protocol_numbers() {
+    use busbar_contract::WireStatus;
+    let breaker = adapter(
+        BreakerPolicy::new()
+            .with_pool("semantic", a_slow_ladder())
+            .with_pool("reference", a_slow_ladder())
+            .with_pool("generic", a_slow_ladder()),
+    );
+    let dest = DestinationId::new(0);
+    let token = route_token();
+    let start = 1_700_000_000;
+    let window = a_slow_ladder().trip.window_s;
+    for step in 0..8 {
+        let now = start + step * 60;
+        let (classified, tripped) = breaker.judge(
+            "semantic",
+            dest,
+            UpstreamStatus {
+                class: Some(WireStatusClass::CallerFault),
+                fault: Some(WireFault::RateLimit),
+                code: Some(WireStatus::new("vendor-numbering", 42)),
+                retry_after: Some(7),
+            },
+            now,
+            &token,
+        );
+        assert_eq!(
+            classified.outcome,
+            Outcome::RateLimit {
+                retry_after: Some(7)
+            },
+            "step {step}: the plane's verdict is a rate limit with its wait"
+        );
+        let reference = breaker.observe(
+            "reference",
+            dest,
+            Outcome::RateLimit {
+                retry_after: Some(7),
+            },
+            now,
+            &token,
+        );
+        assert_eq!(tripped, reference, "step {step}: the same trip");
+        let (semantic, recorded) = (
+            breaker.unit.cell("semantic", dest),
+            breaker.unit.cell("reference", dest),
+        );
+        // A cell's cooldown deadline carries its own jitter (seeded by the cell), so the two
+        // ladders are compared by state kind, streak and window, not by the jittered deadline.
+        assert_eq!(
+            (
+                std::mem::discriminant(&semantic.state()),
+                semantic.streak(),
+                semantic.err_count(),
+                semantic.outcomes_in_window(now, window)
+            ),
+            (
+                std::mem::discriminant(&recorded.state()),
+                recorded.streak(),
+                recorded.err_count(),
+                recorded.outcomes_in_window(now, window)
+            ),
+            "step {step}: the semantic verdict and a recorded rate limit keep one ladder"
+        );
+        assert!(
+            semantic.cooldown_until() >= now + 7,
+            "step {step}: the stated wait is honoured on the ladder"
+        );
+    }
+
+    let (generic, _) = breaker.judge(
+        "generic",
+        dest,
+        UpstreamStatus {
+            class: Some(WireStatusClass::FarEndFault),
+            fault: Some(WireFault::Transient),
+            code: Some(WireStatus::new("vendor-numbering", 429)),
+            retry_after: Some(7),
+        },
+        start,
+        &token,
+    );
+    assert_eq!(
+        generic.outcome,
+        Outcome::Transient {
+            retry_after: Some(7)
+        },
+        "a 429 beside a transient reading is no rate limit: the number is never read"
+    );
+}
+
 #[test]
 fn the_adapter_reads_the_fault_reading_and_never_the_class() {
     let read = |class, fault| {

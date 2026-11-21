@@ -84,8 +84,8 @@ pub fn register_stores() {
         // WP3 step 2: the native secret images, through custody; their set is the images prepare's.
         secret_axis: Some(&crate::root::native_secrets::NATIVE),
 
-        rate_apply: Some(&crate::root::kernel::CardRepricer),
-        rate_epoch: Some(&crate::root::kernel::CardRepricer),
+        rate_apply: Some(&crate::root::kernel::PriceTableRepricer),
+        rate_epoch: Some(&crate::root::kernel::PriceTableRepricer),
         export_axis: Some(&crate::root::exports::EXPORTS),
         admission: Some(&crate::root::admission::ADMISSION),
         durable: Some(&crate::root::admission::DURABLE),
@@ -93,6 +93,7 @@ pub fn register_stores() {
 
         in_process_auth: None,
         native_auth: Some(crate::root::native_operator::answers_auth),
+        native_issued: Some(crate::root::native_operator::issued_shapes),
         config_projection: Some(crate::root::door_steps::door_config),
         admitted_grammar: Some(crate::root::boot::admitted_grammar),
     });
@@ -123,11 +124,15 @@ static DROPPED: std::sync::OnceLock<&'static crate::root::loader::PluginRegistry
 /// The diagnostics catalogue: the host's codes, each linked crate's `diagnostics` axis, and the codes
 /// a first-party dropped-in plugin declares.
 pub fn register_diagnostics(linked: &Linked) -> busbar_kernel::diagnostics::Catalogue {
-    let mut installed: Vec<&'static busbar_contract::diagnostic::Diagnostic> = linked
-        .diagnostics
-        .iter()
-        .flat_map(|diags| diags.iter().copied())
-        .collect();
+    // Compiled in or dropped in is the same to core: a linked code joins the catalogue under the
+    // same rule as a declared one (no code the catalogue already holds), and refuses the same way.
+    let mut installed = match linked_diagnostics(linked.diagnostics) {
+        Ok(installed) => installed,
+        Err(refusal) => {
+            eprintln!("busbar: {refusal}");
+            crate::root::exit::exit(2);
+        }
+    };
     if let Some(registry) = DROPPED.get().copied() {
         match declared_diagnostics(registry, &installed) {
             Ok(declared) => installed.extend(declared),
@@ -138,6 +143,29 @@ pub fn register_diagnostics(linked: &Linked) -> busbar_kernel::diagnostics::Cata
         }
     }
     busbar_kernel::diagnostics::Catalogue::lent(installed.leak())
+}
+
+/// The codes the linked crates' `diagnostics` axis adds, judged as a dropped-in plugin's declared
+/// codes are: a code the host's registry or an earlier entry already holds is refused.
+pub(crate) fn linked_diagnostics(
+    axis: &[&'static [&'static busbar_contract::diagnostic::Diagnostic]],
+) -> Result<Vec<&'static busbar_contract::diagnostic::Diagnostic>, String> {
+    use busbar_kernel::diagnostics::REGISTRY;
+    let mut joined: Vec<&'static busbar_contract::diagnostic::Diagnostic> = Vec::new();
+    for d in axis.iter().flat_map(|diags| diags.iter().copied()) {
+        if REGISTRY
+            .iter()
+            .chain(&joined)
+            .any(|held| held.code == d.code)
+        {
+            return Err(format!(
+                "a linked plugin declares BUSBAR-{:04}: the catalogue already holds that code",
+                d.code
+            ));
+        }
+        joined.push(d);
+    }
+    Ok(joined)
 }
 
 pub(crate) fn declared_diagnostics(
@@ -241,8 +269,19 @@ fn linked_images() -> &'static [busbar_kernel::preflight::LinkedImage] {
                     identity: admitted.identity().to_owned(),
                     alias: row.alias.to_owned(),
                     kind: crate::root::loader::admit::kind_word(admitted.kind()),
+                    former_names: admitted
+                        .plugin()
+                        .former_names()
+                        .split(',')
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                 })
             })
             .collect()
     })
 }
+
+#[cfg(test)]
+#[path = "tests/retired_in_this_distribution.rs"]
+mod retired_in_this_distribution;

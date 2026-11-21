@@ -101,7 +101,7 @@ fn assert_blocked(
             group: g,
             metric: m,
             window: w,
-            pool: _,
+            scope: _,
             downgrade_to: _,
             retry_after,
         } => {
@@ -773,7 +773,7 @@ async fn pool_scoped_budgets_account_independently() {
             group,
             metric: "budget",
             window: Some("day"),
-            pool: Some(pool),
+            scope: Some(pool),
             downgrade_to: None,
             retry_after: Some(_),
         } => {
@@ -857,7 +857,7 @@ async fn pool_scoped_accrual_and_refund_mirror_the_charge() {
         .expect("frontier bucket is untouched by value-pool tokens");
     match g.try_admit(&cm, &k, "value", now).unwrap_err() {
         LimitBlocked::Limit {
-            pool: Some(pool), ..
+            scope: Some(pool), ..
         } => assert_eq!(pool, "value"),
         other => panic!("expected value's budget to block, got {other:?}"),
     }
@@ -1048,8 +1048,8 @@ static TOKEN_FAMILY_PLANE: crate::plane_driver::registry::PlaneDecl =
             subject_noun: "stream",
             admin_noun: "stream",
             audit_kind: "stream",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[
                 crate::plane_driver::registry::BillableClass {
@@ -1096,7 +1096,6 @@ static TOKEN_FAMILY_PLANE: crate::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
 
@@ -2065,8 +2064,8 @@ static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
             subject_noun: "stream",
             admin_noun: "stream",
             audit_kind: "stream",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[
                 crate::plane_driver::registry::BillableClass {
@@ -2130,7 +2129,6 @@ static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
 

@@ -52,12 +52,12 @@ ffi:
 # and the package that deletes it. Rows are never added or raised; the whole map is deleted at the end
 # of wave 3 (taken from the `git ls-files` walk at W1-U0).
 interim:
-  crates/busbar-contract/src/abi/host/service.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
+  crates/busbar-contract/src/abi/host/service.rs: { tokens: 1, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/measurement.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/mechanism/call.rs: { tokens: 9, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/mechanism/check.rs: { tokens: 6, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
+  crates/busbar-contract/src/abi/mechanism/check.rs: { tokens: 2, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/mechanism/decl.rs: { tokens: 6, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/mechanism/door.rs: { tokens: 4, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
+  crates/busbar-contract/src/abi/mechanism/door.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/mechanism/rendering/mod.rs: { tokens: 13, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/mechanism/rendering/tail.rs: { tokens: 24, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/mod.rs: { tokens: 7, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }

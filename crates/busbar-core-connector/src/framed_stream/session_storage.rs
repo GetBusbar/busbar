@@ -142,7 +142,7 @@ impl std::fmt::Debug for Name {
 const OUTPUT_KEPT: usize = 4 * 16 * 1024;
 
 /// The smallest output buffer made: a response head and a small body piece fit without a second growth.
-const OUTPUT_MIN: usize = 1024;
+pub(super) const OUTPUT_MIN: usize = 1024;
 
 /// Where one WRITE's or WIRE_PART's bytes are in the session's output buffer: two offsets counted from the
 /// buffer's last clear, never a pointer into it.
@@ -288,6 +288,24 @@ impl Output {
         self.taken = 0;
     }
 
+    /// IDLE RELEASE (owner's ruling: keep while active, release when idle): between answers, the
+    /// block (wiped by its drop) and then its whole charge go; the next answer makes one again.
+    /// A buffer that still holds bytes is never let go here: that is an [`Held`] and nothing changes.
+    pub(crate) fn release_idle(&mut self) -> Result<(), Held> {
+        if self.bytes.as_ref().is_some_and(|bytes| !bytes.is_empty()) {
+            return Err(Held);
+        }
+        self.release();
+        self.taken = 0;
+        Ok(())
+    }
+
+    /// Whether a block is made (tests only).
+    #[cfg(test)]
+    pub(crate) fn is_made(&self) -> bool {
+        self.bytes.is_some()
+    }
+
     /// The whole block, written or not (tests only: the wipe proofs read it).
     #[cfg(test)]
     pub(crate) fn allocation(&self) -> Option<&[u8]> {
@@ -306,6 +324,10 @@ impl std::fmt::Debug for Output {
             .finish_non_exhaustive()
     }
 }
+
+/// An idle release was asked of storage that still holds what an answer put in it: nothing was let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Held;
 
 /// A callback action or scratch array. Its actual backing retires before its allocation credit.
 #[derive(Debug)]
@@ -359,6 +381,21 @@ impl<T> Items<T> {
     pub(crate) fn clear(&mut self) {
         self.values.clear();
     }
+
+    /// IDLE RELEASE: an emptied array and then its whole charge go; the next push makes one again.
+    /// An array that still holds items is never let go here: that is a [`Held`] and nothing changes.
+    pub(crate) fn release_idle(&mut self) -> Result<(), Held> {
+        if !self.values.is_empty() {
+            return Err(Held);
+        }
+        drop(std::mem::take(&mut self.values));
+        let all = self.credit.len();
+        if let Ok(freed) = self.credit.split(all) {
+            drop(freed);
+        }
+        Ok(())
+    }
+
     pub(crate) fn last_mut(&mut self) -> Option<&mut T> {
         self.values.last_mut()
     }

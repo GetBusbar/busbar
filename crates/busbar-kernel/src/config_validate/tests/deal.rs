@@ -316,9 +316,29 @@ fn red_a_value_plainly_not_its_knob_names_an_entry() {
         ("hooks", "a"),
         ("work", "5"),
         ("url", "{url: a}"),
+        (
+            "usage_observations",
+            "{m1: {accounting_namespace: ns, classes: [calls], reserve_nanos: 1}}",
+        ),
     ] {
         assert!(!names_an_entry(key, &y(knob)), "{key}: {knob}");
     }
+}
+
+/// NEEDS 572: `usage_observations` is a map of member -> policy (busbar_contract::section::
+/// usage_observation_policies), never a list: the documented block is read as the knob, and a value
+/// that is not that map names an entry (BUSBAR-3101).
+#[test]
+fn usage_observations_is_read_as_its_policy_map() {
+    let y =
+        |t: &str| busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(t).expect("yaml");
+    let key = busbar_contract::section::USAGE_OBSERVATIONS_KEY;
+    assert!(!names_an_entry(
+        key,
+        &y("{m1: {accounting_namespace: ns, classes: [calls], reserve_nanos: 1}}")
+    ));
+    assert!(names_an_entry(key, &y("{url: a}")));
+    assert!(names_an_entry(key, &y("{m1: {url: a}}")));
 }
 
 #[test]

@@ -48,6 +48,9 @@ pub(crate) struct AuthSet {
     /// The instances' names in the order they were opened (the configuration's order).
     opened: Vec<Arc<str>>,
     pub(crate) owners: Arc<AuthOwners>,
+    /// The fields the data chains' `keys` member reads a key from (the `keys` chain entry's
+    /// `carriers` setting; `authorization` alone by default). KR-B9.
+    key_carriers: busbar_kernel::issued::KeyCarriers,
 }
 
 impl AuthSet {
@@ -69,6 +72,10 @@ impl AuthSet {
                 ));
             }
             let held = holds.for_inbound(id).unwrap_or_default().into();
+            // Every carrier an admitted instance reads is a client credential on every route,
+            // whichever chain judges it: no plane is lent it (`declare_carriers`), before any
+            // route of this generation serves.
+            busbar_kernel::plane_driver::port::declare_auth_carriers(&*opened.port);
             order.push(Arc::clone(&name));
             instances.insert(
                 name,
@@ -83,7 +90,26 @@ impl AuthSet {
             instances,
             opened: order,
             owners: Arc::new(owners),
+            key_carriers: busbar_kernel::issued::KeyCarriers::default(),
         })
+    }
+
+    /// The data chains of this set read core-issued keys from `carriers` (the operator's `keys`
+    /// chain entry). Every configured carrier is a client credential on every route: no plane is
+    /// lent it (`declare_carriers`), before any route of this generation serves.
+    #[must_use]
+    pub(crate) fn reading_keys_from(
+        mut self,
+        carriers: busbar_kernel::issued::KeyCarriers,
+    ) -> Self {
+        busbar_kernel::plane_driver::port::declare_carriers(carriers.names());
+        self.key_carriers = carriers;
+        self
+    }
+
+    /// The request fields the data chains' built-in member `keys` reads a core-issued key from.
+    pub(crate) fn key_carriers(&self) -> &busbar_kernel::issued::KeyCarriers {
+        &self.key_carriers
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&Arc<AuthInstance>> {
@@ -116,6 +142,7 @@ impl AuthSet {
             })
             .collect::<Result<Vec<_>, _>>()?;
         NativeChain::data_with(epoch, instances, Arc::clone(&self.owners), members)
+            .map(|chain| chain.reading_keys_from(self.key_carriers.clone()))
             .map_err(str::to_owned)
     }
 

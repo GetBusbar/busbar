@@ -63,7 +63,7 @@ fn observations() -> ObsCustody {
 
 #[test]
 fn every_seat_is_given_the_services_the_boot_can_build_and_no_more() {
-    let services = plane_services(&observations(), Arc::new(Open), None);
+    let services = plane_services(&observations(), Arc::new(Open), None, None, None);
     assert!(
         services.judge.is_some(),
         "JUDGE answers, fail closed without a judge"
@@ -80,13 +80,14 @@ fn every_seat_is_given_the_services_the_boot_can_build_and_no_more() {
     assert!(services.entitlements.is_none());
     assert!(services.signer.is_none());
     assert!(services.connections.is_none());
+    // SIGHT/TRUST: the serving kernel's trust book when one is given; none given here, so unknown.
     assert!(services.trust.is_none());
     assert!(services.media.is_none());
 }
 
 #[tokio::test]
 async fn a_process_with_no_destination_judge_answers_internal_for_every_destination() {
-    let judge = plane_services(&observations(), Arc::new(ClosedTickets), None)
+    let judge = plane_services(&observations(), Arc::new(ClosedTickets), None, None, None)
         .judge
         .unwrap();
     let verdict = judge
@@ -128,7 +129,7 @@ fn tickets_are_shut_without_a_signing_key_and_open_with_one() {
     let unchecked = ticket_store(&records, Some(&signing), &issuers, None);
     assert!(unchecked.door.is_none());
     assert!(!unchecked.tickets.is_ticket("bbt1.abc"));
-    let services = plane_services(&observations(), Arc::new(Open), None);
+    let services = plane_services(&observations(), Arc::new(Open), None, None, None);
     let tickets = services.tickets.unwrap();
     assert!(tickets.is_ticket("bbt1.abc"));
     assert!(!tickets.is_ticket("Bearer-token"));
@@ -182,9 +183,10 @@ fn plane(identity: &str, alias: &str) -> PlaneImage {
     }
 }
 
-/// W2-SW-PLANE: every admitted MIN-3 plane image is one configured plane instance (the operator serves a plane by
-/// serving it, IF §12.23 rule 1), named by its manifest alias (today's plane name, IF §12.10), configured with the
-/// document's section of that name (its 1.5.x bag, which the plane's own `migrate` converts) or `{}`.
+/// W2-SW-PLANE: every admitted MIN-3 plane image whose section the document writes is one configured plane instance
+/// (the operator serves a plane by serving it, IF §12.23 rule 1; LAW 7), named by its manifest alias (today's plane
+/// name, IF §12.10), configured with the document's section of that name (its 1.5.x bag, which the plane's own
+/// `migrate` converts), an empty section as `{}`.
 #[test]
 fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section() {
     let mut sections = std::collections::BTreeMap::new();
@@ -195,6 +197,10 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         )
         .unwrap(),
     );
+    sections.insert(
+        "busbar-plane-x",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("{}\n").unwrap(),
+    );
     let planes = plane_instances(
         &[
             plane("busbar-plane-mcp", "mcp"),
@@ -202,6 +208,7 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         ],
         &sections,
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
     )
     .unwrap();
     assert_eq!(planes.len(), 2);
@@ -215,14 +222,6 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         "the plane owns its whole block: the section reaches it unchanged, canonical_uri included"
     );
     assert_eq!(
-        plane_audiences(&sections)
-            .unwrap()
-            .get("mcp")
-            .map(String::as_str),
-        Some("https://tools.example"),
-        "the section's canonical_uri is the audience the plane's seat is bound to"
-    );
-    assert_eq!(
         (planes[1].identity.as_str(), planes[1].name.as_str()),
         ("busbar-plane-x", "busbar-plane-x"),
         "an image with no alias is named by its identity"
@@ -230,27 +229,151 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
     assert_eq!(planes[1].config, b"{}");
 }
 
-/// RFC 8707 §2: a written audience that no token could name refuses the boot; the plane is never
-/// served silently unbound.
+/// One plane's settled answer: instance index 0, its block's settled bag `settings`.
+fn settled_plane(settings: &str) -> busbar_migrate::Settled {
+    busbar_migrate::Settled {
+        index: 0,
+        path: vec!["tools".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(settings)),
+        core_cfg: Vec::new(),
+        allowed_lifts: Default::default(),
+        known_secrets: Vec::new(),
+        placement: busbar_migrate::BagPlacement::Block,
+    }
+}
+
+/// CC-53: the audience is core's only as D6 `routes.<id>.audience`. A plane's own audience word
+/// (MCP's `canonical_uri`) is the plane's to settle onto its routes: core reads the routes of the
+/// plane's settled block, by instance name, so the boot that first reads a block still stating the
+/// word serves the seat bound (the write-back lands for the next boot), and never reads the word.
 #[test]
-fn an_audience_that_is_not_an_absolute_http_uri_without_fragment_is_refused() {
+fn the_seat_is_bound_by_the_settled_route_audiences_never_by_a_plane_word() {
+    let mcp = |index: u32| (index == 0).then_some("mcp");
+    let bound = settled_route_audiences(
+        &[settled_plane(
+            r#"{"routes":{"2":{"audience":"https://tools.example/mcp"},"3":{"audience":"https://tools.example/mcp"}},"resource":{}}"#,
+        )],
+        mcp,
+    )
+    .expect("the settled routes bind");
+    assert_eq!(
+        bound,
+        busbar_kernel::config::min3::RouteAudiences::from([
+            (
+                (Box::from("mcp"), 2),
+                Box::from("https://tools.example/mcp")
+            ),
+            (
+                (Box::from("mcp"), 3),
+                Box::from("https://tools.example/mcp")
+            ),
+        ])
+    );
+    assert_eq!(
+        with_route_audiences(Default::default(), &bound)
+            .expect("one audience")
+            .get("mcp")
+            .map(String::as_str),
+        Some("https://tools.example/mcp"),
+        "the plane's seat is bound to the audience its settled routes carry"
+    );
+    assert!(
+        settled_route_audiences(
+            &[settled_plane(
+                r#"{"canonical_uri":"https://tools.example/mcp"}"#
+            )],
+            mcp
+        )
+        .expect("no routes")
+        .is_empty(),
+        "core never reads a plane's own audience word"
+    );
+    assert!(
+        settled_route_audiences(
+            &[settled_plane(
+                r#"{"routes":{"2":{"audience":"https://tools.example/mcp"}}}"#
+            )],
+            |_| None
+        )
+        .expect("not a plane")
+        .is_empty(),
+        "only a plane instance's settled block binds a seat"
+    );
+}
+
+/// RFC 8707 §2: a settled route audience that no token could name refuses the boot; the plane is
+/// never served silently unbound.
+#[test]
+fn a_settled_route_audience_that_is_not_an_absolute_http_uri_without_fragment_is_refused() {
     for written in [
-        "\"\"",
-        "tools.example/mcp",
-        "https:///mcp",
-        "https://tools.example/mcp#frag",
-        "[a, b]",
+        r#""""#,
+        r#""tools.example/mcp""#,
+        r#""https:///mcp""#,
+        r#""https://tools.example/mcp#frag""#,
+        r#"["a","b"]"#,
     ] {
-        let mut sections = std::collections::BTreeMap::new();
-        sections.insert(
-            "mcp",
-            busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(&format!(
-                "canonical_uri: {written}\n"
-            ))
-            .unwrap(),
-        );
-        let refused = plane_audiences(&sections).expect_err(written);
-        assert!(refused.contains("mcp.canonical_uri"), "{refused}");
+        let refused = settled_route_audiences(
+            &[settled_plane(&format!(
+                r#"{{"routes":{{"2":{{"audience":{written}}}}}}}"#
+            ))],
+            |_| Some("mcp"),
+        )
+        .expect_err(written);
+        assert!(refused.contains("mcp.routes.2.audience"), "{refused}");
+    }
+    let refused = settled_route_audiences(
+        &[settled_plane(
+            r#"{"routes":{"two":{"audience":"https://tools.example/mcp"}}}"#,
+        )],
+        |_| Some("mcp"),
+    )
+    .expect_err("not a route number");
+    assert!(refused.contains("mcp.routes.two"), "{refused}");
+}
+
+/// D6 `routes.<id>.audience` binds the seat: a migrated block that states its audience on routes only
+/// is bound to it, an equal written section audience is a restatement, and two different resources
+/// for one instance refuse the boot.
+#[test]
+fn route_audiences_bind_the_seat_and_one_instance_keeps_one_audience() {
+    let routes = |pairs: &[(u32, &str)]| -> busbar_kernel::config::min3::RouteAudiences {
+        pairs
+            .iter()
+            .map(|(route, audience)| ((Box::from("mcp"), *route), Box::from(*audience)))
+            .collect()
+    };
+    let bound = with_route_audiences(
+        Default::default(),
+        &routes(&[
+            (2, "https://tools.example/mcp"),
+            (3, "https://tools.example/mcp"),
+        ]),
+    )
+    .expect("one audience on every route");
+    assert_eq!(
+        bound.get("mcp").map(String::as_str),
+        Some("https://tools.example/mcp")
+    );
+    let written = std::collections::BTreeMap::from([(
+        "mcp".to_owned(),
+        "https://tools.example/mcp".to_owned(),
+    )]);
+    assert_eq!(
+        with_route_audiences(
+            written.clone(),
+            &routes(&[(2, "https://tools.example/mcp")])
+        ),
+        Ok(written.clone())
+    );
+    for clash in [
+        routes(&[
+            (2, "https://tools.example/mcp"),
+            (3, "https://other.example/mcp"),
+        ]),
+        routes(&[(2, "https://other.example/mcp")]),
+    ] {
+        let refused = with_route_audiences(written.clone(), &clash).expect_err("two audiences");
+        assert!(refused.contains("one audience"), "{refused}");
     }
 }
 
@@ -263,10 +386,45 @@ fn two_plane_images_answering_one_instance_name_are_refused() {
         ],
         &std::collections::BTreeMap::new(),
         &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
     )
     .err()
     .expect("one instance name, two images");
     assert!(refusal.contains("`dup`"), "{refusal}");
+}
+
+/// P095-44 F:151 (cut-root/TESTS.tsv:420), LAW 7 (DESIGN-REFINE 16): of the five planes a default
+/// build links, only the one whose section the document writes is opened; a native plane image
+/// whose section is absent stays admitted and unopened, at no default and with no `{}` bag.
+#[test]
+fn a_door_plane_whose_section_is_absent_stays_unopened() {
+    let mut sections = std::collections::BTreeMap::new();
+    sections.insert(
+        "llm",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(
+            "models: { m: { provider: p } }\n",
+        )
+        .unwrap(),
+    );
+    let linked = [
+        plane("busbar-plane-llm", "llm"),
+        plane("busbar-plane-mcp", "mcp"),
+        plane("busbar-plane-a2a", "a2a"),
+        plane("busbar-plane-decisions", "decisions"),
+        plane("busbar-plane-streaming", "streaming"),
+    ];
+    let planes = plane_instances(
+        &linked,
+        &sections,
+        &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
+    )
+    .unwrap();
+    assert_eq!(
+        planes.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["llm"],
+        "a plane whose section is absent is not opened"
+    );
 }
 
 /// #297, TRANSPORT-SECURITY-POLICY §4 (AGREED 2026-11-16 ~19:05Z): a plane instance's acceptance is its own
@@ -283,6 +441,10 @@ fn a_plane_instance_s_accept_is_its_own_section_s_insecure_transport() {
         )
         .unwrap(),
     );
+    sections.insert(
+        "a2a",
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("{}\n").unwrap(),
+    );
     let mut accepted = busbar_kernel::config::min3::InsecureTransportMap::new();
     accepted.insert(
         (Box::from("mcp"), Box::from("mcp")),
@@ -298,6 +460,7 @@ fn a_plane_instance_s_accept_is_its_own_section_s_insecure_transport() {
         ],
         &sections,
         &accepted,
+        &busbar_kernel::config::Grammar::empty(),
     )
     .unwrap();
     assert_eq!(planes[0].limits.accept, Accept(Accept::PLAINTEXT));
@@ -414,7 +577,7 @@ fn configured_secret_instances_use_bound_image_and_implicit_empty_settings() {
     let grammar = busbar_kernel::config::Grammar::new(sugars, BTreeMap::new(), Vec::new())
         .with_secret_sources(BTreeMap::from([("fixture-secret".into(), source)]));
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -443,7 +606,7 @@ fn configured_hooks_join_the_typed_plan_with_their_exact_settings() {
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -474,7 +637,7 @@ fn configured_auth_uses_the_named_instance_and_only_its_plugin_settings() {
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -517,7 +680,7 @@ fn the_operator_row_with_settings_enters_the_boot_plan_as_a_native_auth_instance
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -563,7 +726,7 @@ fn every_named_export_enters_the_reserved_instance_plan_with_authoring_settings(
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new());
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        "store: {module: fixture-store, settings: {}}\nproviders: {}\nmodels: {}\n",
+        "store: {module: fixture-store, settings: {}}\nproviders: {}\n",
         &grammar,
     )
     .unwrap();
@@ -865,4 +1028,370 @@ fn a_marked_instance_changes_nothing_outside_its_marked_slots() {
             "{refused}"
         );
     }
+}
+
+/// P095 (cut-root/TESTS.tsv:90): a root unit's book step runs only when the unit opens the book; a
+/// unit that opens none and still carries a step would make a second boot-time read of what the
+/// serving path already reads. The node unit is always linked and carries one, so the walk is not
+/// empty.
+#[test]
+fn only_a_unit_that_opens_the_book_has_a_book_step() {
+    assert!(
+        crate::ROOT_UNITS.iter().any(|unit| unit.on_book.is_some()),
+        "the node unit's book step is linked"
+    );
+    for unit in crate::ROOT_UNITS {
+        assert!(
+            unit.on_book.is_none() || unit.opens_book,
+            "a root unit that opens no book carries a book step"
+        );
+    }
+}
+
+/// P095 (cut-root/TESTS.tsv:371): a plane's inbound need binds at the `listen` of the settings block
+/// its `target_from` names inside the plane's section; an outbound need binds nothing; a plane whose
+/// section is absent binds nothing; a bad or unset `listen` refuses naming the setting.
+#[test]
+fn a_planes_inbound_need_binds_at_the_listen_its_block_states() {
+    use crate::root::loader::boot::{select, BindOwner, Candidate, Origin, Uses};
+    use busbar_contract::conn::codes::{DIRECTION_INBOUND, DIRECTION_OUTBOUND};
+    use busbar_contract::kinds::codes::KindCode as LoaderKind;
+    use busbar_contract::rendering::{ReadBlob, ReadNeed};
+    fn need(direction: u32, transport: &str, target_from: &str) -> ReadNeed {
+        ReadNeed {
+            direction,
+            egress_class: 0,
+            transport: transport.into(),
+            auth: String::new(),
+            target_from: target_from.into(),
+            trust_from: String::new(),
+            details: ReadBlob {
+                fmt: 0,
+                flags: 0,
+                bytes: Vec::new(),
+            },
+            timeout_ms: 0,
+            keep_mode: busbar_contract::conn::codes::KEEP_NAMED,
+            keep_response_headers: Vec::new(),
+            deny_response_headers: Vec::new(),
+        }
+    }
+    fn plane_with(needs: Vec<ReadNeed>) -> Vec<Candidate> {
+        vec![Candidate {
+            kind: LoaderKind::Plane,
+            name: "inst".into(),
+            version: "1.0.0".into(),
+            aliases: Vec::new(),
+            sugar: Vec::new(),
+            verbs: vec!["a-section".into()],
+            selecting: Vec::new(),
+            schemes: Vec::new(),
+            needs,
+            stated: Vec::new(),
+            origin: Origin::Dropped {
+                file: "inst.tar.gz".into(),
+                bytes: Arc::new(Vec::new()),
+            },
+            disk: false,
+            orders: true,
+        }]
+    }
+    fn plan(
+        doc: &serde_json::Value,
+        candidates: &[Candidate],
+    ) -> Result<crate::root::boot::ListenerNeeds, String> {
+        let selected = select(&Uses::of(doc), candidates);
+        crate::root::boot::listener_needs(doc, candidates, &selected, Vec::new())
+    }
+    let needs = vec![
+        need(DIRECTION_OUTBOUND, "out-t", "far"),
+        need(DIRECTION_INBOUND, "in-t", "media"),
+    ];
+    let doc = serde_json::json!({"a-section": {
+        "far": {"listen": "127.0.0.1:7000"},
+        "media": {"listen": "127.0.0.1:7001"},
+        "quiet": {},
+    }});
+    let bound = plan(&doc, &plane_with(needs.clone())).expect("binds");
+    assert_eq!(
+        bound.binds.len(),
+        1,
+        "only the inbound need binds: {:?}",
+        bound.binds
+    );
+    let bind = &bound.binds[0];
+    assert_eq!(bind.transport, "in-t");
+    assert_eq!(bind.at, "a-section.media");
+    assert_eq!(bind.listen, "127.0.0.1:7001".parse().unwrap());
+    assert!(
+        matches!(&bind.owner, BindOwner::Need { instance, kind: LoaderKind::Plane, need: 1 } if instance == "inst"),
+        "{:?}",
+        bind.owner
+    );
+    assert_eq!(bound.needs.len(), 1);
+    assert_eq!(
+        (bound.needs[0].at.as_str(), bound.needs[0].need),
+        ("a-section.media", 1)
+    );
+
+    let absent = plan(&serde_json::json!({}), &plane_with(needs.clone())).expect("no section");
+    assert!(
+        absent.binds.is_empty() && absent.needs.is_empty(),
+        "a plane whose section is absent binds nothing: {absent:?}"
+    );
+
+    assert_eq!(
+        plan(
+            &serde_json::json!({"a-section": {"media": {"listen": "nowhere"}}}),
+            &plane_with(needs.clone()),
+        )
+        .unwrap_err(),
+        "a-section.media.listen: not an ip:port address"
+    );
+    let mut incomplete = needs.clone();
+    incomplete.push(need(DIRECTION_INBOUND, "quiet-t", "quiet"));
+    assert_eq!(
+        plan(&doc, &plane_with(incomplete)).unwrap_err(),
+        "a-section.quiet.listen: not set"
+    );
+    assert_eq!(
+        plan(
+            &doc,
+            &plane_with(vec![need(DIRECTION_INBOUND, "lone-t", "elsewhere")])
+        )
+        .unwrap_err(),
+        "a-section.elsewhere: not set; an inbound listener needs `listen`"
+    );
+    let undeclared = plan(
+        &doc,
+        &plane_with(vec![need(DIRECTION_INBOUND, "bare-t", "")]),
+    )
+    .unwrap_err();
+    assert!(
+        undeclared.starts_with("a-section.") && undeclared.contains("names no settings block"),
+        "{undeclared}"
+    );
+}
+
+/// P095 (cut-root/TESTS.tsv:630, docs/plugins.md "Plane sections ... are process-lifetime"): a plane
+/// image dropped into `plugins.dir` after process start was not loaded by this process, so a read
+/// that writes its first section is refused whole with the restart refusal (the refusal comes before
+/// the typed parse, so nothing is changed); at the next start the same image is registered, its
+/// section counts, and the plane is one served instance configured with that section.
+#[test]
+fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_restart() {
+    use crate::root::test_plugins;
+    use busbar_kernel::config::grammar::{ItemKind, Standing};
+    const FILE: &str = "unloaded-plane.tar.gz";
+    const MODULE: &str = "unloaded-plane-module";
+    let release = test_plugins::key(0x5b);
+    let policy = test_plugins::release_policy(&release);
+    let dir = test_plugins::scratch("unloaded-plane-first-section");
+    let first_start = test_plugins::boot_with(&dir, &policy);
+    assert!(
+        first_start.loadable().is_empty(),
+        "nothing to load at start"
+    );
+    let running = crate::root::boot::Registered {
+        planes: Vec::new(),
+        start: Some(&first_start),
+    };
+    // A first-party artifact is admitted only under a release seal (a bare manifest signature
+    // is refused), so the dropped-in image carries a real release chain rooted at `release`.
+    let lib: &[u8] = b"the dropped-in image";
+    std::fs::write(
+        dir.join(FILE),
+        test_plugins::package(
+            &busbar_plugin_loader::sign::seal_test_artifact(
+                &release,
+                test_plugins::manifest("plane", MODULE, "busbar"),
+                lib,
+            ),
+            lib,
+        ),
+    )
+    .unwrap();
+    let read = test_plugins::boot_with(&dir, &policy);
+    assert_eq!(
+        read.loadable().len(),
+        1,
+        "the dropped-in plane is admitted: {:?}",
+        read.skipped()
+            .iter()
+            .map(|s| (&s.file, &s.reason))
+            .collect::<Vec<_>>()
+    );
+    let section = |items: &[busbar_kernel::config::grammar::Item]| {
+        items
+            .iter()
+            .find(|item| item.kind == ItemKind::Section && item.name == MODULE)
+            .cloned()
+            .expect("the plane's section is judged")
+    };
+    let items = crate::root::boot::classify_against(&running, &read, None);
+    assert_eq!(section(&items).standing, Standing::Unregistered);
+    let refusal = busbar_kernel::config::Grammar::empty()
+        .with_items(items)
+        .item_refusal(ItemKind::Section, MODULE)
+        .expect("a first section of a plane this process did not load is refused");
+    assert_eq!(
+        refusal,
+        format!(
+            "`{MODULE}:` is the section of `{MODULE}`, which this process did not load at start; \
+             a first `{MODULE}:` cannot take effect on a running process, so the change was \
+             refused and nothing was changed: write it in the config file and restart."
+        )
+    );
+
+    let restarted = crate::root::boot::Registered {
+        planes: vec![(MODULE.to_owned(), Some(FILE.to_owned()))],
+        start: Some(&read),
+    };
+    let items = crate::root::boot::classify_against(&restarted, &read, None);
+    assert_eq!(section(&items).standing, Standing::Counts);
+    assert_eq!(
+        busbar_kernel::config::Grammar::empty()
+            .with_items(items)
+            .item_refusal(ItemKind::Section, MODULE),
+        None,
+        "after the restart its section counts"
+    );
+    let mut sections = std::collections::BTreeMap::new();
+    sections.insert(
+        MODULE,
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>("entry: {}\n").unwrap(),
+    );
+    let planes = plane_instances(
+        &[plane(MODULE, "")],
+        &sections,
+        &Default::default(),
+        &busbar_kernel::config::Grammar::empty(),
+    )
+    .unwrap();
+    assert_eq!(planes.len(), 1);
+    assert_eq!(
+        (planes[0].name.as_str(), planes[0].config.as_slice()),
+        (MODULE, &br#"{"entry":{}}"#[..]),
+        "served after the restart, configured with the section"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A route's RFC 9728 challenge declares the protected resource its plane is bound to:
+/// `{public_url}/.well-known/oauth-protected-resource<path>` is the resource `<public_url><path>`
+/// (RFC 9728 §3.1, §3.3), whatever the plane is called.
+#[test]
+fn a_challenge_naming_protected_resource_metadata_declares_the_resource() {
+    let challenge =
+        "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/a2a\"";
+    for public_url in ["https://gw.example", "https://gw.example/"] {
+        assert_eq!(
+            challenge_resource(challenge, Some(public_url)).unwrap(),
+            Some("https://gw.example/a2a".to_owned()),
+            "{public_url}"
+        );
+    }
+    // No public URL configured: nothing to bind (the route is not mounted where a credential is read).
+    assert_eq!(challenge_resource(challenge, None).unwrap(), None);
+    // A written metadata URL: its origin and the path after the well-known segment.
+    assert_eq!(
+        challenge_resource(
+            "Bearer realm=\"x\", resource_metadata=\"https://gw.example/.well-known/oauth-protected-resource/mcp\"",
+            None
+        )
+        .unwrap(),
+        Some("https://gw.example/mcp".to_owned())
+    );
+    // A challenge naming no metadata declares nothing.
+    assert_eq!(
+        challenge_resource("Bearer", Some("https://gw.example")).unwrap(),
+        None
+    );
+    assert_eq!(
+        challenge_resource(
+            "Bearer x_resource_metadata=\"{public_url}/other\"",
+            Some("https://gw.example")
+        )
+        .unwrap(),
+        None
+    );
+    // Metadata no resource can be read from refuses the plane: it is never served unbound.
+    for unreadable in [
+        "Bearer resource_metadata=\"{public_url}/metadata\"",
+        "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resourcex\"",
+        "Bearer resource_metadata=\"https://gw.example/metadata\"",
+        "Bearer resource_metadata=\"\"",
+    ] {
+        assert!(
+            challenge_resource(unreadable, Some("https://gw.example")).is_err(),
+            "{unreadable}"
+        );
+    }
+}
+
+/// F:154 at a keyed section (CRED-HANDLE-SECTION): the config read records a `${VAR}` fill at its
+/// document path, under the section's top-level key (`pools:` for the llm plane, `tools:` for mcp),
+/// not the instance name. A credential filled in such a section reaches its plane as a handle on
+/// the admitted fill source, never as the interpolated value. The distribution links the secret
+/// image that declares the fill role.
+#[cfg(distribution_root)]
+#[test]
+fn a_credential_filled_in_a_keyed_section_reaches_its_plane_as_a_handle_never_its_value() {
+    use busbar_contract::plugin_settings::sugar_words::SUGAR_ROLE_FILL;
+    const VAR: &str = "BUSBAR_CRED_HANDLE_SECTION_SECRET";
+    const PLAIN: &str = "sk-cred-handle-section-0001";
+    crate::dist_root_install::install();
+    let sugars = crate::root::native_secrets::linked_for_tests().sugars();
+    let handle = serde_json::to_value(
+        sugars
+            .reference_for_role(SUGAR_ROLE_FILL, VAR)
+            .expect("the admitted source declares the fill role")
+            .authoring(&busbar_kernel::seal::acquire()),
+    )
+    .expect("the handle encodes");
+    std::env::set_var(VAR, PLAIN);
+    let text = busbar_kernel::config::interpolate_env_with(
+        "pools:\n  models:\n    m:\n      provider: p\n      api_key: \"${BUSBAR_CRED_HANDLE_SECTION_SECRET}\"\n\
+         tools:\n  docs:\n    url: https://tools.example/mcp\n    token: \"${BUSBAR_CRED_HANDLE_SECTION_SECRET}\"\n",
+        busbar_kernel::config::EnvSubst::Strict,
+        &mut Vec::new(),
+    )
+    .expect("the document interpolates");
+    let doc: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(&text).expect("the document parses");
+    let section = |key: &str| {
+        busbar_contract::yaml::ValueExt::get(&doc, key)
+            .cloned()
+            .expect("the section is written")
+    };
+    let sections =
+        std::collections::BTreeMap::from([("llm", section("pools")), ("mcp", section("tools"))]);
+    let planes = plane_instances(
+        &[
+            plane("busbar-plane-llm", "llm"),
+            plane("busbar-plane-mcp", "mcp"),
+        ],
+        &sections,
+        &Default::default(),
+        &busbar_kernel::config::Grammar::empty().with_section_keys([
+            ("pools".to_owned(), "llm".to_owned()),
+            ("tools".to_owned(), "mcp".to_owned()),
+        ]),
+    )
+    .expect("the plane instances");
+    let handed = |name: &str| -> serde_json::Value {
+        let plane = planes
+            .iter()
+            .find(|plane| plane.name == name)
+            .expect("the instance");
+        assert!(
+            !String::from_utf8_lossy(&plane.config).contains(PLAIN),
+            "`{name}` was handed the credential's value"
+        );
+        serde_json::from_slice(&plane.config).expect("the section is JSON")
+    };
+    assert_eq!(handed("llm")["models"]["m"]["api_key"], handle);
+    assert_eq!(handed("llm")["models"]["m"]["provider"], "p");
+    assert_eq!(handed("mcp")["docs"]["token"], handle);
+    assert_eq!(handed("mcp")["docs"]["url"], "https://tools.example/mcp");
 }

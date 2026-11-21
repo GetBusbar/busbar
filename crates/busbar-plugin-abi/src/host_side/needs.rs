@@ -364,7 +364,10 @@ pub trait Needs: Send + Sync + 'static {
         n: OpenNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// b = open_flag bits, data0 = negotiated ALPN.
+    /// b = open_flag bits, data0 = negotiated ALPN, data1 = the far end's channel binding (RFC 5929
+    /// section 4.1 `tls-server-end-point`: its leaf certificate hashed with the certificate's
+    /// signature hash, SHA-256 for MD5, SHA-1 and SHA-256; 32, 48 or 64 bytes). Additive: a plugin
+    /// reading only data0 is unaffected.
     fn starttls(
         &self,
         cx: &Caller<'_>,
@@ -423,6 +426,20 @@ pub trait Needs: Send + Sync + 'static {
         n: DirNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
+    /// DESIGN-REFINE section 23 (`op::CHILD`): the one child request cx.instance's configuration grants, run
+    /// with `payload` as its body on the grant's plane, route and member alone, billed to the parent unit's
+    /// caller, at most once per parent unit (a second ask answers the first result). a = the child route's
+    /// status, data0 = the answer body. A host that serves no grant answers DENIED, the status for "no grant on
+    /// this instance": the request never leaves core.
+    fn child(
+        &self,
+        cx: &Caller<'_>,
+        payload: &[u8],
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        let _ = (cx, payload, res);
+        core::future::ready(Err(NeedErr::Denied))
+    }
     /// The chain ended (OK, REFUSED, FAILED, FAULT, Steps, Deadline) or was cancelled: close (non-reusable) every
     /// conn it still holds and drop its rows. Sync, never fails. Round 16: the `ChainGuard` calls it exactly once
     /// per chain that made at least one NEED, whatever ended it, and never for a chain that made none (§10.5).

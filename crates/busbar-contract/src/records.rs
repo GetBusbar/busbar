@@ -45,9 +45,14 @@ impl ScopeRef {
 }
 
 /// THE SCOPE-KIND WIRE CONVENTION. A [`ScopeRef`] kind beyond the built-in `pool` (core's own
+///
+/// This is the STORED RECORD encoding of a kind (a store reads it back with no plane loaded), not
+/// the grant name an operator writes: the grant name is `allowed_<root term>` of the declaring
+/// plane, named only by the kernel's `plane_grants::grant` (ARCH-DECISIONS 7). So the field
+/// generator stays private to this module's record shape.
 pub mod scope_kinds {
-    /// The frozen wire-field name for a scope `kind` — `allowed_{kind}s`.
-    pub fn wire_field_for(kind: &str) -> String {
+    /// The frozen stored-record field for a scope `kind` — `allowed_{kind}s`.
+    pub(crate) fn wire_field_for(kind: &str) -> String {
         format!("allowed_{kind}s")
     }
 
@@ -386,8 +391,8 @@ impl std::fmt::Debug for VirtualKey {
 
 /// A credential kind's storage form for [`CredentialMeta::secret_form`]/[`CredentialSecret::secret`]:
 /// whether a `secret` value exists at all, and if so whether it is recoverable (the store hands the
-/// plaintext back, needed for symmetric schemes like SigV4 HMAC where verification requires the same
-/// value the client signed with) or a one-way digest (verified by re-hashing the presented value,
+/// plaintext back, needed by a symmetric scheme whose verification requires the same value the
+/// client signed with) or a one-way digest (verified by re-hashing the presented value,
 /// never handed back). A future kind MUST pick one explicitly — there is no default — so a digest-only
 /// scheme can never accidentally inherit a recoverable kind's plaintext-storage pattern by omission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -395,7 +400,7 @@ pub enum SecretForm {
     /// No `secret` value at all (the credential's `public_id` alone is the whole check — not used by
     /// any kind today, reserved for a future presence-only credential shape).
     None,
-    /// The store returns the plaintext `secret` on demand (SigV4: HMAC verification needs the exact
+    /// The store returns the plaintext `secret` on demand (a symmetric scheme verifies with the exact
     /// value the client signed with, so it cannot be hashed).
     Recoverable,
     /// The store never returns the plaintext; a presented value is checked by re-deriving and
@@ -403,15 +408,13 @@ pub enum SecretForm {
     Digest,
 }
 
-/// A credential verified by ROW LOOKUP from a wire-supplied public identifier — the generalized
-/// replacement for the AWS-specific `AwsCredential`/`aws_credentials`, which was vendor-shaped
-/// rather than designed: it only ever held SigV4 credentials under an AWS-specific name. A kind
+/// A credential verified by ROW LOOKUP from a wire-supplied public identifier. Its `kind` is the
+/// text the auth plugin declares for what it issues (`D_ISSUED_KIND`); the contract names no kind. A kind
 /// belongs here ONLY if its verification path resolves a row FROM a wire-supplied
 /// public identifier — bearer/signed-token auth is deliberately NEVER represented here:
 /// `GovState::verify_token` never looks up a row, it only compares [`VirtualKey::generation_hash`]
-/// (a post-resolution fingerprint) against the token's own `generation` claim. Today's only `kind`
-/// is the request-signing auth's (`public_id` = its access key id); a future auth mechanism (mTLS,
-/// HTTP Basic, …) is a new `kind` value on this SAME type, not a new type/table/trait-method set —
+/// (a post-resolution fingerprint) against the token's own `generation` claim. Every auth mechanism that
+/// resolves a row this way is a `kind` value on this SAME type, not a new type/table/trait-method set —
 /// that repeatable-accretion pattern is exactly what this generalization exists to close off.
 ///
 /// NEVER carries the secret — see [`CredentialSecret`] for the one place that does. Used by every
@@ -422,7 +425,7 @@ pub struct CredentialMeta {
     pub id: String,
     /// The owning `VirtualKey.id`.
     pub key_id: String,
-    /// Allowlisted by callers, not this type — today only the request-signing auth's kind. The
+    /// Allowlisted by callers, not this type: the kinds the configured auth plugins declare. The
     /// admission rule for adding a new value: only if that kind's verification path resolves a row
     /// from a wire-supplied public identifier (see the type doc).
     pub kind: String,
@@ -431,15 +434,14 @@ pub struct CredentialMeta {
     /// credential, then revoke the old slot once callers have migrated — never a window with zero
     /// live credentials of that kind, and never an unbounded pile of old ones either.
     pub slot: u8,
-    /// The non-secret, wire-supplied lookup handle (sigv4: the AccessKeyId carried in the
-    /// `Authorization` header's `Credential=` field).
+    /// The non-secret, wire-supplied lookup handle the auth plugin reads off the request.
     pub public_id: String,
     pub secret_form: SecretForm,
     pub created_at: u64,
     pub updated_at: u64,
     pub expires_at: Option<u64>,
     /// `Some(ts)` once this SPECIFIC credential has been revoked (independent of the owning key —
-    /// this is what makes "rotate a leaked SigV4 secret without touching the key's bearer token or
+    /// this is what makes "rotate a leaked secret without touching the key's bearer token or
     /// re-minting anything" possible). Distinct from the key-level revocation denylist, which blocks
     /// EVERY credential of a subject at once; this blocks only this one row.
     pub revoked_at: Option<u64>,
@@ -457,7 +459,7 @@ impl CredentialMeta {
 }
 
 /// [`CredentialMeta`] plus the actual secret material. Reachable from exactly two places: the verify
-/// path's hydration (SigV4 admission needs the plaintext in-process — the hot path is FORBIDDEN from
+/// path's hydration (a recoverable kind's admission needs the plaintext in-process — the hot path is FORBIDDEN from
 /// a synchronous store call, so this is what the boot/refresh hydrate carries) and the one-time mint
 /// response. `secret` carries the versioned envelope format `"v1:<scheme>:<payload>"` (e.g.
 /// `"v1:plain:…"` today; a future `"v1:aead:<kid>:<nonce>:<ct>"` for at-rest encryption needs no
@@ -465,9 +467,7 @@ impl CredentialMeta {
 /// The owned secret allocation is erased on drop, including hydrated rows and decoded mint
 /// requests. This does not erase copies made by a caller or a serializer's internal scratch.
 ///
-/// DOES carry `Serialize`/`Deserialize` — this is the successor to `AwsCredential` (which also
-/// carried the plaintext secret and also derived serde), not to the old `AwsKeyEntry` (a purely
-/// in-memory type that withheld it): persisted records use JSON over a
+/// DOES carry `Serialize`/`Deserialize`: persisted records use JSON over a
 /// ptr+len boundary (see `plugin-abi`), and this type is exactly what a backend both persists and
 /// returns across that wire, so the derive is load-bearing, not optional. The leak surface this
 /// closes is DEBUG-LOGGING (`tracing` records via `Debug`, never serde), so that is where the

@@ -113,9 +113,25 @@ impl<S> DeliveryIo<S> {
     /// # Errors
     /// The [`Fault`]: nothing of the answer was placed and nothing of it will be written.
     pub(super) fn answered(&mut self, acts: &Actions) -> Result<Answered, Fault> {
+        self.answered_at(acts, 0, false)
+    }
+
+    /// ONE TURN, ONE WRITE: the answer `acts` holds from `from` on, whose turn's earlier answers
+    /// (before `from`, placed and not yet written) go out in the same write. It is handed to the
+    /// driver exactly as [`Self::answered`] hands one: checked whole on its own, then placed after
+    /// them ([`DeliveryLedger::answer_next`]).
+    ///
+    /// # Errors
+    /// The [`Fault`]: nothing of this answer was placed and nothing of the turn will be written.
+    pub(super) fn answered_next(&mut self, acts: &Actions, from: usize) -> Result<Answered, Fault> {
+        self.answered_at(acts, from, true)
+    }
+
+    fn answered_at(&mut self, acts: &Actions, from: usize, next: bool) -> Result<Answered, Fault> {
         let ledger = self.ledger();
+        let answer = acts.as_slice().get(from..).unwrap_or(&[]);
         let mut heads: smallvec::SmallVec<[u64; 4]> = smallvec::SmallVec::new();
-        for act in acts.iter() {
+        for act in answer {
             if let Act::Head { stream, .. } = act {
                 heads.push(*stream);
             }
@@ -123,7 +139,7 @@ impl<S> DeliveryIo<S> {
         let mut announced = 0;
         let mut items: smallvec::SmallVec<[Out; 16]> = smallvec::SmallVec::new();
         let mut spans: smallvec::SmallVec<[Option<Span>; 16]> = smallvec::SmallVec::new();
-        for act in acts.iter() {
+        for act in answer {
             match act {
                 Act::Head { stream, .. } => {
                     ledger.announced(*stream)?;
@@ -145,9 +161,12 @@ impl<S> DeliveryIo<S> {
                 spans.push(span);
             }
         }
-        let checked = ledger.answer(&items, |index| {
-            spans[index].map_or(&[][..], |span| acts.bytes(span))
-        })?;
+        let tail = |index: usize| spans[index].map_or(&[][..], |span| acts.bytes(span));
+        let checked = if next {
+            ledger.answer_next(&items, tail)?
+        } else {
+            ledger.answer(&items, tail)?
+        };
         Ok(Answered { checked, spans })
     }
 
@@ -164,35 +183,52 @@ impl<S> DeliveryIo<S> {
 }
 
 impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
-    /// Give the connection the run of `answered`, front to back, by `deadline`, read straight from
-    /// `acts` (the session's own charged buffer, the one the answer was checked from): a partial
-    /// write resumes at the first byte it did not take, and each write the connection took is
-    /// counted as it returns. The caller clears `acts` only after this, however it ended.
+    /// Give the connection the run of `answered`: [`Self::write_runs`] of the one answer.
     pub(super) async fn write_out(
         &mut self,
         answered: &Answered,
         acts: &Actions,
         deadline: tokio::time::Instant,
     ) -> io::Result<()> {
+        self.write_runs(std::slice::from_ref(answered), acts, deadline)
+            .await
+    }
+
+    /// ONE WRITE: give the connection the runs of `answered` (one turn's answers, in the order they
+    /// were placed), front to back, by `deadline`, read straight from `acts` (the session's own
+    /// charged buffer, the one the answers were checked from) as ONE vectored write: a partial
+    /// write resumes at the first byte it did not take, and each write the connection took is
+    /// counted as it returns. The caller clears `acts` only after this, however it ended.
+    pub(super) async fn write_runs(
+        &mut self,
+        answered: &[Answered],
+        acts: &Actions,
+        deadline: tokio::time::Instant,
+    ) -> io::Result<()> {
         let Self { io, delivery } = self;
         let io = io.as_mut().expect("live writer");
         let ledger = &mut delivery.as_mut().expect("live delivery owner").ledger;
+        let runs: smallvec::SmallVec<[&Checked; 4]> =
+            answered.iter().map(|answer| &answer.checked).collect();
         let written = {
-            let mut giving = ledger.give(&answered.checked, |index| {
-                answered.spans[index].map_or(&[][..], |span| acts.bytes(span))
+            let mut giving = ledger.give_runs(&runs, |run, index| {
+                answered[run].spans[index].map_or(&[][..], |span| acts.bytes(span))
             });
             let pieces = std::mem::take(&mut giving.pieces);
+            let mut slices: smallvec::SmallVec<[io::IoSlice<'_>; 16]> = pieces
+                .iter()
+                .filter(|piece| !piece.is_empty())
+                .map(|piece| io::IoSlice::new(piece))
+                .collect();
             tokio::time::timeout_at(deadline, async {
-                for piece in pieces {
-                    let mut rest = piece;
-                    while !rest.is_empty() {
-                        let took = io.write(rest).await?;
-                        if took == 0 {
-                            return Err(io::ErrorKind::WriteZero.into());
-                        }
-                        giving.took(took);
-                        rest = &rest[took..];
+                let mut rest = &mut slices[..];
+                while !rest.is_empty() {
+                    let took = io.write_vectored(rest).await?;
+                    if took == 0 {
+                        return Err(io::ErrorKind::WriteZero.into());
                     }
+                    giving.took(took);
+                    io::IoSlice::advance_slices(&mut rest, took);
                 }
                 Ok(())
             })
@@ -237,14 +273,14 @@ impl<S: AsyncWrite + Unpin> DeliveryIo<S> {
         Ok(())
     }
 
-    /// The answer's run goes out, flushed: [`Self::write_out`] then [`Self::flush`].
+    /// The turn's runs go out in one write, flushed once: [`Self::write_runs`] then [`Self::flush`].
     pub(super) async fn deliver(
         &mut self,
-        answered: &Answered,
+        answered: &[Answered],
         acts: &Actions,
         deadline: tokio::time::Instant,
     ) -> io::Result<()> {
-        self.write_out(answered, acts, deadline).await?;
+        self.write_runs(answered, acts, deadline).await?;
         self.flush(deadline).await
     }
 }

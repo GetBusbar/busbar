@@ -30,7 +30,7 @@ fn measurement_card_history_keeps_exact_open_classes_and_legacy_absence() {
     let raw = rates.raw();
     let card = super::card_from_raw(&raw);
     assert!(!card.pricing_enabled());
-    let form = super::CardForm::of(&raw, &card);
+    let form = super::PriceTableForm::of(&raw, &card);
     assert_eq!(form.to_fields(), fields);
     assert_eq!(
         form.card().lane_pricing(&lane).class_price("input"),
@@ -450,7 +450,7 @@ fn the_holder_hands_a_reader_the_whole_history_and_an_unresolved_node_none() {
 fn the_usage_read_answers_with_the_process_history() {
     use busbar_kernel::rate_apply::RateEpoch as _;
     const CHILD: &str = "BUSBAR_CARD_REPRICER_TEST_CHILD";
-    const WITNESS: &str = "populated CardRepricer history witness completed";
+    const WITNESS: &str = "populated PriceTableRepricer history witness completed";
     if std::env::var_os(CHILD).is_none() {
         struct Child(std::process::Child);
         impl Drop for Child {
@@ -510,7 +510,7 @@ fn the_usage_read_answers_with_the_process_history() {
     );
     ROOT_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(3), 1_000);
     ROOT_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(11), 2_000);
-    let held = CardRepricer
+    let held = PriceTableRepricer
         .history()
         .expect("two actual applies are visible to the usage read");
     let process = ROOT_CARD
@@ -527,7 +527,7 @@ fn the_usage_read_answers_with_the_process_history() {
         "the read names the second real entry"
     );
     ROOT_CARD.apply(busbar_kernel_ledger::cost::RateCard::absent(29), 3_000);
-    let next = CardRepricer
+    let next = PriceTableRepricer
         .history()
         .expect("the subsequent apply is visible");
     assert_eq!(next.len(), 3);
@@ -609,7 +609,6 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
             "providers": {},
-            "models": {},
             "auth": { "chain": [] },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
@@ -631,8 +630,19 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         &crate::root::test_plugins::key(0x5a),
     );
     let (core, faults) = native_price_backend().await;
+    // ROOT-TERM-CUT: core charges no flat fee of its own; a configured per-request fee is a
+    // plane's (`<term>.fees.per_request`), so each generation's card differs by that plane's fee.
+    let fee_of = |fee: i64| {
+        busbar_kernel::config::PlaneFeesMap::from([(
+            PLANE.to_string(),
+            busbar_kernel_ledger::cost::PlaneFees {
+                per_request: fee,
+                per_session: 0,
+            },
+        )])
+    };
     let boot = busbar_kernel::config::card::CardFields {
-        per_request_fee: BOOT_FEE,
+        plane_fees: fee_of(BOOT_FEE),
         ..Default::default()
     };
     ROOT_CARD.keep_in_store(core, 1).unwrap();
@@ -641,7 +651,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
     let build = async |fee, prior: Option<&busbar_kernel::state::App>| {
         let mut cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
             .expect("the actual product deployment resolves for this generation");
-        cfg.per_request_fee = fee;
+        cfg.plane_fees = fee_of(fee);
         if let Some(prior) = prior {
             cfg.limits.request_body_max_bytes = prior
                 .limits
@@ -675,15 +685,15 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
             .config_generation
             .load(std::sync::atomic::Ordering::Acquire);
         let before_limits = busbar_kernel::config::limits::installed();
-        let before_era = CardRepricer.era_at(busbar_kernel::store::now_ms());
+        let before_era = PriceTableRepricer.era_at(busbar_kernel::store::now_ms());
         let before_own = ROOT_CARD.card_store().unwrap().own();
         let card = busbar_kernel::config::card::CardFields {
-            per_request_fee: fee,
+            plane_fees: fee_of(fee),
             ..Default::default()
         };
         if fail_activation {
             drop(
-                CardRepricer
+                PriceTableRepricer
                     .prepare(&card, &card.rates().raw(), "saved actual candidate")
                     .await
                     .unwrap(),
@@ -710,7 +720,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         );
         assert_eq!(store.own(), before_own);
         assert_eq!(
-            CardRepricer.era_at(busbar_kernel::store::now_ms()),
+            PriceTableRepricer.era_at(busbar_kernel::store::now_ms()),
             before_era
         );
         assert_eq!(
@@ -734,7 +744,9 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
         assert_eq!(handle.load().config_version, before.config_version + 1);
         assert_eq!(store.own(), Some((candidate, card)));
         assert_eq!(
-            CardRepricer.era_at(busbar_kernel::store::now_ms()).entry_id,
+            PriceTableRepricer
+                .era_at(busbar_kernel::store::now_ms())
+                .entry_id,
             Some(candidate.id())
         );
         assert!(store.pending().is_none());
@@ -746,6 +758,7 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
             .card_at(busbar_kernel::store::now_ms())
             .unwrap()
             .1
+            .plane_fee_card(PLANE)
             .fee(),
         BOOT_FEE
     );
@@ -802,7 +815,7 @@ fn fields_at(price: f64) -> busbar_kernel::config::card::CardFields {
         present: true,
         plane_fees: &fees,
     };
-    super::CardForm::of(&raw, &super::card_from_raw(&raw)).to_fields()
+    super::PriceTableForm::of(&raw, &super::card_from_raw(&raw)).to_fields()
 }
 async fn seed_price(
     core: &busbar_kernel::persistence::facade::CoreStore,
@@ -1039,7 +1052,7 @@ async fn a_rate_apply_before_the_book_is_bound_is_refused() {
     let rates = card.rates();
     assert!(matches!(
         holder.apply_rates(&rates.raw(), BOOT_A),
-        Err(CardRefused::Unbound)
+        Err(PriceTableRefused::Unbound)
     ));
     assert_eq!(holder.len(), 0);
     holder
@@ -1088,13 +1101,13 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
         plane_fees: &fees,
     };
     let card = super::card_from_raw(&raw);
-    let applied = super::CardApplied {
+    let applied = super::PriceTableApplied {
         effective_from: APPLIED_B,
         appended_at: APPLIED_B,
         policy_epoch: 3,
-        form: super::CardForm::of(&raw, &card),
+        form: super::PriceTableForm::of(&raw, &card),
     };
-    let read = super::CardApplied::from_body(&applied.body()).expect("the body reads back");
+    let read = super::PriceTableApplied::from_body(&applied.body()).expect("the body reads back");
     assert_eq!(read, applied);
     let rebuilt = read.form.card();
     let fee_lane = busbar_kernel_ledger::cost::plane_fee_lane(PLANE);
@@ -1134,7 +1147,7 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
     assert_eq!(rebuilt.fee(), card.fee());
     assert_eq!(rebuilt.pricing_enabled(), card.pricing_enabled());
     assert!(
-        super::CardApplied::from_body(b"not a card").is_none(),
+        super::PriceTableApplied::from_body(b"not a card").is_none(),
         "another Policy record is not read as a card"
     );
 
@@ -1146,7 +1159,7 @@ fn an_applied_card_round_trips_the_journal_as_the_same_card_on_every_plane() {
         plane_fees: &fees,
     };
     let card = super::card_from_raw(&absent);
-    let rebuilt = super::CardForm::of(&absent, &card).card();
+    let rebuilt = super::PriceTableForm::of(&absent, &card).card();
     assert!(!rebuilt.pricing_enabled());
     assert_eq!(rebuilt.fee(), 9);
     assert_eq!(
@@ -1170,6 +1183,7 @@ async fn correct_opening(holder: &RootHistory) {
                     4_000,
                 )],
                 fee: None,
+                fee_plane: None,
             },
             |_, _| Ok::<(), ()>(()),
         )
@@ -1366,6 +1380,7 @@ async fn a_store_amendment_keeps_its_pinned_base_and_calls_the_store_outside_the
                 },
                 cells: Vec::new(),
                 fee: Some(7),
+                fee_plane: None,
             },
             "admin correcting pinned opening",
             |_, _| {
@@ -1396,12 +1411,12 @@ fn keyed_correction_fixture() -> (
     super::Correction,
     busbar_kernel_ledger::cost::EntryKey,
 ) {
-    use busbar_kernel_ledger::cost::{Author, CardEntryDraft, EntryKey, History, RateCard};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, History, PriceEntryDraft, RateCard};
     let key = EntryKey::new(100, [9; 8], 0);
     let mut history = History::new();
     history.insert(
         key,
-        CardEntryDraft {
+        PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
             card: RateCard::absent(3),
@@ -1418,13 +1433,14 @@ fn keyed_correction_fixture() -> (
         },
         cells: Vec::new(),
         fee: Some(9),
+        fee_plane: None,
     };
     (history, correction, key)
 }
 
 #[test]
 fn correction_keys_and_pinned_boundaries_survive_a_late_lower_peer_key() {
-    use busbar_kernel_ledger::cost::{Author, CardEntryDraft, EntryKey, RateCard};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, PriceEntryDraft, RateCard};
     let (mut history, correction, key) = keyed_correction_fixture();
     let (sealed, expected) = correction
         .draft_over(history.current())
@@ -1432,7 +1448,7 @@ fn correction_keys_and_pinned_boundaries_survive_a_late_lower_peer_key() {
     let peer = EntryKey::new(100, [1; 8], 0);
     history.insert(
         peer,
-        CardEntryDraft {
+        PriceEntryDraft {
             effective_from: 0,
             effective_until: None,
             card: RateCard::absent(77),
@@ -1507,13 +1523,13 @@ fn correction_rebuild_refuses_unknown_keys_digest_mismatches_and_ordinary_legacy
 
 #[test]
 fn legacy_correction_replay_uses_original_identity_and_checks_the_original_sole_base() {
-    use busbar_kernel_ledger::cost::{Author, CardEntryDraft, EntryKey, HistorySeq, RateCard};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, HistorySeq, PriceEntryDraft, RateCard};
     let (mut history, correction, key) = keyed_correction_fixture();
     let legacy = super::CorrectionBase::LegacyOrdinal {
         seq: HistorySeq(0),
         card_digest: history.entry(&key).unwrap().card().digest(),
     };
-    let draft = |fee| CardEntryDraft {
+    let draft = |fee| PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
         card: RateCard::absent(fee),
@@ -1537,10 +1553,10 @@ fn legacy_correction_replay_uses_original_identity_and_checks_the_original_sole_
 
 #[test]
 fn an_actual_known_zero_opening_key_is_not_an_unattached_card_sentinel() {
-    use busbar_kernel_ledger::cost::{Author, CardEntryDraft, EntryKey, History, RateCard};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, History, PriceEntryDraft, RateCard};
     let (_, correction, _) = keyed_correction_fixture();
     let mut history = History::new();
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
         card: RateCard::absent(3),

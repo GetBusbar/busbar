@@ -340,6 +340,16 @@ fn nope() -> PortError {
 impl Calls for Plane {
     type Session = Live;
 
+    /// The usage class this plane declared at describe: the only one a session keeps.
+    fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
+        let classes: Vec<busbar_ports::plane::UsageClass> = vec![busbar_ports::plane::UsageClass {
+            class: INPUT.into(),
+            unit: 0,
+            expected_units: None,
+        }];
+        (0, classes.into(), Arc::default())
+    }
+
     fn request(
         &self,
         _: &PlaneIn<'_>,
@@ -617,7 +627,7 @@ async fn session(
 }
 
 fn usage_of(amount: u64) -> SessionUsage {
-    let mut usage = SessionUsage::new();
+    let mut usage = SessionUsage::declaring(&[INPUT]);
     usage
         .answer(
             INPUT,

@@ -42,18 +42,14 @@ parent:
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        serde_json::json!({
-            "listen": "127.0.0.1:0",
-            "providers": {"p": {"api_key": "none"}},
-            "models": {"m": {"provider": "p"}},
-            "pools": {"x@day": {"members": ["m"]}},
-            "auth": {"chain": []},
-            "store": {"module": module, "settings": settings},
-            "advanced": {},
-        }),
-        &crate::root::boot::axis_test_grammar(),
-    )
+    let deploy = crate::distribution::config_validation_application::boot_read(serde_json::json!({
+        "listen": "127.0.0.1:0",
+        "providers": {"p": {"api_key": "none"}},
+        "pools": {"models": {"m": {"provider": "p"}}, "x@day": {"members": ["m"]}},
+        "auth": {"chain": []},
+        "store": {"module": module, "settings": settings},
+        "advanced": {},
+    }))
     .expect("the group collision deployment parses");
     let definitions = std::collections::HashMap::from([(
         "p".to_string(),
@@ -120,7 +116,6 @@ parent:
 
     let mut cfg = busbar_kernel::config::resolve(&deploy, &definitions)
         .expect("the boot validation deployment resolves");
-    cfg.pools.insert("x@day".into(), Default::default());
     cfg.groups = groups;
     cfg.groups.insert("a@day#pool:x".into(), conflicting);
     let errors = busbar_kernel::config_validate::validate(&cfg)

@@ -16,18 +16,16 @@ const SECRET: &str = "device-client-secret-for-test";
 async fn device_csrf_is_shared_and_spent_once_across_fresh_nodes() {
     let store = crate::testkit::memory_store().await;
     let build = || async {
-        let identity = crate::config::AsIdentity::from_cfg(&crate::config::OauthAsCfg {
-            issuer: "https://as.example".to_string(),
-            ..Default::default()
-        })
-        .unwrap();
-        crate::plane::AsPlane::build_carrying(
+        let identity = crate::testkit::identity(&crate::config::OauthAsCfg::default());
+        let custody = crate::testkit::custody();
+        crate::issuer::Issuer::build_carrying(
             identity,
-            crate::testkit::ADMIN_ORIGIN.to_string(),
+            Some(crate::testkit::ADMIN_ORIGIN.to_string()),
             None,
-            Vec::new(),
+            Some(&custody),
+            vec![crate::testkit::RESOURCE.to_string()],
             crate::cimd::unconnected(),
-            Arc::new(crate::plane::Carried::over(Arc::clone(&store)).unwrap()),
+            Arc::new(crate::issuer::Carried::over(Arc::clone(&store)).unwrap()),
         )
         .await
         .unwrap()
@@ -63,7 +61,6 @@ async fn device_csrf_is_shared_and_spent_once_across_fresh_nodes() {
 #[tokio::test]
 async fn only_explicit_operator_device_clients_can_omit_redirects_and_use_device_grants() {
     let mut cfg: crate::config::OauthAsCfg = json::from_value(&json::json!({
-        "issuer": "https://as.example/tenant",
         "clients": [{
             "client_id": "configured-device",
             "jwks": { "keys": [{
@@ -78,16 +75,16 @@ async fn only_explicit_operator_device_clients_can_omit_redirects_and_use_device
         !cfg.clients[0].device_authorization,
         "no implicit permission upgrade"
     );
-    assert!(crate::config::AsIdentity::from_cfg(&cfg).is_err());
+    assert!(crate::config::AsIdentity::from_cfg(&cfg, crate::testkit::PUBLIC_URL).is_err());
     cfg.clients[0].device_authorization = true;
-    let identity = crate::config::AsIdentity::from_cfg(&cfg).unwrap();
+    let identity = crate::testkit::identity(&cfg);
     assert_eq!(
         identity.device_authorization_path(),
-        "/tenant/device_authorization"
+        "/device_authorization"
     );
-    assert_eq!(identity.revocation_path(), "/tenant/revoke");
-    let plane = build_owner(identity).await.unwrap();
-    let client = plane
+    assert_eq!(identity.revocation_path(), "/revoke");
+    let issuer = build_owner(identity).await.unwrap();
+    let client = issuer
         .server()
         .store()
         .get_client(&ClientId::new("configured-device"))
@@ -100,10 +97,8 @@ async fn only_explicit_operator_device_clients_can_omit_redirects_and_use_device
 
     cfg.clients[0].device_authorization = false;
     cfg.clients[0].redirect_uris = vec!["https://client.example/cb".to_string()];
-    let plane = build_owner(crate::config::AsIdentity::from_cfg(&cfg).unwrap())
-        .await
-        .unwrap();
-    let client = plane
+    let issuer = build_owner(crate::testkit::identity(&cfg)).await.unwrap();
+    let client = issuer
         .server()
         .store()
         .get_client(&ClientId::new("configured-device"))
@@ -116,14 +111,12 @@ async fn only_explicit_operator_device_clients_can_omit_redirects_and_use_device
 
 async fn build_owner(
     identity: crate::config::AsIdentity,
-) -> Result<crate::plane::AsPlane, crate::plane::AsBuildError> {
-    crate::plane::AsPlane::build_carrying(
+) -> Result<crate::issuer::Issuer, crate::issuer::AsBuildError> {
+    crate::issuer::Issuer::build(
         identity,
-        crate::testkit::ADMIN_ORIGIN.to_string(),
         None,
-        Vec::new(),
+        vec![crate::testkit::RESOURCE.to_string()],
         crate::cimd::unconnected(),
-        Arc::new(crate::plane::Carried::over(crate::testkit::memory_store().await).unwrap()),
     )
     .await
 }
@@ -131,14 +124,12 @@ async fn build_owner(
 #[tokio::test]
 async fn confidential_secret_device_tokens_retain_their_records_and_revoke_the_whole_grant() {
     use oauth_as::server::TokenRequest;
-    let identity = crate::config::AsIdentity::from_cfg(&crate::config::OauthAsCfg {
-        issuer: "https://as.example".into(),
+    let identity = crate::testkit::identity(&crate::config::OauthAsCfg {
         default_grant: vec!["read".into()],
         ..Default::default()
-    })
-    .unwrap();
-    let plane = build_owner(identity).await.unwrap();
-    let server = plane.server();
+    });
+    let issuer = build_owner(identity).await.unwrap();
+    let server = issuer.server();
     let scope = ScopeSet::from_tokens(["read"]).unwrap();
     server
         .register_client(Client {

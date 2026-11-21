@@ -17,16 +17,19 @@ pub mod pkce {
     };
 }
 
+// The 401 challenge of a route whose chain admits core-issued credentials.
+mod challenge;
 mod cold;
 mod hosted_login;
+// Core's issuer of OAuth grants: its build, generation hand-over and sweep; its request path is
+// the marked `issuer::serve`.
+pub mod issuer;
 mod mount;
 // The operator approval pages (admin listener): off the data listener's request path.
 mod operator;
 mod page;
-mod sweep;
-// The plane's build, generation hand-over and sweep; its request path is the marked `plane::serve`.
-pub mod plane;
 pub mod policy;
+mod sweep;
 // busbar:request-path
 #[cfg_attr(
     not(test),
@@ -66,6 +69,12 @@ pub mod signer;
 #[cfg(test)]
 pub mod testkit;
 
+#[cfg(test)]
+#[path = "tests/always_on_tests.rs"]
+mod always_on_tests;
+#[cfg(test)]
+#[path = "tests/challenge_tests.rs"]
+mod challenge_tests;
 #[cfg(test)]
 #[path = "tests/config_tests.rs"]
 mod config_tests;
@@ -108,18 +117,18 @@ impl Connections for NoConnections {
     }
 }
 
+/// Register this crate with core, once, at the composition root: the hosted login, and core's
+/// issuer of OAuth grants (always linked, always built; it serves only while its preconditions
+/// hold).
 pub fn install<C: Connections>() {
     busbar_kernel::auth::login::seam::install(hosted_login::SEAM);
-    busbar_kernel::oauth_as::seam::install_as_plane_seam(
-        busbar_kernel::oauth_as::seam::AsPlaneSeam {
-            input_schema: config::input_schema,
-            check: config::seam_check,
-            build: plane::seam_build::<C>,
-            mount: mount::seam_mount,
-            mount_operator: mount::seam_mount_operator,
-            verify_dpop: plane::seam_verify_dpop,
-            prove_dpop: plane::seam_prove_dpop,
-            access_standing: plane::seam_access_standing,
-        },
-    );
+    busbar_kernel::issuer::seam::install(busbar_kernel::issuer::seam::IssuerSeam {
+        input_schema: config::input_schema,
+        check: config::seam_check,
+        build: issuer::seam_build::<C>,
+        mount: mount::seam_mount,
+        mount_operator: mount::seam_mount_operator,
+        judge: issuer::seam_judge,
+        challenge: challenge::seam_challenge,
+    });
 }

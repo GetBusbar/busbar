@@ -47,6 +47,16 @@ crate::kind! {
             pub id_len: u32,
             pub secret_len: u32,
         }
+        /// 1.6 growth, D_CARRIER head: place = CF_HEADER | CF_QUERY | CF_COOKIE; flags = CF_PROOF?.
+        pub struct CarrierRec {
+            pub place: u32,
+            pub flags: u32,
+        }
+        /// 1.6 growth, D_SERVE_PUBLIC head: methods = the route vocabulary's method bits; flags = SP_WELL_KNOWN?.
+        pub struct ServePublicRec {
+            pub methods: u32,
+            pub flags: u32,
+        }
         }
         tags {
             /// answers: generic ID_SUBJECT, ID_GROUP*, ID_CLAIM* (records.rs; first and contiguous), then STRIP*
@@ -139,6 +149,41 @@ crate::kind! {
             /// `verify`). Neither bit = head only: auth runs on the head, and the body is read only for a
             /// verified caller.
             D_BODY_MAX = 0x0185;
+            /// 1.6 growth, describe: the `WWW-Authenticate` value (TEXT, 1..=256 bytes) core sends on a 401 for a
+            /// route this instance is bound to; core substitutes `{public_url}` and `{mount}` at mount. At most one.
+            /// Those two are the only brace words the text may hold (`challenge_ok`); any other is DescribeInvalid,
+            /// so the text cannot ask core for route facts.
+            D_CHALLENGE = 0x0186;
+            /// 1.6 growth, describe or `open` answer: CarrierRec + nested DC_FIELD, DC_SCHEME?: one credential
+            /// carrier this instance reads (CF_* place, CF_PROOF flag). Core strips every declared carrier of every
+            /// admitted instance from upstream requests and hands the presented ones to verify. At most 16.
+            D_CARRIER = 0x0187;
+            /// Nested in D_CARRIER: TEXT field name, lowercase `[a-z0-9_-]{1,128}`.
+            DC_FIELD = 0x0188;
+            /// Nested in D_CARRIER: TEXT scheme word (`[A-Za-z0-9._-]{1,32}`) a header value starts with.
+            DC_SCHEME = 0x0189;
+            /// 1.6 growth, describe: ServePublicRec + TEXT path pattern: a public route core mounts for this
+            /// instance and serves through `serve`, with no caller authentication (core rate-limits and caps the
+            /// body). SP_WELL_KNOWN: under `/.well-known/`, else under the instance's public mount. Requires
+            /// M_SERVE. At most 16.
+            D_SERVE_PUBLIC = 0x018A;
+            /// 1.6 growth, describe: nested TEXT style word (one of D_OUTBOUND_STYLE), TEXT JSON Schema of that
+            /// style's binding settings. At most one per style.
+            D_STYLE_SCHEMA = 0x018B;
+            /// 1.6 growth, describe: TEXT style word (one of D_OUTBOUND_STYLE), at most one per style: this image's
+            /// `check` judges that style's credential when core hands it resolved. For a binding of that style,
+            /// `busbar --validate` runs one more DRY_RUN `check` in which every D_SECRET_PATH node is bound as a
+            /// D_REF_PATH node (the resolved value as a JSON string, registered in the instance's scrub set);
+            /// the check makes no Need and no host call. A REFUSED answer is shown as the provider's
+            /// credential refusal with the image's text. Core never reads the credential itself; an image
+            /// that states no such item is never called this way.
+            D_JUDGE_CREDENTIAL = 0x018C;
+            /// 1.6 growth, verify input in record form: V_METHOD (TEXT), V_URL (TEXT, the absolute URL as the
+            /// client addressed it), V_FIELD* (pair shape: each presented carrier this instance declared, proof
+            /// fields included, and nothing else).
+            V_METHOD = 0x0119;
+            V_URL = 0x011A;
+            V_FIELD = 0x011B;
         }
         consts {
             REQUIRED: u64 = 0;
@@ -197,6 +242,19 @@ crate::kind! {
             M_OUTBOUND: u64 = 1 << 2;
             M_REFRESH: u64 = 1 << 3;
             M_SERVE: u64 = 1 << 4;
+        /// 1.6 growth, verdict facts of a `verify` answer. VF_AUDIENCE (FACT_TEXT ≤ 512 bytes): the opaque
+        /// audience the credential is bound to; core compares it with the route's configured audience.
+        /// VF_BOUND (FACT 1): the credential is sender-constrained and its proof (a CF_PROOF carrier) verified.
+        /// VF_LIVE_UNTIL (FACT, seconds since the epoch): the verdict stands until then.
+            VF_AUDIENCE: u32 = 0x105;
+            VF_BOUND: u32 = 0x106;
+            VF_LIVE_UNTIL: u32 = 0x107;
+        /// 1.6 growth, CarrierRec.place and flags; ServePublicRec.flags.
+            CF_HEADER: u32 = 1;
+            CF_QUERY: u32 = 2;
+            CF_COOKIE: u32 = 3;
+            CF_PROOF: u32 = 1;
+            SP_WELL_KNOWN: u32 = 1;
         }
         retired { 0x0100, 0x0101, 0x0102, 0x0113, 0x0114, 0x0116, 0x0117
         }
@@ -248,6 +306,26 @@ crate::kind! {
         async fn serve(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// D_CHALLENGE text rule: 1..=256 bytes, and every `{`..`}` word is `{public_url}` or `{mount}`.
+            pub fn challenge_ok(text: &str) -> bool {
+                if !(1..=256).contains(&text.len()) {
+                    return false;
+                }
+                let mut rest = text;
+                while let Some(open) = rest.find(['{', '}']) {
+                    let tail = &rest[open..];
+                    let word = if tail.starts_with("{public_url}") {
+                        "{public_url}"
+                    } else if tail.starts_with("{mount}") {
+                        "{mount}"
+                    } else {
+                        return false;
+                    };
+                    rest = &tail[word.len()..];
+                }
+                true
+            }
+
             /// The host side of the auth kind: a typed face over busbar-ffi's `Instance` (IF §10.4).
             /// `live` points into the plugin image and is valid because `inst` holds the image (I13).
             #[cfg(feature = "host")]

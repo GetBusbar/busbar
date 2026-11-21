@@ -21,10 +21,12 @@ use std::future::Future;
 use std::time::Duration;
 
 use busbar_contract::transport::fields::lines;
+use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MODEL, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_RETRY_ELSEWHERE, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK,
+    P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY,
+    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -39,41 +41,106 @@ use super::port_session::{
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
 
-/// The longest W_AFFINITY text (§8.6 round 13).
-const AFFINITY_MAX: usize = 256;
+/// The longest sticky-routing key (W_STICKY, and the retired W_AFFINITY it replaces; §8.6 round 13).
+const STICKY_MAX: usize = 256;
 
 /// What a FORWARD asked core to choose candidates by (§8.6 wants). A key stated with the wrong shape, and any
-/// key core does not read, is ignored.
+/// key core does not read, is ignored. Core reads names only: what a member is to the plane (a model, a
+/// server, an agent) it never learns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
-    pub model: Option<Box<str>>,
+    /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one
+    /// walk resolves). Until the interface retires it, a plane that states the older W_MODEL names the same.
+    pub member: Option<Box<str>>,
     pub stream: bool,
     pub capability: Option<Box<str>>,
     pub max_tokens: Option<u64>,
     /// W_UPSTREAM: the walk tries only this member and never reroutes.
     pub upstream: Option<Box<str>>,
-    /// W_AFFINITY: the sticky-routing key (≤ 256 bytes).
-    pub affinity: Option<Box<str>>,
+    /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
+    pub sticky: Option<Box<str>>,
+    /// W_NEEDS: the capacities a member must carry to be walked, one per name, in the order first stated.
+    pub needs: Vec<Need>,
+}
+
+/// One need of a request (W_NEEDS `<want-key>=<decimal u64>`): the member must carry the tag
+/// `capacity.<name>` at or above `at_least`. The name is the plane's own (D_WANT_KEY), opaque to core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Need {
+    pub name: Box<str>,
+    pub at_least: u64,
+}
+
+/// The name a FORWARD's walk is resolved on and the key's grant judged on (Approve): the member or
+/// member group the request names (W_MEMBER), else the one member it pins (W_UPSTREAM). A pinned walk
+/// reaches that member alone, so the grant judged is the member's own, never that of the registration
+/// walk it belongs to (a name no grant of the member's kind states). Neither named: the configured
+/// registration default.
+#[must_use]
+pub fn walk_selector<'a>(member: Option<&'a str>, upstream: Option<&'a str>) -> Option<&'a str> {
+    member.or(upstream)
 }
 
 impl Wants {
+    /// [`walk_selector`] of this FORWARD's wants.
+    #[must_use]
+    pub fn walk_selector(&self) -> Option<&str> {
+        walk_selector(self.member.as_deref(), self.upstream.as_deref())
+    }
+
     #[must_use]
     pub fn from_facts(facts: &[(u32, FactVal)]) -> Self {
         let mut wants = Wants::default();
+        // The older names count only where the plane states no new one, whatever their order.
+        let (mut legacy_member, mut legacy_sticky) = (None, None);
         for (key, value) in facts {
             match (*key, value) {
-                (W_MODEL, FactVal::Text(t)) => wants.model = Some(t.clone()),
+                (W_MEMBER, FactVal::Text(t)) => wants.member = Some(t.clone()),
+                (W_MODEL, FactVal::Text(t)) => legacy_member = Some(t.clone()),
                 (W_STREAM, FactVal::U(n)) => wants.stream = *n != 0,
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_MAX_TOKENS, FactVal::U(n)) => wants.max_tokens = Some(*n),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
-                (W_AFFINITY, FactVal::Text(t)) if t.len() <= AFFINITY_MAX => {
-                    wants.affinity = Some(t.clone());
+                (W_NEEDS, FactVal::Text(t)) => {
+                    if let Some(need) = Need::read(t) {
+                        wants.raise(need);
+                    }
+                }
+                (W_STICKY, FactVal::Text(t)) if t.len() <= STICKY_MAX => {
+                    wants.sticky = Some(t.clone());
+                }
+                (W_AFFINITY, FactVal::Text(t)) if t.len() <= STICKY_MAX => {
+                    legacy_sticky = Some(t.clone());
                 }
                 _ => {}
             }
         }
+        wants.member = wants.member.or(legacy_member);
+        wants.sticky = wants.sticky.or(legacy_sticky);
         wants
+    }
+
+    /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
+    pub fn raise(&mut self, need: Need) {
+        match self.needs.iter_mut().find(|held| held.name == need.name) {
+            Some(held) => held.at_least = held.at_least.max(need.at_least),
+            None => self.needs.push(need),
+        }
+    }
+}
+
+impl Need {
+    /// One W_NEEDS text, `<want-key>=<decimal u64>`; `None` for any other shape.
+    #[must_use]
+    pub fn read(text: &str) -> Option<Self> {
+        let (name, least) = text.split_once('=')?;
+        if name.is_empty() || least.is_empty() || !least.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            name: name.into(),
+            at_least: least.parse().ok()?,
+        })
     }
 }
 
@@ -84,6 +151,19 @@ pub enum TargetIdentity {
     Registration,
     /// A provider model always uses the values resolved in this generation's catalog.
     Model { dialect: Box<str>, model: Box<str> },
+}
+
+/// The TGT_* flags of the `Target` core hands a plane for one pick: the target record's own, with
+/// `TGT_CALLER_OWNED` stated by core alone, exactly when this attempt presents the caller's own
+/// credential (the pick's passthrough, DESIGN-REFINE section 13). A target record never states it.
+#[must_use]
+pub fn target_flags(stated: u32, caller_owned: bool) -> u32 {
+    let flags = stated & !TGT_CALLER_OWNED;
+    if caller_owned {
+        flags | TGT_CALLER_OWNED
+    } else {
+        flags
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,7 +185,17 @@ pub struct Candidate {
     pub params: Vec<(Box<str>, Box<str>)>,
 }
 
+/// How many of a member's configured parameters one target lends from the call's own frame.
+const PARAMS_INLINE: usize = 8;
+
 impl Candidate {
+    /// The walk this candidate came out of, exactly as the admitted walk named it: what a
+    /// re-resolution of the same target is asked for beside [`Self::qualified_member`].
+    #[must_use]
+    pub fn walked(&self) -> &str {
+        &self.pool
+    }
+
     /// Runs `f` over the [`TargetIn`] of attempt `attempt` (from 1) to this member.
     pub fn with_target<R>(
         &self,
@@ -129,14 +219,12 @@ impl Candidate {
             TargetIdentity::Registration => (dialect, model),
             TargetIdentity::Model { dialect, model } => (dialect.as_ref(), model.as_ref()),
         };
-        let params: Vec<Pair<'_>> = self
-            .params
-            .iter()
-            .map(|(k, v)| Pair {
-                name: Str::new(k),
-                value: Bytes::new(v.as_bytes()),
-            })
-            .collect();
+        // The params are lent in this call's frame; a member with more than `PARAMS_INLINE` spills to the heap.
+        let mut params = smallvec::SmallVec::<[Pair<'_>; PARAMS_INLINE]>::new();
+        params.extend(self.params.iter().map(|(k, v)| Pair {
+            name: Str::new(k),
+            value: Bytes::new(v.as_bytes()),
+        }));
         f(&TargetIn {
             attempt,
             flags: self.flags,
@@ -210,6 +298,18 @@ pub trait Members: Send {
     fn retry_after(&self) -> Option<u32> {
         None
     }
+    /// Once `next` answered `None` and no attempt of the walk sent a request: why the last did not, a
+    /// `FACT_UNSENT` value (`busbar_plugin_abi::fail::unsent`), which the exhausted piece names to the plane.
+    /// `None` = an attempt left, or the walk states none (the default).
+    fn unsent(&self) -> Option<u32> {
+        None
+    }
+    /// Once `next` answered `None`: the refusal (an `R_*` code) the walk's own judgement of its members
+    /// gives the unit, which the exhausted answer carries instead of "no route": `R_NOT_TRUSTED` when Verify
+    /// refused every member in hand. `None` = the walk states none (the default).
+    fn refusal(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The far end's reply to an exchange, whole.
@@ -254,7 +354,7 @@ pub trait UpChunks: Send {
                             flags: busbar_plugin_abi::plane::MSG_BINARY
                                 | busbar_plugin_abi::plane::MSG_FIN,
                             bytes,
-                        }))
+                        }));
                     }
                     Some(Chunk::Trailers(_)) => {}
                     None => return Ok(None),
@@ -349,6 +449,12 @@ pub trait UpSend: Send {
         member: &'a Candidate,
         exchange: UpExchange,
     ) -> impl Future<Output = Result<UpOpen<Self::Rest<'a>>, SendFailed>> + Send + 'a;
+
+    /// The carrier's own reading of the reply it last opened, by the request path's table: a probe's finding
+    /// where the plane states no reading of the answer ([`probe_member`]). `None` (the default) = it keeps none.
+    fn reading(&self) -> Option<Outcome> {
+        None
+    }
 }
 
 /// How the walk ended.
@@ -406,6 +512,9 @@ struct Fed {
     gone: bool,
     /// What the answers asked of a message exchange (an upgrade session's; empty for every other).
     asked: super::port_duplex::Asked,
+    /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
+    /// attempt failed FC_RETRY_ELSEWHERE.
+    needs: Vec<Need>,
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -426,6 +535,15 @@ async fn step<K: Calls + ?Sized>(
         fed.asked.take(&mut answer);
     }
     fed.client.extend(answer.client);
+    fed.needs.extend(
+        answer
+            .facts
+            .iter()
+            .filter_map(|(key, value)| match (*key, value) {
+                (W_NEEDS, FactVal::Text(text)) => Need::read(text),
+                _ => None,
+            }),
+    );
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
     }
@@ -518,6 +636,14 @@ fn exchange_zero(exchanges: Vec<UpExchange>) -> Result<UpExchange, SessionError>
         .ok_or(SessionError::Violation(Violation::MissingExchange))
 }
 
+/// Tells the session's client side the walk's route step ([`ClientSink::routed`](super::port_session::ClientSink::routed)),
+/// when it has one: a collected reply has no client side to tell.
+fn routed(effects: &dyn Effects, member: Option<&str>) {
+    if let Some(sink) = effects.client() {
+        sink.routed(member);
+    }
+}
+
 /// Whether a session's attempt walk may run. `data` is `None` for a session with no native DATA
 /// unit, else whether that unit carries a resource selection. The borrowed sender cannot own a
 /// selected-attempt partition or its transport reservation, so a DATA unit with a selection runs
@@ -553,8 +679,11 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     }
     let mut attempts = 0_u32;
     let mut local_quota = false;
+    // The wants the later members are walked under, once an FC_RETRY_ELSEWHERE failure raised a need.
+    let mut raised: Option<Wants> = None;
+    routed(effects, None);
     loop {
-        let Some(member) = members.next(wants).await else {
+        let Some(member) = members.next(raised.as_ref().unwrap_or(wants)).await else {
             return Ok(Attempted::Exhausted {
                 attempts,
                 local_quota,
@@ -572,7 +701,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             class: FC_SERVER,
             retry_after_s: 0,
         };
-        let fed = if task.selected_attempts() {
+        let mut fed = if task.selected_attempts() {
             let Some(prepared) =
                 task.prepare_selected(&member, attempts, dialect, model, effects)?
             else {
@@ -603,6 +732,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             match opened.opened {
                 Ok(reply) => {
                     task.answered_attempt()?;
+                    routed(effects, Some(&*member.upstream));
                     feed(task, reply, effects).await?
                 }
                 Err(_) => {
@@ -629,9 +759,11 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 continue;
             };
             task.answered_attempt()?;
+            routed(effects, Some(&*member.upstream));
             feed(task, reply, effects).await?
         };
         if fed.broken {
+            routed(effects, None);
             task.finish_attempt()?;
             members.failed(&member, &unsent);
             continue;
@@ -641,6 +773,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             .as_ref()
             .filter(|a| matches!(a.verdict, ATT_RETRY | ATT_HARD))
         {
+            routed(effects, None);
             task.finish_attempt()?;
             members.failed(
                 &member,
@@ -650,6 +783,14 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                     retry_after_s: a.retry_after_s,
                 },
             );
+            // This member cannot serve the request and another may: the need it stated is the one the
+            // later members must meet. A need beside any other failure raises nothing.
+            if a.class == FC_RETRY_ELSEWHERE && !fed.needs.is_empty() {
+                let later = raised.get_or_insert_with(|| wants.clone());
+                for need in std::mem::take(&mut fed.needs) {
+                    later.raise(need);
+                }
+            }
             continue;
         }
         task.served_attempt()?;
@@ -663,19 +804,26 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     }
 }
 
-/// What one probe found.
+/// What one probe found: the round's one finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeOutcome {
     /// F_PROBE_OK = 1: the member answered correctly.
     Healthy,
-    /// The plane said it did not, or the far end never answered.
+    /// F_PROBE_OK = 0, or the far end never answered.
     Unhealthy,
     /// The plane does not probe this member (ATT_DECLINE): no verdict.
     Declined,
+    /// The plane read the answer as a failing attempt (ATT_RETRY or ATT_HARD, its class and wait): the breaker
+    /// reads it as it reads that verdict on the request path.
+    Failed(Failure),
+    /// The plane stated no reading of the answer: the carrier's own reading of it ([`UpSend::reading`]).
+    Read(Outcome),
 }
 
 /// One health probe of `member` (FB_PROBES): `probe`, send what it asked, feed the reply, `end`. A probe whose
-/// send fails is cancelled and unhealthy.
+/// send fails is cancelled and unhealthy. The plane's reading of the answer is the finding: a failing ATTEMPT
+/// verdict first, then F_PROBE_OK; where it states neither, the carrier's own reading of the answer (unhealthy
+/// when the carrier keeps none).
 pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     calls: &K,
     member: &Candidate,
@@ -697,16 +845,31 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     let Ok(reply) = send.open(member, exchange).await else {
         return Ok(ProbeOutcome::Unhealthy);
     };
-    feed(&mut task, reply, effects).await?;
+    let fed = feed(&mut task, reply, effects).await?;
     let last = task.end(effects)?;
+    if let Some(a) = fed
+        .attempt
+        .as_ref()
+        .or(last.attempt.as_ref())
+        .filter(|a| matches!(a.verdict, ATT_RETRY | ATT_HARD))
+    {
+        return Ok(ProbeOutcome::Failed(Failure {
+            verdict: a.verdict,
+            class: a.class,
+            retry_after_s: a.retry_after_s,
+        }));
+    }
     let well = last
         .facts
         .iter()
-        .any(|(key, value)| *key == F_PROBE_OK && *value == FactVal::U(1));
-    Ok(if well {
-        ProbeOutcome::Healthy
-    } else {
-        ProbeOutcome::Unhealthy
+        .find(|(key, _)| *key == F_PROBE_OK)
+        .map(|(_, value)| *value == FactVal::U(1));
+    Ok(match well {
+        Some(true) => ProbeOutcome::Healthy,
+        Some(false) => ProbeOutcome::Unhealthy,
+        None => send
+            .reading()
+            .map_or(ProbeOutcome::Unhealthy, ProbeOutcome::Read),
     })
 }
 

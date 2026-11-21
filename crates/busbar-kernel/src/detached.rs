@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 // ── DETACHED-WORK DRAIN (thread-per-core shutdown) ──────────────────────────────────────────────
 //
-// Work spawned FROM a request that must outlive its connection (an MCP task runner, a webhook
-// delivery, a tap notification, an A2A outcome watcher) lives on the worker runtime that spawned
+// Work spawned FROM a request that must outlive its connection (a plane task runner, a webhook
+// delivery, a tap notification, an outcome watcher) lives on the worker runtime that spawned
 // it. When that runtime drops at graceful drain, every such task aborts — under the old topology
 // they died at process teardown instead, an ACCIDENTAL later abort, not a designed one. This
 // tracker makes the window designed: each worker counts its live detached tasks, and after its

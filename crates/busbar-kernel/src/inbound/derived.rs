@@ -26,11 +26,10 @@ use crate::plane_driver::dispatch::PlaneAdmission;
 use busbar_contract::redacted::Secret;
 use std::sync::OnceLock;
 
-/// The caller credential read once from the original head's carriers. Both of today's views are
-/// kept, so the DPoP difference stays exact.
+/// The caller credential read once from the original head's carriers, in the two custodies its
+/// readers hold it in. Which auth plugins are linked changes neither (KA-F5).
 struct Carried {
-    /// The inbound candidate's answer: a DPoP-bound token first (when this node is an OAuth
-    /// authorization server), else the first carrier.
+    /// The inbound candidate's answer: the first configured carrier.
     candidate: Option<Secret<String>>,
     /// `extract_client_token`'s answer: the first carrier only.
     token: Option<busbar_contract::secure::SecureString>,
@@ -69,15 +68,17 @@ impl Derived {
                 busbar_contract::stage_probe::Derive::CredentialExtract,
             );
             let headers = self.headers(original);
-            Carried {
-                candidate: crate::auth::candidate_of(app, headers),
-                token: crate::auth::carried_credential(app.auth.carriers(), headers)
-                    .map(busbar_contract::secure::SecureString::from),
-            }
+            let candidate = crate::auth::candidate_of(app, headers);
+            let token = candidate.as_ref().map(|carried| {
+                busbar_contract::secure::SecureString::from(
+                    carried.expose(&crate::seal::lend()).as_str(),
+                )
+            });
+            Carried { candidate, token }
         })
     }
 
-    /// The inbound candidate credential (DPoP-preferring).
+    /// The inbound candidate credential (the first configured carrier).
     pub(crate) fn candidate(
         &self,
         app: &crate::state::App,

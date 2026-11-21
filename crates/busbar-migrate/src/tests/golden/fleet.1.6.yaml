@@ -1,6 +1,10 @@
 # fleet gateway (1.5.5)
 config_version: 1
 listen: 0.0.0.0:8080
+listen_insecure_transport:
+  accept:
+  - plaintext
+  reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 config:
   locked: true
 
@@ -8,7 +12,9 @@ auth:
   chain: [keys, sso]
   role_bindings:
     sso:
-      "*": {}
+      "*":
+        allowed_pools:
+        - "*"
 
 models:
   claude:

@@ -86,21 +86,14 @@ fn a_session_that_wrote_no_head_is_a_gateway_failure_not_a_200() {
     assert_eq!((status, fields.len(), body), (502, 0, Vec::new()));
 }
 
-fn pipe() -> (
-    Pipe,
-    oneshot::Receiver<(u16, HeadFields)>,
-    mpsc::UnboundedReceiver<Bytes>,
-) {
-    let (head_tx, head_rx) = oneshot::channel();
-    let (body_tx, body_rx) = mpsc::unbounded_channel();
-    (
-        Pipe {
-            head: Mutex::new(Some(head_tx)),
-            body: body_tx,
-        },
-        head_rx,
-        body_rx,
-    )
+fn pipe() -> (Counted, oneshot::Receiver<(u16, HeadFields)>, PipeBody) {
+    streamed(Arc::new(AtomicU16::new(0)))
+}
+
+/// Hands `items` to `sink` as its body takes them; `false` = the client went away.
+async fn write(sink: &Counted, items: Vec<ToClient>) -> bool {
+    let mut items = items;
+    std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await
 }
 
 async fn frames(mut body: PipeBody) -> Vec<Vec<u8>> {
@@ -117,29 +110,40 @@ async fn frames(mut body: PipeBody) -> Vec<Vec<u8>> {
 #[tokio::test]
 async fn a_streamed_reply_decides_its_head_first_and_streams_the_body_in_the_order_written() {
     let (pipe, head, body) = pipe();
-    assert!(pipe.items(vec![ToClient::Head {
-        status: 201,
-        fields: vec![(b"content-type".to_vec(), b"text/event-stream".to_vec())],
-    }]));
+    assert!(
+        write(
+            &pipe,
+            vec![ToClient::Head {
+                status: 201,
+                fields: vec![(b"content-type".to_vec(), b"text/event-stream".to_vec())],
+            }]
+        )
+        .await
+    );
     // The head is available before any body was written: the response can begin.
     let (status, fields) = head.await.unwrap();
     assert_eq!(status, 201);
     assert_eq!(fields.len(), 1);
-    assert!(pipe.items(vec![
-        ToClient::Body(b"one".to_vec()),
-        ToClient::Msg {
-            flags: 0,
-            bytes: b"two".to_vec()
-        },
-        ToClient::Body(Vec::new()),
-        ToClient::Trailers(Vec::new()),
-        ToClient::End,
-    ]));
-    drop(pipe);
-    assert_eq!(
-        frames(PipeBody(body)).await,
-        vec![b"one".to_vec(), b"two".to_vec()]
-    );
+    let writer = async {
+        assert!(
+            write(
+                &pipe,
+                vec![
+                    ToClient::Body(b"one".to_vec()),
+                    ToClient::Msg {
+                        flags: 0,
+                        bytes: b"two".to_vec()
+                    },
+                    ToClient::Body(Vec::new()),
+                    ToClient::Trailers(Vec::new()),
+                    ToClient::End,
+                ]
+            )
+            .await
+        );
+    };
+    let ((), read) = tokio::join!(writer, frames(body));
+    assert_eq!(read, vec![b"one".to_vec(), b"two".to_vec()]);
 }
 
 #[tokio::test]
@@ -149,66 +153,158 @@ async fn a_second_head_changes_nothing_once_the_response_began() {
         status,
         fields: Vec::new(),
     };
-    assert!(pipe.items(vec![head_of(200), head_of(500)]));
+    assert!(write(&pipe, vec![head_of(200), head_of(500)]).await);
     assert_eq!(head.await.unwrap().0, 200);
 }
 
-#[test]
-fn a_client_that_went_away_tells_the_session_to_stop() {
+#[tokio::test]
+async fn a_client_that_went_away_tells_the_session_to_stop() {
+    let ok = || ToClient::Head {
+        status: 200,
+        fields: Vec::new(),
+    };
     let (gone_body, _head, body) = pipe();
     drop(body);
-    assert!(!gone_body.items(vec![ToClient::Body(b"x".to_vec())]));
+    assert!(!write(&gone_body, vec![ok(), ToClient::Body(b"x".to_vec())]).await);
     let (gone_head, head, _body) = pipe();
     drop(head);
     assert!(
-        !gone_head.items(vec![ToClient::Head {
-            status: 200,
-            fields: Vec::new()
-        }]),
+        !write(&gone_head, vec![ok()]).await,
         "the response was dropped before its head: nothing more is wanted"
     );
+    let (headless, _head, _body) = pipe();
+    assert!(
+        !write(&headless, vec![ToClient::Body(b"x".to_vec())]).await,
+        "a body before any head has no response to carry it"
+    );
+}
+
+/// STREAM-PIPE-BOUND (GetBusbar/busbar#392, P-05): a streamed reply's body is a window of one. Past the item the
+/// client has not read yet, the sink takes nothing more: the session's write waits (`Pending`) and the items it
+/// could not hand over stay the session's, so a client that stops reading cannot make core retain an upstream's
+/// whole stream. The client going away ends the waiting session.
+mod bounded_stream {
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use super::super::*;
+
+    fn head(status: u16) -> ToClient {
+        ToClient::Head {
+            status,
+            fields: Vec::new(),
+        }
+    }
+
+    async fn next_frame(body: &mut PipeBody) -> Option<Vec<u8>> {
+        std::future::poll_fn(|cx| http_body::Body::poll_frame(std::pin::Pin::new(&mut *body), cx))
+            .await
+            .map(|frame| frame.unwrap().into_data().unwrap().to_vec())
+    }
+
+    #[tokio::test]
+    async fn an_unread_body_holds_one_item_and_the_session_waits_for_the_client() {
+        let (sink, head_rx, mut body) = streamed(Arc::new(AtomicU16::new(0)));
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut items = vec![
+            head(200),
+            ToClient::Body(b"a".to_vec()),
+            ToClient::Body(b"b".to_vec()),
+            ToClient::Body(b"c".to_vec()),
+        ];
+        assert_eq!(
+            sink.poll_items(&mut cx, &mut items),
+            Poll::Pending,
+            "the client read nothing: the session waits past the first body item"
+        );
+        assert_eq!(
+            items.len(),
+            2,
+            "the sink took the head and exactly one body item; the rest stay the session's"
+        );
+        assert_eq!(head_rx.await.unwrap().0, 200);
+        assert_eq!(next_frame(&mut body).await, Some(b"a".to_vec()));
+        assert_eq!(sink.poll_items(&mut cx, &mut items), Poll::Pending);
+        assert_eq!(items.len(), 1, "one read made room for exactly one item");
+        assert_eq!(next_frame(&mut body).await, Some(b"b".to_vec()));
+        drop(body);
+        assert_eq!(
+            sink.poll_items(&mut cx, &mut items),
+            Poll::Ready(false),
+            "the client went away: the session is told to stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_bounds_what_an_endless_upstream_retains() {
+        let (sink, head_rx, body) = streamed(Arc::new(AtomicU16::new(0)));
+        let sink = Arc::new(sink);
+        let writer = {
+            let sink = Arc::clone(&sink);
+            tokio::spawn(async move {
+                let mut items = vec![head(200)];
+                if !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await {
+                    return false;
+                }
+                for _ in 0..1000 {
+                    let mut items = vec![ToClient::Body(vec![0u8; 1024])];
+                    if !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await {
+                        return false;
+                    }
+                }
+                true
+            })
+        };
+        assert_eq!(head_rx.await.unwrap().0, 200);
+        let mut writer = writer;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut writer)
+                .await
+                .is_err(),
+            "the upstream's writes wait for a client that reads nothing"
+        );
+        assert!(
+            body.0.len() <= 1,
+            "an unread body retains at most one item, not {}",
+            body.0.len()
+        );
+        drop(body);
+        let ended = tokio::time::timeout(Duration::from_secs(5), writer)
+            .await
+            .expect("the waiting session ends once its client is gone")
+            .unwrap();
+        assert!(!ended, "the client went away: the session stops writing");
+    }
 }
 
 mod optional_principal {
     use busbar_contract::auth::Principal;
-    use busbar_kernel::auth::IdentityRefusal;
-    use busbar_kernel::governance::GovCtx;
 
     use super::super::*;
 
-    fn principal(id: &str) -> busbar_kernel::auth::AuthPrincipal {
-        busbar_kernel::auth::AuthPrincipal(Some(Principal {
+    fn principal(id: &str) -> Principal {
+        Principal {
             id: id.into(),
             name: None,
             roles: Vec::new(),
             ttl_secs: None,
-        }))
+        }
     }
 
     #[test]
-    fn a_credential_the_chain_identifies_is_the_verified_principal() {
+    fn a_credential_the_native_chain_identifies_is_the_verified_principal() {
         assert_eq!(
-            seen_of(Ok((principal("alice"), GovCtx::default()))),
-            Seen::Verified(Principal {
-                id: "alice".into(),
-                name: None,
-                roles: Vec::new(),
-                ttl_secs: None,
-            })
+            seen_of(Some(principal("alice")), true, false),
+            Seen::Verified(principal("alice"))
         );
     }
 
     #[test]
-    fn an_open_chain_or_no_identity_is_anonymous_and_a_refused_credential_is_rejected() {
-        assert_eq!(
-            seen_of(Ok((
-                busbar_kernel::auth::AuthPrincipal(None),
-                GovCtx::default()
-            ))),
-            Seen::Anonymous
-        );
-        assert_eq!(seen_of(Err(IdentityRefusal::Denied)), Seen::Rejected);
-        assert_eq!(seen_of(Err(IdentityRefusal::NoGrant)), Seen::Rejected);
+    fn no_credential_or_an_open_chain_is_anonymous_and_an_unresolved_credential_is_rejected() {
+        assert_eq!(seen_of(None, false, false), Seen::Anonymous);
+        assert_eq!(seen_of(None, true, true), Seen::Anonymous);
+        // A presented credential the native chain did not resolve is never downgraded to anonymous.
+        assert_eq!(seen_of(None, true, false), Seen::Rejected);
     }
 
     #[test]
@@ -228,135 +324,6 @@ mod optional_principal {
     }
 }
 
-mod signed_ingress {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    use busbar_contract::secret_ref::SecretRef;
-    use busbar_kernel::plane_driver::port_routes::Mounted;
-    use busbar_kernel::plane_grants::{IngressVerifier, ReplayGuard};
-    use busbar_kernel::plugin_records::RecordsDenied;
-    use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-    use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_SIGNED_INGRESS};
-    use busbar_plugin_abi::types::Pair;
-
-    use super::super::*;
-
-    struct Verifier(bool);
-    impl IngressVerifier for Verifier {
-        fn verify<'a>(
-            &'a self,
-            _: &'a SecretRef,
-            _: &'a [Pair<'a>],
-            _: &'a [u8],
-            _: u64,
-        ) -> BoxFut<'a, bool> {
-            Box::pin(core::future::ready(self.0))
-        }
-    }
-
-    struct Guard(AtomicBool);
-    impl ReplayGuard for Guard {
-        fn claim_until<'a>(
-            &'a self,
-            _: &'a Caller<'_>,
-            _: &'a [u8],
-            _: u64,
-        ) -> BoxFut<'a, Result<bool, RecordsDenied>> {
-            panic!("mounted eager fixture must use its original relative replay policy")
-        }
-        fn claim<'a>(
-            &'a self,
-            _: &'a Caller<'_>,
-            _: &'a [u8],
-            _: u64,
-        ) -> BoxFut<'a, Result<bool, RecordsDenied>> {
-            Box::pin(core::future::ready(Ok(self
-                .0
-                .swap(false, Ordering::SeqCst))))
-        }
-    }
-
-    fn route(effective: u32) -> Mounted {
-        Mounted {
-            record: busbar_kernel::auth::route_record::RouteRecord::stated(
-                busbar_kernel::auth::route_record::RouteClass::Data,
-                busbar_kernel::auth::route_record::Who::from_mask(effective).expect("a caller set"),
-                busbar_kernel::auth::route_record::Scope::none(),
-                busbar_kernel::auth::route_record::Money::None,
-            ),
-            route: 4,
-            methods: 0,
-            flags: 0,
-            auth: effective,
-            effective,
-            pattern: "/hooks/in".into(),
-            cred_header: None,
-            resource_kinds: Default::default(),
-            catalog: false,
-        }
-    }
-
-    fn ingress(verified: bool, secret: bool) -> Ingress {
-        Ingress {
-            verifier: Arc::new(Verifier(verified)),
-            replay: Arc::new(Guard(AtomicBool::new(true))),
-            secrets: Arc::new(move |_: &str, _: u32| secret.then_some(SecretRef::None)),
-        }
-    }
-
-    fn who() -> busbar_kernel::plane_driver::port_intents::Namespace {
-        busbar_kernel::plane_driver::port_intents::Namespace {
-            plugin: "plane-x".into(),
-            name: "x".into(),
-            instance: 1,
-            slot: 0,
-        }
-    }
-
-    async fn check(ingress: &Ingress, effective: u32) -> Option<bool> {
-        // No header fields, a `{}` body.
-        let http = HttpIn::new(
-            HttpHead::Text {
-                method: "POST".into(),
-                path: "/".into(),
-                query: String::new(),
-                headers: Vec::new(),
-            },
-            Bytes::from_static(b"{}"),
-            0,
-        );
-        signed_of(ingress, &who(), &route(effective), &http, 1_000).await
-    }
-
-    #[tokio::test]
-    async fn a_route_that_is_not_signed_ingress_runs_no_check() {
-        assert_eq!(check(&ingress(true, true), AUTH_PRINCIPAL).await, None);
-    }
-
-    #[tokio::test]
-    async fn a_verified_first_sighting_is_admitted_and_its_replay_is_not() {
-        let ingress = ingress(true, true);
-        assert_eq!(check(&ingress, AUTH_SIGNED_INGRESS).await, Some(true));
-        assert_eq!(
-            check(&ingress, AUTH_SIGNED_INGRESS).await,
-            Some(false),
-            "the same signed request is replayed"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_bad_signature_or_a_route_with_no_secret_is_not_admitted() {
-        assert_eq!(
-            check(&ingress(false, true), AUTH_SIGNED_INGRESS).await,
-            Some(false)
-        );
-        assert_eq!(
-            check(&ingress(true, false), AUTH_SIGNED_INGRESS).await,
-            Some(false)
-        );
-    }
-}
-
 #[test]
 fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
     use busbar_kernel::governance::LimitBlocked;
@@ -364,7 +331,7 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
         group: "g".into(),
         metric,
         window: None,
-        pool: None,
+        scope: None,
         downgrade_to: None,
         retry_after,
     };
@@ -378,22 +345,86 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
     assert_eq!(frozen.status(), StatusCode::FORBIDDEN);
 }
 
+/// OWED-095 F:3 (cut-root/TESTS.tsv:272): a blocked admission is refused with the reason its
+/// limit names, as the budget unit's door rendered it. A `budget` limit is over budget (402,
+/// R_BUDGET) and carries the wait it names; a `requests`, `tokens` or `concurrent` limit is rate
+/// limited (R_RATE_LIMITED); a disabled group is frozen (403, R_POLICY). A key whose group is not
+/// configured is a scope refusal (P094 ruling, port_mount.rs `blocked_client`): R_POLICY with no
+/// Retry-After, never over budget and never rate limited.
+#[test]
+fn a_blocked_admission_renders_as_the_budget_units_door_does() {
+    use busbar_kernel::governance::LimitBlocked;
+    use busbar_plugin_abi::fail::refused::{R_BUDGET, R_POLICY, R_RATE_LIMITED};
+    let limit = |metric: &'static str, retry_after| LimitBlocked::Limit {
+        group: "g".into(),
+        metric,
+        window: Some("day"),
+        scope: None,
+        downgrade_to: None,
+        retry_after,
+    };
+
+    let (budget, wait) = blocked_client(&limit("budget", Some(30)));
+    assert_eq!(
+        (budget.code, budget.status, wait),
+        (R_BUDGET, 402, Some(30)),
+        "a budget limit is over budget, with its wait"
+    );
+
+    for metric in ["requests", "tokens", "concurrent"] {
+        let (rate, _) = blocked_client(&limit(metric, None));
+        assert_eq!(
+            (rate.code, rate.status),
+            (R_RATE_LIMITED, 429),
+            "{metric}: rate limited"
+        );
+    }
+    let (_, wait) = blocked_client(&limit("requests", Some(12)));
+    assert_eq!(wait, Some(12), "a rate limit carries the wait it names");
+
+    let (frozen, wait) = blocked_client(&LimitBlocked::Disabled("g".into()));
+    assert_eq!(
+        (frozen.code, frozen.status, wait),
+        (R_POLICY, 403, None),
+        "a disabled group is frozen"
+    );
+
+    let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup("g".into()));
+    assert_eq!(missing.code, R_POLICY, "a missing group is a scope refusal");
+    assert_ne!(
+        missing.code, R_BUDGET,
+        "a missing group is never over budget"
+    );
+    assert_ne!(
+        missing.code, R_RATE_LIMITED,
+        "a missing group is never rate limited"
+    );
+    assert_eq!(wait, None, "a missing group names no wait");
+    let rendered = blocked_response(&LimitBlocked::MissingGroup("g".into()));
+    assert!(
+        rendered.headers().get(header::RETRY_AFTER).is_none(),
+        "a missing group is answered with no Retry-After"
+    );
+}
+
 #[tokio::test]
 async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
-    let (pipe, head, body) = pipe();
     let status = Arc::new(AtomicU16::new(0));
-    let sink = Counted {
-        inner: Mutex::new(Some(pipe)),
-        status: Arc::clone(&status),
-    };
-    assert!(sink.items(vec![
-        ToClient::Head {
-            status: 201,
-            fields: Vec::new(),
-        },
-        ToClient::Body(b"answer".to_vec()),
-        ToClient::End,
-    ]));
+    let (sink, head, body) = streamed(Arc::clone(&status));
+    assert!(
+        write(
+            &sink,
+            vec![
+                ToClient::Head {
+                    status: 201,
+                    fields: Vec::new(),
+                },
+                ToClient::Body(b"answer".to_vec()),
+                ToClient::End,
+            ]
+        )
+        .await
+    );
     assert_eq!(
         status.load(Ordering::Relaxed),
         201,
@@ -401,9 +432,9 @@ async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
     );
     assert_eq!(head.await.unwrap().0, 201);
     // The sink is still alive (a held channel or media bridge keeps the session going), yet the body is complete.
-    assert_eq!(frames(PipeBody(body)).await, vec![b"answer".to_vec()]);
+    assert_eq!(frames(body).await, vec![b"answer".to_vec()]);
     assert!(
-        sink.items(vec![ToClient::Body(b"late".to_vec())]),
+        write(&sink, vec![ToClient::Body(b"late".to_vec())]).await,
         "a write after the end has no client to reach, and the client is not gone"
     );
 }
@@ -453,7 +484,7 @@ mod upgrade {
         };
         assert_eq!(
             (refusal.status, refusal.code, refusal.text.as_ref()),
-            (501, R_UNSUPPORTED, NO_WEBSOCKET)
+            (501, R_UNSUPPORTED, NO_UPGRADE_TRANSPORT)
         );
         // Core's fallback when the plane cannot render it: a plain status response with body.
         let items = port_auth::plain_refusal(&refusal);
@@ -462,7 +493,7 @@ mod upgrade {
             Some(ToClient::Head { status: 501, .. })
         ));
         assert!(
-            matches!(items.get(1), Some(ToClient::Body(body)) if body == NO_WEBSOCKET.as_bytes())
+            matches!(items.get(1), Some(ToClient::Body(body)) if body == NO_UPGRADE_TRANSPORT.as_bytes())
         );
     }
 
@@ -554,5 +585,1043 @@ mod upgrade {
             0,
             "/v1/realtime/calls"
         )));
+    }
+}
+
+/// P095-17: the native routes and mounts of seated planes. The data listener's route plan is the one
+/// `serve::data_mounts` seals for a serving generation (the guest list the native listener matches a
+/// head against, and the refusals it renders by path); the admin routes are the ones the candidate
+/// publishes with its seats (`export::plugin::assemble_routes`); the catalog is what core lists for a
+/// ROUTE_CATALOG route (`models_of`).
+mod native_route_plan {
+    use std::sync::{Arc, Mutex};
+
+    use busbar_contract::caps::ReasonCode;
+    use busbar_contract::kinds::codes::KindCode;
+    use busbar_contract::records::{ScopeRef, VirtualKey};
+    use busbar_contract::route::{METHOD_GET, METHOD_POST};
+    use busbar_contract::services::Caller;
+    use busbar_kernel::governance::GovCtx;
+    use busbar_kernel::guest::{Claimant, Matched};
+    use busbar_kernel::host_services::KernelServices;
+    use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
+    use busbar_kernel::plane_driver::port_intents::{IntentHost, Looked, Namespace};
+    use busbar_kernel::plane_driver::route_input::{
+        LaneInput, OnExhaustedInput, PoolInput, PoolMemberInput,
+    };
+    use busbar_kernel::plane_driver::route_tables::ConfigTables;
+    use busbar_kernel::plane_routes::KernelRefusal;
+    use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
+    use busbar_plugin_abi::fail::FaultReason;
+    use busbar_plugin_abi::host_side::caller::BoxFut;
+    use busbar_plugin_abi::plane::{AUTH_OPERATOR, AUTH_PRINCIPAL, RENDER_REFUSAL, ROUTE_ADMIN};
+    use busbar_plugin_abi::records::Reply;
+    use busbar_ports::plane::{
+        PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    };
+    use busbar_ports::{CallCx, PortError};
+
+    use crate::root::serve::{data_mounts, DataMounts, Served};
+
+    /// The tools plane's dialect: a JSON-RPC 2.0 error with a numeric `error.code`.
+    const JSON_RPC: &[u8] =
+        br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"request refused"}}"#;
+    /// The residual plane's dialect: its own error envelope, no JSON-RPC member.
+    const ENVELOPE: &[u8] = br#"{"error":{"type":"invalid_request_error","message":"refused"}}"#;
+
+    fn refused() -> PortError {
+        PortError::Refused {
+            code: 1,
+            text: "refused".into(),
+            error: None,
+        }
+    }
+
+    /// A plane that states its routes (scope none, no money, shared callers) and renders every
+    /// refusal it is handed in its own dialect, recording (route, what, arg) of each render.
+    struct Plane {
+        routes: Vec<RouteInfo>,
+        openapi: Option<String>,
+        dialect: &'static [u8],
+        rendered: Mutex<Vec<(u32, u32, Vec<u8>)>>,
+    }
+
+    impl Plane {
+        fn new(routes: &[(u32, u32, u32, &str)], dialect: &'static [u8]) -> Arc<Self> {
+            let admin = routes.iter().any(|(_, flags, _, _)| *flags == ROUTE_ADMIN);
+            Arc::new(Self {
+                routes: routes
+                    .iter()
+                    .map(|(route, flags, methods, pattern)| RouteInfo {
+                        route: *route,
+                        methods: *methods,
+                        flags: *flags,
+                        auth: if *flags == ROUTE_ADMIN {
+                            AUTH_OPERATOR
+                        } else {
+                            AUTH_PRINCIPAL
+                        },
+                        pattern: (*pattern).into(),
+                        cred_header: None,
+                        resource_kinds: Default::default(),
+                    })
+                    .collect(),
+                openapi: admin.then(|| "{}".to_owned()),
+                dialect,
+                rendered: Mutex::default(),
+            })
+        }
+
+        /// A plane of data routes `(route, methods, pattern)`.
+        fn data(routes: &[(u32, u32, &str)], dialect: &'static [u8]) -> Arc<Self> {
+            let routes: Vec<_> = routes
+                .iter()
+                .map(|(route, methods, pattern)| (*route, 0, *methods, *pattern))
+                .collect();
+            Self::new(&routes, dialect)
+        }
+
+        /// A plane of operator admin routes `(route, methods, pattern)`.
+        fn admin(routes: &[(u32, u32, &str)]) -> Arc<Self> {
+            let routes: Vec<_> = routes
+                .iter()
+                .map(|(route, methods, pattern)| (*route, ROUTE_ADMIN, *methods, *pattern))
+                .collect();
+            Self::new(&routes, ENVELOPE)
+        }
+    }
+
+    impl PlanePort for Plane {
+        fn route_admission(&self, route: u32) -> Option<(u32, u32, u32, &str)> {
+            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            self.routes.iter().any(|r| r.route == route).then_some((
+                SCOPE_NONE,
+                MONEY_NONE,
+                CALLERS_SHARED,
+                "",
+            ))
+        }
+        fn routes(&self) -> &[RouteInfo] {
+            &self.routes
+        }
+        fn dialects(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn usage_classes(&self) -> &[UsageClass] {
+            &[]
+        }
+        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+            Default::default()
+        }
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn tick_s(&self) -> Option<u64> {
+            None
+        }
+        fn admin_openapi(&self) -> Option<&str> {
+            self.openapi.as_deref()
+        }
+        fn charge(&self, _: FaultReason) {}
+        fn request(
+            &self,
+            _: &PlaneIn<'_>,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<PlaneSession, PortError> {
+            Err(refused())
+        }
+        fn upstream(
+            &self,
+            _: &mut PlaneSession,
+            _: &TargetIn<'_>,
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn piece(
+            &self,
+            _: &mut PlaneSession,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn rewrite(
+            &self,
+            _: &mut PlaneSession,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn end(&self, _: PlaneSession, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn render(
+            &self,
+            req: &PlaneIn<'_>,
+            what: u32,
+            arg: &[u8],
+            sink: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            self.rendered
+                .lock()
+                .unwrap()
+                .push((req.route, what, arg.to_vec()));
+            sink(PlaneOut::Respond { status: 413 });
+            sink(PlaneOut::Header("content-type", b"application/json"));
+            sink(PlaneOut::Body(self.dialect));
+            sink(PlaneOut::End);
+            Ok(())
+        }
+        fn probe(
+            &self,
+            _: &TargetIn<'_>,
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<PlaneSession, PortError> {
+            Err(refused())
+        }
+        fn demux(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn admin<'a>(
+            &'a self,
+            _: CallCx,
+            _: u32,
+            _: &'a [u8],
+        ) -> BoxFut<'a, Result<Vec<u8>, PortError>> {
+            Box::pin(async { Err(refused()) })
+        }
+    }
+
+    struct NoIntents;
+
+    impl IntentHost for NoIntents {
+        fn lookup<'a>(
+            &'a self,
+            _: Scope,
+            _: u32,
+            _: u32,
+            _: &'a [u8],
+            _: &'a mut Looked,
+        ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn store<'a>(
+            &'a self,
+            _: Scope,
+            _: u32,
+            _: u64,
+            _: &'a [u8],
+            _: &'a [u8],
+        ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn commit<'a>(
+            &'a self,
+            _: Scope,
+            _: &'a [CommitOp<'a>],
+        ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    }
+
+    /// `plane` seated as `instance` over `core`, its routes planned by the driver as a boot plans them.
+    fn seat(core: &Arc<KernelServices>, instance: &str, plane: &Arc<Plane>) -> PortSeat {
+        let caller = Caller::issue(
+            &busbar_kernel::seal::acquire(),
+            Arc::from(instance),
+            KindCode::Plane,
+        );
+        let driver = PortDriver::new(
+            Arc::clone(plane) as Arc<dyn PlanePort>,
+            Arc::clone(core),
+            caller,
+            Arc::new(busbar_kernel::refusal::CoreRefusals::new()),
+            &|_: u32| None,
+        )
+        .expect("the plane's routes mount");
+        PortSeat {
+            public_url: None,
+            image: Arc::new(
+                busbar_kernel::plane_driver::image_identity::PlaneImageIdentity::new(
+                    instance.into(),
+                    None,
+                )
+                .unwrap(),
+            ),
+            instance: instance.into(),
+            request_routes: Arc::new(
+                busbar_kernel::plane_driver::request_admission::RequestRoutes::new(
+                    instance, None, None, None,
+                )
+                .unwrap(),
+            ),
+            channel_budget: busbar_kernel::channels::budget::ChannelBudget::new().instance(),
+            driver: Arc::new(driver),
+            audience: None,
+            intents: Arc::new(NoIntents),
+            who: Namespace {
+                plugin: instance.into(),
+                name: instance.into(),
+                instance: 1,
+                slot: 1,
+            },
+            upstream: None,
+            carrier: None,
+        }
+    }
+
+    /// The data listener's mounts for a generation serving `seats` (no core line, the empty data chain).
+    fn mounts(seats: Vec<PortSeat>) -> Result<DataMounts, String> {
+        data_mounts(
+            Served {
+                ports: seats,
+                ..Default::default()
+            },
+            &[],
+            &[],
+            &Default::default(),
+            &[],
+        )
+    }
+
+    /// The plane instance whose line the listener's guest list gives `method path`, if any.
+    fn owner(mounts: &DataMounts, method: &str, path: &str) -> Option<String> {
+        match mounts.data.guests.matched(method, path, &[]) {
+            Matched::Line(line) => match &line.claimant {
+                Claimant::Plane(instance) => Some(instance.clone()),
+                other => panic!("{path}: a line that is no plane's: {other:?}"),
+            },
+            Matched::MethodMiss(_) | Matched::NoRoute => None,
+        }
+    }
+
+    /// The listener's refusal of `path` by path (a body over the cap), and its body.
+    async fn refusal_at(mounts: &DataMounts, path: &str) -> (u16, Vec<u8>) {
+        let refuse = mounts
+            .refuse_by_path
+            .as_ref()
+            .expect("the data listener renders the kernel's refusals by path");
+        let response = refuse(&KernelRefusal {
+            reason: ReasonCode::BodyTooLarge,
+            status: 413,
+            text: OVERSIZED,
+            path,
+            target: path,
+            selected_line: None,
+        })
+        .expect("a mounted plane renders the refusal");
+        let status = response.status().as_u16();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        (status, body.to_vec())
+    }
+
+    const OVERSIZED: &str = "the request body exceeds the configured limit";
+
+    /// The tools plane (its own segment `/mcp`) and the residual plane that takes every other path.
+    fn tools_and_residual() -> (Arc<Plane>, Arc<Plane>) {
+        (
+            Plane::data(
+                &[(1, METHOD_POST, "/mcp"), (2, METHOD_POST, "/mcp/{*rest}")],
+                JSON_RPC,
+            ),
+            Plane::data(&[(1, METHOD_POST, "/{*rest}")], ENVELOPE),
+        )
+    }
+
+    /// A data route both planes state (one method, one path) refuses the whole candidate generation:
+    /// neither plane's routes are mounted, not even the ones only it states. An admin route both planes
+    /// state refuses the candidate before its seats are published, so neither plane's admin route is
+    /// served; one plane alone is published with its route.
+    #[tokio::test]
+    async fn a_composition_route_collision_publishes_none_of_its_staged_instances() {
+        let core = Arc::new(KernelServices::new());
+        let alpha = Plane::data(
+            &[(1, METHOD_POST, "/v1/chat"), (2, METHOD_GET, "/v1/alpha")],
+            ENVELOPE,
+        );
+        let beta = Plane::data(
+            &[(1, METHOD_POST, "/v1/chat"), (2, METHOD_GET, "/v1/beta")],
+            ENVELOPE,
+        );
+        let both = vec![seat(&core, "alpha", &alpha), seat(&core, "beta", &beta)];
+        assert!(
+            mounts(both).is_err(),
+            "one data route stated by two planes: no generation is mounted for either"
+        );
+        let alone = mounts(vec![seat(&core, "alpha", &alpha)]).unwrap();
+        assert_eq!(owner(&alone, "GET", "/v1/alpha").as_deref(), Some("alpha"));
+        assert_eq!(owner(&alone, "POST", "/v1/chat").as_deref(), Some("alpha"));
+
+        let stats =
+            |instance: &str| seat(&core, instance, &Plane::admin(&[(3, METHOD_GET, "/stats")]));
+        let refused = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![stats("alpha"), stats("beta")],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .err()
+        .expect("one admin route stated by two planes refuses the candidate");
+        for named in ["alpha", "beta", "GET", "/stats"] {
+            assert!(refused.contains(named), "{named} in: {refused}");
+        }
+        let published = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![stats("alpha")],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .expect("one plane's admin route is published");
+        assert!(busbar_kernel::plane_driver::port_admin::serves(
+            &published.port_seats,
+            "GET",
+            "/stats"
+        ));
+        // Two planes' distinct admin routes are both published.
+        let distinct = busbar_kernel::export::plugin::assemble_routes(
+            app(ConfigTables::default()),
+            &busbar_kernel::config::ExportCfg::default(),
+            vec![
+                stats("alpha"),
+                seat(
+                    &core,
+                    "beta",
+                    &Plane::admin(&[(3, METHOD_GET, "/beta/stats")]),
+                ),
+            ],
+            busbar_kernel::export::plugin::Exports::default(),
+        )
+        .expect("distinct admin routes are published");
+        assert_eq!(distinct.port_seats.len(), 2);
+    }
+
+    /// Two planes mounting one method and path on one listener refuse it, the refusal naming the
+    /// listener, the method, the path, both planes and how to resolve it. Each plane on a listener of
+    /// its own (its own guest list) is admitted, and one path under two methods is no conflict.
+    #[tokio::test]
+    async fn duplicate_plane_routes_fail_with_the_listener_method_and_resolution() {
+        let core = Arc::new(KernelServices::new());
+        let chat = Plane::data(&[(1, METHOD_POST, "/v1/chat")], ENVELOPE);
+        let refused = mounts(vec![
+            seat(&core, "alpha", &chat),
+            seat(&core, "beta", &chat),
+        ])
+        .unwrap_err();
+        assert!(refused.starts_with("the data listener: "), "{refused}");
+        for named in [
+            "\"alpha\"",
+            "\"beta\"",
+            "POST /v1/chat",
+            "equal precedence",
+            "disable one conflicting plugin",
+        ] {
+            assert!(refused.contains(named), "{named} in: {refused}");
+        }
+        for instance in ["alpha", "beta"] {
+            let own = mounts(vec![seat(&core, instance, &chat)]).unwrap();
+            assert_eq!(owner(&own, "POST", "/v1/chat").as_deref(), Some(instance));
+        }
+        let read = Plane::data(&[(1, METHOD_GET, "/v1/chat")], ENVELOPE);
+        let shared = mounts(vec![
+            seat(&core, "alpha", &chat),
+            seat(&core, "beta", &read),
+        ])
+        .unwrap();
+        assert_eq!(owner(&shared, "POST", "/v1/chat").as_deref(), Some("alpha"));
+        assert_eq!(owner(&shared, "GET", "/v1/chat").as_deref(), Some("beta"));
+    }
+
+    /// A native mount is matched on the request path's normal form only. A path that spells a dot
+    /// segment (`.`, `..`, or either percent-encoded) or an empty segment (`//`) matches no mount:
+    /// it never reaches the mount another spelling of it would name. A percent-encoded slash is
+    /// never a separator: it stays inside its segment, so it cannot open a mount's segment either.
+    #[tokio::test]
+    async fn a_mount_is_normalised_before_it_is_matched() {
+        let core = Arc::new(KernelServices::new());
+        let (tools, residual) = tools_and_residual();
+        let plan = mounts(vec![
+            seat(&core, "tools", &tools),
+            seat(&core, "llm", &residual),
+        ])
+        .unwrap();
+        // The normal spellings reach their mounts.
+        assert_eq!(owner(&plan, "POST", "/mcp").as_deref(), Some("tools"));
+        assert_eq!(
+            owner(&plan, "POST", "/mcp/tools/list").as_deref(),
+            Some("tools")
+        );
+        assert_eq!(owner(&plan, "POST", "/v1/chat").as_deref(), Some("llm"));
+        for unnormal in [
+            "/v1/../mcp",
+            "/v1/./../mcp/tools/list",
+            "/mcp/../v1/chat",
+            "/mcp/./tools/list",
+            "/mcp/%2e%2e/v1/chat",
+            "/v1/%2E%2E/mcp",
+            "/v1/.%2e/mcp",
+            "/mcp/..",
+            "//mcp",
+            "/v1//mcp",
+            "/mcp//tools/list",
+        ] {
+            assert_eq!(owner(&plan, "POST", unnormal), None, "{unnormal}");
+        }
+        for encoded in ["/mcp%2Ftools/list", "/v1%2F..%2Fmcp", "/x%2fmcp"] {
+            assert_eq!(
+                owner(&plan, "POST", encoded).as_deref(),
+                Some("llm"),
+                "{encoded}: an encoded slash opens no segment"
+            );
+        }
+    }
+
+    /// The tools mount claims its own segment (`/mcp`, and what is under it) and nothing beside it:
+    /// a path that only begins like it, a shorter one, or one naming it under another segment is the
+    /// residual plane's, and a refusal there is rendered in the residual plane's envelope.
+    #[tokio::test]
+    async fn a_prefix_sibling_is_not_the_plane() {
+        let core = Arc::new(KernelServices::new());
+        let (tools, residual) = tools_and_residual();
+        let plan = mounts(vec![
+            seat(&core, "tools", &tools),
+            seat(&core, "llm", &residual),
+        ])
+        .unwrap();
+        for sibling in ["/mcpx", "/mcpx/tools", "/mc", "/xmcp", "/v1/mcp"] {
+            assert_eq!(
+                owner(&plan, "POST", sibling).as_deref(),
+                Some("llm"),
+                "{sibling}"
+            );
+        }
+        assert_eq!(refusal_at(&plan, "/mcpx").await.1, ENVELOPE);
+        assert!(tools.rendered.lock().unwrap().is_empty());
+    }
+
+    /// On the native listener's route plan the tools mount answers under its own segment, in its own
+    /// dialect, and the sibling path falls through to the residual plane's envelope.
+    #[tokio::test]
+    async fn a_mount_claims_its_own_segment_and_not_its_sibling() {
+        let core = Arc::new(KernelServices::new());
+        let (tools, residual) = tools_and_residual();
+        let plan = mounts(vec![
+            seat(&core, "tools", &tools),
+            seat(&core, "llm", &residual),
+        ])
+        .unwrap();
+        assert_eq!(owner(&plan, "POST", "/mcp").as_deref(), Some("tools"));
+        assert_eq!(
+            owner(&plan, "POST", "/mcp/tasks/send").as_deref(),
+            Some("tools")
+        );
+        assert_eq!(owner(&plan, "POST", "/mcp-sibling").as_deref(), Some("llm"));
+        assert_eq!(refusal_at(&plan, "/mcp/tasks/send").await.1, JSON_RPC);
+        assert_eq!(refusal_at(&plan, "/mcp-sibling").await.1, ENVELOPE);
+        assert_eq!(
+            tools
+                .rendered
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(route, _, _)| *route)
+                .collect::<Vec<_>>(),
+            [2],
+            "the tools plane rendered only its own segment's refusal, on its own route"
+        );
+        assert_eq!(residual.rendered.lock().unwrap().len(), 1);
+    }
+
+    /// An oversized POST to the tools mount is refused in the tools plane's own dialect: the
+    /// listener hands core's refusal (413, a body over the cap) to the mounted plane's renderer, and
+    /// the client is answered the JSON-RPC 2.0 error it wrote, with a numeric `error.code`, never a
+    /// plain 413 body.
+    #[tokio::test]
+    async fn oversized_post_to_a_mounted_door_plane_is_refused_in_the_planes_own_dialect() {
+        let core = Arc::new(KernelServices::new());
+        let (tools, residual) = tools_and_residual();
+        let plan = mounts(vec![
+            seat(&core, "tools", &tools),
+            seat(&core, "llm", &residual),
+        ])
+        .unwrap();
+        let (status, body) = refusal_at(&plan, "/mcp").await;
+        assert_eq!(status, 413);
+        use busbar_contract::json::JsonValueTrait as _;
+        let rpc = busbar_contract::json::parse_value(&body).expect("a JSON body");
+        assert_eq!(rpc["jsonrpc"], "2.0");
+        assert!(rpc["error"]["code"].is_i64(), "{rpc}");
+        assert_ne!(body, OVERSIZED.as_bytes(), "not core's plain refusal text");
+        let refusal =
+            crate::root::native_refusals::client(ReasonCode::BodyTooLarge, 413, OVERSIZED);
+        let mut expected = Reply::new();
+        assert!(busbar_ports::codec::plane::encode_refusal(
+            &mut expected,
+            refusal.status,
+            refusal.code,
+            &refusal.text
+        )
+        .is_ok());
+        assert_eq!(
+            *tools.rendered.lock().unwrap(),
+            [(1, RENDER_REFUSAL, expected.as_bytes().to_vec())],
+            "the tools plane rendered core's oversized refusal on its own route"
+        );
+        assert!(residual.rendered.lock().unwrap().is_empty());
+    }
+
+    /// A money seam that posts nothing: the unit below is registered, never billed.
+    struct NoMoney;
+
+    impl busbar_kernel::plane_driver::MoneySeam for NoMoney {
+        fn checkpoint(
+            &self,
+            _: &busbar_kernel::teller::UnitCtx,
+            _: &[busbar_contract::abi::plane::UnitCount],
+        ) -> busbar_kernel::plane_driver::Checkpoint {
+            busbar_kernel::plane_driver::Checkpoint::Continue
+        }
+        fn cancelled(
+            &self,
+            _: &busbar_kernel::teller::UnitCtx,
+            _: &busbar_kernel::plane_driver::CancelBill,
+        ) {
+        }
+        fn abandoned(&self, _: &busbar_kernel::teller::UnitCtx, _: busbar_kernel::teller::Ended) {}
+    }
+
+    /// OWED-095 F:4 (cut-root/TESTS.tsv:273): a native unit's principal is recorded in core's
+    /// unit records (`core.units()`) from its admission on the selected route
+    /// (`DataRoutes::native_unit`, the call `answer` makes once the key is verified) until the
+    /// unit ends, and is gone after. The record holds the very key the request was verified as,
+    /// the invocation authorised under it reads that key, and nothing is recorded before the
+    /// admission or after the unit's end.
+    #[tokio::test]
+    async fn a_units_principal_is_recorded_from_authenticate_until_its_steps_drop() {
+        use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+        let core = Arc::new(KernelServices::new());
+        let plane = Plane::data(&[(1, METHOD_POST, "/v1/unit")], ENVELOPE);
+        let seat = seat(&core, "unit-plane", &plane);
+        let _admission = core
+            .admit_native_invocation(seat.driver.caller())
+            .expect("the opened plane is admitted for invocation");
+        let routes = crate::root::serve::DataRoutes::new(crate::root::serve::DispatchSnapshot {
+            served: Served {
+                ports: vec![seat.clone()],
+                ..Default::default()
+            },
+            post: Arc::new(crate::root::plane_node::NodeEndPost::new(
+                crate::root::plane_node::node(),
+            )),
+            guests: Default::default(),
+            listings: Default::default(),
+            frames: Mutex::default(),
+        })
+        .expect("the selected generation's routes build");
+
+        let key = Arc::new(VirtualKey {
+            id: "vk_unit_principal".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        let app = Arc::new(app(models_plane()));
+        let budget = ProcessAdmission::with_limits(2, 32, 8);
+        let ctx = busbar_kernel::plane_routes::PlaneReqCtx {
+            request: budget.try_enter(AdmissionClass::Data).unwrap(),
+            handle: Arc::new(busbar_kernel::state::AppHandle::new(Arc::clone(&app))),
+            path: "/v1/unit".into(),
+            uri: axum::http::Uri::from_static("/v1/unit"),
+            method: busbar_contract::route::RouteMethod::Post,
+            headers: axum::http::HeaderMap::new(),
+            body: bytes::Bytes::new(),
+            gov: Some(GovCtx {
+                key: Some(Arc::clone(&key)),
+            }),
+            signed_authority: None,
+            principal: None,
+            caller_credential: None,
+            ticket: None,
+            host_ticket_admission: None,
+            consumed_fields: Vec::new(),
+            engine: Arc::clone(&app) as Arc<dyn std::any::Any + Send + Sync>,
+            slot: Arc::new(()),
+            scheme: 0,
+        };
+        let mut unit = busbar_kernel::plane_driver::port::Unit {
+            money: busbar_kernel::plane_driver::port_money::PortMoney::new(
+                Arc::new(NoMoney),
+                Arc::from(Vec::<String>::new()),
+                Arc::new(busbar_kernel::plane_driver::CoreAudit),
+            ),
+            ctx: busbar_kernel::teller::UnitCtx {
+                call: busbar_contract::caps::CallId::UNBOUND,
+                key: busbar_contract::UnitKey::new(4_242),
+                origin: busbar_contract::caps::OriginKind::Client,
+                session: None,
+                generation: busbar_kernel::registry::Generation::FIRST,
+                admin_listener: false,
+                kernel_verb_only: false,
+            },
+            journal: None,
+        };
+        let id = unit.ctx.key.get();
+        assert!(
+            core.units().get(id).is_none(),
+            "nothing is recorded before the unit is admitted"
+        );
+
+        let native = routes
+            .native_unit(&seat, &mut unit, &ctx)
+            .expect("the verified unit is admitted");
+        let recorded = core
+            .units()
+            .get(id)
+            .expect("the admitted unit's principal is recorded");
+        assert!(
+            recorded
+                .principal
+                .as_ref()
+                .is_some_and(|principal| Arc::ptr_eq(principal, &key)),
+            "the record holds the very key the request was verified as"
+        );
+        assert!(
+            native
+                .context
+                .principal()
+                .is_some_and(|principal| Arc::ptr_eq(principal, &key)),
+            "the unit's invocation reads that recorded key"
+        );
+        assert!(
+            core.units().get(id).is_some(),
+            "the record stands while the unit runs"
+        );
+
+        drop(native);
+        assert!(
+            core.units().get(id).is_none(),
+            "the unit's end removes its principal's record"
+        );
+    }
+
+    /// An application whose fallback (models) plane reads `tables`.
+    pub(super) fn app(tables: ConfigTables) -> busbar_kernel::state::App {
+        let registry: Arc<dyn busbar_contract::plugin_rows::PluginRows> =
+            Arc::new(crate::root::loader::PluginRegistry::empty());
+        let resolver = Arc::new(busbar_kernel::config::secret::SecretResolver::builtins_only());
+        let cfg = busbar_kernel::config::AuthCfg::default_none();
+        busbar_kernel::state::App::from_test_parts(busbar_kernel::state::AppParts {
+            fallback_runtime_key: "",
+            port_seats: Default::default(),
+            exports: Default::default(),
+            root_rules: Arc::new(busbar_kernel::appbuild::AcceptAll),
+            config_projection: Default::default(),
+            config_tables: Arc::new(tables),
+            store: Arc::new(busbar_kernel::store::HealthState::new(Vec::new())),
+            limits: Default::default(),
+            session_store: Arc::new(busbar_kernel::session::SessionStore::new(1024, None)),
+            incremental_scan: false,
+            plane_pools: Default::default(),
+            auth: Arc::new(
+                busbar_kernel::auth::AuthMiddleware::new(&cfg, &registry, &resolver).unwrap(),
+            ),
+            plugin_registry: registry.clone(),
+            hook_registry: Default::default(),
+            global_hooks: Default::default(),
+            base_hook_names: Default::default(),
+            groups_registry: Default::default(),
+            base_group_names: Default::default(),
+            identity_providers: Default::default(),
+            export_defs: Default::default(),
+            admin: Default::default(),
+            admin_chain: Default::default(),
+            admin_modules: Arc::new(
+                busbar_kernel::auth::AdminAuthChain::build(&cfg, &registry, &resolver).unwrap(),
+            ),
+            public_url: None,
+            issuer: None,
+            demotion_record: Default::default(),
+            amendments: Default::default(),
+            planes: Default::default(),
+            plane_slots: Default::default(),
+            plane_sections: None,
+            auth_scope_caps: Default::default(),
+            role_bindings: Default::default(),
+            config_path: None,
+            providers_path: None,
+            overlay_path: None,
+            config_version: 0,
+            max_keys_per_principal: 0,
+            max_auto_provisioned_groups: 0,
+            governance: None,
+            secret_resolver: resolver,
+            cost: Arc::new(busbar_kernel::cost::CostModel::flat(1)),
+            plugins_dir: Default::default(),
+            plugins_cfg: Default::default(),
+            plugin_admission: None,
+            self_key_ttl_secs: busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,
+            mint_policy: Default::default(),
+            request_id_counter: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            plugin_routes: Arc::new(busbar_kernel::plugin_routes::PluginRouteTable::empty()),
+            boot_route_paths: Default::default(),
+            planes_awaiting_restart: Default::default(),
+        })
+    }
+
+    /// The models plane's tables: models `alpha` and `beta`, pool `fast` routing `alpha` and pool
+    /// `slow` routing `beta`.
+    fn models_plane() -> ConfigTables {
+        let lane = |model: &str| LaneInput {
+            model: model.into(),
+            provider: "p".into(),
+            base_url: "https://127.0.0.1/api".into(),
+            max_concurrent: 1,
+        };
+        let pool = |name: &str, lane_idx| PoolInput {
+            name: name.into(),
+            members: vec![PoolMemberInput {
+                lane_idx,
+                weight: 1,
+            }],
+            on_exhausted: OnExhaustedInput::default(),
+        };
+        let by_model =
+            std::collections::BTreeMap::from([("alpha".to_owned(), 0), ("beta".to_owned(), 1)]);
+        ConfigTables::of(
+            &[lane("alpha"), lane("beta")],
+            &[pool("fast", 0), pool("slow", 1)],
+            by_model.iter(),
+            busbar_contract::config::UpstreamCreds::Own,
+        )
+    }
+
+    /// A ROUTE_CATALOG route lists, through `models_of` and the models plane's (fallback) qualifier,
+    /// the governed key's view: the pools it is granted and the models they route, every pool and
+    /// model for a key with no scope list, nothing for a key whose scope list is explicitly empty,
+    /// and nothing for a request with no governance context.
+    #[test]
+    fn models_plane_qualifier_lists_the_fallback_catalog() {
+        let engine: Arc<dyn std::any::Any + Send + Sync> = Arc::new(app(models_plane()));
+        let key = |scopes: Option<Vec<ScopeRef>>| GovCtx {
+            key: Some(Arc::new(VirtualKey {
+                id: "vk_catalog".into(),
+                enabled: true,
+                allowed_scopes: scopes,
+                ..Default::default()
+            })),
+        };
+        assert_eq!(
+            super::super::models_of(&engine, Some(&key(Some(vec![ScopeRef::pool("fast")])))),
+            ["fast", "alpha"]
+        );
+        assert_eq!(
+            super::super::models_of(&engine, Some(&key(None))),
+            ["fast", "slow", "alpha", "beta"]
+        );
+        assert!(
+            super::super::models_of(&engine, Some(&key(Some(Vec::new())))).is_empty(),
+            "an explicit empty scope list sees no pool and so no model"
+        );
+        assert!(
+            super::super::models_of(&engine, None).is_empty(),
+            "no governance context lists nothing"
+        );
+    }
+
+    /// A model-serving plane's section: each configured model is an entry its routes select, and an
+    /// entry selects exactly that model; the `models` map itself, the provider, and a name nobody
+    /// wrote are no entry and select nothing.
+    #[test]
+    fn a_model_serving_sections_entries_are_its_models() {
+        use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
+        use busbar_kernel::config::{self, Grammar};
+        use busbar_kernel::plane_driver::provider_catalog::ProviderPlane;
+        // ROOT-TERM-CUT: the models are the plane's own, written in its block at `/models/*`.
+        let grammar =
+            Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(vec![
+                Item {
+                    kind: ItemKind::Section,
+                    name: "chat".to_owned(),
+                    module: "stub-chat".to_owned(),
+                    image: "linked".to_owned(),
+                    standing: Standing::Counts,
+                },
+            ]);
+        let deploy = config::deploy_from_yaml_str(
+            "providers:\n  p: {api_key: none}\nchat:\n  models:\n    m: {provider: p, upstream_model: \
+             wire-m}\n    n: {provider: p, upstream_model: wire-n}\n",
+            &grammar,
+        )
+        .unwrap();
+        let defs = config::providers::catalog_from_str(
+            "p:\n  protocol: wire\n  base_url: https://127.0.0.1/api\n  path: /chat\n",
+            &grammar,
+        )
+        .unwrap();
+        let planes = [ProviderPlane {
+            instance: "chat".into(),
+            image: "actual-image".into(),
+            dialects: ["wire".to_owned()].into(),
+            schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".to_owned()],
+            group_paths: Vec::new(),
+        }];
+        let mut resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
+        let plan = resolved.catalogs.remove("chat").unwrap();
+        let models: std::collections::BTreeSet<&str> = plan
+            .targets()
+            .values()
+            .map(|target| target.model.as_str())
+            .collect();
+        assert_eq!(models, std::collections::BTreeSet::from(["m", "n"]));
+        for (entry, other) in [("m", "n"), ("n", "m")] {
+            let walk = plan.select(entry).expect("a configured model is an entry");
+            assert_eq!(
+                plan.target(walk, &format!("chat\u{1f}{entry}"))
+                    .map(|target| target.model.as_str()),
+                Some(entry)
+            );
+            assert!(plan.target(walk, &format!("chat\u{1f}{other}")).is_none());
+        }
+        for none in ["models", "p", "", "chat"] {
+            assert_eq!(plan.select(none), None, "{none:?} is no entry");
+        }
+    }
+}
+
+/// THE UNIT ID IS THE REQUEST ID (ADMIN-API-1.6 §3.4, C5): the data plane stamps every answer,
+/// whole, streamed or refused, with the node-qualified id its sealed record carries as `unit`
+/// (`Node::unit_id`: the node the bound book seals as, this process's boot nonce, the unit's key);
+/// an upstream `x-request-id` a plane forwards is replaced, a request that opened no unit is
+/// stamped with nothing, and two nodes or a restart never share one id. The answers are built by
+/// the builders the mount and the native data listener answer with, and stamped by the one
+/// function both call.
+#[tokio::test]
+async fn record_unit_is_request_id() {
+    const NODE: u64 = 0x0123_4567_89ab_cdef;
+    let key = busbar_contract::UnitKey::new(42);
+    let store = crate::root::durability::tests::NativeFixture::new(NODE).await;
+    let book = Arc::new(Mutex::new(store.book().await));
+    let node = crate::root::plane_node::Node::new();
+    assert_eq!(
+        node.unit_id(key),
+        None,
+        "no book is bound: no node seals the unit"
+    );
+    node.bind_book(Arc::clone(&book));
+    let id = node.unit_id(key).expect("a bound node names its units");
+    let nonce = busbar_kernel::snapshot::boot_nonce();
+    let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let canonical = format!("node_0123456789abcdef.{hex}.42");
+    assert_eq!(id.to_string(), canonical);
+    let sealed_as = book
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .record
+        .node();
+    assert_eq!(
+        Some(id),
+        busbar_kernel_audit::UnitId::of(sealed_as, nonce, key.get()),
+        "the id the unit's sealed record carries"
+    );
+
+    let forwarded = || {
+        vec![
+            (b"content-type".to_vec(), b"application/json".to_vec()),
+            (b"x-request-id".to_vec(), b"upstream-forwarded".to_vec()),
+            (b"x-request-id".to_vec(), b"upstream-second".to_vec()),
+        ]
+    };
+    let stamped = |response: &PlaneResponse| -> Vec<String> {
+        response
+            .headers()
+            .get_all("x-request-id")
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Whole.
+    let mut whole = response_of(vec![
+        ToClient::Head {
+            status: 200,
+            fields: forwarded(),
+        },
+        ToClient::Body(b"ok".to_vec()),
+        ToClient::End,
+    ]);
+    stamp_request_id(whole.headers_mut(), Some(id));
+    assert_eq!(stamped(&whole), vec![canonical.clone()], "whole");
+    assert_eq!(whole.headers()["content-type"], "application/json");
+
+    // Streamed: the head the plane wrote first, the body after it.
+    let (sink, head, body) = pipe();
+    assert!(
+        write(
+            &sink,
+            vec![
+                ToClient::Head {
+                    status: 200,
+                    fields: forwarded(),
+                },
+                ToClient::Body(b"data: ok\n\n".to_vec()),
+            ]
+        )
+        .await
+    );
+    drop(sink);
+    let (status, fields) = head.await.unwrap();
+    let mut streamed = with_head(status, fields, Body::new(body));
+    stamp_request_id(streamed.headers_mut(), Some(id));
+    assert_eq!(stamped(&streamed), vec![canonical.clone()], "streamed");
+
+    // Refused.
+    let mut refused = blocked_response(&busbar_kernel::governance::LimitBlocked::Limit {
+        group: "g".into(),
+        metric: "requests",
+        window: None,
+        scope: None,
+        downgrade_to: None,
+        retry_after: Some(30),
+    });
+    stamp_request_id(refused.headers_mut(), Some(id));
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(stamped(&refused), vec![canonical.clone()], "refused");
+
+    // No unit was opened: nothing is stamped.
+    let mut quiet = response_of(vec![ToClient::Head {
+        status: 204,
+        fields: Vec::new(),
+    }]);
+    stamp_request_id(quiet.headers_mut(), None);
+    assert!(
+        quiet.headers().get("x-request-id").is_none(),
+        "no id is stamped for a unit that was never minted"
+    );
+
+    let other_node = busbar_kernel_audit::UnitId::of(NODE - 1, nonce, 42);
+    let mut restarted_nonce = nonce;
+    restarted_nonce[0] ^= 0xff;
+    let restarted = busbar_kernel_audit::UnitId::of(NODE, restarted_nonce, 42);
+    for other in [other_node, restarted] {
+        assert_ne!(other.map(|o| o.to_string()), Some(canonical.clone()));
     }
 }

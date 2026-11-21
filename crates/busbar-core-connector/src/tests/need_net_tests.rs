@@ -321,6 +321,40 @@ async fn only_a_held_accept_waives_verification() {
 }
 
 #[tokio::test]
+async fn a_peer_that_hangs_up_mid_handshake_is_closed_not_a_tls_failure() {
+    let (l, addr) = listener().await;
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut hello = [0u8; 64];
+        let _ = s.read(&mut hello).await;
+        drop(s);
+    });
+    let io = test_io();
+    let addrs = [addr];
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest: "upstream.test:443",
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("upstream.test", None, false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(got.err(), Some(NeedErr::Closed));
+    let observed = io.state.observations.drain();
+    assert!(
+        !observed
+            .facts
+            .iter()
+            .any(|fact| fact.outcome == super::super::observations::Outcome::Tls),
+        "a hang-up during the handshake is no TLS-failure observation"
+    );
+}
+#[tokio::test]
 async fn a_peer_that_does_not_speak_tls_is_a_tls_failure() {
     let (l, addr) = listener().await;
     tokio::spawn(async move {
@@ -652,6 +686,119 @@ async fn proxied_ip_literal_verifies_the_origin_address_without_sni() {
     task.await.unwrap();
 }
 
+/// A CA whose key is `ca_alg` and an acceptor for an `upstream.test` leaf it signed, offering ALPN
+/// `h2`: (ca_der, leaf_der, acceptor). The leaf's signature hash is the CA key's.
+fn tls_server_signed_with(
+    ca_alg: &'static rcgen::SignatureAlgorithm,
+) -> (Vec<u8>, Vec<u8>, TlsAcceptor) {
+    use busbar_contract::crypto::testing::rcgen::{CertificateParams, IsCa, Issuer, KeyPair};
+    let ca_kp = KeyPair::generate_for(ca_alg).unwrap();
+    let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_cert = ca_params.self_signed(&ca_kp).unwrap();
+    let issuer = Issuer::from_params(&ca_params, ca_kp);
+    let leaf_kp = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["upstream.test".to_owned()])
+        .unwrap()
+        .signed_by(&leaf_kp, &issuer)
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_slice(leaf_kp.serialize_pem().as_bytes()).unwrap();
+    let chain = vec![CertificateDer::from(leaf.der().to_vec())];
+    let config = busbar_contract::crypto::tls::server_config(|b| {
+        b.with_no_client_auth().with_single_cert(chain, key)
+    })
+    .unwrap();
+    let mut config = Arc::unwrap_or_clone(config);
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    (
+        ca_cert.der().to_vec(),
+        leaf.der().to_vec(),
+        TlsAcceptor::from(Arc::new(config)),
+    )
+}
+
+/// STARTTLS over a plain conn, then the upgraded conn's channel binding.
+async fn upgraded_binding(
+    ca: Vec<u8>,
+    acceptor: TlsAcceptor,
+) -> crate::tls::client::EndPointBinding {
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    let d = io.dial(plain(&addrs)).await.unwrap();
+    assert!(
+        d.channel_binding.is_empty(),
+        "in the clear: nothing to bind"
+    );
+    let mut up = io
+        .upgrade(
+            d.conn,
+            plan("upstream.test", Some(anchor(ca)), false),
+            BUDGET,
+        )
+        .await
+        .unwrap();
+    assert_eq!(io.write(&mut up.conn, b"hello", BUDGET).await, Ok(5));
+    up.channel_binding
+}
+
+/// The Need path's STARTTLS hands the plugin the far end's certificate hash for channel binding
+/// (RFC 5929 section 4.1 `tls-server-end-point`): SHA-256 of the leaf's DER for a certificate signed
+/// with SHA-256.
+#[tokio::test]
+async fn starttls_upgrades_the_stream_mid_way_and_its_facts_carry_the_peer_cert_hash() {
+    let (ca, leaf, acceptor) = tls_server_signed_with(&rcgen::PKCS_ECDSA_P256_SHA256);
+    let bound = upgraded_binding(ca, acceptor).await;
+    assert_eq!(&*bound, &busbar_contract::crypto::sha256(&leaf)[..]);
+}
+
+/// The channel-binding hash follows the certificate's signature hash: SHA-384 for a far end whose
+/// certificate is signed `ecdsa-with-SHA384`, never a SHA-256 the plugin's peer would not compute.
+#[tokio::test]
+async fn a_sha384_signed_far_end_binds_with_sha384() {
+    let (ca, leaf, acceptor) = tls_server_signed_with(&rcgen::PKCS_ECDSA_P384_SHA384);
+    let bound = upgraded_binding(ca, acceptor).await;
+    assert_eq!(bound.len(), 48);
+    assert_eq!(&*bound, &busbar_contract::crypto::sha384(&leaf)[..]);
+}
+
+/// BUSBAR-6014: the TLS name a plugin offers (the SNI and the name verified) must be the dialled
+/// host when the dial names a host, compared as the guard maps names (case, a trailing dot, IDNA); a
+/// dial to an IP literal may offer any name (libpq `hostaddr` + `host`). The handler applies it
+/// before the pool, DNS and the dial (native_need_authority_tests: denied, nothing reached).
+#[test]
+fn an_offered_name_must_be_the_dialled_host_unless_the_dial_is_an_ip_literal() {
+    use crate::need::offered_name_admitted;
+    for (dest, offered) in [
+        ("db.internal:5432", "db.internal"),
+        ("DB.Internal.:5432", "db.internal"),
+        ("db.internal:5432", "DB.INTERNAL."),
+        ("bücher.example:443", "xn--bcher-kva.example"),
+        ("127.0.0.1:5432", "db.internal"),
+        ("[::1]:5432", "db.internal"),
+        ("10.0.0.5:6379", "cache.internal"),
+    ] {
+        assert!(
+            offered_name_admitted(dest, offered),
+            "{dest} offering {offered}"
+        );
+    }
+    for (dest, offered) in [
+        ("prod-db.internal:5432", "lab.internal"),
+        ("db.internal:5432", "db.internal.evil.test"),
+        ("db.internal:5432", "10.0.0.5"),
+        ("db.internal:5432", ""),
+        ("db.internal:5432", "%zz"),
+        ("10.0.0.5:6379", ""),
+    ] {
+        assert!(
+            !offered_name_admitted(dest, offered),
+            "{dest} offering {offered}"
+        );
+    }
+}
+
 /// What a far end in the clear sends where only the upgraded stream may speak (a STARTTLS
 /// injection): it must never reach the caller as post-upgrade data.
 const FORGED: &[u8] = b"+OK forged in the clear\r\n";
@@ -852,4 +999,173 @@ async fn security_upgrade_inherits_the_declared_or_per_open_timeout() {
         );
         held.abort();
     }
+}
+
+// RESOLUTION AND UNIX-DOMAIN FAR ENDS (P095-36): the production resolver and a real unix listener.
+
+/// PROOF-093-B:145 (cut/TESTS.tsv:330): with the production (system) resolver, `localhost` resolves,
+/// every address it answers is judged in the loopback-allowed class (the same name is refused in the
+/// default class, which refuses private addresses), and the admitted addresses are dialled.
+#[tokio::test]
+async fn a_need_dials_localhost_through_the_system_resolver() {
+    use busbar_plugin_abi::need::egress::{DEFAULT, LOOPBACK_ALLOWED};
+    let (l, addr) = listener().await;
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut b = [0u8; 5];
+        s.read_exact(&mut b).await.unwrap();
+        s.write_all(&b).await.unwrap();
+    });
+    let judge = super::super::judge::Judge::new(
+        crate::guard::Guard::default(),
+        crate::guard::SystemResolver,
+    );
+    assert_eq!(
+        judge.dial("localhost", addr.port(), DEFAULT, (7, 0)).await,
+        Err(NeedErr::Denied),
+        "the default class refuses a loopback name"
+    );
+    let addrs = judge
+        .dial("localhost", addr.port(), LOOPBACK_ALLOWED, (7, 0))
+        .await
+        .expect("localhost resolves and is admitted in the loopback-allowed class");
+    assert!(
+        !addrs.is_empty()
+            && addrs
+                .iter()
+                .all(|at| at.ip().is_loopback() && at.port() == addr.port()),
+        "the system resolver's answer for localhost: {addrs:?}"
+    );
+    let dest = format!("localhost:{}", addr.port());
+    let io = test_io();
+    let mut d = io
+        .dial(Dial {
+            instance: 7,
+            dest: &dest,
+            route: super::super::judge::Route {
+                addrs,
+                tunnel: None,
+            },
+            unix: None,
+            tls: None,
+            timeout: BUDGET,
+        })
+        .await
+        .expect("an admitted localhost address is dialled");
+    assert_eq!(io.write(&mut d.conn, b"hello", BUDGET).await, Ok(5));
+    let mut buf = [0u8; 16];
+    let n = io.read(&mut d.conn, &mut buf, BUDGET).await.unwrap();
+    assert_eq!(&buf[..n], b"hello");
+}
+
+/// A unix-socket path of this process's own, unique per call, under the system's temporary
+/// directory; the file is removed when it is let go of.
+#[cfg(unix)]
+struct SocketPath(std::path::PathBuf);
+
+#[cfg(unix)]
+impl SocketPath {
+    fn new(tag: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(
+            std::env::temp_dir().join(format!("busbar-need-{tag}-{}-{n}.sock", std::process::id())),
+        )
+    }
+
+    /// The need's dest: `unix:` and the path.
+    fn dest(&self) -> String {
+        format!("unix:{}", self.0.display())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SocketPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The unix Need dial of `dest` as the handler makes it: rules (1) to (3) passed for an
+/// operator-infrastructure need in plaintext (`accept: plaintext`, TLS_NONE), no address route.
+#[cfg(unix)]
+fn unix_dial(dest: &str) -> Dial<'_> {
+    use busbar_plugin_abi::host_side::needs::TlsMode;
+    use busbar_plugin_abi::need::egress::OPERATOR_INFRASTRUCTURE;
+    let path = super::super::unix::unix_rules(dest, &TlsMode::None, OPERATOR_INFRASTRUCTURE)
+        .expect("an operator-infrastructure plaintext unix need is admitted");
+    Dial {
+        instance: 7,
+        dest,
+        route: super::super::judge::Route {
+            addrs: Vec::new(),
+            tunnel: None,
+        },
+        unix: Some(path),
+        tls: None,
+        timeout: BUDGET,
+    }
+}
+
+/// PROOF-093-B:163 (cut/TESTS.tsv:348): a Need dial with `unix: Some(path)` (operator
+/// infrastructure, plaintext accepted) reaches a real unix-domain listener and round-trips.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_operator_infrastructure_need_reaches_a_unix_domain_far_end() {
+    let path = SocketPath::new("far-end");
+    let l = tokio::net::UnixListener::bind(&path.0).expect("a unix-domain far end");
+    let far = tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut b = [0u8; 5];
+        s.read_exact(&mut b).await.unwrap();
+        s.write_all(&b).await.unwrap();
+        b
+    });
+    let dest = path.dest();
+    let io = test_io();
+    let mut d = io
+        .dial(unix_dial(&dest))
+        .await
+        .expect("the unix socket is reached");
+    assert_eq!(&*d.alpn, "", "plaintext: nothing negotiated");
+    assert!(
+        d.channel_binding.is_empty(),
+        "plaintext: no channel binding"
+    );
+    assert_eq!(io.write(&mut d.conn, b"hello", BUDGET).await, Ok(5));
+    let mut buf = [0u8; 16];
+    let n = io.read(&mut d.conn, &mut buf, BUDGET).await.unwrap();
+    assert_eq!(&buf[..n], b"hello");
+    assert_eq!(
+        &far.await.unwrap(),
+        b"hello",
+        "the far end read what was sent"
+    );
+}
+
+/// PROOF-093-B:167 (cut/TESTS.tsv:352): a unix Need dial to a path no listener is bound at answers
+/// an error at the open (nothing to connect to: `Unavailable`), never a conn.
+#[cfg(unix)]
+#[tokio::test]
+async fn no_socket_at_the_path_is_refused() {
+    let path = SocketPath::new("absent");
+    let dest = path.dest();
+    assert!(!path.0.exists(), "nothing is bound at {dest}");
+    let io = test_io();
+    assert_eq!(
+        io.dial(unix_dial(&dest)).await.err(),
+        Some(NeedErr::Unavailable)
+    );
+    // A path whose socket file outlived its listener is no listener either.
+    let stale = SocketPath::new("stale");
+    drop(std::os::unix::net::UnixListener::bind(&stale.0).expect("a listener, let go at once"));
+    assert!(
+        stale.0.exists(),
+        "the socket file stays behind its listener"
+    );
+    let dest = stale.dest();
+    assert_eq!(
+        io.dial(unix_dial(&dest)).await.err(),
+        Some(NeedErr::Unavailable)
+    );
 }

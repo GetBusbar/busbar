@@ -166,6 +166,21 @@ impl Default for RawTierRates {
     }
 }
 
+impl RawTierRates {
+    /// The four rates as the card takes every lane's rates: `(unit, nano-units per unit)` pairs,
+    /// the legacy tiers named by their unit and nothing more (D3). The one place the 1.5.5 tier
+    /// record becomes plain units; the card it builds knows no reserved unit.
+    #[must_use]
+    pub fn units(self) -> [(&'static str, Option<u64>); 4] {
+        [
+            (crate::records::UNIT_INPUT, self.input),
+            (crate::records::UNIT_OUTPUT, self.output),
+            (crate::records::UNIT_CACHE_READ, self.cache_read),
+            (crate::records::UNIT_CACHE_WRITE, self.cache_write),
+        ]
+    }
+}
+
 /// READ A JSON NUMBER AS AN EXACT, NON-NEGATIVE INTEGER COUNT, or `None` when it is not one: the
 #[must_use]
 pub fn read_count_u64(v: &crate::json::Value) -> Option<u64> {

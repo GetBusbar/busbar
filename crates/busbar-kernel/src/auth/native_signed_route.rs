@@ -157,7 +157,7 @@ pub enum SignedAnswered {
 /// The signed-ingress completion of one mounted route.
 pub struct NativeSignedRoute {
     binding: Arc<RouteBinding>,
-    ingress: NativeSignedIngress<ChainSignature>,
+    ingress: NativeSignedIngress,
     record: RouteRecord,
     /// The route's challenge with the plane instance's public URL written in, at bind.
     challenge: Option<Box<str>>,

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::cost::{
-    price_in_view, Author, CardEntryDraft, History, LaneClass, LedgerEntry, MoneyError, RateCard,
+    price_in_view, Author, History, LaneClass, LedgerEntry, MoneyError, PriceEntryDraft, RateCard,
     Tally, STANDARD_TIER_BP,
 };
 use crate::cost::{Count, Money, RawRateEra};
@@ -23,7 +23,7 @@ fn card(micro: f64, fee_cents: i64) -> RateCard {
 /// The opening card, then a configuration edit at [`EDIT_MS`].
 fn edited(before: RateCard, after: RateCard) -> History {
     let mut history = History::opening(before, 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: EDIT_MS,
         effective_until: None,
         card: after,
@@ -215,7 +215,7 @@ fn an_era_older_than_the_window_resolves_at_the_window_start() {
 #[test]
 fn a_segment_no_entry_covers_refuses() {
     let mut history = History::new();
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: EDIT_MS,
         effective_until: None,
         card: card(1.0, 0),
@@ -292,7 +292,7 @@ fn exact_opening_and_config_counts_keep_their_prices_across_later_windows() {
 fn a_nonzero_serving_era_before_the_window_keeps_its_original_card() {
     let mut history = edited(card(20.0, 0), card(10.0, 0));
     let later_edit = EDIT_MS + 1_000;
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: later_edit,
         effective_until: None,
         card: card(1.0, 0),
@@ -319,7 +319,7 @@ fn an_amendment_uses_wall_window_and_never_the_live_configuration_card() {
     let old = RawRateEra::entry(0, history.entries()[0].id());
     let from = EDIT_MS + 1_000;
     let until = from + 1_000;
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: from,
         effective_until: Some(until),
         card: card(3.0, 2),
@@ -440,7 +440,7 @@ fn an_old_entry_row_can_straddle_a_nominal_configuration_cutover() {
     let cutover = bucket_start + BUCKET_MS / 2;
     let mut history = History::opening(card(20.0, 0), 0);
     let old = RawRateEra::entry(0, history.entries()[0].id());
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: cutover,
         effective_until: None,
         card: card(10.0, 0),

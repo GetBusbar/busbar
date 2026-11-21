@@ -123,32 +123,21 @@ impl Template {
     }
 }
 
-/// How the kit reaches the store: one open per handle it asks for.
-pub(crate) trait Opener: Send + Sync {
-    fn open<'a>(
-        &'a self,
-        instance: &'a str,
-        config: Vec<u8>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<Arc<dyn PersistenceBackend>, String>>;
-}
-
-impl Opener for KitStore {
-    fn open<'a>(
-        &'a self,
-        instance: &'a str,
-        config: Vec<u8>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<Arc<dyn PersistenceBackend>, String>>
-    {
-        Box::pin(async move { KitStore::open(self, instance, &config).await })
-    }
-}
-
-/// The kit's fixture over an [`Opener`] and a [`Template`]: one open per handle it asks for. The
-/// config for each open is the template's, with the dataset and instance names put in.
-pub(crate) fn kit_fixture<O: Opener + 'static>(
-    opener: O,
-    template: Template,
-) -> store_kit::Fixture {
+/// The kit's fixture over an open function and a [`Template`]: one open per handle it asks for.
+/// `opener` takes the instance name and the config bytes. The config for each open is the
+/// template's, with the dataset and instance names put in.
+pub(crate) fn kit_fixture<O>(opener: O, template: Template) -> store_kit::Fixture
+where
+    O: for<'a> Fn(
+            &'a str,
+            Vec<u8>,
+        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+            'a,
+            Result<Arc<dyn PersistenceBackend>, String>,
+        > + Send
+        + Sync
+        + 'static,
+{
     let scope = match template.scope {
         Scope::Instance => store_kit::Scope::Instance,
         Scope::Shared => store_kit::Scope::Shared,
@@ -160,8 +149,7 @@ pub(crate) fn kit_fixture<O: Opener + 'static>(
             let (opener, template) = (Arc::clone(&opener), Arc::clone(&template));
             Box::pin(async move {
                 let config = template.config(&dataset, &instance);
-                opener
-                    .open(&instance, config)
+                opener(&instance, config)
                     .await
                     .unwrap_or_else(|refusal| panic!("{} {refusal}", store_kit::MARK))
             })
@@ -444,9 +432,16 @@ fn prepare(args: Args) -> Result<Prepared, String> {
     // The store's native Needs run on this runtime, the one the kit drives it on (#298: an explicit
     // stage runtime, never the process reactor fallback).
     let store = KitStore::new(&process, guard, builder.finish(), runtime.handle().clone())?;
+    let store = Arc::new(store);
     Ok(Prepared {
         runtime,
-        fixture: kit_fixture(store, template),
+        fixture: kit_fixture(
+            move |instance, config| {
+                let store = Arc::clone(&store);
+                Box::pin(async move { store.open(instance, &config).await })
+            },
+            template,
+        ),
         _process: process,
     })
 }

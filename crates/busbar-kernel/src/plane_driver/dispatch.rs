@@ -354,8 +354,8 @@ pub(crate) const fn neutral_sibling_decl(
             subject_noun,
             admin_noun: subject_noun,
             audit_kind: subject_noun,
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[],
             class_parents: &[],
@@ -389,7 +389,6 @@ pub(crate) const fn neutral_sibling_decl(
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     }
 }

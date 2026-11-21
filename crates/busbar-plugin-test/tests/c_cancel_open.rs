@@ -11,8 +11,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::CallStack;
+use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
+use busbar_plugin_abi::host_side::needs::{
+    ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
+};
 use busbar_plugin_abi::host_side::pool::{observe_pool, PoolEvent};
+use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_loader::instance::{OpenError, Registry};
 use busbar_ports::CallCx;
 
@@ -170,26 +174,152 @@ fn an_open_parked_mid_need_is_cancelled_three_ways_once_inline() {
     assert_eq!(fx::count("cancel-after", "built"), 1);
 }
 
+/// [`ParkNeeds`] that remembers the slot of the chain it parked: slots come from the process's one slot table,
+/// and the fixture's trace names the slots of every test's chains, so only the Needs this test owns can say
+/// which parked slot is this test's.
+struct SlotNeeds(ParkNeeds);
+
+/// The slot `SlotNeeds::secret` parked, `u32::MAX` before (one `SlotNeeds` per process).
+static PARKED_SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
+
+impl SlotNeeds {
+    fn slot(&self) -> Option<u32> {
+        Some(PARKED_SLOT.load(Ordering::SeqCst)).filter(|&slot| slot != u32::MAX)
+    }
+}
+
+impl Needs for SlotNeeds {
+    fn open(
+        &self,
+        cx: &Caller<'_>,
+        n: OpenNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.open(cx, n, res)
+    }
+
+    fn starttls(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        tls: TlsMode<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.starttls(cx, c, tls, res)
+    }
+
+    fn write(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        bytes: &[u8],
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.write(cx, c, bytes, res)
+    }
+
+    fn read(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        max: u32,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.read(cx, c, max, res)
+    }
+
+    fn close(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        reusable: bool,
+    ) -> impl core::future::Future<Output = ()> + Send {
+        self.0.close(cx, c, reusable)
+    }
+
+    fn fetch(
+        &self,
+        cx: &Caller<'_>,
+        n: FetchNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.fetch(cx, n, res)
+    }
+
+    fn secret(
+        &self,
+        cx: &Caller<'_>,
+        handle: u32,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        if handle == ParkNeeds::PARK {
+            PARKED_SLOT.store(cx.slot, Ordering::SeqCst);
+        }
+        self.0.secret(cx, handle, res)
+    }
+
+    fn record(
+        &self,
+        cx: &Caller<'_>,
+        n: RecordNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.record(cx, n, res)
+    }
+
+    fn directory(
+        &self,
+        cx: &Caller<'_>,
+        n: DirNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.0.directory(cx, n, res)
+    }
+
+    fn release(&self, cx: &Caller<'_>) {
+        self.0.release(cx);
+    }
+}
+
 /// The registry the pool observer asks about the watched slot.
 static WATCHED: OnceLock<&'static Registry> = OnceLock::new();
-/// The slot of the parked chain, once known (`u32::MAX` before).
-static SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
+/// The parked chain's lease, once known: its slot and the scrub set that slot's record held. The slot table is
+/// the process's, and a freed slot number is leased again at once by whichever test opens next, so "this lease
+/// is held" means this very record (`Arc::ptr_eq`) is still the slot's, never merely that the slot is leased.
+static LEASE: std::sync::Mutex<Option<(u32, Arc<Scrub>)>> = std::sync::Mutex::new(None);
 
-/// The pool observer: every block taken and returned, in the fixture's trace, each return with whether its bytes
-/// were all zero and whether the watched slot was still leased (its record still in the slot table).
+/// Whether the parked chain's own lease is still held.
+fn lease_held() -> bool {
+    let lease = LEASE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match (lease.as_ref(), WATCHED.get()) {
+        (Some((slot, scrub)), Some(registry)) => registry
+            .scrub_of(*slot)
+            .is_some_and(|now| Arc::ptr_eq(&now, scrub)),
+        _ => false,
+    }
+}
+
+/// The thread running the watching test. The observer is process-wide, so it records only the blocks this
+/// thread's calls take and return: the pool is shared with every other test of the process, whose blocks are
+/// none of this test's property (this call's buffers are released, zeroed, the lease last).
+static OWNER: OnceLock<std::thread::ThreadId> = OnceLock::new();
+
+/// The pool observer: every block this test's thread takes and returns, in the fixture's trace, each return
+/// with whether its bytes were all zero and whether the watched slot was still leased (its record still in the
+/// slot table).
 fn observe(event: PoolEvent<'_>) {
+    if OWNER.get() != Some(&std::thread::current().id()) {
+        return;
+    }
     match event {
         PoolEvent::Taken { block } => fx::step(Step::Taken(block)),
         PoolEvent::Released { block, bytes } => {
-            let slot = SLOT.load(Ordering::SeqCst);
-            let leased = WATCHED
-                .get()
-                .and_then(|registry| registry.scrub_of(slot))
-                .is_some();
             fx::step(Step::Returned {
                 block,
                 zeroed: bytes.iter().all(|&b| b == 0),
-                leased,
+                leased: lease_held(),
             });
         }
     }
@@ -202,9 +332,10 @@ fn observe(event: PoolEvent<'_>) {
 /// once, all zero, while the slot is still leased; the lease goes last.
 #[test]
 fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
-    observe_pool(observe);
     let me = std::thread::current().id();
-    let needs = Arc::new(ParkNeeds::default());
+    assert!(OWNER.set(me).is_ok(), "one watching test per process");
+    observe_pool(observe);
+    let needs = Arc::new(SlotNeeds(ParkNeeds::default()));
     let registry: &'static Registry = Box::leak(Box::new(fx::registry(
         Arc::clone(&needs),
         MAX_STEPS,
@@ -231,15 +362,11 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
         rt.block_on(async { tokio::time::timeout(Duration::from_millis(200), &mut boot).await });
     assert!(polled.is_err(), "the parked open never finished");
     let parked = fx::trace();
-    let (at_park, slot) = parked
-        .iter()
-        .enumerate()
-        .skip(start)
-        .find_map(|(at, s)| match s {
-            Step::Parked(slot) => Some((at, *slot)),
-            _ => None,
-        })
-        .expect("the open chain parked on its SECRET");
+    // The trace is process-wide: other tests park chains into it. This test's chain is the slot its own
+    // `SlotNeeds` saw park, and every block this thread took before this point was taken by this test's calls
+    // (the observer records no other thread's blocks).
+    let at_park = parked.len();
+    let slot = needs.slot().expect("the open chain parked on its SECRET");
     let mut held: Vec<usize> = Vec::new();
     for s in &parked[start..at_park] {
         match s {
@@ -253,18 +380,17 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
         4,
         "req, both OutBufs and results are out of the pool while the chain is parked: {held:x?}"
     );
-    assert!(
-        registry.scrub_of(slot).is_some(),
-        "the chain's slot is leased while it is parked"
-    );
-    SLOT.store(slot, Ordering::SeqCst);
+    let scrub = registry
+        .scrub_of(slot)
+        .expect("the chain's slot is leased while it is parked");
+    *LEASE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((slot, scrub));
+    assert!(lease_held(), "the chain's own lease is held while parked");
 
     drop(boot);
     let full = fx::trace();
-    assert!(
-        registry.scrub_of(slot).is_none(),
-        "the slot lease was released by the drop"
-    );
+    assert!(!lease_held(), "the slot lease was released by the drop");
     let after = |at: usize| full.iter().enumerate().skip(at);
     let dropped = after(at_park)
         .find(|(_, s)| **s == Step::Dropped("cancel-bufs".to_owned()))

@@ -22,14 +22,6 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
-[policy.aws-lc-sys]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
-[policy.dunce]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
 [policy.granit-parser]
 audit-as-crates-io = true
 notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
@@ -48,14 +40,6 @@ notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not 
 [policy.hyper-util]
 audit-as-crates-io = true
 notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
-
-[policy.jobserver]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
-[policy.olpc-cjson]
-audit-as-crates-io = true
-notes = "Exact-revision Git fork of the published 0.1.4; see its exemption."
 
 [policy.rustls]
 audit-as-crates-io = true
@@ -119,9 +103,9 @@ version = "1.5.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.aws-lc-sys]]
-version = "0.47.0@git:3469edb189e0cc2fab40e88f551713a828a5d867"
+version = "0.47.0"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/aws-lc-sys fork revision used by aws-lc-rs; AWS-LC is the house crypto through busbar-crypto-backend (ARC-6). Imported audits do not cover this Git revision. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the published crates.io aws-lc-sys release used by aws-lc-rs; AWS-LC is the house crypto through busbar-crypto-backend (ARC-6). Imported audits do not cover this release. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.axum]]
 version = "0.8.9"
@@ -254,11 +238,6 @@ criteria = "safe-to-deploy"
 version = "0.2.6"
 criteria = "safe-to-deploy"
 
-[[exemptions.dunce]]
-version = "1.0.5@git:bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d"
-criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/dunce fork revision; build-time path handling for aws-lc-sys. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
-
 [[exemptions.dyn-clone]]
 version = "1.0.20"
 criteria = "safe-to-deploy"
@@ -348,14 +327,9 @@ criteria = "safe-to-deploy"
 notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/granit-parser fork revision under serde-saphyr (the settled YAML stack, DEP-3), carrying the opt-in serde_yaml-compatibility patches offered upstream. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.h2]]
-version = "0.4.18@git:d6146a5c425e55653cdfebc5660e52d87430c588"
+version = "0.4.20@git:345627cc8d7616135be7662cb02dbe020053a0cb"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/h2 fork revision (upstream hyperium/h2#996) used by hyper and busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
-
-[[exemptions.h2]]
-version = "0.4.20@git:e5609a5e5dff1cccf43ff0e11c7cd758884dbe83"
-criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for this exact adopted fork revision (engine 2afdaf4b82, 19 Nov: the serialization-labels cohort repin of h2, hyper and hyper-util), replacing the exemption for 45b90779 it is 3 commits ahead of (14 files, +501 -743, no unsafe added): wire-stream labels on both roles, sealed header values and path places, the release hold and response binding removed, the client preface labelled. Trusted imported audits do not cover these local deltas. Source selection is the transport cohort's (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for this exact adopted fork revision (the line lock pin, 19 Nov), one commit (345627cc, Wipe a peer's bytes before their block is freed) ahead of the vetted e5609a5e serialization-labels cohort revision (wire-stream labels on both roles, sealed header values and path places, the release hold and response binding removed, the client preface labelled): 9 files, +402 -54, adds src/wipe.rs and the zeroize 1.5 dependency (default-features off; zeroize is exempted in this store), wiping received frame, HPACK and Huffman buffers before release; no unsafe added, no build script. Trusted imported audits do not cover these local deltas. Source selection is the transport cohort's (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.half]]
 version = "2.7.1"
@@ -392,9 +366,9 @@ version = "0.4.15"
 criteria = "safe-to-deploy"
 
 [[exemptions.hyper]]
-version = "1.12.0@git:ba66651802c4aa70a709cfde732600e4f9bd488e"
+version = "1.12.0@git:9847bcc20dd22134cbc288d783ed4844b57a2078"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for this exact adopted fork revision (engine 2afdaf4b82 and its follow-up, 19 Nov: the serialization-labels cohort repin of h2, hyper and hyper-util), replacing the exemption for 96fc1174 it is 5 commits ahead of (14 files, +774 -520): three infallible label calls on both roles, sealed marks on the client, no hold and no batch; Incoming carries the wire stream number and a manual receive-window release; a sealed span outside the target seals nothing further; every Encode carries its marks; in-package symlinks replaced by regular files (the only unsafe added is in tests/support/tokiort.rs, the upstream tokio adapter copied in place of its symlink, test-only). Needs want 0.3.2 (Taker::unwant). Trusted imported audits do not cover these local deltas. Source selection is the transport cohort's (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for this exact adopted fork revision (the line lock pin, 19 Nov), one commit (9847bcc2, h1: wipe a peer's bytes before their block is freed) ahead of the vetted ba666518 serialization-labels cohort revision (labels on both roles, sealed client marks, Incoming wire stream number and manual receive-window release; needs want 0.3.2): 5 files, +205 -12, adds src/proto/h1/wipe.rs and an optional zeroize 1.5 dependency enabled by http1 (zeroize is exempted in this store), wiping read buffers and unfolded headers before release; no unsafe added, no build script. Trusted imported audits do not cover these local deltas. Source selection is the transport cohort's (house-recovery-execution/w07/SOURCE.md); remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.hyper-util]]
 version = "0.1.21@git:6008c6a4a06490b18a8c057d3944739d4a51424e"
@@ -426,9 +400,9 @@ version = "1.0.18"
 criteria = "safe-to-deploy"
 
 [[exemptions.jobserver]]
-version = "0.1.35@git:fbe3efc1acc11add04854cc093f97876e439e129"
+version = "0.1.35"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/jobserver-rs fork revision; build-time, via cc. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the published crates.io jobserver release; build-time, via cc. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.js-sys]]
 version = "0.3.107"
@@ -556,11 +530,6 @@ notes = "CryptoProvider release (decision 228), used with default-features = fal
 version = "0.37.3"
 criteria = "safe-to-deploy"
 notes = "Read-only object-file parser. Used by busbar-ffi (feature host) for the image bounds check, read feature only, and with default-features = false (read, std) by tools/ci-checks no-host-link to scan a release cdylib for host symbols. Exempted, not audited (DEP-5): no imported audit set covers 0.37.3."
-
-[[exemptions.olpc-cjson]]
-version = "0.1.4@git:0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e"
-criteria = "safe-to-deploy"
-notes = "MattJackson fork of olpc-cjson 0.1.4 (awslabs/tough): serde_json made optional and a sonic-rs Formatter added, offered upstream. No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases it or an imported audit covers it."
 
 [[exemptions.once_cell]]
 version = "1.21.4"
@@ -953,9 +922,9 @@ version = "0.29.0"
 criteria = "safe-to-run"
 
 [[exemptions.tungstenite]]
-version = "0.29.0@git:893a21f1f98011a2665840231330c473836c9a0a"
+version = "0.29.0@git:357a1896b7bb87f4c446262d0cb48272de8c0c46"
 criteria = "safe-to-run"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/tungstenite-rs fork revision (1014 fix plus streaming diagnostic formatting), required safe-to-run via busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for this exact adopted MattJackson/tungstenite-rs fork revision (engine cohort e08d5467e2; upstream PR #580), three commits past the earlier 893a21f1 (1014 fix plus streaming diagnostic formatting): MaskSource, client frame masks from a caller-supplied source, fallible so a failed draw fails the send, and rand made an optional default feature (with none installed a client send fails closed); 9 files, +194 -15, no unsafe added, no build script, no new dependency. Required safe-to-run via busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.typenum]]
 version = "1.20.1"
@@ -1000,6 +969,11 @@ criteria = "safe-to-deploy"
 [[exemptions.vsimd]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.want]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "DEP-5 exemption, not a local audit (DEP-5 allows only the grandfathered aws-lc-rs and fastrand audit records): want 0.3.2 from crates.io, archive SHA256 ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b as the Cargo.lock pins, one delta past the imported chain (bytecode-alliance 0.3.0, zcash 0.3.0 -> 0.3.1). The delta adds the safe Taker::unwant (a SeqCst compare_exchange from Want to Idle) and its unit test, plus cargo packaging normalisation; no unsafe, no build script, no new dependency. Needed by the adopted hyper fork. No self-audit is claimed."
 
 [[exemptions.wasi]]
 version = "0.11.1+wasi-snapshot-preview1"

@@ -35,7 +35,7 @@ use super::{NativeAdmissionError, ParentMoney};
 use crate::config::groups::ExhaustionMode;
 use crate::cost::CostModel;
 use crate::door::UnitKeyMint;
-use crate::governance::{GovState, LimitBlocked, PLANE_LANE_SEP};
+use crate::governance::{GovState, LimitBlocked};
 use crate::registry::Generation;
 use crate::teller::UnitCtx;
 
@@ -128,6 +128,14 @@ impl PortBilling {
     pub fn with_journal(mut self, journal: Arc<dyn super::HookJournal>) -> Self {
         self.journal = Some(journal);
         self
+    }
+
+    /// The governance book this billing admits on: the one that judges a walk's
+    /// `on_exhaust: downgrade` (`RequestAllocation::with_downgrades`), so the walk is re-routed
+    /// by the same budgets its admission then charges.
+    #[must_use]
+    pub fn governance(&self) -> Arc<GovState> {
+        Arc::clone(&self.gov)
     }
 
     /// Allocate the real unit before route resolution. This creates no monetary Open, charge
@@ -239,7 +247,7 @@ impl PortBilling {
             mode,
             arrived,
         } = admit;
-        let pool = format!("{instance}{PLANE_LANE_SEP}");
+        let pool = super::money::instance_lane(instance);
         let grant = self.gov.try_admit(&cost, &key, &pool, arrived)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
@@ -253,7 +261,7 @@ impl PortBilling {
                 classes: Arc::clone(&classes),
                 arrived,
                 mode,
-                fee: FeeRefund::PlaneFeeUnits(Arc::from(Vec::new())),
+                fee: FeeRefund::PlaneFeeUnits(Arc::default()),
                 charge,
             },
             Arc::new(grant),
@@ -284,6 +292,9 @@ impl PortBilling {
     /// Open an ordinary child under its live parent's actual admission and rate era. The
     /// money book checks the complete verified key and parent provenance before sharing its
     /// fee participation and governor hold. A missing, ended or foreign parent opens nothing.
+    /// A parent that is itself a live child (a grandchild's nest) shares its original's
+    /// admission, which its child rides too: no second admission, fee or hold
+    /// ([`PlaneMoney::lineage_money`]).
     pub fn child(
         &self,
         parent: UnitKey,
@@ -291,7 +302,7 @@ impl PortBilling {
         instance: &str,
         classes: Arc<[String]>,
     ) -> Result<Unit, busbar_contract::caps::ReasonCode> {
-        let admitted = self.money.parent_money(parent, key)?;
+        let admitted = self.money.lineage_money(parent, key)?;
         // v1.5.5: a child nested after its parent's budget is spent is refused and charged
         // nothing. The child shares the parent's admission, so only the budget is read.
         if admitted.budget_spent(&self.gov).is_some() {
@@ -301,9 +312,9 @@ impl PortBilling {
         self.money.open_child(
             &admitted,
             child,
-            format!("{instance}{PLANE_LANE_SEP}"),
+            super::money::instance_lane(instance),
             Arc::clone(&classes),
-            FeeRefund::PlaneFeeUnits(Arc::from([])),
+            FeeRefund::PlaneFeeUnits(Arc::default()),
         )?;
         Ok(Unit {
             money: PortMoney::new(
@@ -322,6 +333,20 @@ impl PortBilling {
             },
             journal: self.journal.clone(),
         })
+    }
+
+    /// Caps one freshly opened unit's spend at `ceiling_micros` ([`PlaneMoney::limit_unit_spend`]): a
+    /// host-bound child's grant (`max_budget_micros`). Refused for a unit that is not open, already
+    /// capped or already spending, so a cap is never set late.
+    ///
+    /// # Errors
+    /// As [`PlaneMoney::limit_unit_spend`].
+    pub fn limit_spend(
+        &self,
+        unit: UnitKey,
+        ceiling_micros: u64,
+    ) -> Result<(), busbar_contract::caps::ReasonCode> {
+        self.money.limit_unit_spend(unit, ceiling_micros)
     }
 
     /// Closes the unit once its answer is out: what the books left open is billed at `end`, the hold released.

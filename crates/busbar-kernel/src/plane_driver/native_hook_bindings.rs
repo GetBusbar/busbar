@@ -47,6 +47,15 @@ pub enum WalkBinding {
     DirectModel {
         name: String,
     },
+    /// One walk of the seat's own egress, keyed exactly as its far end reports the walk a unit runs
+    /// under (`RoutedScope.pool`, no container): a provider-catalog pool or direct model. `label` is
+    /// the operator name the walk's counters carry; `config` is the named pool's own policy and
+    /// gates, `None` for a direct model (no pool policy to inherit, no pool gates to run).
+    Walk {
+        key: String,
+        label: String,
+        config: Option<crate::config::PoolCfg>,
+    },
 }
 
 /// Frozen attachment inputs shared by pre-open strategy planning and post-open table binding.
@@ -57,16 +66,17 @@ pub struct WalkPlan {
     pub(crate) walks: Vec<WalkBinding>,
 }
 
-/// The configured native seat and the one pool its actual egress walk can inspect and constrain.
+/// The configured native seat and its registration pool (the walk named like the seat, if any).
 /// Routes are the exact admitted PlanePort route ids. Native seats currently have no container
 /// authority; a container attachment therefore refuses construction rather than disappearing.
+/// The pools a request may select are exactly the walks frozen in the seat's tables: the
+/// registration pool and every walk of the seat's own provider catalog.
 pub struct SeatScope {
     pub section: String,
     pub routes: Vec<u32>,
     pub pool: Option<String>,
 }
 
-/// Complete per-seat policy, frozen before the driver or any tick worker is published.
 /// Complete per-seat policy, frozen before the driver or any tick worker is published.
 pub struct Bindings {
     pub(crate) scope: SeatScope,
@@ -83,6 +93,7 @@ pub struct Bindings {
 /// Opened ports and candidate services are supplied only at the later binding step.
 pub struct Inputs {
     pub(crate) section: String,
+    /// The registration pool named like the seat (`SeatScope::pool`).
     pub(crate) pool: Option<String>,
     pub(crate) plan: WalkPlan,
     pub(crate) hooks: HookRegistry,
@@ -115,7 +126,9 @@ impl Bindings {
         if !input.container.is_empty() {
             return Err("native hook container has no configured authority");
         }
-        if !input.pool.is_empty() && self.scope.pool.as_deref() != Some(input.pool) {
+        // A walked pool selects only its own frozen walk (its own gates and policy beside the
+        // global and section ones); a pool the seat's tables do not hold refuses, never unscoped.
+        if !input.pool.is_empty() && !self.selections.walks.contains_key(input.pool) {
             return Err("native hook pool is outside the configured walk");
         }
         // The checked invocation supplies the exact admitted key used by native billing.

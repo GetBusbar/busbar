@@ -7,12 +7,10 @@ use busbar_plugin_abi::host_side::caller::Accept;
 #[test]
 fn outbound_credential_policy_uses_adopted_defaults_and_retains_overrides() {
     assert_eq!(
-        parse_min3(&deploy("providers: {}\nmodels: {}\n"))
-            .unwrap()
-            .outbound,
+        parse_min3(&deploy("providers: {}\n")).unwrap().outbound,
         crate::custody::CredPolicy::DEFAULT
     );
-    let cfg = deploy("providers: {}\nmodels: {}\nauth: {outbound: {refresh_ahead_s: 0, min_mint_interval_s: 60, mint_deadline_s: 120, max_keys_per_instance: 17, max_hold_s: 604800}}\n");
+    let cfg = deploy("providers: {}\nauth: {outbound: {refresh_ahead_s: 0, min_mint_interval_s: 60, mint_deadline_s: 120, max_keys_per_instance: 17, max_hold_s: 604800}}\n");
     let policy = parse_min3(&cfg).unwrap().outbound;
     assert_eq!(policy.refresh_ahead_s, 0);
     assert_eq!(policy.min_mint_interval_s, 60);
@@ -32,7 +30,7 @@ fn outbound_credential_policy_uses_adopted_defaults_and_retains_overrides() {
         serde_json::json!({"refresh_ahead_s":0,"min_mint_interval_s":60,"mint_deadline_s":120,"max_keys_per_instance":17,"max_hold_s":604800})
     );
     let partial = parse_min3(&deploy(
-        "providers: {}\nmodels: {}\nauth: {outbound: {max_keys_per_instance: 2}}\n",
+        "providers: {}\nauth: {outbound: {max_keys_per_instance: 2}}\n",
     ))
     .unwrap();
     assert_eq!(
@@ -52,7 +50,7 @@ fn outbound_credential_policy_refuses_invalid_types_and_adopted_bounds() {
         "{unknown: 1}",
         "{max_keys_per_instance: 4294967296}",
     ] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\nauth: {{outbound: {value}}}\n");
+        let yaml = format!("providers: {{}}\nauth: {{outbound: {value}}}\n");
         assert!(
             crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty()).is_err(),
             "{value}"
@@ -68,8 +66,7 @@ fn outbound_credential_policy_refuses_invalid_types_and_adopted_bounds() {
         ("max_hold_s", 59),
         ("max_hold_s", 604801),
     ] {
-        let yaml =
-            format!("providers: {{}}\nmodels: {{}}\nauth: {{outbound: {{{key}: {value}}}}}\n");
+        let yaml = format!("providers: {{}}\nauth: {{outbound: {{{key}: {value}}}}}\n");
         let errors = parse_min3(&deploy(&yaml))
             .err()
             .expect("invalid range refused");
@@ -82,20 +79,19 @@ fn outbound_credential_policy_refuses_invalid_types_and_adopted_bounds() {
 #[test]
 fn unknown_key_refresh_policy_keeps_adopted_default_and_minimum() {
     assert_eq!(
-        parse_min3(&deploy("providers: {}\nmodels: {}\n"))
+        parse_min3(&deploy("providers: {}\n"))
             .unwrap()
             .unknown_key_refresh_s,
         30
     );
     for (written, expected) in [(0, 5), (4, 5), (5, 5), (17, 17)] {
         let cfg = deploy(&format!(
-            "providers: {{}}\nmodels: {{}}\nauth: {{unknown_key_refresh_s: {written}}}\n"
+            "providers: {{}}\nauth: {{unknown_key_refresh_s: {written}}}\n"
         ));
         assert_eq!(parse_min3(&cfg).unwrap().unknown_key_refresh_s, expected);
     }
     for value in ["null", "-1", "1.5", "[]"] {
-        let yaml =
-            format!("providers: {{}}\nmodels: {{}}\nauth: {{unknown_key_refresh_s: {value}}}\n");
+        let yaml = format!("providers: {{}}\nauth: {{unknown_key_refresh_s: {value}}}\n");
         assert!(
             crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty()).is_err()
         );
@@ -104,7 +100,7 @@ fn unknown_key_refresh_policy_keeps_adopted_default_and_minimum() {
 
 #[test]
 fn issued_kind_grants_are_explicit_per_configured_provider() {
-    let cfg = deploy("providers: {}\nmodels: {}\nidentity-providers:\n  none: {module: verifier}\n  empty: {module: verifier, issued_kinds: []}\n  allowed: {module: verifier, issued_kinds: [signed]}\n");
+    let cfg = deploy("providers: {}\nidentity-providers:\n  none: {module: verifier}\n  empty: {module: verifier, issued_kinds: []}\n  allowed: {module: verifier, issued_kinds: [signed]}\n");
     let parsed = parse_min3(&cfg).unwrap();
     assert!(!parsed.issued_kinds.contains_key("none"));
     assert!(parsed.issued_kinds.get("empty").unwrap().is_empty());
@@ -128,14 +124,14 @@ fn issued_kind_grants_are_explicit_per_configured_provider() {
 #[test]
 fn issued_kind_grants_reject_null_nontext_blank_and_duplicates() {
     for value in ["null", "signed", "[null]", "[1]", "{}"] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\nidentity-providers:\n  verifier: {{module: verifier, issued_kinds: {value}}}\n");
+        let yaml = format!("providers: {{}}\nidentity-providers:\n  verifier: {{module: verifier, issued_kinds: {value}}}\n");
         assert!(
             crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty()).is_err(),
             "{value}"
         );
     }
     for value in ["['']", "['  ']", "[signed, signed]"] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\nidentity-providers:\n  verifier: {{module: verifier, issued_kinds: {value}}}\n");
+        let yaml = format!("providers: {{}}\nidentity-providers:\n  verifier: {{module: verifier, issued_kinds: {value}}}\n");
         let errors = parse_min3(&deploy(&yaml))
             .err()
             .expect("invalid grant refused");
@@ -147,13 +143,13 @@ fn issued_kind_grants_reject_null_nontext_blank_and_duplicates() {
 
 #[test]
 fn verdict_cache_policy_uses_adopted_defaults_and_explicit_overrides() {
-    let defaults = parse_min3(&deploy("providers: {}\nmodels: {}\n")).unwrap();
+    let defaults = parse_min3(&deploy("providers: {}\n")).unwrap();
     assert_eq!(
         defaults.verdict_cache,
         crate::auth::verdicts::VerdictPolicy::DEFAULT
     );
     let configured = parse_min3(&deploy(
-        "providers: {}\nmodels: {}\nauth:\n  verdict_cache:\n    default_ttl_s: 17\n    max_ttl_s: 40\n    max_entries: 0\n    max_identity_bytes: 1024\n",
+        "providers: {}\nauth:\n  verdict_cache:\n    default_ttl_s: 17\n    max_ttl_s: 40\n    max_entries: 0\n    max_identity_bytes: 1024\n",
     ))
     .unwrap();
     assert_eq!(configured.verdict_cache.default_ttl_s, 17);
@@ -161,7 +157,7 @@ fn verdict_cache_policy_uses_adopted_defaults_and_explicit_overrides() {
     assert_eq!(configured.verdict_cache.max_entries, 0);
     assert_eq!(configured.verdict_cache.max_identity_bytes, 1024);
     let partial = parse_min3(&deploy(
-        "providers: {}\nmodels: {}\nauth: {verdict_cache: {max_entries: 13}}\n",
+        "providers: {}\nauth: {verdict_cache: {max_entries: 13}}\n",
     ))
     .unwrap();
     assert_eq!(partial.verdict_cache.max_entries, 13);
@@ -181,16 +177,14 @@ fn verdict_cache_policy_rejects_invalid_types_keys_and_ttl_range() {
         "{max_entries: null}",
         "{unexpected: 1}",
     ] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\nauth: {{verdict_cache: {value}}}\n");
+        let yaml = format!("providers: {{}}\nauth: {{verdict_cache: {value}}}\n");
         assert!(
             crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty()).is_err(),
             "invalid cache policy must refuse: {value}"
         );
     }
     for max in [0, 86_401] {
-        let yaml = format!(
-            "providers: {{}}\nmodels: {{}}\nauth: {{verdict_cache: {{max_ttl_s: {max}}}}}\n"
-        );
+        let yaml = format!("providers: {{}}\nauth: {{verdict_cache: {{max_ttl_s: {max}}}}}\n");
         let errors = parse_min3(&deploy(&yaml)).err().expect("TTL range refused");
         assert!(errors
             .iter()
@@ -201,7 +195,7 @@ fn verdict_cache_policy_rejects_invalid_types_keys_and_ttl_range() {
 #[test]
 fn verdict_cache_overrides_survive_resolved_auth_authoring() {
     let deploy = deploy(
-        "providers: {}\nmodels: {}\nauth: {chain: [], verdict_cache: {default_ttl_s: 0, max_ttl_s: 86400, max_entries: 7, max_identity_bytes: 512}}\n",
+        "providers: {}\nauth: {chain: [], verdict_cache: {default_ttl_s: 0, max_ttl_s: 86400, max_entries: 7, max_identity_bytes: 512}}\n",
     );
     let mut errors = Vec::new();
     let auth = crate::config::resolve_auth(
@@ -311,7 +305,6 @@ fn insecure_transport_refusals_name_the_instance_path() {
     let refused = parse_min3(&deploy(
         r#"
 providers: {}
-models: {}
 store:
   module: postgres
   insecure_transport: { accept: plaintext }
@@ -346,7 +339,6 @@ fn insecure_transport_is_the_instance_s_accept_and_never_its_settings() {
     let deploy = deploy(
         r#"
 providers: {}
-models: {}
 store:
   module: postgres
   settings: { url: "postgres://db.internal/busbar?sslmode=disable" }
@@ -378,10 +370,17 @@ secrets:
     );
 }
 
-/// A deployment read under a grammar that admits one plane instance per name, so each name is that
-/// plane's top-level section (WP1-GAP-plane-sections r3).
+/// A deployment read under a grammar that admits one plane instance per name, each section written
+/// under its root term (`mcp` -> `tools:`, `a2a` -> `agents:`; DESIGN-REFINE G2).
 fn plane_deploy(yaml: &str, instances: &[&str]) -> crate::config::DeployCfg {
     use crate::config::grammar::{Item, ItemKind, Standing};
+    fn term(name: &str) -> &str {
+        match name {
+            "mcp" => "tools",
+            "a2a" => "agents",
+            other => other,
+        }
+    }
     let grammar = crate::config::Grammar::new(Default::default(), Default::default(), Vec::new())
         .with_items(
             instances
@@ -394,6 +393,11 @@ fn plane_deploy(yaml: &str, instances: &[&str]) -> crate::config::DeployCfg {
                     standing: Standing::Counts,
                 })
                 .collect(),
+        )
+        .with_section_keys(
+            instances
+                .iter()
+                .map(|name| (term(name).to_owned(), (*name).to_owned())),
         );
     crate::config::deploy_from_yaml_str(yaml, &grammar)
         .unwrap_or_else(|e| panic!("the config parses: {e}"))
@@ -407,11 +411,10 @@ fn a_plane_sections_insecure_transport_is_the_instance_s_accept_and_never_its_ba
     let deploy = plane_deploy(
         r#"
 providers: {}
-models: {}
-mcp:
+tools:
   docs: { url: "http://127.0.0.1:9000/mcp" }
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
-a2a:
+agents:
   peer: { url: "https://agent.example/a2a" }
 "#,
         &["mcp", "a2a"],
@@ -454,10 +457,9 @@ fn a_plane_sections_insecure_transport_refusals_are_busbar_3163_naming_the_secti
     let refused = parse_min3(&plane_deploy(
         r#"
 providers: {}
-models: {}
-mcp:
+tools:
   insecure_transport: { accept: yes, reason: "loopback test upstream" }
-a2a:
+agents:
   insecure_transport: { accept: plaintext }
 "#,
         &["mcp", "a2a"],
@@ -465,8 +467,8 @@ a2a:
     .err()
     .expect("refused");
     for want in [
-        "BUSBAR-3163: mcp.insecure_transport.accept",
-        "BUSBAR-3163: a2a.insecure_transport.reason",
+        "BUSBAR-3163: tools.insecure_transport.accept",
+        "BUSBAR-3163: agents.insecure_transport.reason",
     ] {
         assert!(
             refused.iter().any(|r| r.starts_with(want)),
@@ -477,7 +479,6 @@ a2a:
 
 const UPSTREAMS: &str = r#"
 providers: {}
-models: {}
 upstreams:
   docs:
     url: https://docs.example/mcp
@@ -535,7 +536,6 @@ fn an_upstream_auth_with_two_forms_or_an_unknown_one_is_refused() {
     let refused = parsed_registrations(
         r#"
 providers: {}
-models: {}
 upstreams:
   two:
     url: https://two.example
@@ -579,6 +579,69 @@ fn a_bad_upstream_entry_refuses_the_config_at_load() {
             .any(|r| r.contains("plane/servers/nowhere") && r.contains("url:")),
         "{refused:?}"
     );
+}
+
+/// LEDGER S-R12 (cut-root/TESTS.tsv:306, restored on the native registration): an operator who pastes the secret
+/// itself where a member's credential REFERENCE belongs (in each of the forms that take one, in each shape the
+/// deleted per-hop test pasted it) is refused at load, and the refusal names the member and the key and never
+/// repeats the secret.
+#[test]
+fn a_secret_pasted_as_its_reference_is_never_echoed_in_the_refusal() {
+    const SECRET: &str = "sk-live-4f9QzX7pL2mV8rT1";
+    let pasted = [
+        format!("{{{SECRET}}}"),
+        format!("{{{SECRET}: {{file: /x}}}}"),
+        SECRET.to_string(),
+        format!("'{SECRET}'"),
+        format!("{{env: {{{SECRET}: 1}}}}"),
+        format!("{{file: [{SECRET}]}}"),
+        format!("{{module: file, settings: {SECRET}}}"),
+        format!("{{module: [{SECRET}]}}"),
+        format!("{{template: {SECRET}}}"),
+    ];
+    for secret in &pasted {
+        for (key, auth) in [
+            ("bearer", format!("{{bearer: {secret}}}")),
+            (
+                "api_key.secret",
+                format!("{{api_key: {{header: x-api-key, secret: {secret}}}}}"),
+            ),
+            (
+                "token_exchange.subject_token",
+                format!(
+                    "{{token_exchange: {{token_url: 'https://idp.vendor/token', resource: \
+                     'https://agent.vendor', subject_token: {secret}}}}}"
+                ),
+            ),
+        ] {
+            let yaml = format!(
+                "servers: {{planner: {{url: 'https://agent.vendor/planner', auth: {auth}}}}}"
+            );
+            let doc: busbar_contract::yaml::Value =
+                busbar_contract::yaml::from_str(&yaml).expect("the operator's YAML parses");
+            let authored = busbar_contract::json::to_value(&doc).expect("as JSON");
+            let refused = crate::upstreams::declared(
+                "plane",
+                &authored,
+                &["/servers/*"],
+                &crate::plugin_config::upstream_anchor,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("`{key}: {secret}` is refused at load"));
+            for line in &refused {
+                assert!(
+                    !line.contains(SECRET),
+                    "the refusal for `{key}: {secret}` echoes the secret: {line}"
+                );
+            }
+            assert!(
+                refused
+                    .iter()
+                    .any(|line| line.contains(&format!("plane/servers/planner.auth.{key}"))),
+                "the refusal for `{key}: {secret}` names the member and the key: {refused:?}"
+            );
+        }
+    }
 }
 
 // These fixtures exercise core entry grammar; the former top-level section is no longer admitted.
@@ -636,7 +699,6 @@ fn a_1_5_5_shaped_config_parses_and_carries_no_min3_keys() {
 
 const LEGACY_1_5_5: &str = r#"
 providers: {}
-models: {}
 store:
   module: sqlite
   settings: { db_path: /var/lib/busbar/busbar.db }
@@ -682,7 +744,7 @@ fn a_limits_key_on_any_instance_is_refused_as_unknown() {
             "export:\n  traces:\n    module: otlp\n    limits: { timeout_ms: 3000 }\n",
         ),
     ] {
-        let yaml = format!("providers: {{}}\nmodels: {{}}\n{block}");
+        let yaml = format!("providers: {{}}\n{block}");
         let refused = crate::config::deploy_from_yaml_str(&yaml, &crate::config::Grammar::empty())
             .err()
             .unwrap_or_else(|| panic!("{kind}: `limits` is accepted"));
@@ -701,7 +763,6 @@ fn a_1_5_5_shaped_config_with_hook_timeout_ms_parses_and_instances_run_at_kind_d
     let deploy = deploy(
         r#"
 providers: {}
-models: {}
 store:
   module: sqlite
   settings: { db_path: /var/lib/busbar/busbar.db }
@@ -840,4 +901,414 @@ fn route_auth_instances_parse_by_plane_and_route_and_refuse_naming_the_path() {
             "{routes}: {why:?}"
         );
     }
+}
+
+/// D6 / DESIGN-REFINE §17: `<plane>.routes.<id>.audience` is core's, the form a plane's migrate writes
+/// back (plane-mcp binds the 1.5.5 `canonical_uri` on routes 2, 3 and 4). The written document must
+/// load again on the next boot (CF8-MCP-MIGRATE-REBOOT: it was refused BUSBAR-3129 `unknown field
+/// audience`), beside or without `auth_instances`; an audience no token can name is refused naming
+/// its path, never dropped.
+#[test]
+fn route_audience_is_read_by_plane_and_route_beside_auth_instances_and_refused_when_unnameable() {
+    let with = |routes: &str| {
+        let mut cfg = deploy("providers: {}\n");
+        cfg.plane_routes.insert(
+            "mcp".into(),
+            busbar_contract::yaml::from_str(routes).expect("yaml"),
+        );
+        cfg
+    };
+    const AUDIENCE: &str = "http://127.0.0.1:20100/mcp";
+    let parsed = parse_min3(&with(&format!(
+        "{{\"2\": {{audience: \"{AUDIENCE}\"}}, \"3\": {{audience: \"{AUDIENCE}\"}}, \
+         \"4\": {{audience: \"{AUDIENCE}\", auth_instances: [keys]}}}}"
+    )))
+    .expect("the migrated routes load again");
+    for route in [2, 3, 4] {
+        assert_eq!(
+            parsed
+                .route_audiences
+                .get(&(Box::from("mcp"), route))
+                .map(|a| &**a),
+            Some(AUDIENCE),
+            "route {route}"
+        );
+    }
+    assert_eq!(
+        parsed.route_auth_instances.keys().collect::<Vec<_>>(),
+        vec![&(Box::<str>::from("mcp"), 4)],
+        "a route that writes no auth_instances states no explicit chain"
+    );
+    for written in [
+        "\"\"",
+        "mcp.example/mcp",
+        "\"https:///mcp\"",
+        "\"https://mcp.example/mcp#frag\"",
+        "[a, b]",
+    ] {
+        let why = parse_min3(&with(&format!("{{\"2\": {{audience: {written}}}}}")))
+            .err()
+            .expect(written);
+        assert!(
+            why.iter().any(|reason| reason.contains("mcp.routes")),
+            "{written}: {why:?}"
+        );
+    }
+}
+
+/// `auth.one_time_tokens` (owner decision): defaulted, overridable, checked at load, and kept through
+/// the resolved auth authoring.
+#[test]
+fn ticket_cap_settings_default_override_and_are_checked() {
+    use crate::auth::native_ticket::TicketCaps;
+    let defaults = parse_min3(&deploy("providers: {}\n")).expect("defaults parse");
+    assert_eq!(defaults.ticket_caps, TicketCaps::DEFAULT);
+    let configured = parse_min3(&deploy(
+        "providers: {}\nauth: {one_time_tokens: {max_unused_per_key: 2, max_unused_per_node: 10}}\n",
+    ))
+    .expect("a configured cap parses");
+    assert_eq!(
+        configured.ticket_caps,
+        TicketCaps {
+            per_key: 2,
+            per_node: 10
+        }
+    );
+    for (bad, key) in [
+        ("{max_unused_per_key: 0}", "max_unused_per_key"),
+        ("{max_unused_per_node: 0}", "max_unused_per_node"),
+        (
+            "{max_unused_per_key: 11, max_unused_per_node: 10}",
+            "must not exceed",
+        ),
+    ] {
+        let refused = parse_min3(&deploy(&format!(
+            "providers: {{}}\nauth: {{one_time_tokens: {bad}}}\n"
+        )))
+        .err()
+        .expect("an invalid cap is refused");
+        assert!(refused.iter().any(|why| why.contains(key)), "{refused:?}");
+    }
+}
+
+#[test]
+fn ticket_cap_settings_survive_resolved_auth_authoring() {
+    let deploy = deploy(
+        "providers: {}\nauth: {chain: [], one_time_tokens: {max_unused_per_key: 3, max_unused_per_node: 9}}\n",
+    );
+    let mut errors = Vec::new();
+    let auth = crate::config::resolve_auth(
+        deploy.auth.as_ref().expect("auth configured"),
+        &deploy.identity_providers,
+        &mut errors,
+    );
+    assert!(errors.is_empty());
+    let authored = serde_json::to_value(auth.authoring(&crate::seal::acquire())).unwrap();
+    assert_eq!(
+        authored["one_time_tokens"],
+        serde_json::json!({"max_unused_per_key": 3, "max_unused_per_node": 9})
+    );
+}
+
+/// `auth.tickets` never shipped: it is refused, and the refusal names the keys that replace it.
+#[test]
+fn auth_tickets_is_refused_naming_the_one_time_tokens_keys() {
+    let err = crate::config::deploy_from_yaml_str(
+        "providers: {}\nauth: {tickets: {max_outstanding_per_key: 2}}\n",
+        &crate::config::Grammar::empty(),
+    )
+    .expect_err("auth.tickets is refused");
+    let message = err.to_string();
+    assert!(
+        message.contains("auth.tickets")
+            && message.contains("auth.one_time_tokens.max_unused_per_key")
+            && message.contains("auth.one_time_tokens.max_unused_per_node"),
+        "{message}"
+    );
+}
+
+/// UPG-FIX-5 / OAUTH-LOOPBACK-KEY: `providers.<p>.insecure_transport` (config.yaml) is the acceptance of the
+/// outbound binding core opens for the provider (`<p>-outbound`), keyed (`providers`, `<p>`), never a plane
+/// option; it is admitted for a token endpoint on a loopback host only, and a catalog entry cannot carry it.
+#[test]
+fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_url_only() {
+    let deployed = deploy(
+        "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n    \
+         insecure_transport: { accept: plaintext, reason: \"token endpoint sidecar on loopback\" }\n",
+    );
+    let accepted = parse_min3(&deployed).expect("parses").insecure_transport;
+    assert_eq!(
+        crate::appbuild::limits_of(&accepted, PROVIDERS_SECTION, "p").accept,
+        Accept(Accept::PLAINTEXT)
+    );
+    assert_eq!(
+        crate::appbuild::limits_of(&accepted, PROVIDERS_SECTION, "q").accept,
+        Accept::default(),
+        "another provider stays verified TLS only"
+    );
+    let refused = parse_min3(&deploy(
+        "providers:\n  p:\n    api_key: none\n    insecure_transport: { accept: plaintext }\n",
+    ))
+    .err()
+    .expect("no reason: refused");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.starts_with("BUSBAR-3163: providers.p.insecure_transport.reason")),
+        "{refused:?}"
+    );
+    for url in [
+        "http://127.0.0.1:9/token",
+        "http://127.9.9.9/token",
+        "http://localhost:9/token",
+        "http://[::1]:9/token",
+        "http://[::ffff:127.0.0.1]:9/token",
+    ] {
+        assert_eq!(provider_acceptance_refusal("p", Some(url)), None, "{url}");
+    }
+    for url in [
+        "http://10.0.0.5/token",
+        "http://192.168.1.2:8080/token",
+        "http://token.example.com/token",
+        "http://127.0.0.1.example.com/token",
+        "http://[::ffff:10.0.0.1]/token",
+        "https://login.example.com/token",
+    ] {
+        let refusal = provider_acceptance_refusal("p", Some(url))
+            .unwrap_or_else(|| panic!("{url} is refused"));
+        assert!(
+            refusal.starts_with(
+                "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's token_url is not \
+                 on a loopback host"
+            ),
+            "{url}: {refusal}"
+        );
+    }
+    assert!(provider_acceptance_refusal("p", None)
+        .is_some_and(|r| r.contains("the provider has no token_url")));
+    // Config load judges the effective token_url (the catalog's here) and never takes the consent from
+    // the catalog.
+    let catalog = |extra: &str| {
+        crate::config::providers::catalog_from_str(
+            &format!("p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n{extra}"),
+            &crate::config::Grammar::empty(),
+        )
+        .expect("the catalog parses")
+    };
+    let deploy_only = deploy(
+        "providers:\n  p:\n    api_key: none\n    insecure_transport: { accept: plaintext, reason: \"lab\" }\n",
+    );
+    let errors = crate::config::resolve(
+        &deploy_only,
+        &catalog("  token_url: \"http://10.0.0.5:9/token\"\n"),
+    )
+    .err()
+    .expect("a catalog token_url off loopback: refused");
+    assert!(
+        errors.iter().any(|e| e.starts_with(
+            "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's token_url is not on a \
+             loopback host"
+        )),
+        "{errors:?}"
+    );
+    let cfg = crate::config::resolve(
+        &deploy(
+            "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n",
+        ),
+        &catalog("  insecure_transport: { accept: plaintext, reason: \"catalog\" }\n"),
+    )
+    .expect("resolves");
+    assert_eq!(
+        crate::appbuild::instance_limits(&cfg, PROVIDERS_SECTION, "p").accept,
+        Accept::default(),
+        "a catalog entry never grants the acceptance: it is the operator's, in config.yaml"
+    );
+}
+
+/// The acceptances a generation build announces for `yaml` (no provider catalog).
+fn announced(yaml: &str) -> Vec<Announced> {
+    let cfg = crate::config::resolve(&deploy(yaml), &std::collections::HashMap::new())
+        .unwrap_or_else(|e| panic!("resolves: {e:?}"));
+    instance_acceptances(&cfg)
+}
+
+/// Asserts `rows` is exactly one BUSBAR-3162 line for `path` (module `module`) and one audit resource.
+fn assert_one_announced(rows: &[Announced], path: &str, module: &str, resource: &str) {
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].resource, resource, "{rows:?}");
+    assert!(
+        rows[0].line.starts_with(&format!(
+            "BUSBAR-3162: {path} (module {module}) runs with insecure_transport: accept "
+        )),
+        "{rows:?}"
+    );
+    assert!(
+        rows[0].line.ends_with(&format!(
+            "Remove {path}.insecure_transport once the server offers verifiable TLS."
+        )),
+        "{rows:?}"
+    );
+}
+
+/// TRANSPORT-SECURITY-POLICY §4 "Visibility" (BUSBAR-3162): the store's acceptance is logged and audited at
+/// every generation build, as a plane seat's is.
+#[test]
+fn a_store_acceptance_is_logged_and_audited() {
+    let rows = announced(
+        r#"
+providers: {}
+store:
+  module: postgres
+  settings: { url: "postgres://db.internal/busbar?sslmode=disable" }
+  insecure_transport: { accept: plaintext, reason: "pg sidecar on the pod network, INFRA-142" }
+"#,
+    );
+    assert_one_announced(&rows, "store", "postgres", "store:store:accept=plaintext");
+    assert!(
+        rows[0]
+            .line
+            .contains("Reason: \"pg sidecar on the pod network, INFRA-142\"."),
+        "{rows:?}"
+    );
+}
+
+/// BUSBAR-3162: a secret instance's acceptance is logged and audited.
+#[test]
+fn a_secret_acceptance_is_logged_and_audited() {
+    let rows = announced(
+        r#"
+providers: {}
+secrets:
+  vault:
+    module: vault
+    insecure_transport: { accept: [plaintext, unverified_tls], reason: "dev vault, CHG-9" }
+"#,
+    );
+    assert_one_announced(
+        &rows,
+        "secrets.vault",
+        "vault",
+        "secret:vault:accept=plaintext,unverified_tls",
+    );
+    assert!(
+        rows[0].line.contains("accept [plaintext, unverified_tls]"),
+        "{rows:?}"
+    );
+}
+
+/// BUSBAR-3162: an identity provider's acceptance is logged and audited.
+#[test]
+fn an_identity_provider_acceptance_is_logged_and_audited() {
+    let rows = announced(
+        r#"
+providers: {}
+identity-providers:
+  corp-ldap:
+    module: ldap
+    insecure_transport: { accept: unverified_tls, reason: "AD DC cert expired" }
+"#,
+    );
+    assert_one_announced(
+        &rows,
+        "identity-providers.corp-ldap",
+        "ldap",
+        "identity-provider:corp-ldap:accept=unverified_tls",
+    );
+}
+
+/// BUSBAR-3162: a hook's acceptance is logged and audited.
+#[test]
+fn a_hook_acceptance_is_logged_and_audited() {
+    let rows = announced(
+        r#"
+providers: {}
+hooks:
+  web:
+    module: webrequest
+    insecure_transport: { accept: plaintext, reason: "loopback test hook" }
+"#,
+    );
+    assert_one_announced(
+        &rows,
+        "hooks.web",
+        "webrequest",
+        "hook:web:accept=plaintext",
+    );
+}
+
+/// BUSBAR-3162: an export sink's acceptance is logged and audited.
+#[test]
+fn an_export_acceptance_is_logged_and_audited() {
+    // No export plugin is installed in a kernel unit test, so the resolve refuses the sink (BUSBAR-3131): the
+    // export block is read as written and the rest of the configuration resolved without it.
+    let written = deploy(
+        r#"
+providers: {}
+export:
+  siem:
+    module: otlp
+    insecure_transport: { accept: plaintext, reason: "collector sidecar" }
+"#,
+    );
+    let mut cfg = crate::config::resolve(
+        &deploy("providers: {}\n"),
+        &std::collections::HashMap::new(),
+    )
+    .expect("resolves");
+    cfg.min3 = parse_min3(&written).expect("the acceptance parses");
+    cfg.export_defs = written.export.clone();
+    let rows = instance_acceptances(&cfg);
+    assert_one_announced(&rows, "export.siem", "otlp", "export:siem:accept=plaintext");
+}
+
+/// BUSBAR-3162: a provider's own acceptance (its outbound auth binding's, loopback token endpoint only) is
+/// logged and audited, naming the token endpoint and never its URL.
+#[test]
+fn a_provider_acceptance_is_logged_and_audited() {
+    let catalog = crate::config::providers::catalog_from_str(
+        "p:\n  protocol: openai\n  base_url: \"https://api.example.com\"\n",
+        &crate::config::Grammar::empty(),
+    )
+    .expect("the catalog parses");
+    let cfg = crate::config::resolve(
+        &deploy(
+            "providers:\n  p:\n    api_key: none\n    token_url: \"http://127.0.0.1:9/token\"\n    insecure_transport: { accept: plaintext, reason: \"lab\" }\n",
+        ),
+        &catalog,
+    )
+    .expect("resolves");
+    let rows = instance_acceptances(&cfg);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].resource, "provider:p:accept=plaintext");
+    assert!(
+        rows[0]
+            .line
+            .starts_with("BUSBAR-3162: providers.p (module "),
+        "{rows:?}"
+    );
+    assert!(rows[0].line.contains("token endpoint"), "{rows:?}");
+    assert!(!rows[0].line.contains("127.0.0.1"), "{rows:?}");
+}
+
+/// A plane's acceptance is announced by its seat (`plane_seats::audit_acceptance`, with its upstreams), never
+/// a second time here; an instance without an acceptance announces nothing.
+#[test]
+fn a_plane_acceptance_and_no_acceptance_are_not_announced_here() {
+    let deploy = plane_deploy(
+        r#"
+providers: {}
+store:
+  module: sqlite
+tools:
+  docs: { url: "http://127.0.0.1:9000/mcp" }
+  insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
+"#,
+        &["mcp"],
+    );
+    let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new()).expect("resolves");
+    assert!(cfg
+        .min3
+        .insecure_transport
+        .contains_key(&(Box::from("mcp"), Box::from("mcp"))));
+    assert_eq!(instance_acceptances(&cfg), Vec::new());
 }

@@ -8,7 +8,9 @@ pub struct BootCtx {
 
     pub handle: Option<std::sync::Arc<crate::state::AppHandle>>,
 
-    pub card_issuer: Option<CardIssuer>,
+    /// The deployment's published key of each plane's own declared signing domain, by plane key.
+    /// Only a plane that declares a signing domain has a row.
+    pub published_keys: std::collections::BTreeMap<&'static str, PublishedKey>,
 }
 
 impl BootCtx {
@@ -20,13 +22,13 @@ impl BootCtx {
                 .is_some_and(|gov| gov.core_store_handle().is_ok()),
             app: Some(app.clone()),
             handle: None,
-            card_issuer: None,
+            published_keys: std::collections::BTreeMap::new(),
         }
     }
 
     pub fn for_start(
         handle: &std::sync::Arc<crate::state::AppHandle>,
-        card_issuer: Option<CardIssuer>,
+        published_keys: std::collections::BTreeMap<&'static str, PublishedKey>,
     ) -> Self {
         let has_store = handle
             .load()
@@ -37,10 +39,12 @@ impl BootCtx {
             has_store,
             app: None,
             handle: Some(handle.clone()),
-            card_issuer,
+            published_keys,
         }
     }
 }
+
+pub use crate::off_path::plane_registry::{described_plane, published_keys_for};
 
 impl PlaneBootCtx for BootCtx {
     fn has_store(&self) -> bool {
@@ -58,8 +62,8 @@ impl PlaneBootCtx for BootCtx {
         }
     }
 
-    fn card_issuer(&self) -> Option<CardIssuer> {
-        self.card_issuer.clone()
+    fn published_key(&self, plane: &str) -> Option<PublishedKey> {
+        self.published_keys.get(plane).cloned()
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -74,15 +78,66 @@ impl BootCtx {
             has_store: false,
             app: None,
             handle: None,
-            card_issuer: None,
+            published_keys: std::collections::BTreeMap::new(),
         }
     }
 }
 
-static BUILTIN_PLANE_DECLS: &[&PlaneDecl] = &[];
+/// WHAT ONE ADMITTED PLANE IMAGE STATED AT DESCRIBE, as the composition root read it (R19): its
+/// row in [`plane_decls`] is built from these facts alone, whatever the image's arrival (linked or
+/// dropped in). Core names no plane here: every word is the image's own or its instance name.
+#[derive(Clone, Copy, Debug)]
+pub struct DescribedPlane<'a> {
+    /// The instance name the image is admitted as: the plane's registry key.
+    pub instance: &'a str,
+    /// The config key its block is read under (`config::recognizer::section_key`).
+    pub section: &'a str,
+    /// The scope kinds its routes state (each route's walk kind) and those it checks
+    /// (`D_CHECKED_KIND`), distinct, in declared order. The first names one registration.
+    pub kinds: &'a [&'a str],
+    /// Its declared usage classes (`D_USAGE_CLASS`), in declared order, each with the unit family
+    /// its declared unit counts in.
+    pub classes: &'a [BillableClassOf<'a>],
+    /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
+    /// belongs to, so the fallback plane.
+    pub legacy: bool,
+}
 
-pub fn builtin_plane_decls() -> &'static [&'static PlaneDecl] {
-    BUILTIN_PLANE_DECLS
+/// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.
+pub type BillableClassOf<'a> = (&'a str, &'a str);
+
+/// The admitted plane images' rows ([`described_plane`]), installed once by the start stage.
+static DESCRIBED: std::sync::OnceLock<&'static [&'static PlaneDecl]> = std::sync::OnceLock::new();
+
+fn described_plane_decls() -> &'static [&'static PlaneDecl] {
+    DESCRIBED.get().copied().unwrap_or(&[])
+}
+
+/// Install the admitted plane images' rows: the start stage calls this once, with every image it
+/// admitted (linked and dropped in alike), and the process plane list is folded again over them.
+/// The first installation stands; a later one (a second start-stage publication in one process)
+/// changes nothing. Two planes declaring themselves the fallback are refused, never picked: the
+/// unqualified 1.5.5 lanes belong to exactly one plane.
+pub fn install_described_planes(decls: Vec<&'static PlaneDecl>) -> Result<(), String> {
+    let mut fallbacks = decls.iter().filter(|d| d.fallback).map(|d| d.key);
+    if let (Some(first), Some(second)) = (fallbacks.next(), fallbacks.next()) {
+        return Err(crate::cold::plane_driver::two_fallback_planes(
+            first, second,
+        ));
+    }
+    if DESCRIBED.set(decls.leak()).is_err() {
+        return Ok(());
+    }
+    let folded: &'static [&'static PlaneDecl] = merged_boot_plane_decls(
+        INSTALLED.get().copied().unwrap_or(&[]),
+        &[],
+        described_plane_decls(),
+    )
+    .leak();
+    *PLANES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(folded);
+    Ok(())
 }
 
 /// The process plane list, once folded: `None` until its first read (or a test binary's first
@@ -113,15 +168,11 @@ pub fn install_planes(decls: &'static [&'static PlaneDecl]) {
 pub use crate::off_path::plane_registry::build_dispatch;
 pub(crate) use crate::off_path::plane_registry::merged_boot_plane_decls;
 
-pub const CORE_OWNED_CONCRETE_SECTIONS: &[&str] = &[
-    "providers",
-    "models",
-    "pools",
-    "rate_card",
-    "limits",
-    "oauth_as",
-    "credentials",
-];
+/// The core sections no plane may claim as one of its own (`owned_config_sections`): only
+/// kind-neutral ones. A plane's root term and the keys inside its block (`models`, `rate_card`,
+/// ...) are the plane's, never listed here (ARCH-PLAN D1, KR-I2).
+pub const CORE_OWNED_CONCRETE_SECTIONS: &[&str] =
+    &["providers", "limits", "oauth_as", "credentials"];
 
 pub fn plane_decls() -> &'static [&'static PlaneDecl] {
     if let Some(planes) = published_planes() {
@@ -129,7 +180,7 @@ pub fn plane_decls() -> &'static [&'static PlaneDecl] {
     }
     let installed = INSTALLED.get().copied().unwrap_or(&[]);
     let folded: &'static [&'static PlaneDecl] =
-        merged_boot_plane_decls(installed, &[], builtin_plane_decls()).leak();
+        merged_boot_plane_decls(installed, &[], described_plane_decls()).leak();
     // A list another reader folded and published first wins; this fold stays leaked unread.
     PLANES
         .write()
@@ -138,7 +189,7 @@ pub fn plane_decls() -> &'static [&'static PlaneDecl] {
 }
 
 /// Set the process plane list to the fold of the installed declarations plus `registered` (ahead of
-/// the built-ins), replacing any list set before. The composition root never calls this: it installs
+/// the described planes), replacing any list set before. The composition root never calls this: it installs
 /// once through [`install_planes`]. A test binary that registers planes as it goes publishes each
 /// registration set through it.
 #[doc(hidden)]
@@ -146,7 +197,7 @@ pub fn publish_planes(registered: &[&'static PlaneDecl]) {
     let folded: &'static [&'static PlaneDecl] = merged_boot_plane_decls(
         INSTALLED.get().copied().unwrap_or(&[]),
         registered,
-        builtin_plane_decls(),
+        described_plane_decls(),
     )
     .leak();
     *PLANES
@@ -209,23 +260,25 @@ pub struct BuildCtx<'a> {
 
 pub(crate) type BootHook = fn(&dyn PlaneBootCtx) -> Result<(), String>;
 
-/// BUSBAR'S PUBLISHED CARD-ISSUER KEY, computed core-side and handed to the A2A [`PlaneDecl::start`]
-/// hook as PUBLIC values ONLY — the `kid` and the base64 Ed25519 SPKI an operator hands a counterparty
-/// out of band to pin busbar by. Deliberately NOT the signer and NOT its seed: a boot hook publishes
-/// the public half, it never signs, so no signing material crosses this seam (invariant (a)). Lives in
-/// the neutral substrate so the A2A boot hook reads it off [`PlaneBootCtx::card_issuer`] without naming
-/// a `busbar_kernel` type; core re-exports it at `busbar_kernel::plane_driver::registry::CardIssuer` so every
-/// in-core caller (`governance::state`, the A2A plane's own card slot) resolves unchanged.
-#[derive(Clone)]
-pub struct CardIssuer {
+/// THE DEPLOYMENT'S PUBLISHED KEY for one plane's declared signing domain, computed core-side and
+/// handed to that plane's [`PlaneDecl::start`] hook as PUBLIC values ONLY: the `kid` (the plane's
+/// declared prefix + the deployment key id) and the base64 Ed25519 SPKI an operator hands a
+/// counterparty out of band to pin this deployment by. Deliberately NOT the signer and NOT its
+/// seed: a boot hook publishes the public half, it never signs, so no signing material crosses this
+/// seam (invariant (a)). A plane asks for it by declaring a signing domain; what it signs is the
+/// plane's business.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedKey {
     pub kid: String,
-    pub issuer_spki_base64: String,
+    pub spki_base64: String,
 }
 
 pub trait PlaneBootCtx {
     fn has_store(&self) -> bool;
 
-    fn card_issuer(&self) -> Option<CardIssuer>;
+    /// The published key of `plane`'s own declared signing domain; `None` when the plane declares
+    /// none or no signing key is configured.
+    fn published_key(&self, plane: &str) -> Option<PublishedKey>;
 
     fn engine_host(&self) -> std::sync::Arc<dyn crate::plane_driver::EngineHost>;
 
@@ -324,12 +377,6 @@ pub(crate) type ViewerHook = fn(
     &(dyn std::any::Any + Send + Sync),
 ) -> &dyn crate::plane_driver::route_tables::EngineTablesView;
 
-/// [`PlaneDecl::resolve_provider`]: one provider's catalog definition merged with its deployment.
-pub(crate) type ResolveProviderHook = fn(
-    &crate::config::providers::ProviderDef,
-    &crate::config::providers::ProviderDeploy,
-) -> crate::config::providers::ResolvedProvider;
-
 #[cfg(feature = "openapi-schema")]
 pub(crate) const fn stated_schemas_hook() -> Option<OpenapiSchemasHook> {
     Some(crate::off_path::plane_registry::stated_schemas)
@@ -349,9 +396,9 @@ impl std::ops::Deref for PlaneDecl {
 
 plane_behaviour! {
     /// The distinct WIRE FORMATS this plane translates between, named. A FUNCTION rather than a
-    /// slice for exactly one reason, and it is the reason the field is worth its indirection: the
-    /// LLM plane's answer is `busbar_kernel::ingress::protocols::known_protocols` — read off the live protocol
-    /// registry, so a seventh dialect does not depend on anybody remembering to bump a literal here.
+    /// slice for exactly one reason, and it is the reason the field is worth its indirection: a
+    /// plane may answer from a live registry (`busbar_kernel::ingress::protocols::known_protocols`),
+    /// so a new dialect does not depend on anybody remembering to bump a literal here.
     /// A plane whose list is constant returns a `&'static` slice and pays nothing.
     ///
     /// `Plane::wire_formats` stays DERIVED from this list.
@@ -369,17 +416,17 @@ plane_behaviour! {
     /// resolves the RFC 8707 audience THROUGH the mount table — becomes a path where a token's `aud`
     /// is checked. A plane that answers on a path it does NOT return here has left a confused-deputy
     /// hole: the door where any resource's token is admitted. So the invariant this list upholds is:
-    /// every path a plane answers on is a path it claims here. The A2A
-    /// plane returns TWO claims — `/a2a` and the gRPC service `/lf.a2a.v1.A2AService`, whose path a
-    /// gRPC client derives from the `.proto` and cannot be pointed elsewhere.
+    /// every path a plane answers on is a path it claims here. A plane may return several claims
+    /// (an HTTP path and a gRPC service path a client derives from its `.proto` and cannot be
+    /// pointed elsewhere).
     ///
-    /// Returns the empty vec when the plane mounts nothing (a delegation-only A2A deployment, or a
+    /// Returns the empty vec when the plane mounts nothing (an outbound-only deployment, or a
     /// plane the operator did not configure — its slot is then absent and this is not called).
     claims: fn(&dyn std::any::Any) -> Vec<(String, &'static str)>,
 
     /// THE ADMISSION FACTS this plane binds — the audience a token presented at its door must carry,
     /// and where a refused caller is sent to get one — computed from the same runtime object. `None`
-    /// when the plane has no RECEIVING side to admit anyone to (A2A without a `public_url`); a plane
+    /// when the plane has no RECEIVING side to admit anyone to (no `public_url`); a plane
     /// that [`Self::claims`] a path but returns `None` here is refused at boot by `build_dispatch`
     /// rather than left serving an unauthenticated resource (ratchet R2).
     admission: fn(&dyn std::any::Any) -> Option<super::dispatch::PlaneAdmission>,
@@ -387,11 +434,11 @@ plane_behaviour! {
     /// BUILD THE PLANE'S RUNTIME OBJECT for one config generation, type-erased as
     /// `Arc<dyn Any + Send + Sync>` — the app-state SLOT that [`Self::claims`] and [`Self::admission`]
     /// above are computed from. Returns `None` when the plane is not configured for this generation
-    /// (no `tools:` / no `agents:` block, or an `agents:` block with no receiving side), matching the
-    /// `mcp: None` / absent-`a2a` behaviour those blocks' mere absence has always meant.
+    /// (no section, or a section with no receiving side), matching what the section's mere absence
+    /// has always meant.
     ///
-    /// A plane with no single runtime object to erase (today, `llm`: its state is the many `App`
-    /// fields the LLM data plane already reads directly, not one object) returns `None`
+    /// A plane with no single runtime object to erase (its state is many `App` fields it reads
+    /// directly, not one object) returns `None`
     /// unconditionally — it contributes no slot, exactly as [`Self::claims`] already returns nothing
     /// for it.
     build: fn(&PlaneDecl, &BuildCtx) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
@@ -407,7 +454,7 @@ plane_behaviour! {
     /// `CoreRouteTable` rows are byte-identical to the ones a core-typed handler would record — only
     /// the handler's shape sits behind the neutral seam.
     ///
-    /// `None` for a plane that answers on no data path (the LLM plane, whose endpoints are the
+    /// `None` for a plane that answers on no data path of its own (one whose endpoints are the
     /// protocol catch-all, mounted in `base_data_router` directly rather than through this seam).
     routes: Option<RoutesHook>,
 
@@ -423,16 +470,16 @@ plane_behaviour! {
     /// `busbar_kernel::boot::hydrate_all`. The [`PlaneBootCtx`] reports admitted Store availability
     /// without exposing a backend or the core persistence facade. Durable work runs through host
     /// services, so a hook cannot access the append-only audit chain. `None` for
-    /// a plane with no durable state to restore (the LLM plane). A hook returning `Err` REFUSES BOOT:
+    /// a plane with no durable state to restore. A hook returning `Err` REFUSES BOOT:
     /// `busbar_kernel::boot::hydrate_all` propagates it with `?`, so a plane cannot half-restore and serve.
     hydrate: Option<BootHook>,
 
     /// START THIS PLANE'S BOOT-TIME WORK, AFTER the listeners are built — the plane half of
     /// `busbar_kernel::boot::start_planes`. Handed the same [`PlaneBootCtx`], now carrying the live app
-    /// handle, the shutdown broadcast a spawned loop exits on and the deployment's PUBLIC card-issuer
-    /// key (never its seed). Since verify-on-call replaced the background sweep, the built-in start
-    /// hooks no longer spawn a reverify loop — the MCP plane has no start hook at all, and the A2A one
-    /// only resolves and publishes its per-agent card transports. `None` for a plane that starts
+    /// handle, the shutdown broadcast a spawned loop exits on and, for a plane that declares a signing
+    /// domain, the deployment's PUBLISHED key of that domain ([`PlaneBootCtx::published_key`]; never
+    /// its seed). Since verify-on-call replaced the background sweep, no start hook spawns a reverify
+    /// loop. `None` for a plane that starts
     /// nothing. A hook returning `Err` REFUSES BOOT — an outbound identity that does not resolve is a
     /// startup failure, never a warning — so `busbar_kernel::boot::start_planes` propagates it with `?`.
     start: Option<BootHook>,
@@ -440,27 +487,27 @@ plane_behaviour! {
     /// VALIDATE ONE RAW NAMED-DEFINITION DOCUMENT for this plane's config section — the write-path
     /// grammar the admin API enforces so a definition the API accepts is exactly one `config.yaml`
     /// would accept. Handed the entry `name` and its raw definition document, it parses that document
-    /// into the plane's own typed config and applies the plane's VALUE-level rules (an MCP server's
-    /// pin matching its material, an agent's durations parsing, no cross-plane hook reference),
+    /// into the plane's own typed config and applies the plane's VALUE-level rules (a pin matching
+    /// its material, durations parsing, no cross-plane hook reference),
     /// returning `Ok(())` or the SAME error string boot produces — because the plane's own
     /// `Deserialize`/boot path reaches the identical function. It is the seam that lets
-    /// `config::named_map::NamedMapSection::parse_def` validate a `tools:`/`agents:` write
-    /// without core naming a `crate::mcp`/`crate::a2a` validate function.
+    /// `config::named_map::NamedMapSection::parse_def` validate a plane section's write
+    /// without core naming any plane's validate function.
     ///
-    /// `None` for a plane whose section is not a 1.5.3 named-definition map (the LLM plane — `pools:`
-    /// predates the generic path and keeps its own richer validation — and the residual `proto`
-    /// plane, which owns no config section of its own).
+    /// `None` for a plane whose section is not a 1.5.3 named-definition map (a plane whose entries
+    /// live in core's `pools:`, which keeps its own richer validation, or a plane that owns no
+    /// config section of its own).
     config_validate: Option<ConfigValidateHook>,
 
     /// PROJECT THIS PLANE'S NAMED-DEFINITION REGISTRATIONS onto the shared read view — the plane half
     /// of the generic `GET /api/v1/admin/<section>` list, so `admin::v1::service` reads a plane's
     /// registrations without naming the plane's config or view types. Returns the empty vec for a
     /// plane with no live registry this generation. `None` for a plane whose section is not a
-    /// named-definition map (the LLM plane; `proto`).
+    /// named-definition map.
     ///
     /// Handed the neutral [`crate::plane_driver::slots::PlaneSlots`] seam (NOT `&App`), so a plane crate reads
     /// its own per-generation runtime object off the snapshot without the callback naming a core type;
-    /// an in-core plane (A2A) recovers its snapshot through the seam's `as_any` hatch.
+    /// an in-core plane recovers its snapshot through the seam's `as_any` hatch.
     named_def_list: Option<NamedDefListHook>,
 
     /// PROJECT ONE NAMED-DEFINITION REGISTRATION by name onto the shared read view — the single-entry
@@ -479,8 +526,8 @@ plane_behaviour! {
     /// schema pass in `busbar_core_admin::v1::json::handlers::openapi_doc`. Handed the SHARED response
     /// and request [`schemars::SchemaGenerator`]s and the `paths` map, it registers its own view/body
     /// types into `#/components/schemas` and attaches their `$ref`s onto the paths its [`Self::openapi`]
-    /// fragment inserted — so `handlers` names no `crate::mcp`/`crate::a2a` view type and the document
-    /// stays byte-identical. `None` for a plane with no admin verbs (the LLM plane).
+    /// fragment inserted — so `handlers` names no plane's view type and the document
+    /// stays byte-identical. `None` for a plane with no admin verbs.
     ///
     /// The FIELD is unconditional and only its type ([`OpenapiSchemasHook`]) follows the
     /// `openapi-schema` feature, so a plane that supplies `None` builds whichever crate turned the
@@ -505,29 +552,28 @@ plane_behaviour! {
 
     /// PARSE THIS PLANE'S TOP-LEVEL REGISTRY SECTION from a positionless `busbar_contract::yaml::Value` into its
     /// own typed config, boxed as the neutral [`crate::config::plane_sections::PlaneCfg`] — the seam
-    /// `DeployCfg`'s `tools:`/`agents:` field deserializes through, so core names no plane config type.
-    /// `None` for a plane with no registry section (the LLM / `proto` planes).
+    /// a plane's registry section deserializes through, so core names no plane config type.
+    /// `None` for a plane with no registry section.
     parse_section: Option<ParseSectionHook>,
 
-    /// PARSE THIS PLANE'S TOP-LEVEL ENDPOINT block (the MCP plane's `mcp:` door) from a positionless
+    /// PARSE THIS PLANE'S TOP-LEVEL ENDPOINT block (a plane's own door block) from a positionless
     /// `busbar_contract::yaml::Value`, boxed as the neutral [`crate::config::plane_sections::PlaneEndpointCfg`] — the seam
-    /// `DeployCfg`'s `mcp:` field deserializes through. `None` for a plane with no endpoint block
-    /// (every plane but MCP).
+    /// a plane's endpoint block deserializes through. `None` for a plane with no endpoint block.
     parse_endpoint: Option<ParseEndpointHook>,
 
     /// LOWER THIS PLANE'S ENDPOINT block into its validated runtime resource, type-erased as
-    /// `Arc<dyn Any>` — the seam `config::resolve` derives `RootCfg::mcp` through, so core derives the
+    /// `Arc<dyn Any>` — the seam `config::resolve` derives the endpoint resource through, so core derives the
     /// validated resource without naming the plane's resource type. An `Err` is collected into the
     /// resolve error list verbatim. `None` for a plane with no endpoint block.
     lower_endpoint: Option<LowerEndpointHook>,
 
     /// BUILD THIS PLANE'S PER-GENERATION RUNTIME OBJECT from its type-erased registry section — the
-    /// seam `appbuild` composes the MCP runtime slot (`plane_slots[runtime_slot_key(<mcp decl key>)]`) through,
+    /// seam `appbuild` composes a plane's runtime slot (`plane_slots[runtime_slot_key(<decl key>)]`) through,
     /// so core names no plane runtime type. The first argument is the plane's own section, erased as
     /// `&dyn Any` (its `PlaneCfg::as_any`); `prior` is the previous generation's snapshot for
     /// carry-over, read through the neutral [`crate::plane_driver::slots::PlaneSlots`] seam (NOT `&App`).
-    /// `None` for a plane whose runtime is not carried through this seam (A2A's lives in `plane_slots`
-    /// under its decl key; the LLM plane's is the many `App` fields it already reads).
+    /// `None` for a plane whose runtime is not carried through this seam (one that builds its slot in
+    /// [`Self::build`], or whose state is the many `App` fields it already reads).
     build_runtime: Option<BuildRuntimeHook>,
 
     /// PROJECT THIS PLANE'S PER-GENERATION RUNTIME SLOT into the NEUTRAL [`crate::plane_driver::route_tables::EngineTablesView`]
@@ -539,45 +585,31 @@ plane_behaviour! {
     /// substrate trait object. Core's [`crate::plane_driver::slots::PlaneSlots`]-driven `engine_tables_view` calls
     /// this at most once per scrape/discovery read and falls back to the kernel's own
     /// [`crate::plane_driver::route_tables::ConfigTables`] when the plane contributed no runtime slot (the zero-plane binary).
-    /// `None` for a plane whose runtime exposes no routing tables (MCP/A2A: they contribute no
-    /// `EngineTablesView`); the LLM plane sets it once its `NativeRuntime` lives in the retired engine crate.
+    /// `None` for a plane whose runtime exposes no routing tables (it contributes no
+    /// `EngineTablesView`).
     viewer: Option<ViewerHook>,
 
     /// PRUNE THIS PLANE'S VERIFY-ON-CALL COALESCING STATE to the subjects the freshly-built generation
     /// still fronts — the seam `appbuild` runs after building the `App`, so the carried per-subject
     /// flights/latches do not leak one dead entry per removed registration. `None` for a plane with no
-    /// verify-on-call gate (the LLM / `proto` planes).
+    /// verify-on-call gate.
     retain_verify_gates: Option<fn(&dyn crate::plane_driver::slots::PlaneSlots)>,
 
     /// THIS PLANE'S EMPTY REGISTRY SECTION, boxed as the neutral [`crate::config::plane_sections::PlaneCfg`] —
-    /// the value `DeployCfg`'s `#[serde(default)]` `tools:`/`agents:` field takes when the section is
-    /// ABSENT, so the default is the plane's own `Default` (byte-identical to the pre-seam
-    /// `ToolsCfg::default()`) rather than a re-parse of an empty document. `None` for a plane with no
-    /// registry section (the LLM / `proto` planes).
+    /// the value a plane's registry section takes when the section is ABSENT, so the default is the
+    /// plane's own `Default` rather than a re-parse of an empty document. `None` for a plane with no
+    /// registry section.
     default_section: Option<fn(&PlaneDecl) -> Box<dyn crate::config::plane_sections::PlaneCfg>>,
-
-    /// MERGE ONE PROVIDER'S CATALOG DEFINITION (`providers.yaml`, [`crate::config::providers::ProviderDef`])
-    /// WITH ITS OPERATOR DEPLOYMENT (`config.yaml`'s `providers:` entry,
-    /// [`crate::config::providers::ProviderDeploy`]) INTO THE RESOLVED
-    /// [`crate::config::providers::ResolvedProvider`] a lane is built from — the providers/models/pools
-    /// LOGIC seam (1.6.0 pools stage-B). `busbar_kernel::config::resolve` calls this at the EXACT point
-    /// the per-deployment merge always ran (right after the catalog lookup, itself unconditional core
-    /// orchestration — "provider referenced but not found in providers.yaml" stays a core error), so
-    /// the merged fields and their precedence (deployment override wins, catalog default otherwise)
-    /// are byte-identical to the pre-seam inline merge. Pure — no I/O, no `errors` side channel, so it
-    /// cannot itself reorder or add a validation error.
-    ///
-    /// `providers`/`pools` are `CORE_OWNED_CONCRETE_SECTIONS` and are NEVER evicted from
-    /// `DeployCfg`/`RootCfg` (see that constant's doc) — unlike `tools:`/`agents:`/`mcp:`, a
-    /// `providers:` entry is parsed and merged UNCONDITIONALLY, whether or not any plane is
-    /// installed. So `None` (no plane implements the hook — an llm-plane-absent build) is not an
-    /// "absent config section" refusal the way it is for a container plane's endpoint block: `resolve`
-    /// falls back to its OWN byte-identical copy of this same merge, so a build compiled without the
-    /// LLM plane keeps merging providers exactly as every prior release has, rather than silently
-    /// dropping configured providers out of `RootCfg::providers`.
-    resolve_provider: Option<ResolveProviderHook>,
 }
 
 #[cfg(test)]
 #[path = "tests/registry_memo_tests.rs"]
 mod registry_memo_tests;
+
+#[cfg(test)]
+#[path = "tests/published_trust_key_tests.rs"]
+mod published_trust_key_tests;
+
+#[cfg(test)]
+#[path = "tests/described_plane_tests.rs"]
+mod described_plane_tests;

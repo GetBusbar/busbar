@@ -39,8 +39,8 @@ pub struct SecurityCfg {
 
 /// The top-level `store:` block: the durable store as `{ module, settings }` - the same
 /// module/settings shape as every other plugin instance. `settings` is the store module's OWN
-/// config, passed through verbatim (the built-in sqlite plugin reads `db_path` /
-/// `busy_timeout_ms`; postgres/valkey read `url`). Required: exactly one store resolves
+/// config, passed through verbatim (each store module declares and judges its own keys).
+/// Required: exactly one store resolves
 /// from config — a config with no `store:` block is refused
 /// with [`store_required`], and no linked row stands in as a default.
 ///
@@ -230,8 +230,9 @@ impl SecretModuleCfg {
     }
 }
 
-/// The `advanced:` block: the durability tuning (`usage_flush_interval_ms`) and nothing else an
-/// operator chooses. Every other key here is an old one: REMOVED (no longer a setting, ignored)
+/// The `advanced:` block: the durability tuning (`usage_flush_interval_ms`, `wait_for_commit`)
+/// and the data-plane worker count (`worker_threads`). Every other key here is an old one: REMOVED
+/// (no longer a setting, ignored)
 /// or MOVED (read, then carried to its own section when the document is read,
 /// [`super::DeployCfg::carry_moved`]). Neither kind is ever written back.
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -258,10 +259,17 @@ pub struct AdvancedCfg {
     /// admitted under. A configuration without the key behaves as `false`.
     #[serde(default)]
     pub wait_for_commit: bool,
-    /// REMOVED (was the data-plane worker count; the engine runs [`data_workers`]): accepted from
-    /// an old configuration, ignored, never written back; named by [`AdvancedCfg::removed`].
-    #[serde(default, skip_serializing)]
-    pub worker_threads: Option<serde::de::IgnoredAny>,
+    /// The data-plane worker count (`advanced.worker_threads`), a positive integer: `0`, a
+    /// negative number and a non-number are refused when the configuration is read, naming the
+    /// key. Read once at start ([`resolve_data_workers`]): `BUSBAR_WORKER_THREADS` wins over it,
+    /// it wins over `TOKIO_WORKER_THREADS`, and absent means the cores this process may use
+    /// ([`data_workers`]). Not in the settings patch: a running engine cannot change it.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_worker_threads",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub worker_threads: Option<std::num::NonZeroUsize>,
     /// MOVED to `outbound.http1_only`.
     #[serde(default, skip_serializing)]
     pub upstream_http1_only: Option<bool>,
@@ -366,7 +374,7 @@ pub struct ClientAddressCfg {
 
 /// The `advanced` keys that moved to their own section: the old key (under `advanced`) and its new
 /// home. The one place a move is worded ([`moved_advanced_line`]).
-pub const MOVED_ADVANCED: [(&str, &str); 9] = [
+const MOVED_ADVANCED: [(&str, &str); 9] = [
     ("shutdown.deregister_delay", "shutdown.deregister_delay"),
     ("trusted_proxies", "client_address.trusted_proxies"),
     ("forwarded_header", "client_address.header"),
@@ -463,12 +471,12 @@ impl Default for AdvancedCfg {
 /// exists, so nothing the engine owns bounds the count any lower.
 pub const MAX_WORKER_THREADS: usize = u16::MAX as usize;
 
-/// THE DATA-PLANE WORKER COUNT, the one place it is decided: one worker per CPU core this process
-/// may use. `std::thread::available_parallelism` reads the process's CPU affinity and, on Linux,
-/// the cgroup v1/v2 CPU quota, so a container gets its CPU limit and a pinned process its cpuset.
+/// The default data-plane worker count: one worker per CPU core this process may use.
+/// `std::thread::available_parallelism` reads the process's CPU affinity and, on Linux, the
+/// cgroup v1/v2 CPU quota, so a container gets its CPU limit and a pinned process its cpuset.
 /// Where the operating system cannot say, one worker. Never more than the runtime can run
-/// ([`MAX_WORKER_THREADS`]). No setting chooses it: an operator who wants fewer workers sets the
-/// CPU limit or affinity the platform already provides.
+/// ([`MAX_WORKER_THREADS`]). A launch variable or `advanced.worker_threads` overrides it
+/// ([`resolve_data_workers`]).
 #[must_use]
 pub fn data_workers() -> usize {
     std::thread::available_parallelism()
@@ -476,10 +484,140 @@ pub fn data_workers() -> usize {
         .min(MAX_WORKER_THREADS)
 }
 
+/// The launch variable that wins over `advanced.worker_threads` (1.5.5's order).
+pub const WORKER_THREADS_ENV: &str = "BUSBAR_WORKER_THREADS";
+/// Tokio's own launch variable, which `advanced.worker_threads` wins over (1.5.5's order).
+pub const TOKIO_WORKER_THREADS_ENV: &str = "TOKIO_WORKER_THREADS";
+
+/// What chose the data-plane worker count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkersFrom {
+    /// A launch variable ([`WORKER_THREADS_ENV`] or [`TOKIO_WORKER_THREADS_ENV`]).
+    Variable(&'static str),
+    /// `advanced.worker_threads`.
+    Setting,
+    /// The cores this process may use ([`data_workers`]).
+    Available,
+}
+
+impl std::fmt::Display for WorkersFrom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Variable(name) => f.write_str(name),
+            Self::Setting => f.write_str("advanced.worker_threads"),
+            Self::Available => f.write_str("the CPU cores this process may use"),
+        }
+    }
+}
+
+/// The data-plane worker count decided at start, what chose it, and one line for each launch
+/// variable that was set but could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataWorkers {
+    pub count: usize,
+    pub from: WorkersFrom,
+    pub notes: Vec<String>,
+}
+
+/// THE DATA-PLANE WORKER COUNT, the one place it is decided, read once at start in 1.5.5's order:
+/// [`WORKER_THREADS_ENV`] when it is a positive integer, else `advanced.worker_threads`, else
+/// [`TOKIO_WORKER_THREADS_ENV`] when it is a positive integer, else `available` (the cores this
+/// process may use, [`data_workers`]). A variable that is set but is not a positive integer is
+/// said (never echoing its value) and the next source decides, as 1.5.5 did. Every source is held
+/// to [`MAX_WORKER_THREADS`].
+#[must_use]
+pub fn resolve_data_workers(
+    configured: Option<std::num::NonZeroUsize>,
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+    available: usize,
+) -> DataWorkers {
+    let mut notes = Vec::new();
+    let mut read = |name: &'static str| {
+        let value = variable(name)?;
+        let parsed = value
+            .to_str()
+            .and_then(|v| v.trim().parse::<std::num::NonZeroUsize>().ok());
+        if parsed.is_none() {
+            notes.push(format!(
+                "{name} is set but is not a positive integer (at least one); it is ignored"
+            ));
+        }
+        parsed
+    };
+    let (count, from) = if let Some(n) = read(WORKER_THREADS_ENV) {
+        (n.get(), WorkersFrom::Variable(WORKER_THREADS_ENV))
+    } else if let Some(n) = configured {
+        (n.get(), WorkersFrom::Setting)
+    } else if let Some(n) = read(TOKIO_WORKER_THREADS_ENV) {
+        (n.get(), WorkersFrom::Variable(TOKIO_WORKER_THREADS_ENV))
+    } else {
+        (available, WorkersFrom::Available)
+    };
+    DataWorkers {
+        count: count.clamp(1, MAX_WORKER_THREADS),
+        from,
+        notes,
+    }
+}
+
+/// What a refused `advanced.worker_threads` is said to need: the key, by name.
+const WORKER_THREADS_EXPECTED: &str = "advanced.worker_threads as a positive integer (at least 1)";
+
+/// `advanced.worker_threads`: a positive integer, else refused naming the key. `null` is absent.
+fn deserialize_worker_threads<'de, D>(d: D) -> Result<Option<std::num::NonZeroUsize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    d.deserialize_option(WorkerThreadsCount)
+}
+
+/// The visitor behind [`deserialize_worker_threads`].
+struct WorkerThreadsCount;
+
+impl<'de> serde::de::Visitor<'de> for WorkerThreadsCount {
+    type Value = Option<std::num::NonZeroUsize>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(WORKER_THREADS_EXPECTED)
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        usize::try_from(v)
+            .ok()
+            .and_then(std::num::NonZeroUsize::new)
+            .map(Some)
+            .ok_or_else(|| {
+                E::invalid_value(serde::de::Unexpected::Unsigned(v), &WORKER_THREADS_EXPECTED)
+            })
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        match u64::try_from(v) {
+            Ok(v) => self.visit_u64(v),
+            Err(_) => Err(E::invalid_value(
+                serde::de::Unexpected::Signed(v),
+                &WORKER_THREADS_EXPECTED,
+            )),
+        }
+    }
+}
+
 /// The `advanced` keys that are no longer settings, each with what the engine does instead: the
 /// one place that is worded. An old configuration carrying one still loads (the configuration
 /// file, a settings patch, a document edit), and `config::resolve` says this line once per key.
-pub const REMOVED_ADVANCED: [(&str, &str); 3] = [
+const REMOVED_ADVANCED: [(&str, &str); 2] = [
     (
         "allow_destinations",
         "a private address is reached only by a registration that sets its own allow_private, \
@@ -489,11 +627,6 @@ pub const REMOVED_ADVANCED: [(&str, &str); 3] = [
         "rate_sweep_interval",
         "the budget tables are swept on the usage writer's tick (advanced.usage_flush_interval_ms), \
          releasing every entry that holds nothing unwritten and whose window has passed",
-    ),
-    (
-        "worker_threads",
-        "the engine runs one data worker per CPU core it may use (its CPU affinity and container \
-         CPU limit); to run fewer, lower the CPU limit",
     ),
 ];
 
@@ -515,20 +648,18 @@ impl AdvancedCfg {
         let Self {
             allow_destinations,
             rate_sweep_interval,
-            worker_threads,
             ..
         } = self;
         [
             ("allow_destinations", allow_destinations.is_some()),
             ("rate_sweep_interval", rate_sweep_interval.is_some()),
-            ("worker_threads", worker_threads.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, carried)| carried.then_some(key))
     }
 }
 
-/// The `advanced.response_headers:` block: opt-in toggles for every busbar-INJECTED
+/// The `telemetry.response_headers:` block (formerly `advanced.response_headers:`): opt-in toggles for every busbar-INJECTED
 /// response header, unified in ONE place instead of each header having its own bespoke gate. Every field defaults `false`
 /// (invisible out of the box) — see each field's doc comment for the header it controls and why it
 /// defaults off.
@@ -545,12 +676,24 @@ pub struct ResponseHeadersCfg {
     /// the product tell) opt IN by setting `true`.
     #[serde(default = "default_response_headers_server_timing")]
     pub server_timing: bool,
+    /// Emit the `x-busbar-route-policy` / `x-busbar-route-target` transparency headers on a
+    /// data-plane answer core routed (default `false`; the 1.5.5 `advanced.response_headers.
+    /// route_policy`, carried by the upgrade). `x-busbar-route-policy` is the id of the route that
+    /// served the answer; `x-busbar-route-target` is the name of the member core routed it to, as
+    /// the operator wrote it (the provider-library entry or the registration). Neither ever
+    /// carries a URL, host, address, credential, key id or upstream header. An answer that
+    /// reached no member carries the policy header only; a refusal before routing carries
+    /// neither. Off by default for the same fingerprinting reason as `server_timing`: both name
+    /// the gateway's routing to any caller that is answered.
+    #[serde(default = "default_response_headers_route_policy")]
+    pub route_policy: bool,
 }
 
 impl Default for ResponseHeadersCfg {
     fn default() -> Self {
         Self {
             server_timing: default_response_headers_server_timing(),
+            route_policy: default_response_headers_route_policy(),
         }
     }
 }
@@ -558,6 +701,13 @@ impl Default for ResponseHeadersCfg {
 pub const DEFAULT_RESPONSE_HEADERS_SERVER_TIMING: bool = false;
 pub fn default_response_headers_server_timing() -> bool {
     DEFAULT_RESPONSE_HEADERS_SERVER_TIMING
+}
+
+/// `x-busbar-route-policy` / `x-busbar-route-target` are suppressed by default (the same
+/// fingerprinting concern as `server_timing`); operators opt in.
+const DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY: bool = false;
+fn default_response_headers_route_policy() -> bool {
+    DEFAULT_RESPONSE_HEADERS_ROUTE_POLICY
 }
 
 /// Runtime config-management policy. Mutations persist exclusively through the base-config
@@ -575,14 +725,8 @@ pub struct ConfigMgmtCfg {
 pub const RECORDS_LABELS_MAX: usize = 8;
 
 /// Request headers that carry a credential: never a label, since a label is sealed into the audit
-/// chain and published with it.
-const RECORDS_LABELS_REFUSED: &[&str] = &[
-    "authorization",
-    "proxy-authorization",
-    "cookie",
-    "x-api-key",
-    "x-admin-token",
-];
+/// chain and published with it. The one list of core's client credential fields, never a copy.
+const RECORDS_LABELS_REFUSED: &[&str] = &crate::plane_driver::port::CLIENT_CREDENTIAL_FIELDS;
 
 /// `records.user` (ADMIN-API-1.6 §3.5): what a unit's record keeps of the end user the plane
 /// projected. `off` (the default) keeps nothing.
@@ -685,8 +829,8 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
 /// boundary: [`RateEntryCfg::raw_tier_rates`] converts them ONCE, exactly, to integer nano-units per
 /// token, and nothing past it carries a float.
 ///
-/// `units:` prices the OPEN meter classes a plane declares on this lane — a rerank's
-/// `search_units`, an a2a `hops` — keyed by the class string, each rate in micro-units per unit like
+/// `units:` prices the OPEN meter classes a plane declares on this lane (for example
+/// `search_units`, `hops`), keyed by the class string, each rate in micro-units per unit like
 /// the four above but parsed EXACTLY, with no float, straight into the card's integer nano-unit
 /// representation ([`UnitRate`]). Absent ⇒ no open class is priced
 /// here, and a hit on one refuses (#42). A reserved class named under `units:` is refused at boot
@@ -714,7 +858,70 @@ impl RateEntryCfg {
         self.cache_write_utok.unwrap_or(self.input_utok)
     }
 
+    /// Whether this lane prices the token classes under `units` (the 1.6.0 card, ROOT-TERM-CUT:
+    /// `units.{input,output,cache_read,cache_write}`): it names one of them there. Such a lane
+    /// prices each token class only by `units`, and one it leaves out is UNPRICED, never 0. Any other
+    /// lane keeps the 1.5.5 reading of the four `*_utok` fields (an omitted tier prices at 0).
+    #[must_use]
+    pub fn prices_tokens_by_units(&self) -> bool {
+        busbar_contract::records::RESERVED_UNITS
+            .iter()
+            .any(|class| self.units.contains_key(*class))
+    }
+
+    /// The token classes this lane prices twice: a `units` lane ([`Self::prices_tokens_by_units`])
+    /// that also writes a `*_utok` field. Each such class is named (`input` for `input_utok`);
+    /// a lane that prices nothing twice names none.
+    #[must_use]
+    pub fn priced_twice(&self) -> Vec<&'static str> {
+        if !self.prices_tokens_by_units() {
+            return Vec::new();
+        }
+        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
+        [
+            (input, self.input_utok != 0.0),
+            (output, self.output_utok != 0.0),
+            (cache_read, self.cache_read_utok != 0.0),
+            (cache_write, self.cache_write_utok.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(class, written)| written.then_some(class))
+        .collect()
+    }
+
+    /// The micro-unit rate of one token class as this lane prices it: its `units` rate on a
+    /// [`Self::prices_tokens_by_units`] lane (`None` when it leaves the class out), else the
+    /// 1.5.5 field. Routing reads this; money reads [`Self::raw_tier_rates`].
+    #[must_use]
+    pub fn token_micro_rate(&self, class: &str) -> Option<f64> {
+        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
+        if self.prices_tokens_by_units() {
+            return self
+                .units
+                .get(class)
+                .map(|rate| rate.nanos_per_unit() as f64 / 1_000.0);
+        }
+        match class {
+            c if c == input => Some(self.input_utok),
+            c if c == output => Some(self.output_utok),
+            c if c == cache_read => Some(self.cache_read_utok),
+            c if c == cache_write => Some(self.cache_write_rate()),
+            _ => None,
+        }
+    }
+
     pub fn raw_tier_rates(&self) -> busbar_contract::billing::RawTierRates {
+        if self.prices_tokens_by_units() {
+            // Exact: each rate is the integer nano-units the card parsed, never a float.
+            let unit = |class: &str| self.units.get(class).map(|rate| rate.nanos_per_unit());
+            let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
+            return busbar_contract::billing::RawTierRates {
+                input: unit(input),
+                output: unit(output),
+                cache_read: unit(cache_read),
+                cache_write: unit(cache_write),
+            };
+        }
         let nanos = busbar_kernel_ledger::cost::representable_nano_rate;
         busbar_contract::billing::RawTierRates {
             input: nanos(self.input_utok),
@@ -749,8 +956,13 @@ pub fn zero_cache_write_models(root: &busbar_contract::yaml::Pairs) -> Vec<Strin
         .collect()
 }
 
+/// The lane's routing price: the mean of its input and output token rates, in micro-units per
+/// token, as the lane prices them ([`RateEntryCfg::token_micro_rate`]; a class it leaves unpriced
+/// counts 0 here, for ordering only, never for money).
 pub fn rate_entry_per_mtok(r: &RateEntryCfg) -> f64 {
-    (r.input_utok + r.output_utok) / 2.0
+    let [input, output, ..] = busbar_contract::records::RESERVED_UNITS;
+    let micro = |class| r.token_micro_rate(class).unwrap_or(0.0);
+    (micro(input) + micro(output)) / 2.0
 }
 
 /// One entry in the top-level `export:` NAMED-DEFINITION map (1.5.3). The map KEY is the

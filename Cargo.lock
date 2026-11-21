@@ -151,7 +151,8 @@ dependencies = [
 [[package]]
 name = "aws-lc-sys"
 version = "0.47.0"
-source = "git+https://github.com/MattJackson/aws-lc-sys?rev=3469edb189e0cc2fab40e88f551713a828a5d867#3469edb189e0cc2fab40e88f551713a828a5d867"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
 dependencies = [
  "cc",
  "cmake",
@@ -360,9 +361,7 @@ dependencies = [
  "busbar-plugin-abi",
  "flate2",
  "hex",
- "olpc-cjson",
  "serde",
- "sonic-rs",
  "tar",
  "time",
 ]
@@ -539,6 +538,7 @@ dependencies = [
  "rustls-pki-types",
  "syn 2.0.117",
  "tracing",
+ "x509-cert",
  "zeroize",
 ]
 
@@ -720,10 +720,13 @@ dependencies = [
  "base64 0.22.1",
  "busbar-crypto",
  "busbar-ffi",
+ "busbar-json",
  "busbar-secure",
  "crossbeam-queue",
  "hex",
+ "hyper",
  "percent-encoding",
+ "serde",
  "zerocopy",
  "zeroize",
 ]
@@ -760,11 +763,9 @@ dependencies = [
  "libc",
  "libloading",
  "log",
- "olpc-cjson",
  "rustix",
  "serde",
  "serde_json",
- "sonic-rs",
  "stats_alloc",
  "syn 2.0.117",
  "tar",
@@ -786,6 +787,7 @@ dependencies = [
  "axum",
  "busbar-contract",
  "busbar-core-admin",
+ "busbar-core-connector",
  "busbar-ffi",
  "busbar-kernel",
  "busbar-plugin-abi",
@@ -1104,7 +1106,8 @@ dependencies = [
 [[package]]
 name = "dunce"
 version = "1.0.5"
-source = "git+https://github.com/MattJackson/dunce?rev=bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d#bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dyn-clone"
@@ -1432,7 +1435,7 @@ dependencies = [
 [[package]]
 name = "h2"
 version = "0.4.20"
-source = "git+https://github.com/MattJackson/h2?rev=e5609a5e5dff1cccf43ff0e11c7cd758884dbe83#e5609a5e5dff1cccf43ff0e11c7cd758884dbe83"
+source = "git+https://github.com/MattJackson/h2?rev=345627cc8d7616135be7662cb02dbe020053a0cb#345627cc8d7616135be7662cb02dbe020053a0cb"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -1445,6 +1448,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -1552,7 +1556,7 @@ dependencies = [
 [[package]]
 name = "hyper"
 version = "1.12.0"
-source = "git+https://github.com/MattJackson/hyper?rev=ba66651802c4aa70a709cfde732600e4f9bd488e#ba66651802c4aa70a709cfde732600e4f9bd488e"
+source = "git+https://github.com/MattJackson/hyper?rev=9847bcc20dd22134cbc288d783ed4844b57a2078#9847bcc20dd22134cbc288d783ed4844b57a2078"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -1568,6 +1572,7 @@ dependencies = [
  "smallvec",
  "tokio",
  "want",
+ "zeroize",
 ]
 
 [[package]]
@@ -1651,7 +1656,8 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 [[package]]
 name = "jobserver"
 version = "0.1.35"
-source = "git+https://github.com/MattJackson/jobserver-rs?rev=fbe3efc1acc11add04854cc093f97876e439e129#fbe3efc1acc11add04854cc093f97876e439e129"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -2063,16 +2069,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
 dependencies = [
  "asn1-rs",
-]
-
-[[package]]
-name = "olpc-cjson"
-version = "0.1.4"
-source = "git+https://github.com/MattJackson/olpc-cjson?rev=0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e#0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e"
-dependencies = [
- "serde",
- "sonic-rs",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -3170,11 +3166,10 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "tungstenite"
 version = "0.29.0"
-source = "git+https://github.com/MattJackson/tungstenite-rs?rev=893a21f1f98011a2665840231330c473836c9a0a#893a21f1f98011a2665840231330c473836c9a0a"
+source = "git+https://github.com/MattJackson/tungstenite-rs?rev=357a1896b7bb87f4c446262d0cb48272de8c0c46#357a1896b7bb87f4c446262d0cb48272de8c0c46"
 dependencies = [
  "bytes",
  "log",
- "rand",
  "thiserror",
 ]
 

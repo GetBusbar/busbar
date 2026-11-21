@@ -234,6 +234,7 @@ impl<N: Needs> State<N> {
             Op::Clock(_) => proxy.clock(&mut drv, Mono::NONE, req).await,
         }
         .map_err(|e| call_failure(e, commit))?;
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::StoreRoundTrip);
         let answer = answer.answer();
         if let Some(e) = port_error(&answer, inst) {
             tracing::warn!(plugin = %inst.identity, instance = %inst.name, error = ?e, "store call not answered OK");
@@ -286,6 +287,7 @@ fn caller(inst: &Instance) -> Caller<'_> {
         deadline: Instant::now() + timeout,
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: inst.limits,
     }
 }

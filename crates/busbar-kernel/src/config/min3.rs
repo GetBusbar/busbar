@@ -33,6 +33,8 @@ pub struct Min3Config {
     pub issued_kinds: BTreeMap<Box<str>, BTreeSet<Box<str>>>,
     /// The checked core-owned `auth.verdict_cache` policy (IF §12.28).
     pub verdict_cache: crate::auth::verdicts::VerdictPolicy,
+    /// The checked `auth.one_time_tokens` bounds on unused one-time tokens.
+    pub ticket_caps: crate::auth::native_ticket::TicketCaps,
     /// `identity-providers.<name>.provisioning`, by configured auth instance name (IF §12.29).
     pub provisioning: BTreeMap<Box<str>, ProvisioningCfg>,
     /// `<kind>.<name>.insecure_transport`, by (kind section, configured instance name) (TRANSPORT-SECURITY-POLICY
@@ -42,58 +44,146 @@ pub struct Min3Config {
     /// operator's explicit effective chain of one plane route, by (plane instance, route id), in the
     /// order written. Checked against the opened auth instances where routes are assembled.
     pub route_auth_instances: RouteAuthInstances,
+    /// `<plane instance>.routes.<id>.audience` (D6, DESIGN-REFINE §17): the RFC 8707 resource a route is
+    /// bound to, by (plane instance, route id); the only place core reads a plane's audience from. A
+    /// plane's migrate states an older audience word here (a legacy root it adopts).
+    pub route_audiences: RouteAudiences,
+    /// The top-level `trust:` approvals (IF §12.10 TRUST_APPROVAL, §12.14), each read by the one reader of an
+    /// approval ([`crate::trust::plane_book::approval_entry`]): by plane section key, then configured upstream.
+    /// What the boot admits each plane instance's counterparties with. Public material, never logged.
+    pub trust: TrustEntries,
+}
+
+/// `trust.<section key>.<upstream>` approvals, judged.
+pub type TrustEntries = BTreeMap<String, BTreeMap<String, crate::trust::section::TrustEntry>>;
+
+/// `trust.<section>`'s approvals as the document carries them, each read by
+/// [`crate::trust::plane_book::approval_entry`] (its refusal verbatim).
+///
+/// # Errors
+/// The first approval the reader refuses.
+pub fn trust_entries(
+    section: &str,
+    approvals: &BTreeMap<String, YamlValue>,
+) -> Result<BTreeMap<String, crate::trust::section::TrustEntry>, String> {
+    approvals
+        .iter()
+        .map(|(upstream, written)| {
+            let at = format!("trust.{section}.{upstream}");
+            let value =
+                json::to_value(written).map_err(|_| format!("`{at}` is not a trust approval"))?;
+            Ok((
+                upstream.clone(),
+                crate::trust::plane_book::approval_entry(&at, &value)?,
+            ))
+        })
+        .collect()
+}
+
+fn parse_trust(deploy: &DeployCfg) -> Result<TrustEntries, Vec<String>> {
+    let mut out = TrustEntries::new();
+    let mut refused = Vec::new();
+    for (section, approvals) in &deploy.trust {
+        match trust_entries(section, approvals) {
+            Ok(entries) => {
+                out.insert(section.clone(), entries);
+            }
+            Err(why) => refused.push(why),
+        }
+    }
+    if refused.is_empty() {
+        Ok(out)
+    } else {
+        Err(refused)
+    }
 }
 
 /// `routes.<id>.auth_instances` by (plane instance name, route id).
 pub type RouteAuthInstances = BTreeMap<(Box<str>, u32), Vec<Box<str>>>;
 
-/// One `routes.<id>` entry as written: only `auth_instances` is core's today.
+/// `routes.<id>.audience` by (plane instance name, route id).
+pub type RouteAudiences = BTreeMap<(Box<str>, u32), Box<str>>;
+
+/// One `routes.<id>` entry as written: core's two route keys, each optional.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RouteKeys {
-    auth_instances: Vec<String>,
+    #[serde(default)]
+    auth_instances: Option<Vec<String>>,
+    #[serde(default)]
+    audience: Option<String>,
+}
+
+/// The top-level key plane instance `instance`'s section is written under (its root term, DESIGN-REFINE
+/// G2): what a refusal's path names.
+fn section_key<'a>(deploy: &'a DeployCfg, instance: &'a str) -> &'a str {
+    deploy
+        .grammar
+        .get()
+        .map_or(instance, |grammar| grammar.section_key_of(instance))
 }
 
 /// Parses every plane section's lifted `routes` ([`super::DeployCfg::plane_routes`]): a map of route id
-/// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...] }`, at least one name, no
-/// repeats. Whether each name is an opened auth instance that reads the route's credential header is
-/// judged where the routes are assembled, against the instances actually opened.
-fn parse_route_auth_instances(deploy: &DeployCfg) -> Result<RouteAuthInstances, Vec<String>> {
+/// (a decimal route number) to `{ auth_instances: [<auth instance name>, ...], audience: <uri> }`, each
+/// key optional. A written `auth_instances` names at least one instance, no repeats; whether each name is
+/// an opened auth instance that reads the route's credential header is judged where the routes are
+/// assembled, against the instances actually opened. A written `audience` is an RFC 8707 resource
+/// indicator ([`super::prepass::is_resource_indicator`]): an audience no token can name is refused, never
+/// served unbound.
+fn parse_plane_routes(
+    deploy: &DeployCfg,
+) -> Result<(RouteAuthInstances, RouteAudiences), Vec<String>> {
     let mut out = RouteAuthInstances::new();
+    let mut audiences = RouteAudiences::new();
     let mut refused = Vec::new();
     for (plane, written) in &deploy.plane_routes {
+        // A refusal names the path the operator wrote: the plane's section key.
+        let key = section_key(deploy, plane);
         let routes: BTreeMap<String, RouteKeys> =
             match busbar_contract::yaml::from_value(written.clone()) {
                 Ok(routes) => routes,
                 Err(error) => {
-                    refused.push(format!("{plane}.routes: {error}"));
+                    refused.push(format!("{key}.routes: {error}"));
                     continue;
                 }
             };
         for (id, keys) in routes {
             let Ok(route) = id.parse::<u32>() else {
-                refused.push(format!("{plane}.routes.{id}: a route id is a route number"));
+                refused.push(format!("{key}.routes.{id}: a route id is a route number"));
                 continue;
             };
-            let mut names: Vec<Box<str>> = Vec::with_capacity(keys.auth_instances.len());
-            for name in keys.auth_instances {
+            if let Some(audience) = keys.audience {
+                if super::prepass::is_resource_indicator(&audience) {
+                    audiences.insert((plane.as_str().into(), route), audience.into_boxed_str());
+                } else {
+                    refused.push(format!(
+                        "{key}.routes.{id}.audience must be an absolute http(s) URI naming a host, \
+                         with no fragment (RFC 8707 section 2)"
+                    ));
+                }
+            }
+            let Some(written) = keys.auth_instances else {
+                continue;
+            };
+            let mut names: Vec<Box<str>> = Vec::with_capacity(written.len());
+            for name in written {
                 if names.iter().any(|known| **known == *name) {
                     refused.push(format!(
-                        "{plane}.routes.{id}.auth_instances names '{name}' twice"
+                        "{key}.routes.{id}.auth_instances names '{name}' twice"
                     ));
                 }
                 names.push(name.into_boxed_str());
             }
             if names.is_empty() {
                 refused.push(format!(
-                    "{plane}.routes.{id}.auth_instances must name at least one auth instance"
+                    "{key}.routes.{id}.auth_instances must name at least one auth instance"
                 ));
             }
             out.insert((plane.as_str().into(), route), names);
         }
     }
     if refused.is_empty() {
-        Ok(out)
+        Ok((out, audiences))
     } else {
         Err(refused)
     }
@@ -106,9 +196,12 @@ impl Default for Min3Config {
             unknown_key_refresh_s: 30,
             issued_kinds: BTreeMap::new(),
             verdict_cache: Default::default(),
+            ticket_caps: Default::default(),
             provisioning: BTreeMap::new(),
             insecure_transport: BTreeMap::new(),
             route_auth_instances: BTreeMap::new(),
+            route_audiences: BTreeMap::new(),
+            trust: BTreeMap::new(),
         }
     }
 }
@@ -212,7 +305,8 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
     let insecure_transport = kept(parse_insecure_transport(deploy), &mut refused);
     let provisioning = kept(parse_provisioning(deploy), &mut refused);
     let issued_kinds = kept(parse_issued_kinds(deploy), &mut refused);
-    let route_auth_instances = kept(parse_route_auth_instances(deploy), &mut refused);
+    let (route_auth_instances, route_audiences) = kept(parse_plane_routes(deploy), &mut refused);
+    let trust = kept(parse_trust(deploy), &mut refused);
     let outbound = kept(
         deploy
             .auth
@@ -231,6 +325,15 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
             .map_err(|why| vec![why.to_owned()]),
         &mut refused,
     );
+    let ticket_caps = kept(
+        deploy
+            .auth
+            .as_ref()
+            .map_or_else(Default::default, |auth| auth.one_time_tokens)
+            .resolve()
+            .map_err(|why| vec![why.to_owned()]),
+        &mut refused,
+    );
     if !refused.is_empty() {
         return Err(refused);
     }
@@ -243,9 +346,12 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
             .max(5),
         issued_kinds,
         verdict_cache,
+        ticket_caps,
         provisioning,
         insecure_transport,
         route_auth_instances,
+        route_audiences,
+        trust,
     })
 }
 
@@ -291,7 +397,7 @@ struct Block<'a> {
     section: &'a str,
     /// The configured instance name (`store` for the one store).
     name: &'a str,
-    /// The block's path in the file, as a refusal names it (`store`, `secrets.vault`).
+    /// The block's path in the file, as a refusal names it (`store`, `secrets.<module>`).
     path: String,
     insecure_transport: Option<&'a YamlValue>,
 }
@@ -341,11 +447,28 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             insecure_transport: def.insecure_transport.as_ref(),
         });
     }
+    // A provider's own acceptance is that of the outbound auth binding core opens for it (`<p>-outbound`),
+    // keyed (`providers`, `<p>`); its loopback-only rule needs the resolved `token_url`
+    // ([`provider_acceptance_refusal`]).
+    let mut providers: Vec<_> = deploy
+        .providers
+        .iter()
+        .filter_map(|(name, def)| Some((name.as_str(), def.insecure_transport.as_ref()?)))
+        .collect();
+    providers.sort_by_key(|(name, _)| *name);
+    for (name, written) in providers {
+        out.push(Block {
+            section: PROVIDERS_SECTION,
+            name,
+            path: format!("providers.{name}"),
+            insecure_transport: Some(written),
+        });
+    }
     for (name, written) in &deploy.plane_insecure_transport {
         out.push(Block {
             section: name.as_str(),
             name: name.as_str(),
-            path: name.clone(),
+            path: section_key(deploy, name).to_owned(),
             insecure_transport: Some(written),
         });
     }
@@ -634,6 +757,44 @@ fn insecure_transport_of(path: &str, value: &YamlValue) -> Result<InsecureTransp
     insecure_transport_at(&format!("{path}.insecure_transport"), value)
 }
 
+/// The section word a provider's own `insecure_transport` is keyed by in [`InsecureTransportMap`]: (`providers`,
+/// `<p>`), the acceptance of the outbound auth binding core opens for provider `<p>` (`<p>-outbound`).
+pub const PROVIDERS_SECTION: &str = "providers";
+
+/// LOOPBACK ONLY: the refusal of `providers.<name>.insecure_transport` unless the provider's effective
+/// `token_url` (the entry's own over its catalog's) names a loopback host. The acceptance exists for a token
+/// endpoint served in plaintext on the node's own host; plaintext toward any other host is never accepted for
+/// it, whatever the entry says (docs/configuration.md "The plaintext rule"). Loopback is a loopback address
+/// literal (127.0.0.0/8, `::1`, an IPv4-mapped loopback) or `localhost`, read on the URL; the connector judges
+/// the located address again at every dial and sends the credential in clear to loopback alone.
+#[must_use]
+pub fn provider_acceptance_refusal(name: &str, token_url: Option<&str>) -> Option<String> {
+    let at = format!("providers.{name}.insecure_transport");
+    let Some(url) = token_url else {
+        return Some(format!(
+            "BUSBAR-3163: {at} is set, but the provider has no token_url: the acceptance is only for the \
+             provider's own token endpoint on a loopback host. Remove {at}"
+        ));
+    };
+    let loopback = busbar_contract::net::url_host(url).is_some_and(|host| {
+        let host = host.strip_suffix('.').unwrap_or(&host);
+        host.eq_ignore_ascii_case("localhost")
+            || busbar_contract::net::host_ip(host).is_some_and(|ip| match ip {
+                std::net::IpAddr::V4(v4) => v4.is_loopback(),
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                }
+            })
+    });
+    (!loopback).then(|| {
+        format!(
+            "BUSBAR-3163: {at} is set, but the provider's token_url is not on a loopback host: plaintext is \
+             accepted for a provider's token endpoint on loopback only (127.0.0.0/8, ::1, localhost), never \
+             toward another host. Serve the token endpoint over verified TLS and remove {at}"
+        )
+    })
+}
+
 /// One acceptance object as written at `at`, its full key (`<path>.insecure_transport`, or a root listener's
 /// `listen_insecure_transport`): the keys and the `accept` words are judged here so each refusal names its key,
 /// then [`InsecureTransportDoc::resolve_at`] judges the list and the reason.
@@ -863,6 +1024,223 @@ impl InsecureTransport {
     }
 }
 
+/// One instance acceptance as a generation build announces it (policy §4 "Visibility"): its BUSBAR-3162 line
+/// and the resource of its `config.insecure_transport_accepted` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announced {
+    /// `<kind>:<instance>:accept=<words>`, as a plane seat's row is `plane:<instance>:accept=<words>`.
+    pub resource: String,
+    /// The BUSBAR-3162 warning line ([`InsecureTransport::warning_line`]).
+    pub line: String,
+}
+
+/// The section words whose acceptances [`instance_acceptances`] announces, each with the kind word its audit
+/// row names. A plane's section word is its instance name, so a plane is never one of these: its seat
+/// announces it with the upstreams it dials (`plane_seats::audit_acceptance`).
+const ANNOUNCED_SECTIONS: [(&str, &str); 6] = [
+    ("store", "store"),
+    ("secrets", "secret"),
+    ("identity-providers", "identity-provider"),
+    ("hooks", "hook"),
+    ("export", "export"),
+    (PROVIDERS_SECTION, "provider"),
+];
+
+/// Every acceptance of a store, secret, identity-provider, hook, export or provider instance in `cfg`, in key
+/// order. The destinations are what the instance declares at check (its ENDPOINT records, judged there); a
+/// provider's is its token endpoint, never printed as a URL.
+#[must_use]
+pub fn instance_acceptances(cfg: &super::RootCfg) -> Vec<Announced> {
+    const DECLARED: &str = "every destination the instance declares";
+    const UNKNOWN: &str = "unknown";
+    cfg.min3
+        .insecure_transport
+        .iter()
+        .filter_map(|((section, name), accepted)| {
+            let (_, kind) = ANNOUNCED_SECTIONS
+                .iter()
+                .find(|(word, _)| *word == &**section)?;
+            let name = &**name;
+            let (path, module, dests) = match *kind {
+                "store" => (
+                    "store".to_owned(),
+                    cfg.store.as_ref().map(|store| store.module.as_str()),
+                    DECLARED,
+                ),
+                "secret" => (
+                    format!("secrets.{name}"),
+                    cfg.secrets.get(name).map(|secret| secret.module.as_str()),
+                    DECLARED,
+                ),
+                "identity-provider" => (
+                    format!("identity-providers.{name}"),
+                    cfg.identity_providers
+                        .get(name)
+                        .map(|provider| provider.module.as_str()),
+                    DECLARED,
+                ),
+                "hook" => (
+                    format!("hooks.{name}"),
+                    cfg.hooks.get(name).map(|hook| hook.plugin.as_str()),
+                    DECLARED,
+                ),
+                "export" => (
+                    format!("export.{name}"),
+                    cfg.export_defs.get(name).map(|def| def.module.as_str()),
+                    DECLARED,
+                ),
+                _ => (
+                    format!("providers.{name}"),
+                    cfg.providers
+                        .get(name)
+                        .and_then(|provider| provider.auth.as_ref())
+                        .map(super::providers::ProviderAuth::as_str),
+                    "the provider's token endpoint (token_url)",
+                ),
+            };
+            Some(Announced {
+                resource: format!("{kind}:{name}:accept={}", accepted.accept_words().join(",")),
+                line: accepted.warning_line(&path, module.unwrap_or(UNKNOWN), &[dests.to_owned()]),
+            })
+        })
+        .collect()
+}
+
+/// A generation build (every boot and every kept reload): each [`instance_acceptances`] row is logged as its
+/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is.
+pub fn announce_instances(cfg: &super::RootCfg) {
+    for one in instance_acceptances(cfg) {
+        tracing::warn!("{}", one.line);
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_ACCEPTED,
+            &one.resource,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+}
+
+/// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook
+/// attachment table (DESIGN-REVIEW M4).
+pub type RegistrationHooks = BTreeMap<String, Vec<String>>;
+
+/// Take each registration's own `hooks:` off a plane's block, at every member of the plane's
+/// declared registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`), as the document is
+/// read and so before the plane's schema, `check` and `open` see the block. A list of bare hook
+/// names is returned keyed `<term>/<member>`; any other shape, an empty name, a dotted name or a
+/// name reaching onto another section (`sections`) is refused, never dropped. A member writing no
+/// `hooks` attaches nothing.
+pub fn lift_registration_hooks(
+    term: &str,
+    bag: &mut YamlValue,
+    pointers: &[&str],
+    sections: &[&'static str],
+) -> Result<RegistrationHooks, Vec<String>> {
+    use busbar_contract::section::REGISTRATION_HOOKS_KEY as HOOKS;
+    use busbar_contract::yaml::MappingExt as _;
+    let mut attached = RegistrationHooks::new();
+    let mut refused = Vec::new();
+    for pointer in pointers {
+        let Some(parent) = registration_parent(pointer) else {
+            refused.push(format!(
+                "{term}{pointer}: a registration path is an RFC 6901 pointer ending in its only `*`"
+            ));
+            continue;
+        };
+        let Some(members) = parent
+            .iter()
+            .try_fold(&mut *bag, |node, token| node.get_mut(token.as_str()))
+            .and_then(ValueExt::as_mapping_mut)
+        else {
+            continue;
+        };
+        for (member, entry) in members.iter_mut() {
+            let Some(member) = member.as_str() else {
+                continue;
+            };
+            let at = format!("{term}{}/{}", parent_text(&parent), escaped(member));
+            let Some(written) = entry.as_mapping_mut().and_then(|e| e.remove_key(HOOKS)) else {
+                continue;
+            };
+            let names = match written.as_sequence() {
+                Some(list) => list
+                    .iter()
+                    .map(|name| name.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>(),
+                None => None,
+            };
+            let Some(names) = names else {
+                refused.push(format!(
+                    "{at}: `{HOOKS}:` must be a list of hook names from the top-level `{HOOKS}:` map"
+                ));
+                continue;
+            };
+            let mut ok = true;
+            for name in &names {
+                if let Err(why) =
+                    super::plane_sections::refuse_cross_plane_reference(&at, name, sections)
+                {
+                    refused.push(why);
+                    ok = false;
+                }
+            }
+            let key = format!("{term}/{member}");
+            match attached.entry(key) {
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    refused.push(format!("{at}: `{member}` is registered twice in `{term}`"));
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    if ok && !names.is_empty() {
+                        slot.insert(names);
+                    }
+                }
+            }
+        }
+    }
+    if refused.is_empty() {
+        Ok(attached)
+    } else {
+        Err(refused)
+    }
+}
+
+/// The decoded tokens above a registration pointer's final `*`, or `None` when it is not one.
+fn registration_parent(pointer: &str) -> Option<Vec<String>> {
+    let mut tokens = pointer
+        .strip_prefix('/')?
+        .split('/')
+        .map(|token| {
+            let mut decoded = String::new();
+            let mut chars = token.chars();
+            while let Some(c) = chars.next() {
+                decoded.push(if c == '~' {
+                    match chars.next()? {
+                        '0' => '~',
+                        '1' => '/',
+                        _ => return None,
+                    }
+                } else {
+                    c
+                });
+            }
+            Some(decoded)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (tokens.pop()? == "*" && !tokens.iter().any(|t| t == "*")).then_some(tokens)
+}
+
+fn escaped(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+fn parent_text(tokens: &[String]) -> String {
+    tokens.iter().map(|t| format!("/{}", escaped(t))).collect()
+}
+
 #[cfg(test)]
 #[path = "tests/min3_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/registration_hooks_lifted.rs"]
+mod registration_hooks_lifted;

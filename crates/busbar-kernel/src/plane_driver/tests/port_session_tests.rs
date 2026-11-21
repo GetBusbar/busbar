@@ -211,6 +211,7 @@ fn an_unadmitted_resource_echo_cannot_be_ignored_in_request() {
 fn unadmitted_attempt_records_cannot_release_an_answer_prefix() {
     for record in [It::AttemptUsage, It::SelectedResource] {
         let script = Script {
+            classes: declared(&["tokens"]),
             request: vec![
                 It::Emit(1, b"held"),
                 It::Usage("tokens", 3, 0, SRC_REPORTED),
@@ -273,6 +274,7 @@ fn the_actual_resource_echo_is_retained_on_exchange_zero() {
 #[test]
 fn an_unsolicited_upstream_echo_releases_neither_emits_nor_usage() {
     let script = Script {
+        classes: declared(&["requests"]),
         upstream_items: Mutex::new(VecDeque::from([vec![
             It::Emit(5, b"must stay private"),
             It::Usage("requests", 3, 0, SRC_REPORTED),
@@ -836,6 +838,82 @@ fn a_trailers_only_answer_has_a_head_then_trailers_and_no_body() {
     assert_eq!(first.client.len(), 3);
 }
 
+/// PROOF-093-D:181 (cut-root/TESTS.tsv:78, owed by P095): an answer whose closing fields are folded
+/// into its head (the plane writes them as head fields and writes no TRAILERS) is a head and its end:
+/// core adds no `trailer` field to the head and hands out no trailers item, so nothing advertises a
+/// trailer block the answer never sends. The same fields after TRAILERS are the trailer block.
+#[test]
+fn folded_closing_fields_do_not_advertise_a_trailer_block() {
+    let folded = Script {
+        request: vec![
+            It::Respond(200),
+            It::Header("content-type", b"application/test-framed"),
+            It::Header("x-retained", b"head-value"),
+            It::Header("frame-status", b"5"),
+            It::Header("frame-details", b"details"),
+            It::End,
+        ],
+        ..Script::default()
+    };
+    let fx = Emitted::default();
+    let (_, first) = Task::begin(&folded, &req(), b"", &fx).unwrap();
+    assert_eq!(
+        first.client,
+        vec![
+            ToClient::Head {
+                status: 200,
+                fields: vec![
+                    (
+                        b"content-type".to_vec(),
+                        b"application/test-framed".to_vec()
+                    ),
+                    (b"x-retained".to_vec(), b"head-value".to_vec()),
+                    (b"frame-status".to_vec(), b"5".to_vec()),
+                    (b"frame-details".to_vec(), b"details".to_vec()),
+                ],
+            },
+            ToClient::End,
+        ],
+        "the folded closing fields ride the head; no trailers item and no body follow"
+    );
+    let ToClient::Head { fields, .. } = &first.client[0] else {
+        unreachable!("the first item is the head");
+    };
+    assert!(
+        !fields
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(b"trailer")),
+        "core advertises no trailer block for an answer that sends none"
+    );
+
+    // The neighbour: the same closing fields after TRAILERS are the answer's trailer block.
+    let trailing = Script {
+        request: vec![
+            It::Respond(200),
+            It::Header("content-type", b"application/test-framed"),
+            It::Trailers,
+            It::Header("frame-status", b"5"),
+            It::End,
+        ],
+        ..Script::default()
+    };
+    let (_, first) = Task::begin(&trailing, &req(), b"", &fx).unwrap();
+    assert_eq!(
+        first.client,
+        vec![
+            ToClient::Head {
+                status: 200,
+                fields: vec![(
+                    b"content-type".to_vec(),
+                    b"application/test-framed".to_vec()
+                )],
+            },
+            ToClient::Trailers(vec![(b"frame-status".to_vec(), b"5".to_vec())]),
+            ToClient::End,
+        ]
+    );
+}
+
 #[test]
 fn an_emit_reaches_its_effect_in_sink_order_and_is_not_a_client_item() {
     let script = Script {
@@ -985,6 +1063,7 @@ fn target() -> TargetIn<'static> {
 #[test]
 fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
     let script = Script {
+        classes: declared(&[TOKENS]),
         request: vec![It::Usage(TOKENS, 5, 0, SRC_REPORTED)],
         end: vec![
             It::Usage(TOKENS, 9, 0, SRC_REPORTED),
@@ -1008,6 +1087,44 @@ fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
     assert_eq!(kept, vec![(9, SRC_REPORTED), (2, SRC_ESTIMATED)]);
 }
 
+/// The usage classes a scripted plane declares at describe (unit 0: no attempt-usage rule applies).
+fn declared(classes: &[&str]) -> Vec<busbar_ports::plane::UsageClass> {
+    classes
+        .iter()
+        .map(|class| busbar_ports::plane::UsageClass {
+            class: (*class).into(),
+            unit: 0,
+            expected_units: None,
+        })
+        .collect()
+}
+
+/// NEEDS 142 (SECURITY: a plugin may not grow a session's kept usage without limit): a session keeps only the
+/// classes its plane declared at describe. A well-formed class the plane never declared is refused on the first
+/// answer that states it, before any forward and whether or not a unit was selected; it is never kept, so the
+/// kept set is bounded by the declaration. A plane that declared no class may keep none.
+#[test]
+fn a_usage_of_a_class_the_plane_did_not_declare_is_refused_and_never_kept() {
+    for classes in [declared(&[TOKENS]), Vec::new()] {
+        let script = Script {
+            classes,
+            request: vec![It::Usage("requests", 1, 0, SRC_REPORTED)],
+            ..Script::default()
+        };
+        let fx = Emitted::default();
+        let err = Task::begin(&script, &req(), b"", &fx).err().unwrap();
+        assert!(
+            matches!(
+                err,
+                SessionError::Violation(Violation::Usage(UsageInvalid::Class))
+            ),
+            "{err:?}"
+        );
+        assert!(fx.0.lock().unwrap().is_empty());
+        assert!(script.dropped.load(Ordering::SeqCst));
+    }
+}
+
 #[test]
 fn a_usage_the_session_may_not_keep_ends_it() {
     for (item, why) in [
@@ -1016,6 +1133,7 @@ fn a_usage_the_session_may_not_keep_ends_it() {
         (It::Usage(TOKENS, 1, 0, 9), UsageInvalid::Source),
     ] {
         let script = Script {
+            classes: declared(&[TOKENS]),
             request: vec![item],
             ..Script::default()
         };
@@ -1158,5 +1276,382 @@ fn audit_rows_are_kept_in_order_and_a_row_with_no_verdict_or_action_is_refused()
             Task::begin(&script, &req(), b"", &fx).err().unwrap(),
             SessionError::Violation(Violation::BadAudit)
         ));
+    }
+}
+
+/// PROOF-093-C:138 (cut/TESTS.tsv:509, owed by P095): the plane tick of a served instance
+/// (`PortSeat::tick_task`, port.rs, the plane's declared D_TICK_S) calls `admin(ADMIN_TICK)` once
+/// every period, the first one period after the plane opened; a plane that declares no period, or a
+/// period of 0, is never ticked (its tick task returns at once).
+mod ticks {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use busbar_contract::kinds::codes::KindCode;
+    use busbar_contract::services::Caller;
+    use busbar_plugin_abi::fail::FaultReason;
+    use busbar_plugin_abi::host_side::caller::BoxFut;
+    use busbar_plugin_abi::plane::{ADMIN_TICK, AUTH_PUBLIC};
+    use busbar_ports::plane::{
+        PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+    };
+    use busbar_ports::{CallCx, PortError};
+
+    use crate::host_services::KernelServices;
+    use crate::plane_driver::port::{PortDriver, PortSeat};
+    use crate::plane_driver::port_intents::{IntentHost, Looked, Namespace};
+    use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
+    use crate::push::StorePushQueue;
+    use crate::refusal::CoreRefusals;
+    use crate::retry::{Retry, RetryPolicy, RetrySite};
+
+    fn refused() -> PortError {
+        PortError::Refused {
+            code: 1,
+            text: "refused".into(),
+            error: None,
+        }
+    }
+
+    /// A plane that declares `tick_s` and counts the ticks it is called with (its tick answers no
+    /// record: nothing is pushed, nothing is emitted).
+    struct Ticking {
+        routes: [RouteInfo; 1],
+        tick_s: Option<u64>,
+        ticks: AtomicUsize,
+    }
+
+    impl PlanePort for Ticking {
+        fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
+            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+        }
+        fn routes(&self) -> &[RouteInfo] {
+            &self.routes
+        }
+        fn dialects(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn usage_classes(&self) -> &[UsageClass] {
+            &[]
+        }
+        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+            Default::default()
+        }
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn tick_s(&self) -> Option<u64> {
+            self.tick_s
+        }
+        fn admin_openapi(&self) -> Option<&str> {
+            None
+        }
+        fn charge(&self, _: FaultReason) {}
+        fn request(
+            &self,
+            _: &PlaneIn<'_>,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<PlaneSession, PortError> {
+            Err(refused())
+        }
+        fn upstream(
+            &self,
+            _: &mut PlaneSession,
+            _: &TargetIn<'_>,
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn piece(
+            &self,
+            _: &mut PlaneSession,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn rewrite(
+            &self,
+            _: &mut PlaneSession,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn end(&self, _: PlaneSession, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn render(
+            &self,
+            _: &PlaneIn<'_>,
+            _: u32,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn probe(
+            &self,
+            _: &TargetIn<'_>,
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<PlaneSession, PortError> {
+            Err(refused())
+        }
+        fn demux(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: &mut dyn FnMut(PlaneOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn admin<'a>(
+            &'a self,
+            _: CallCx,
+            op: u32,
+            _: &'a [u8],
+        ) -> BoxFut<'a, Result<Vec<u8>, PortError>> {
+            if op == ADMIN_TICK {
+                self.ticks.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { Ok(Vec::new()) });
+            }
+            Box::pin(async { Err(refused()) })
+        }
+    }
+
+    /// A host with no store: a tick here states no intent.
+    struct NoIntents;
+
+    impl IntentHost for NoIntents {
+        fn lookup<'a>(
+            &'a self,
+            _: Scope,
+            _: u32,
+            _: u32,
+            _: &'a [u8],
+            _: &'a mut Looked,
+        ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn store<'a>(
+            &'a self,
+            _: Scope,
+            _: u32,
+            _: u64,
+            _: &'a [u8],
+            _: &'a [u8],
+        ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn commit<'a>(
+            &'a self,
+            _: Scope,
+            _: &'a [CommitOp<'a>],
+        ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    }
+
+    /// The push queue's retry policy: never asked here (a tick that pushes nothing queues nothing).
+    struct NeverRetried;
+
+    impl RetryPolicy for NeverRetried {
+        fn next(&self, _: RetrySite, _: u32, _: &PortError) -> Retry {
+            Retry::Stop
+        }
+    }
+
+    fn seat(tick_s: Option<u64>) -> (PortSeat, Arc<Ticking>) {
+        let plane = Arc::new(Ticking {
+            routes: [RouteInfo {
+                route: 1,
+                methods: 1,
+                flags: 0,
+                auth: AUTH_PUBLIC,
+                pattern: "/ticks".into(),
+                cred_header: None,
+                resource_kinds: Default::default(),
+            }],
+            tick_s,
+            ticks: AtomicUsize::new(0),
+        });
+        let driver = PortDriver::new(
+            Arc::clone(&plane) as Arc<dyn PlanePort>,
+            Arc::new(KernelServices::new()),
+            Caller::for_test(Arc::from("ticking-plane"), KindCode::Plane),
+            Arc::new(CoreRefusals::new()),
+            &|_| None,
+        )
+        .unwrap();
+        let seat = PortSeat {
+            public_url: None,
+            image: Arc::new(
+                crate::plane_driver::image_identity::PlaneImageIdentity::new(
+                    "ticking-plane".into(),
+                    None,
+                )
+                .unwrap(),
+            ),
+            instance: "ticking-plane".into(),
+            request_routes: Arc::new(
+                crate::plane_driver::request_admission::RequestRoutes::new(
+                    "ticking-plane",
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            ),
+            channel_budget: crate::channels::budget::ChannelBudget::new().instance(),
+            driver: Arc::new(driver),
+            audience: None,
+            intents: Arc::new(NoIntents),
+            who: Namespace {
+                plugin: Arc::from("ticking-plane"),
+                name: Arc::from("ticking-plane"),
+                instance: 1,
+                slot: 1,
+            },
+            upstream: None,
+            carrier: None,
+        };
+        (seat, plane)
+    }
+
+    async fn queue() -> Arc<StorePushQueue> {
+        Arc::new(StorePushQueue::new(
+            crate::real_store::core().await,
+            Arc::new(NeverRetried),
+        ))
+    }
+
+    /// Sleeps `ms` on the paused clock, then lets the tick task run what came due.
+    async fn at(ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_driver_ticks_at_each_next_tick_and_stops_at_none() {
+        const PERIOD_MS: u64 = 5_000;
+        let (ticked, plane) = seat(Some(PERIOD_MS / 1_000));
+        let task = tokio::spawn(ticked.tick_task(queue().await));
+        // Nothing at the plane's opening: its first period starts then.
+        at(PERIOD_MS - 100).await;
+        assert_eq!(
+            plane.ticks.load(Ordering::SeqCst),
+            0,
+            "no tick before the first period has passed"
+        );
+        for period in 1..=4 {
+            at(200).await;
+            assert_eq!(
+                plane.ticks.load(Ordering::SeqCst),
+                period,
+                "one tick per period passed"
+            );
+            at(PERIOD_MS - 200).await;
+            assert_eq!(
+                plane.ticks.load(Ordering::SeqCst),
+                period,
+                "no second tick inside one period"
+            );
+        }
+        assert!(!task.is_finished(), "a ticking plane's task runs on");
+        task.abort();
+
+        for none in [None, Some(0)] {
+            let (silent, plane) = seat(none);
+            let task = tokio::spawn(silent.tick_task(queue().await));
+            at(PERIOD_MS * 10).await;
+            assert!(
+                task.is_finished(),
+                "a plane declaring {none:?} has no tick task: it returns at once"
+            );
+            assert_eq!(
+                plane.ticks.load(Ordering::SeqCst),
+                0,
+                "a plane declaring {none:?} is never ticked"
+            );
+        }
+    }
+}
+
+/// T_PROTOCOL (E01-NAMES, ARCH-E12): an exchange whose plane names a protocol word rides the carrier of the
+/// transport that declares the word (core's declared table, `config_validate::schemes`), never a word of core's
+/// own. No table is installed here, and the phase-1 bridge names no protocol, so every word is one no assigned
+/// transport declares: the exchange is UNCARRIED, never the default stream it was opened on. A word on an exchange
+/// opened on an explicit carrier, a second word, or a word with no exchange open did not read back.
+#[test]
+fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
+    use crate::config_validate::schemes::UNCARRIED;
+    use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT};
+
+    let fx = Emitted::default();
+    let run = |items: Vec<PlaneOut<'static>>| {
+        let mut answer = super::Answer::default();
+        let mut once = super::Once::default();
+        for out in items {
+            answer.take(&out, Origin::Upstream, &mut once, &fx);
+        }
+        answer.seal()
+    };
+    let opened = |carrier| PlaneOut::UpCarrier {
+        carrier,
+        outbound: 0,
+    };
+
+    let named = run(vec![
+        opened(CARRIER_DEFAULT),
+        PlaneOut::UpProtocol("x-proto"),
+        PlaneOut::UpMethod("GET"),
+        PlaneOut::UpPath("/session"),
+    ]);
+    assert_eq!(named.violation, None);
+    assert_eq!(named.exchanges.len(), 1);
+    assert_eq!(
+        named.exchanges[0].carrier, UNCARRIED,
+        "a word no transport declares is never dialled as the default stream"
+    );
+    assert_eq!(named.exchanges[0].method.as_deref(), Some("GET"));
+
+    for (what, items) in [
+        (
+            "a word on an explicit carrier",
+            vec![opened(CARRIER_DATAGRAM), PlaneOut::UpProtocol("x-proto")],
+        ),
+        (
+            "a second word",
+            vec![
+                opened(CARRIER_DEFAULT),
+                PlaneOut::UpProtocol("x-proto"),
+                PlaneOut::UpProtocol("x-proto"),
+            ],
+        ),
+        (
+            "a word with no exchange open",
+            vec![PlaneOut::UpProtocol("x-proto")],
+        ),
+    ] {
+        assert_eq!(
+            run(items).violation,
+            Some(Violation::BadRecords),
+            "{what} did not read back"
+        );
     }
 }

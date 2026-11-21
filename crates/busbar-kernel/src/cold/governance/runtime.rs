@@ -22,10 +22,20 @@ pub(crate) fn at_rest_envelope(prefix: &str, kid: &str, nonce: &[u8], sealed: &[
     format!("{prefix}{kid}:{}:{}", b64.encode(nonce), b64.encode(sealed))
 }
 
-/// `at_rest`: a refused kid, remembered once (at most the cap) and audited once.
+/// `at_rest`: a refused kid, remembered once (at most the cap) and audited once. Runs only when a
+/// sealed credential does not open (a refusal); true on the first sight of `kid`.
 #[cold]
-pub(crate) fn at_rest_refused_kid(seen: &mut std::collections::BTreeSet<String>, kid: &str) {
+pub(crate) fn at_rest_refused_kid(
+    seen: &std::sync::Mutex<std::collections::BTreeSet<String>>,
+    cap: usize,
+    kid: &str,
+) -> bool {
+    let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.contains(kid) || seen.len() >= cap {
+        return false;
+    }
     seen.insert(kid.to_owned());
+    true
 }
 
 /// `at_rest`: the audit resource naming a refused kid, at most the cap times per process.
@@ -59,30 +69,35 @@ pub(crate) fn mint_policy_ttl_refusal(requested_ttl_secs: u64, max: u64) -> Stri
     )
 }
 
-/// `mint_policy`: a mint of ALL pools under a pool-capped role ceiling, refused.
+/// `mint_policy`: an unbounded mint grant (every item of every kind) under a grant-capped role
+/// ceiling, refused. `allowed` lists each capped kind with its values.
 #[cold]
-pub(crate) fn mint_policy_all_pools_refusal(allowed: &dyn std::fmt::Display) -> String {
+pub(crate) fn mint_policy_all_grants_refusal(allowed: &dyn std::fmt::Display) -> String {
     format!(
-        "the mint requests ALL pools but the caller's role ceiling \
-         (auth.policy.mint_ceilings) allows only [{allowed}]; name an explicit subset"
+        "the mint requests every item of every kind, but the caller's role ceiling \
+         (auth.policy.mint_ceilings) allows only {allowed}; name each allowed_<root term> explicitly"
     )
 }
 
-/// `mint_policy`: a mint naming a pool outside the role ceiling, refused.
+/// `mint_policy`: a mint granting a scope kind the held role ceilings do not name, refused.
 #[cold]
-pub(crate) fn mint_policy_pool_refusal(pool: &str, allowed: &dyn std::fmt::Display) -> String {
+pub(crate) fn mint_policy_kind_refusal(kind: &str, allowed: &dyn std::fmt::Display) -> String {
     format!(
-        "pool '{pool}' is outside the caller's role mint ceiling \
-         (auth.policy.mint_ceilings allows [{allowed}])"
+        "the mint grants scopes of kind '{kind}', which the caller's role ceiling \
+         (auth.policy.mint_ceilings) does not allow; it allows only {allowed}"
     )
 }
 
-/// `mint_policy`: a mint granting non-pool scopes under a pool-capped role ceiling, refused.
+/// `mint_policy`: a mint naming a value of a kind outside the role ceiling, refused.
 #[cold]
-pub(crate) fn mint_policy_other_kinds_refusal(allowed: &dyn std::fmt::Display) -> String {
+pub(crate) fn mint_policy_value_refusal(
+    kind: &str,
+    value: &str,
+    allowed: &dyn std::fmt::Display,
+) -> String {
     format!(
-        "the mint grants scopes of a kind other than pools, but the caller's role \
-         ceiling (auth.policy.mint_ceilings) allows only the pools [{allowed}]"
+        "{kind} '{value}' is outside the caller's role mint ceiling \
+         (auth.policy.mint_ceilings allows {kind} [{allowed}])"
     )
 }
 

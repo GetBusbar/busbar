@@ -156,9 +156,9 @@ async fn application(
         settings.is_object(),
         "the actual Store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let mut document = serde_json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  }, "identity-providers": {},

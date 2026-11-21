@@ -8,7 +8,7 @@
 //! not, through the same core path; never the admin API. A plane that keeps state per caller (MCP
 //! sessions, A2A tasks) keys the anonymous caller's state by the server-issued handle: a session is
 //! reached only by presenting its id, and a foreign or guessed id is not found. A binding may grant
-//! the scope kinds the loaded plane images state (`allowed_agents`, `allowed_mcp_servers`) before
+//! the scope kinds the loaded plane images state (`allowed_agents`, `allowed_tools`) before
 //! any plane mounts, and a kind no loaded plane states stays refused.
 
 #![cfg(unix)]
@@ -30,10 +30,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, chat_answer, send, streams_section, Reply, Scripted, ADMISSION_STATUSES,
 };
-use serde_json::{json, Value};
 
 /// The operator's token, and its SHA-256 as the admin-tokens plugin's settings state it (the
 /// pair `mcp_open_front_door.rs` boots with).
@@ -44,7 +44,7 @@ const ADMIN_TOKEN_SHA256: &str = "d321b271cf1b9bdf54eb40c5011b7168a5e8ccb42cb18a
 /// the node also registers `other`, not granted). The two plane kinds are stated by the a2a and
 /// mcp images' routes (`agent`, `mcp_server`).
 const BINDING: &str =
-    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_mcp_servers: [probe] }";
+    "{ allowed_pools: [e2e], allowed_agents: [conformance-agent], allowed_tools: [probe] }";
 
 /// The MCP session revision the tests open, and the tool both registrations serve.
 const REVISION: &str = "2025-06-18";
@@ -102,11 +102,11 @@ fn ping_schema() -> Value {
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&String, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()
-            .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
+            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
             .collect();
         format!("{{{}}}", body.join(","))
     } else if let Some(items) = value.as_array() {
@@ -117,7 +117,7 @@ fn canonical(value: &Value) -> String {
     }
 }
 
-/// The approval digest of a tool (`tools.<server>.tools_allow.<tool>.schema_hash`), pinned by
+/// The approval digest of a tool (`trust.tools.<server>.items.<tool>`), pinned by
 /// qa_mcp_integrity's cross-language fixture.
 fn tool_digest(name: &str, description: &str, schema: &Value) -> String {
     let mut h = busbar_contract::crypto::Sha256::new();
@@ -212,15 +212,14 @@ fn serve_tool(
     if conn.read_exact(&mut body).is_err() {
         return;
     }
-    let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let req: Value = busbar_contract::json::parse_value(&body).unwrap_or_default();
     let id = req.get("id").cloned().unwrap_or_default();
     let answer = match req.get("method").and_then(Value::as_str) {
         Some("tools/list") => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{
             "name": TOOL, "description": TOOL_DESCRIPTION, "inputSchema": ping_schema(),
         }] } }),
         Some("tools/call") => {
-            let label = req
-                .pointer("/params/arguments/label")
+            let label = busbar_contract::json::pointer(&req, "/params/arguments/label")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
@@ -248,7 +247,8 @@ fn serve_tool(
 /// and two registrations of the one upstream, `probe` (granted) and `other` (not granted).
 fn mcp_sections(data: u16, upstream: &Upstream) -> String {
     let digest = tool_digest(TOOL, TOOL_DESCRIPTION, &ping_schema());
-    let ca = serde_json::to_string(&upstream.ca_pem).expect("a YAML-compatible PEM string");
+    let ca =
+        busbar_contract::json::to_string(&upstream.ca_pem).expect("a YAML-compatible PEM string");
     let registration = |name: &str| {
         format!(
             r#"  {name}:
@@ -261,17 +261,20 @@ fn mcp_sections(data: u16, upstream: &Upstream) -> String {
       ca_cert_pem: {ca}
     tools_allow:
       {TOOL}:
-        schema_hash: "{digest}"
         description: "{TOOL_DESCRIPTION}"
 "#,
             port = upstream.port,
             pin = upstream.pin,
         )
     };
+    let approval =
+        |name: &str| format!("    {name}:\n      items:\n        {TOOL}: \"{digest}\"\n");
     format!(
-        "mcp:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\ntools:\n{}{}",
+        "tools:\n  canonical_uri: \"http://127.0.0.1:{data}/mcp\"\n{}{}trust:\n  tools:\n{}{}",
         registration("probe"),
-        registration("other")
+        registration("other"),
+        approval("probe"),
+        approval("other")
     )
 }
 
@@ -285,7 +288,13 @@ fn write_config(
     upstream: &Scripted,
     binding: &str,
     extra: &str,
+    public_url: bool,
 ) -> PathBuf {
+    let public = if public_url {
+        format!("public_url: \"http://127.0.0.1:{data}\"\n")
+    } else {
+        String::new()
+    };
     std::fs::write(
         dir.join("providers.yaml"),
         format!(
@@ -305,8 +314,7 @@ listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" 
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_require_mtls: false
 store: {{module: memory}}
-public_url: "http://127.0.0.1:{data}"
-identity-providers:
+{public}identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
@@ -319,18 +327,17 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models:
-  test-model:
-    provider: mock
 pools:
+  models:
+    test-model:
+      provider: mock
   e2e:
     members:
       - {{ model: test-model }}
   other:
     members:
       - {{ model: test-model }}
-# The upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
-llm:
+  # The upstream is plaintext loopback: only the llm plane's own audited acceptance admits that dial.
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{extra}"#,
             streams = streams_section(""),
@@ -353,7 +360,7 @@ fn busbar(config: &Path, args: &[&str]) -> Command {
 }
 
 /// Boots the anonymous profile with every plane, the MCP plane's two registrations approved.
-fn boot(tag: &str, upstream: &Scripted, tools: &Upstream) -> Node {
+fn boot(tag: &str, upstream: &Scripted, tools: &Upstream, public_url: bool) -> Node {
     let dir = fixture_dir(tag);
     let data = common::boot::free_port();
     let admin = common::boot::free_port();
@@ -364,6 +371,7 @@ fn boot(tag: &str, upstream: &Scripted, tools: &Upstream) -> Node {
         upstream,
         BINDING,
         &mcp_sections(data, tools),
+        public_url,
     );
     let log = dir.join("node.log");
     let out = std::fs::File::create(&log).expect("the node's log");
@@ -488,12 +496,13 @@ fn call(port: u16, id: &str, tool: &str, label: &str) -> Reply {
 fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_it() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let tools = Upstream::start();
-    let node = boot("planes", &upstream, &tools);
+    let node = boot("planes", &upstream, &tools, true);
     let chat = |pool: &str| {
         json!({ "model": pool, "messages": [{ "role": "user", "content": "hi" }] }).to_string()
     };
     let decide = |pool: &str| json!({ "model": pool, "state": { "amount": 7 } }).to_string();
-    let realtime = |pool: &str| json!({ "session": { "type": "realtime", "model": pool } }).to_string();
+    let realtime =
+        |pool: &str| json!({ "session": { "type": "realtime", "model": pool } }).to_string();
     let a2a = json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
         "message": { "role": "user", "parts": [{ "kind": "text", "text": "hi" }], "messageId": "m1" },
     } })
@@ -629,7 +638,7 @@ fn anonymous_profile_every_plane_serves_within_the_binding_and_refuses_outside_i
 fn anonymous_profile_mcp_sessions_are_reached_only_by_their_own_id() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let tools = Upstream::start();
-    let node = boot("sessions", &upstream, &tools);
+    let node = boot("sessions", &upstream, &tools, true);
     let first = mcp_open(node.data);
     let second = mcp_open(node.data);
     assert_ne!(first, second, "every session has its own id");
@@ -662,7 +671,12 @@ fn anonymous_profile_mcp_sessions_are_reached_only_by_their_own_id() {
         ended.text()
     );
     let gone = mcp(node.data, &first, "tools/list", json!({}));
-    assert_eq!(gone.status, 404, "an ended session is not found: {}", gone.text());
+    assert_eq!(
+        gone.status,
+        404,
+        "an ended session is not found: {}",
+        gone.text()
+    );
     let kept = call(node.data, &second, "probe_ping", "second");
     assert!(
         kept.status == 200 && kept.text().contains("ping: second"),
@@ -678,7 +692,7 @@ fn anonymous_profile_mcp_sessions_are_reached_only_by_their_own_id() {
 fn anonymous_profile_a2a_foreign_task_id_is_not_found() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let tools = Upstream::start();
-    let node = boot("a2a", &upstream, &tools);
+    let node = boot("a2a", &upstream, &tools, true);
     let reply = post(
         node.data,
         "/a2a/agents/conformance-agent",
@@ -695,6 +709,33 @@ fn anonymous_profile_a2a_foreign_task_id_is_not_found() {
     );
 }
 
+/// BOUNDARY-AUDIT F-3: no-auth needs no `public_url`. With `chain: [anonymous]` no 401 is ever
+/// answered, so the challenge a plane's route declares (MCP's RFC 9728 `resource_metadata`, which
+/// names the public URL) is never written and does not decide the mount: the MCP session route is
+/// served without `public_url`, as the LLM plane's routes are, within the same grant.
+#[test]
+fn anonymous_profile_without_a_public_url_serves_mcp_sessions_and_the_llm_plane() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let tools = Upstream::start();
+    let node = boot("no-public-url", &upstream, &tools, false);
+    let chat = json!({ "model": "e2e", "messages": [{ "role": "user", "content": "hi" }] });
+    let served = post(node.data, "/v1/chat/completions", &[], &chat.to_string());
+    assert!(
+        !refused(&served),
+        "the llm plane serves without public_url: {} {}",
+        served.status,
+        served.text()
+    );
+    let session = mcp_open(node.data);
+    let called = call(node.data, &session, "probe_ping", "no-public-url");
+    assert!(
+        called.status == 200 && called.text().contains("ping: no-public-url"),
+        "the MCP session serves without public_url: {} {}",
+        called.status,
+        called.text()
+    );
+}
+
 #[test]
 fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
     let upstream = Scripted::start(200, &chat_answer(1, 1));
@@ -707,6 +748,7 @@ fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
             &upstream,
             binding,
             "",
+            true,
         );
         let out = busbar(&config, &["--validate"])
             .output()
@@ -731,10 +773,11 @@ fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
         "a binding of kinds the loaded planes state is not refused:\n{text}"
     );
 
-    // `allowed_tools` grants the kind `tool`, which no loaded plane states: refused, naming it.
+    // `allowed_tool` is no loaded plane's grant (the tool plane's is `allowed_tools`, its root
+    // term): refused, naming it.
     let (code, text) = validate(
         "undeclared",
-        "{ allowed_pools: [e2e], allowed_tools: [search] }",
+        "{ allowed_pools: [e2e], allowed_tool: [search] }",
     );
     assert_ne!(
         code,
@@ -742,7 +785,7 @@ fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
         "a kind no loaded plane states is refused:\n{text}"
     );
     assert!(
-        text.contains("allowed_tools") && text.contains("BUSBAR-3114"),
+        text.contains("allowed_tool") && text.contains("BUSBAR-3114"),
         "the refusal names the field and its code:\n{text}"
     );
 }

@@ -140,6 +140,64 @@ async fn vk_prefixed_principal_id_cannot_alias_a_virtual_key_bucket() {
 use super::native_ledger_fixture::*;
 use super::*;
 
+/// Hands the process-wide limits back as they were when it was made, also on panic. Production
+/// has no reset path; a test that installs limits owns putting them back.
+pub(super) struct LimitsRestore {
+    original: Option<crate::config::LimitsResolved>,
+}
+
+impl LimitsRestore {
+    fn read() -> Self {
+        Self {
+            original: crate::config::limits::installed(),
+        }
+    }
+}
+
+impl Drop for LimitsRestore {
+    fn drop(&mut self) {
+        // Nothing installed means every reader falls back to the defaults, which is exactly what
+        // the default resolved limits carry; the test-only installer has no way to clear the slot.
+        let restored = self.original.clone().unwrap_or_default();
+        crate::config::limits::install(&restored);
+    }
+}
+
+/// Serialises the tests that install limits (one static lock for its life) and restores what it
+/// read when it was made when it drops.
+pub(super) struct LimitsGuard {
+    // Field order: the limits are restored (restore drops first) while the lock is still held.
+    _restore: LimitsRestore,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+static LIMITS_INSTALLERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl LimitsGuard {
+    pub(super) fn take() -> Self {
+        let lock = LIMITS_INSTALLERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self {
+            _restore: LimitsRestore::read(),
+            _lock: lock,
+        }
+    }
+
+    /// For a test that starts a budget flusher and wants the default flush interval: it holds the
+    /// lock, so no test that installs another interval overlaps it, and installs the default.
+    pub(super) fn with_default_interval() -> Self {
+        let guard = Self::take();
+        crate::config::limits::install(&crate::config::LimitsResolved::default());
+        guard
+    }
+
+    /// An inner restore point under the lock this guard already holds.
+    pub(super) fn scope(&self) -> LimitsRestore {
+        LimitsRestore::read()
+    }
+}
+
 #[path = "ordinary_flush_unknown_cases.rs"]
 mod ordinary_flush_unknown_cases;
 
@@ -428,7 +486,7 @@ async fn test_try_admit_rejects_at_group_cap() {
             group: "g".to_string(),
             metric: "budget",
             window: Some("total"),
-            pool: None,
+            scope: None,
             downgrade_to: None,
             retry_after: None,
         },
@@ -2143,8 +2201,13 @@ async fn test_poisoned_by_hash_lock_recovers_not_panics() {
     assert_eq!(gov.lookup_by_sub("k1").unwrap().id, "k1");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// The writer's wait reads the process-wide `advanced.usage_flush_interval_ms`, which a concurrent
+/// test may have set to an hour (`an_applied_flush_interval_reaches_the_running_writer`). The test
+/// drives time itself (paused, auto-advancing when idle), so the first tick comes whatever that
+/// wait is; the admits still land while the parked flush is in flight.
+#[tokio::test(start_paused = true)]
 async fn test_write_behind_flush_serializes_and_counts_exactly_once() {
+    let _limits = LimitsGuard::with_default_interval();
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
@@ -2324,7 +2387,7 @@ async fn test_chain_enforcement_rejects_naming_the_blocking_group() {
             group: "broke".to_string(),
             metric: "budget",
             window: Some("month"),
-            pool: None,
+            scope: None,
             downgrade_to: None,
             retry_after: crate::governance::window_end("month", at)
                 .map(|end| end.saturating_sub(at).max(1)),
@@ -2409,7 +2472,7 @@ async fn test_group_token_spend_blocks_chain_admission() {
             group,
             metric: "budget",
             window: Some("total"),
-            pool: None,
+            scope: None,
             downgrade_to: None,
             retry_after: None,
         } => assert_eq!(group, "team"),
@@ -6293,6 +6356,7 @@ async fn a_virtual_keys_generation_is_compared_in_constant_time() {
 
 #[tokio::test]
 async fn a_usage_window_past_the_horizon_is_purged_from_the_durable_store() {
+    let _limits = LimitsGuard::with_default_interval();
     let records = crate::real_store::core().await;
     let gov = GovState::new_with_core(records.clone().core(), None, None)
         .await
@@ -6701,6 +6765,27 @@ async fn flusher_observes_halt_between_batches() {
 /// to an hour while the writer runs, and spend admitted afterwards must wait for the shutdown flush.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_applied_flush_interval_reaches_the_running_writer() {
+    let guard = LimitsGuard::take();
+    applied_flush_interval_scenario(&guard).await;
+}
+
+/// The installing test's body must hand the process-wide limits back: a flusher test that starts
+/// later in the same process would otherwise inherit the hour and wait for its first tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flusher_tests_do_not_inherit_an_installed_interval() {
+    let guard = LimitsGuard::take();
+    let interval = || crate::limits::usage_flush_interval_ms();
+    let before = interval();
+    applied_flush_interval_scenario(&guard).await;
+    assert_eq!(
+        interval(),
+        before,
+        "the test left its one-hour flush interval installed for every later flusher test"
+    );
+}
+
+async fn applied_flush_interval_scenario(guard: &LimitsGuard) {
+    let _restore = guard.scope();
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let records = crate::real_store::core().await;
     let gov = Arc::new(

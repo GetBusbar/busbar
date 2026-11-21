@@ -232,6 +232,7 @@ fn v7_frames_whole_and_fractional_quantities() {
                 ],
                 attempts_total: 2,
                 records: Default::default(),
+                delivery: None,
             };
             Audit::seal(
                 &mut chain,
@@ -489,6 +490,126 @@ fn v7_records_tail_is_sealed_only_when_kept() {
 
 /// THE UNIT ID (ADMIN-API-1.6 §3.4): `node_<16 hex>.<32 hex nonce>.<unit key>`, one formatter;
 /// no id at all when the boot nonce is unavailable, or for a record sealed before `v7`.
+/// RED (OPEN-3 18, delivery evidence): how a unit's answer reached its caller rides an optional
+/// delivery tail, last of the unit's facts. A record that seals none keeps its body and digest; one
+/// that seals it, with or without a records tail, journals it, round-trips it and digests every
+/// byte of it. Words that are not the frozen tags, or a reason that disagrees with the state, are
+/// never sealed and never decoded.
+#[test]
+fn the_delivery_tail_is_sealed_only_when_the_verdict_is() {
+    use busbar_kernel_audit::record::UnitFacts;
+    use busbar_kernel_audit::{Audit, DeliveryFacts, RecordFacts};
+    let mut chain = AuditChain::new().sealing_as(SEALING_NODE);
+    let mut seal = |records: RecordFacts, delivery: Option<DeliveryFacts>, unit: u64| {
+        let mut inputs = super::sign_tests::rich_inputs(unit);
+        inputs.unit = UnitFacts {
+            records,
+            delivery,
+            ..UnitFacts::at(1_700_000_000_500 + unit)
+        };
+        Audit::seal(
+            &mut chain,
+            inputs,
+            &Pass::<AuditStep>::mint(&crate::seal::acquire()),
+        )
+    };
+    let whole = DeliveryFacts::new("whole", None, 312).unwrap();
+    let part = DeliveryFacts::new("part", Some("caller_gone"), 57).unwrap();
+    let bare = seal(RecordFacts::default(), None, 1);
+    let delivered = seal(RecordFacts::default(), Some(whole), 2);
+    let both = seal(
+        RecordFacts {
+            user: None,
+            labels: vec![(std::sync::Arc::from("x-team"), "search".into())],
+        },
+        Some(part),
+        3,
+    );
+
+    assert!(DeliveryFacts::new("whole", Some("caller_gone"), 1).is_none());
+    assert!(DeliveryFacts::new("part", None, 1).is_none());
+    assert!(DeliveryFacts::new("most", Some("caller_gone"), 1).is_none());
+    assert!(DeliveryFacts::new("none", Some("gone"), 1).is_none());
+
+    let names = |record: &busbar_kernel_audit::AuditRecord| -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = super::digest_fields(record)
+            .iter()
+            .map(|field| field.name)
+            .collect();
+        if record.recipe.is_link() {
+            names.truncate(names.len() - 3);
+        }
+        names
+    };
+    assert_eq!(names(&bare).last(), Some(&"attempts_total"));
+    let tail = names(&delivered);
+    assert_eq!(
+        &tail[tail.len() - 4..],
+        [
+            "attempts_total",
+            "delivery_state",
+            "delivery_reason",
+            "delivery_body_bytes"
+        ],
+        "a delivery with no records tail frames the delivery tail alone"
+    );
+    let tail = names(&both);
+    assert_eq!(
+        &tail[tail.len() - 4..],
+        [
+            "labels[].value",
+            "delivery_state",
+            "delivery_reason",
+            "delivery_body_bytes"
+        ],
+        "the delivery tail follows the records tail"
+    );
+
+    for record in [&bare, &delivered, &both] {
+        let bytes = journal_body(record).unwrap();
+        let back = from_journal_body(&bytes, &declared).unwrap().unwrap();
+        assert_eq!(
+            &back, record,
+            "the journal keeps the delivery tail as sealed"
+        );
+        assert_eq!(journal_body(&back).unwrap(), bytes);
+        assert_eq!(AuditChain::digest_of(&back), record.hash);
+    }
+    let mut torn = journal_body(&delivered).unwrap();
+    torn.pop();
+    assert!(
+        from_journal_body(&torn, &declared).is_err(),
+        "a torn delivery tail"
+    );
+
+    let mut forged = delivered.clone();
+    forged.unit.delivery = DeliveryFacts::new("whole", None, 313);
+    assert_ne!(AuditChain::digest_of(&forged), delivered.hash, "body bytes");
+    let mut forged = both.clone();
+    forged.unit.delivery = DeliveryFacts::new("part", Some("deadline"), 57);
+    assert_ne!(AuditChain::digest_of(&forged), both.hash, "the reason");
+    let mut forged = delivered.clone();
+    forged.unit.delivery = None;
+    assert_ne!(
+        AuditChain::digest_of(&forged),
+        delivered.hash,
+        "the delivery tail cannot be dropped"
+    );
+    AuditChain::verify_chain(&[bare.clone(), delivered.clone(), both.clone()]).unwrap();
+
+    let body: json::Value = json::parse_value(
+        busbar_kernel_audit::expose::range_body(&[bare, delivered, both], 1, 3).as_bytes(),
+    )
+    .unwrap();
+    assert!(body["records"][0].get("delivery_state").is_none());
+    let second = &body["records"][1];
+    assert!(second.get("user_present").is_none(), "{second}");
+    assert_eq!(second["delivery_state"], "whole");
+    assert_eq!(second["delivery_reason"], "");
+    assert_eq!(second["delivery_body_bytes"], "312");
+    assert_eq!(body["records"][2]["delivery_reason"], "caller_gone");
+}
+
 #[test]
 fn unit_id_null_without_boot_nonce() {
     use busbar_kernel_audit::record::UnitId;

@@ -46,8 +46,14 @@ fn stage_image(directory: &Path, kind: &str, path: &Path) -> String {
 }
 
 impl NativeExport {
-    async fn open(image: &str, settings: serde_json::Value) -> Self {
+    /// `variable` names the test-library variable (scripts/test-libs.sh) that holds the image of the exporter
+    /// under test. Unset is a failure naming the variable: never a skip, never a profile-directory fallback.
+    async fn open(variable: &str, settings: serde_json::Value) -> Self {
         crate::dist_root_install::install();
+        busbar_core_admin::install();
+        // The linked operator credential, published and bound as the production start stage does
+        // (finish builds an App, which refuses BUSBAR-3115 with no operator credential bound).
+        crate::root::test_plugins::bind_operator();
         let name = format!("native-export-{}", busbar_kernel::door::op_id().counter());
         let directory = crate::root::test_plugins::scratch(&name);
         let store_module = stage_image(
@@ -55,20 +61,34 @@ impl NativeExport {
             "store",
             &crate::root::test_plugins::application_store_library(),
         );
-        let path = crate::root::test_plugins::cdylib_path(image).unwrap_or_else(|| {
-            crate::root::test_plugins::missing(image, crate::root::test_plugins::BUILD_PINNED)
-        });
+        let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+            panic!("{variable} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        }));
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "{variable} must name an existing image file, got {}",
+            path.display()
+        );
         let export_module = stage_image(&directory, "export", &path);
         let plugins = crate::root::test_plugins::trusted_config(&directory);
+        // The candidate build needs the node's operator credential, as every booted node has one.
+        crate::dist_root_install::install();
+        let operator = crate::root::test_plugins::bind_operator();
         let mut document = serde_json::json!({
-            "providers": {}, "models": {},
-            "auth": {"chain": []},
+            "providers": {},
+            "auth": {"chain": [], "admin_auth": [operator]},
+            "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_contract::redacted::sha256_hex(b"native-export-operator")}}},
             "store": {"module": store_module, "settings": crate::root::test_plugins::application_store_settings(&directory)},
             "advanced": {"block_private_addresses": false},
             "export": {},
         });
-        document["export"][&name] =
-            serde_json::json!({"module": export_module, "settings": settings});
+        // The receiver is a loopback mock without TLS: the plaintext is accepted explicitly, on
+        // this one exporter, exactly as the BUSBAR-3160 refusal directs. No check is loosened.
+        document["export"][&name] = serde_json::json!({
+            "module": export_module,
+            "settings": settings,
+            "insecure_transport": {"accept": "plaintext", "reason": "test receiver is a loopback mock without TLS"},
+        });
         let cfg = Self::config(&document, &plugins);
         let policy: Arc<dyn RootRules> = Arc::new(crate::root::door_steps::Rules::default());
         let fixture = super::open(&cfg, &plugins, policy)
@@ -98,6 +118,23 @@ impl NativeExport {
                 Progress::Admitted => break,
                 other => panic!("native Export fixture did not admit: {other:?}"),
             }
+        }
+        // Boot's deployment point (`boot/walk.rs`): the id is kept through the admitted Store and
+        // published to every plugin's `Host::deployment` before any serving instance opens. An
+        // exporter that binds to it (the webhook's Idempotency-Key prefix) answers F_BUSY until
+        // then. The published id is process-wide and keep-once: a test process publishes its
+        // first fixture's id and every later fixture reads that one, as one deployment.
+        let kept =
+            busbar_kernel::persistence::boot_identity::BootIdentity::new(startup.store().unwrap())
+                .expect("the admitted Store's boot identity")
+                .keep_deployment_id()
+                .await
+                .expect("the admitted Store keeps the deployment id");
+        if busbar_plugin_abi::host_side::host_vt::vt::deployment().0 == [0; 16] {
+            busbar_plugin_abi::host_side::host_vt::set_deployment(
+                crate::root::boot::walk::deployment_bytes(&kept)
+                    .expect("the kept deployment identity"),
+            );
         }
         let serving = ServingFixture {
             owners: fixture.owners,
@@ -175,8 +212,22 @@ impl NativeExport {
     }
 
     fn config(document: &serde_json::Value, plugins: &PluginsCfg) -> RootCfg {
-        let grammar = super::grammar(plugins).expect("actual installed-image grammar");
-        let deploy = busbar_kernel::config::deploy_from_deserializer(document, &grammar).unwrap();
+        // The document is typed under the read that holds the admitted images, as the boot types
+        // it: a dropped-in exporter's module word is judged from that read.
+        let images = crate::root::boot::images::fixture(
+            super::resources().expect("the test process loader resources"),
+            plugins,
+        )
+        .expect("actual installed-image admission");
+        let read = Arc::new(
+            images
+                .prepared_read(&busbar_kernel::config::grammar::PhaseOneIn::of(plugins))
+                .expect("the admitted images' prepared read"),
+        );
+        let mut deploy =
+            busbar_kernel::config::deploy_from_deserializer(document, read.grammar()).unwrap();
+        read.attach(&mut deploy)
+            .expect("the document parsed under this read");
         busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap()
     }
 
@@ -345,7 +396,7 @@ impl Receiver {
 async fn installed_webhook_retry_after_cannot_extend_stop_or_start_another_attempt() {
     let mut receiver = Receiver::start(true).await;
     let mut fixture = NativeExport::open(
-        "busbar_export_webhook_plugin",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -403,7 +454,7 @@ async fn installed_webhook_cancellation_counts_queued_and_inflight_and_retains_n
     }
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "busbar_export_webhook_plugin",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -451,7 +502,7 @@ async fn installed_webhook_cancellation_counts_queued_and_inflight_and_retains_n
 async fn acknowledged_native_webhook_finishes_root_shutdown_and_retires_actual_writer() {
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "busbar_export_webhook_plugin",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -479,7 +530,7 @@ async fn acknowledged_native_webhook_finishes_root_shutdown_and_retires_actual_w
 async fn cancelled_native_webhook_root_finish_retains_writer_and_original_loss() {
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "busbar_export_webhook_plugin",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -689,6 +740,35 @@ impl NativeExport {
         prior: Option<&busbar_kernel::state::App>,
     ) -> (busbar_kernel::state::App, busbar_kernel::InstalledLimits) {
         let cfg = Self::config(document, &self.plugins);
+        let Some(prior) = prior else {
+            // The boot generation, built as the root's boot builds it (`root::boot_app`): over the
+            // admitted Store and the exact secret view the bootstrap opened. The document is
+            // typed under the admitted images' native read, and a native read is rebuilt only by
+            // a real candidate producer, so the runtime entry refuses a first build here.
+            let resolver = self
+                .rules
+                .secret_resolver(&cfg, &self.plugins)
+                .await
+                .expect("the bootstrap's opened secret view");
+            let (app, rotation, limits) =
+                busbar_kernel::appbuild::build_boot_app(busbar_kernel::appbuild::BootBuild {
+                    cfg: crate::root::test_plugins::plaintext_listeners(cfg),
+                    judged: None,
+                    plugins_cfg: self.plugins.clone(),
+                    overlay_path: None,
+                    base_hook_names: Default::default(),
+                    base_group_names: Default::default(),
+                    config_paths: (Some(self.directory.join("config.yaml")), None),
+                    rules: &self.rules,
+                    boot_store: self.serving.core.clone(),
+                    secret_resolver: resolver,
+                })
+                .await
+                .expect("build the boot App over its actual admitted native owners");
+            assert!(rotation.is_none(), "the fixture has no credential rotation");
+            return (app, limits);
+        };
+        let prior = Some(prior);
         let (app, rotation, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
             crate::root::test_plugins::plaintext_listeners(cfg),
             self.plugins.clone(),
@@ -708,15 +788,83 @@ impl NativeExport {
     }
 
     fn persist(&self, document: &serde_json::Value) -> Result<(), String> {
-        let yaml = busbar_contract::yaml::to_string(document).map_err(|error| error.to_string())?;
+        let tree: busbar_contract::json::Value =
+            busbar_contract::json::parse_value(document.to_string().as_bytes())
+                .map_err(|error| error.to_string())?;
+        let value = busbar_contract::json::to_yaml(&tree)?;
+        let yaml = busbar_contract::yaml::to_string(&value).map_err(|error| error.to_string())?;
         std::fs::write(self.directory.join("config.yaml"), yaml).map_err(|error| error.to_string())
     }
 }
 
 #[tokio::test]
+async fn installed_file_export_appends_the_delivered_line_to_its_destination() {
+    let logs = crate::root::test_plugins::scratch("native-export-file-destination");
+    let log = logs.join("requests.log");
+    let fixture = NativeExport::open(
+        "BUSBAR_TEST_EXPORT_FILE_CDYLIB",
+        serde_json::json!({"path": log.to_str().unwrap()}),
+    )
+    .await;
+    fixture.send(b"file-export-line", Box::new(()));
+    tokio::time::timeout(WAIT, async {
+        while fixture.door.delivered() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the file image acknowledges the delivered line");
+    let written = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Ok(bytes) = std::fs::read(&log) {
+                if !bytes.is_empty() {
+                    return bytes;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("core appended the line to the destination the image was bound to");
+    assert!(String::from_utf8_lossy(&written).contains("file-export-line"));
+    assert_eq!(fixture.door.dropped(), 0);
+}
+
+#[tokio::test]
+async fn installed_otlp_export_posts_the_delivered_span_to_its_collector() {
+    let mut receiver = Receiver::start(false).await;
+    let fixture = NativeExport::open(
+        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
+        serde_json::json!({"url": receiver.url}),
+    )
+    .await;
+    let span = br#"{"trace_id":"0000000000000001","span_id":"0000000000000001","name":"otlp-span","start":1,"duration_us":1}"#;
+    assert_eq!(
+        fixture
+            .door
+            .deliver(ExportStream::Traces as u8, span.to_vec(), Box::new(())),
+        Delivered::Queued
+    );
+    let body = receiver.next().await;
+    assert!(
+        body.windows(9).any(|w| w == b"otlp-span"),
+        "the OTLP request carries the delivered span's name"
+    );
+    receiver.release.notify_waiters();
+    tokio::time::timeout(WAIT, async {
+        while fixture.door.delivered() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the collector's 2xx acknowledges the span");
+    receiver.finish().await;
+}
+
+#[tokio::test]
 async fn installed_export_routes_and_restart_pending_follow_add_remove_and_reversion() {
     let mut fixture = NativeExport::open(
-        "busbar_export_prometheus_plugin",
+        "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB",
         serde_json::json!({"buffer_seconds": 60}),
     )
     .await;

@@ -6,11 +6,12 @@
 
 use super::*;
 
+use std::collections::HashMap;
+
 /// A 1.5.5 operator file: 1.5.5 allowed an exporter and an identity provider to share a name, and
 /// had no reserved core instance ids.
 const CONFIG_1_5_5: &str = "\
 providers: {}
-models: {}
 identity-providers:
   main:
     module: oidc
@@ -31,6 +32,7 @@ impl busbar_contract::export_calls::ExportAxis for AcceptsEveryExporter {
         _: &str,
         _: &str,
         _: &busbar_contract::plugin_settings::ResolvedSettings,
+        _: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<busbar_contract::export_calls::Probed> {
         // No stream declaration: the module carries what the release produces. An empty
         // declaration would be a module that carries nothing, refused since S2-CA-C3.
@@ -93,7 +95,7 @@ fn instance_id_collision_rejected_at_validate() {
 fn distinct_instance_ids_are_accepted() {
     publish_axis();
     let deploy = crate::config::deploy_from_yaml_str(
-        "providers: {}\nmodels: {}\nidentity-providers:\n  corp:\n    module: oidc\nexport:\n  \
+        "providers: {}\nidentity-providers:\n  corp:\n    module: oidc\nexport:\n  \
          metrics:\n    module: prometheus\n",
         &crate::config::Grammar::empty(),
     )

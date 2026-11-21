@@ -234,8 +234,9 @@ async fn audience_bound_plane_answers_every_unverified_caller_the_one_401() {
         prepared(&f, 3, &[("x-api-key", "sk-plain".to_owned())]).await,
         Err(DataRefused::Credential)
     );
-    // All three are the one 401: the same bytes whether or not a credential was presented,
-    // carrying the route's declared `resource_metadata` challenge.
+    // All three are the one 401: the same status and body whether or not a credential was
+    // presented, carrying the route's declared `resource_metadata` challenge; a presented
+    // credential that was rejected is also told `error="invalid_token"` (RFC 6750 §3.1).
     for presented in [false, true] {
         assert_eq!(
             DataRefused::Credential.refusal(presented),
@@ -246,11 +247,139 @@ async fn audience_bound_plane_answers_every_unverified_caller_the_one_401() {
     let absent = crate::auth::core_answer::unverified(false, f.route.challenge());
     let refused = crate::auth::core_answer::unverified(true, f.route.challenge());
     assert_eq!(
-        absent, refused,
+        (absent.status, &absent.body),
+        (refused.status, &refused.body),
         "no oracle: which check failed changes no byte"
     );
     assert_eq!(absent.status, 401);
     assert!(absent
         .fields
         .contains(&(b"www-authenticate".to_vec(), CHALLENGE.as_bytes().to_vec())));
+    assert!(refused.fields.contains(&(
+        b"www-authenticate".to_vec(),
+        b"Bearer error=\"invalid_token\", resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/mcp\"".to_vec()
+    )));
+}
+
+/// A verifier that admits any credential and states the verdict facts it is built with
+/// (KA-F3..F7): the engine judges the facts, never the credential.
+struct StatesFacts {
+    audience: Option<&'static str>,
+    live_until_s: Option<u64>,
+}
+
+impl AuthPort for StatesFacts {
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+        let mut records = Reply::new();
+        records.put_text(tag::ID_SUBJECT, "client").unwrap();
+        if let Some(audience) = self.audience {
+            records
+                .put_fact_text(busbar_plugin_abi::auth::VF_AUDIENCE, audience)
+                .unwrap();
+        }
+        if let Some(until) = self.live_until_s {
+            records
+                .put_fact(busbar_plugin_abi::auth::VF_LIVE_UNTIL, until)
+                .unwrap();
+        }
+        let VerifyOk::Identity(identity) =
+            decode_verify_ok(Records::new(records.as_bytes())).unwrap()
+        else {
+            panic!("identity")
+        };
+        Verify::Done(Ok(VerifyAnswer::Identity(identity)))
+    }
+    fn login<'a>(
+        &'a self,
+        _: CallCx,
+        _: LoginIn<'a>,
+    ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+        unsupported()
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a UpstreamIn<'a>,
+    ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+        unsupported()
+    }
+    fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+        unsupported()
+    }
+    fn serve<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a ServeIn<'a>,
+    ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+        unsupported()
+    }
+}
+
+/// The fixture's route bound to `PLANE_A`, judged by one `StatesFacts` member.
+fn facts_route(port: StatesFacts) -> Fixture {
+    let mut f = fixture(true);
+    let member = Arc::new(AuthInstance {
+        opened: OpenedAuth {
+            who: Namespace {
+                plugin: "verified-image".into(),
+                name: "provider-43".into(),
+                instance: 43,
+                slot: 5,
+            },
+            port: Arc::new(port),
+            methods: busbar_plugin_abi::auth::M_VERIFY,
+            out_of_process: false,
+            limits: InstanceLimits::default(),
+        },
+        keys: Arc::new(KeyRefresh::new(Duration::from_secs(30))),
+        holds: Box::default(),
+    });
+    let chain = Arc::new(NativeChain::data(7, vec![member], chain_owners()).unwrap());
+    let route = Arc::get_mut(&mut f.route).unwrap();
+    route.withheld = withheld_carriers(&chain, None);
+    route.owners.chain = chain;
+    route.audience = Some(Arc::from(PLANE_A));
+    route.challenge = Some(Box::from(CHALLENGE));
+    f
+}
+
+/// KA-F3..F7 (E02): the verifying instance's stated audience must be the route's exactly and its
+/// stated standing must not have ended; either refusal is the one 401. Red before E02 wired the
+/// verdict facts into the route's preparation: both foreign-audience and lapsed verdicts were
+/// admitted.
+#[tokio::test]
+async fn the_verdict_facts_of_the_verifying_instance_are_judged_on_the_route() {
+    let presented = [("authorization", format!("Bearer {}", minted_for(PLANE_A)))];
+    let own = facts_route(StatesFacts {
+        audience: Some(PLANE_A),
+        live_until_s: None,
+    });
+    assert_eq!(prepared(&own, 1, &presented).await, Ok(()));
+    let foreign = facts_route(StatesFacts {
+        audience: Some(PLANE_B),
+        live_until_s: None,
+    });
+    assert_eq!(
+        prepared(&foreign, 2, &presented).await,
+        Err(DataRefused::Credential),
+        "a verdict bound to another audience is refused"
+    );
+    let lapsed = facts_route(StatesFacts {
+        audience: Some(PLANE_A),
+        live_until_s: Some(1),
+    });
+    assert_eq!(
+        prepared(&lapsed, 3, &presented).await,
+        Err(DataRefused::Credential),
+        "a verdict whose stated standing has ended is refused"
+    );
 }

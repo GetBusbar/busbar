@@ -59,9 +59,20 @@ pub(crate) fn prepare(
         .collect();
     let mut builder = ImagesBuilder::new(&HOST, Arc::clone(process.slots()), Ceilings::DEFAULT);
     for (image, _) in admitted {
-        builder
-            .admit(image)
-            .map_err(|error| GrammarRefusal(error.to_string()))?;
+        let signer = image.signer().clone();
+        if let Err(refusal) = builder.admit(image) {
+            // A claim conflict names both claimants' archives (or `linked`).
+            let file_of = |identity: &str| {
+                metadata
+                    .loadable()
+                    .iter()
+                    .find(|row| row.manifest.name == identity)
+                    .map(|row| row.file.clone())
+            };
+            return Err(GrammarRefusal(busbar_plugin_loader::boot::claim_conflict(
+                &refusal, &signer, &builder, &file_of,
+            )));
+        }
     }
     let images = builder.finish();
     // The build's carrier assignment, against these images' described facts (nothing is opened here).
@@ -82,6 +93,40 @@ pub(crate) fn prepare(
         grammar,
         proofs,
     })
+}
+
+/// The part of a D_SCHEMA that decides whether it admits any module-level setting.
+#[derive(serde::Deserialize)]
+struct SettingsShape {
+    #[serde(rename = "maxProperties")]
+    max_properties: Option<u64>,
+    #[serde(rename = "additionalProperties")]
+    additional: Option<Additional>,
+    properties: Option<BTreeMap<String, serde::de::IgnoredAny>>,
+    #[serde(rename = "patternProperties")]
+    patterns: Option<BTreeMap<String, serde::de::IgnoredAny>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Additional {
+    Allowed(bool),
+    Schema(serde::de::IgnoredAny),
+}
+
+/// Whether a secret image's D_SCHEMA admits any module-level setting. Stating a schema is not
+/// declaring settings: the linked `env` and `file` images state `maxProperties: 0` (an empty object
+/// only), so their `secrets:` block is refused. An unreadable schema declares none (fail closed).
+fn schema_takes_settings(schema: &str) -> bool {
+    let Ok(shape) = busbar_contract::json::parse_str::<SettingsShape>(schema) else {
+        return false;
+    };
+    let closed = matches!(shape.additional, Some(Additional::Allowed(false)));
+    let names_none = |names: Option<&BTreeMap<String, serde::de::IgnoredAny>>| {
+        names.is_none_or(BTreeMap::is_empty)
+    };
+    shape.max_properties != Some(0)
+        && !(closed && names_none(shape.properties.as_ref()) && names_none(shape.patterns.as_ref()))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -107,6 +152,18 @@ impl FileImages {
                 .iter()
                 .filter(|(_, proof)| proof.digest.is_none())
                 .map(|(identity, _)| identity.as_str()),
+            self.proofs
+                .keys()
+                .filter(|identity| {
+                    self.images.described(identity).is_some_and(|described| {
+                        described.kind == busbar_plugin_abi::types::KindCode::Secret
+                            && described
+                                .schema
+                                .as_deref()
+                                .is_some_and(schema_takes_settings)
+                    })
+                })
+                .map(String::as_str),
         );
     }
 
@@ -127,7 +184,7 @@ impl FileImages {
     /// Declare the scope kinds these plane images' routes state (each route's walk kind, and the
     /// resource kinds of a route that selects) and the kinds they check grants under that no route
     /// states (`D_CHECKED_KIND`), read from their describes before configuration is
-    /// judged: `role_bindings.*.allowed_<kind>s` is judged against them
+    /// judged: `role_bindings.*.allowed_<root term>` is judged against them
     /// (`governance::plane_declares_kind`), as a key's grant is once the planes mount. Called by the
     /// stage that prepares the images it serves or validates, beside [`Self::publish_hooks`].
     pub(crate) fn publish_scope_kinds(&self) {
@@ -152,11 +209,78 @@ impl FileImages {
                 })
                 .collect();
             busbar_kernel::plane_driver::port_routes::declare_described_kinds(
+                describe.root_term.as_deref(),
                 &describe.routes,
                 &admissions,
                 &describe.checked_kinds,
             );
         }
+    }
+
+    /// The unit family a declared usage class counts in, from the ABI unit it states
+    /// (`D_USAGE_CLASS`): the family words of the contract's billable classes (`token`, `count`,
+    /// `byte`, `duration`, `character`). A token class counts toward a `tokens:` cap.
+    fn unit_family(unit: u32) -> &'static str {
+        use busbar_plugin_abi::plane as p;
+        match unit {
+            p::UNIT_TOKENS => busbar_kernel::plane_driver::registry::TOKEN_FAMILY,
+            p::UNIT_BYTES => "byte",
+            p::UNIT_MILLISECONDS => "duration",
+            p::UNIT_CHARACTERS => "character",
+            // UNIT_COUNT; the describe decode admits no other unit.
+            _ => "count",
+        }
+    }
+
+    /// Publish these images' plane rows as the process plane list (R19): each admitted plane
+    /// image's describe (its instance name, the section its block is read under, its route walk
+    /// kinds and `D_CHECKED_KIND` kinds, its usage classes and whether it declares
+    /// `D_LEGACY_CLASS`) becomes its row in `plane_decls()`, linked and dropped in alike. Called by
+    /// the start stage beside [`Self::publish_scope_kinds`]. `Err`: two images declare the 1.5.5
+    /// count columns.
+    pub(crate) fn publish_planes(&self) -> Result<(), String> {
+        use busbar_kernel::plane_driver::registry::{
+            described_plane, install_described_planes, DescribedPlane,
+        };
+        let mut decls = Vec::new();
+        for (identity, alias) in &self.aliases {
+            let Some(describe) = self
+                .images
+                .described(identity)
+                .and_then(|described| described.plane_describe())
+            else {
+                continue;
+            };
+            let instance = if alias.is_empty() {
+                identity.as_str()
+            } else {
+                alias.as_str()
+            };
+            let section = busbar_kernel::config::recognizer::section_key(
+                describe.root_term.as_deref(),
+                instance,
+            );
+            let mut kinds: Vec<&str> = Vec::new();
+            for kind in (describe.route_admissions.iter())
+                .map(|admission| &*admission.walk_kind)
+                .chain(describe.checked_kinds.iter().map(|kind| &**kind))
+            {
+                if !kind.is_empty() && !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
+                .map(|class| (&*class.class, Self::unit_family(class.unit)))
+                .collect();
+            decls.push(described_plane(&DescribedPlane {
+                instance,
+                section,
+                kinds: &kinds,
+                classes: &classes,
+                legacy: !describe.legacy_classes.is_empty(),
+            }));
+        }
+        install_described_planes(decls)
     }
 
     /// Publish the operator claims of these images' auth images (D-OPERATOR): the start judgement, `--validate`
@@ -169,6 +293,41 @@ impl FileImages {
         crate::root::native_operator::NATIVE.publish_auth_names(
             crate::root::native_operator::auth_names_of(&self.images, &self.aliases),
         );
+        // The shapes core mints issued credentials with (IF §12.8): each admitted auth image's D_ISSUED_KIND and the
+        // D_ISSUED_SHAPE the loader decoded and checked at `add`, never a statement mark.
+        crate::root::native_operator::NATIVE.publish_issued(
+            busbar_kernel::issued::IssuedShapes::new(self.images.issued_shapes()),
+        );
+    }
+
+    /// Install these images' auth images as the kernel's native auth images (R16): what a principal
+    /// transition's requirements enumerate beside the plugin rows, so a marked native image demands
+    /// its receipt. A dropped-in image carries its archive digest; a linked one none (it is bound to
+    /// the running executable). Called once by the start stage, before any requirement is read.
+    pub(crate) fn publish_native_auth(&self) -> Result<(), String> {
+        use busbar_kernel::governance::principal_transition::{
+            install_native_auth_images, NativeAuthImage,
+        };
+        let images = self
+            .aliases
+            .iter()
+            .filter_map(|(identity, alias)| {
+                let described = self.images.described(identity)?;
+                (described.kind == busbar_plugin_abi::types::KindCode::Auth).then(|| {
+                    NativeAuthImage {
+                        identity: identity.clone(),
+                        alias: alias.clone(),
+                        settings_schema: described.schema.as_deref().map(str::to_owned),
+                        archive_sha256: self
+                            .proofs
+                            .get(identity)
+                            .and_then(|proof| proof.digest)
+                            .map(hex::encode),
+                    }
+                })
+            })
+            .collect();
+        install_native_auth_images(images)
     }
 
     pub(crate) fn transport_images(&self) -> BTreeMap<String, Option<[u8; 32]>> {
@@ -224,7 +383,13 @@ impl FileImages {
             .images
             .identities()
             .find(|identity| self.images.names(identity).contains(&store.module.as_str()))
-            .ok_or_else(|| "store.module has no admitted bootstrap image".to_owned())?;
+            .ok_or_else(|| {
+                // The start scan's own line for the archive it refused, when one answers.
+                super::not_admitted_line("store", store.module.trim()).map_or_else(
+                    || "store.module has no admitted bootstrap image".to_owned(),
+                    |line| format!("store.module has no admitted bootstrap image:\n  - {line}"),
+                )
+            })?;
         let proofs = self
             .proofs
             .iter()
@@ -302,6 +467,67 @@ mod pin_tests {
         assert!(held
             .check_proofs(&[("source".into(), secret)].into())
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod start_reuse_tests {
+    use super::*;
+    use busbar_kernel::config::grammar::Fetch;
+    use busbar_kernel::config::PluginsCfg;
+
+    #[test]
+    fn only_a_read_of_no_directory_can_reuse_the_start_stage_images() {
+        let off = PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(scans_no_directory(&PhaseOneIn::of(&off)));
+        let on = PluginsCfg {
+            enabled: true,
+            ..off.clone()
+        };
+        assert!(!scans_no_directory(&PhaseOneIn::of(&on)));
+        let pins: BTreeMap<String, String> = [("busbar-x".into(), "1.0.0".into())].into();
+        let pinned = PhaseOneIn {
+            pins: &pins,
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&pinned));
+        let reload = PhaseOneIn {
+            fetch: Fetch::Reload,
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&reload));
+        let elsewhere = PhaseOneIn {
+            dir: std::path::Path::new("/elsewhere"),
+            ..PhaseOneIn::of(&off)
+        };
+        assert!(!scans_no_directory(&elsewhere));
+    }
+
+    #[test]
+    fn the_boot_takes_the_start_stage_images_once() {
+        let process = process().expect("the process's plugin resources");
+        let off = PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let start = fixture(&process, &off).expect("the linked images admit");
+        let aliases = start.aliases.clone();
+        *START_PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((off.clone(), start));
+        let boot = prepare_boot(&process, &PhaseOneIn::of(&off))
+            .unwrap_or_else(|refusal| panic!("{}", refusal.0));
+        assert_eq!(boot.aliases, aliases);
+        assert!(
+            START_PREPARED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none(),
+            "the start stage's images answer one read only"
+        );
     }
 }
 
@@ -393,6 +619,42 @@ pub(crate) fn start_images_grammar() -> Option<&'static Grammar> {
     START_IMAGES_GRAMMAR.get()
 }
 
+/// The start stage's prepare of a read that scans no directory, and that read's `plugins:` block
+/// (SPEED-BOOT). Such a read admits the linked images alone, which cannot change within the process
+/// (a linked image has no archive to replace), so the boot's read of the same block would verify,
+/// describe and judge the same bytes a second time: [`prepare_boot`] hands it this result instead.
+static START_PREPARED: std::sync::Mutex<Option<(busbar_kernel::config::PluginsCfg, FileImages)>> =
+    std::sync::Mutex::new(None);
+
+/// Whether `input` reads no plugin directory: `plugins.enabled: false`, its own directory, no pins
+/// and no fetch. Its admitted images are then exactly the linked ones.
+fn scans_no_directory(input: &PhaseOneIn<'_>) -> bool {
+    !input.plugins.enabled
+        && input.pins.is_empty()
+        && matches!(input.fetch, busbar_kernel::config::grammar::Fetch::None)
+        && input.dir == std::path::Path::new(&input.plugins.dir)
+}
+
+/// The boot's prepare of its configuration read: the start stage's result when both reads have the
+/// same `plugins:` block and scan no directory (the same linked images, already verified and
+/// described in this process), else [`prepare`] itself. The start stage's result is taken by the
+/// first call, so no later read (a reload) is ever answered from it.
+pub(crate) fn prepare_boot(
+    process: &ProcessResources,
+    input: &PhaseOneIn<'_>,
+) -> Result<FileImages, GrammarRefusal> {
+    let start = START_PREPARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some((plugins, prepared)) = start {
+        if scans_no_directory(input) && &plugins == input.plugins {
+            return Ok(prepared);
+        }
+    }
+    prepare(process, input)
+}
+
 pub(crate) fn publish_start() -> Result<(), String> {
     let process = process()?;
     let plugins = super::configured_block().unwrap_or_else(|| busbar_kernel::config::PluginsCfg {
@@ -400,34 +662,58 @@ pub(crate) fn publish_start() -> Result<(), String> {
         ..Default::default()
     });
     let prepared = prepare(&process, &PhaseOneIn::of(&plugins)).map_err(|refusal| refusal.0)?;
+    if scans_no_directory(&PhaseOneIn::of(&plugins)) {
+        *START_PREPARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((plugins.clone(), prepared.clone()));
+    }
     prepared.publish_secrets();
     prepared.publish_hooks();
     prepared.publish_scope_kinds();
+    prepared.publish_planes()?;
     prepared.publish_operator();
+    prepared.publish_native_auth()?;
     let _ = START_IMAGES_GRAMMAR.set(prepared.grammar.clone());
     Ok(())
 }
 
-/// The recognizer's plane instance names, and which of them serve HTTP routes on the data
-/// listener: oauth_as protects exactly those planes' audiences (WP1-GAP r3, section 2.3).
+/// The recognizer's plane instance names and their section keys (each admitted plane's described
+/// root term, DESIGN-REFINE G2), and which instances serve HTTP routes on the data listener:
+/// the issuer of core credentials names exactly those planes' audiences (WP1-GAP r3, section 2.3).
 fn with_http_instances(
     grammar: Grammar,
     aliases: &[(String, String)],
     proofs: &BTreeMap<String, ImageProof>,
     images: &Images,
 ) -> Result<Grammar, String> {
+    let planes: Vec<(&str, &str, Option<Box<str>>)> = aliases
+        .iter()
+        .filter(|(identity, _)| {
+            proofs
+                .get(identity)
+                .is_some_and(|proof| proof.kind == busbar_plugin_abi::types::KindCode::Plane)
+        })
+        .map(|(identity, alias)| {
+            let root_term = images
+                .described(identity)
+                .and_then(|described| described.plane_describe())
+                .and_then(|describe| describe.root_term);
+            (identity.as_str(), alias.as_str(), root_term)
+        })
+        .collect();
     let sections = busbar_plugin_loader::instance::plane_sections::plane_sections(
-        aliases
+        planes
             .iter()
-            .filter(|(identity, _)| {
-                proofs
-                    .get(identity)
-                    .is_some_and(|proof| proof.kind == busbar_plugin_abi::types::KindCode::Plane)
-            })
-            .map(|(identity, alias)| (identity.as_str(), alias.as_str())),
+            .map(|(identity, alias, root_term)| (*identity, *alias, root_term.as_deref())),
         busbar_kernel::config::recognizer::is_core_key,
+        busbar_kernel::config::recognizer::section_key,
     )
     .map_err(|refusal| refusal.to_string())?;
+    let keys: Vec<(String, String)> = sections
+        .section_keys()
+        .map(|(key, name)| (key.to_owned(), name.to_owned()))
+        .collect();
     let serving = sections
         .names()
         .filter(|name| {
@@ -445,10 +731,23 @@ fn with_http_instances(
                 .map(|identity| (identity.to_owned(), name.to_owned()))
         })
         .collect();
+    // Where each instance's registrations sit in its block (its describe's D_UPSTREAM_PATH, for a
+    // plane that states no dialect): the read takes core's words off them there.
+    let registrations: Vec<(String, Vec<String>)> = sections
+        .names()
+        .filter_map(|name| {
+            let described = images.described(sections.identity_of_section(name)?)?;
+            let paths: Vec<String> = described.registration_paths().map(str::to_owned).collect();
+            (!paths.is_empty()).then(|| (name.to_owned(), paths))
+        })
+        .collect();
     let grammar = name_sections(grammar, &by_identity, |identity| {
         proofs.get(identity).and_then(|proof| proof.digest)
     });
-    Ok(grammar.with_http_instances(serving))
+    Ok(grammar
+        .with_http_instances(serving)
+        .with_section_keys(keys)
+        .with_registration_paths(registrations))
 }
 
 /// The recognizer's strict-parse Section items are the planes' instance names. A plane the
@@ -532,3 +831,7 @@ fn audit_untrusted(admitted: &[(busbar_plugin_loader::admit::Admitted, String)])
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/untrusted_admission_audit.rs"]
 mod untrusted_admission_audit_tests;
+
+#[cfg(test)]
+#[path = "../tests/linked_dialect_rows.rs"]
+mod linked_dialect_rows;

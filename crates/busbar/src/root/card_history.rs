@@ -3,7 +3,7 @@
 //! Root wiring and historical node-journal input conversion. Price persistence,
 //! pending ownership, publication and recovery live in kernel governance.
 use busbar_kernel::config::card::CardFields;
-pub use busbar_kernel::governance::persistence::prices::runtime::CardStore;
+pub use busbar_kernel::governance::persistence::prices::runtime::PriceTableStore;
 #[cfg(test)]
 use busbar_kernel::governance::persistence::prices::{EntryAuthor, StoredEntry};
 #[cfg(test)]
@@ -30,17 +30,17 @@ pub type Chain = (u64, Vec<busbar_kernel_wal::JournalRecord>);
 /// card and silently replace financial history when entries are persisted.
 /// No partial history is returned on failure.
 pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, String> {
-    use crate::root::kernel::JournalledCard;
+    use crate::root::kernel::JournalledPriceTable;
     let mut out: Vec<StoredEntry> = Vec::new();
     for (node, records) in chains {
         let mut opening = None;
         let mut rest = Vec::new();
         for (seq, body, card) in crate::root::kernel::journalled_cards_at(records) {
             match card {
-                JournalledCard::Applied(applied)
+                JournalledPriceTable::Applied(applied)
                     if applied.effective_from == 0 && opening.is_none() =>
                 {
-                    opening = Some((seq, body, JournalledCard::Applied(applied)));
+                    opening = Some((seq, body, JournalledPriceTable::Applied(applied)));
                 }
                 other => rest.push((seq, body, other)),
             }
@@ -58,10 +58,10 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
                 reason,
             };
             let (draft, fields, reason) = match card {
-                JournalledCard::Applied(applied) => {
+                JournalledPriceTable::Applied(applied) => {
                     (applied.draft(), applied.form.to_fields(), None)
                 }
-                JournalledCard::Corrected(correction, sealed_over) => {
+                JournalledPriceTable::Corrected(correction, sealed_over) => {
                     let (base_key, draft) = match correction.rebuild_from_original_chain(
                         &history,
                         sealed_over,
@@ -96,7 +96,7 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
                     };
                     (draft, fields, reason)
                 }
-                JournalledCard::Amended(draft) => {
+                JournalledPriceTable::Amended(draft) => {
                     let fields = amended_fields(&body);
                     let reason = match &draft.author {
                         Author::Amend { reason_hash } => Some(hex::encode(reason_hash)),

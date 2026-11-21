@@ -50,7 +50,7 @@ impl CapturedSelectedPolicy {
             .map(|target| SelectedTargetConfig {
                 instance: &target.instance,
                 kind: target.kind,
-                pool: &target.pool,
+                walk: &target.pool,
                 member: &target.member,
                 resource: target.resource.as_deref(),
                 attempt_accounting: target.attempt_accounting,

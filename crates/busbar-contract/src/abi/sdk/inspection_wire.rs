@@ -251,24 +251,6 @@ pub fn decode_request(bytes: &[u8]) -> Result<InspectionRequest, InspectionError
     Ok(request)
 }
 
-fn matching(request: &InspectionRequest, result: &InspectionResult) -> Result<(), InspectionError> {
-    match (&request.query, result) {
-        (_, Err(_)) | (InspectionQuery::Work { .. }, Ok(InspectionObservation::Work(_))) => Ok(()),
-        (
-            InspectionQuery::CarrierSessions { sessions },
-            Ok(InspectionObservation::CarrierSessions(found)),
-        ) if sessions.len() == found.len()
-            && sessions
-                .iter()
-                .zip(found)
-                .all(|(id, found)| *id == found.session) =>
-        {
-            Ok(())
-        }
-        _ => Err(InspectionError::Correlation),
-    }
-}
-
 fn bounded(bytes: Vec<u8>) -> Result<Vec<u8>, InspectionError> {
     if bytes.len() <= MAX_BYTES {
         Ok(bytes)
@@ -356,27 +338,6 @@ fn value<'a>(blob: &'a [u8], key: &str) -> Result<Option<&'a [u8]>, InspectionEr
         return Err(InspectionError::Invalid);
     }
     extensions::unique(blob, key).map_err(|_| InspectionError::Invalid)
-}
-fn append(blob: &[u8], key: &str, bytes: &[u8]) -> Result<Vec<u8>, InspectionError> {
-    if let Some(existing) = value(blob, key)? {
-        return if existing == bytes {
-            Ok(blob.to_vec())
-        } else {
-            Err(InspectionError::Correlation)
-        };
-    }
-    let entry_len = extensions::entry_len(key, bytes);
-    if blob
-        .len()
-        .checked_add(entry_len)
-        .is_none_or(|n| n > MAX_BYTES)
-    {
-        return Err(InspectionError::Invalid);
-    }
-    let mut out = Vec::with_capacity(blob.len() + entry_len);
-    out.extend_from_slice(blob);
-    extensions::encode_into(&mut out, &[(key, bytes)]);
-    Ok(out)
 }
 
 /// Read the unique negotiated capability without changing any other extension.

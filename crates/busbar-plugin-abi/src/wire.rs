@@ -226,15 +226,16 @@ impl Wire {
                 if id != 0 && self.at(id).is_none() {
                     // What the dial's set said waits here and attaches to the stream it opened: the
                     // sealed lengths, the body bytes given, and whether the set ended or refused.
-                    let pending = self.pending.take();
-                    let mut stream = Stream::new(
-                        id,
-                        pending.as_ref().map_or_else(Vec::new, |p| p.sealed.clone()),
-                    );
-                    if let Some(p) = pending {
-                        stream.given = p.given;
-                        stream.asked = p.asked;
-                    }
+                    // The pending lengths move to the stream: no copy.
+                    let stream = match self.pending.take() {
+                        Some(p) => {
+                            let mut stream = Stream::new(id, p.sealed);
+                            stream.given = p.given;
+                            stream.asked = p.asked;
+                            stream
+                        }
+                        None => Stream::new(id, Vec::new()),
+                    };
                     self.open.push(stream);
                 }
                 Ok(Part::Other)

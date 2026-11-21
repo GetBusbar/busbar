@@ -11,6 +11,7 @@ use busbar_contract::route::AuthPoints;
 use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_kernel::auth::native_data::NativeDataRoute;
 use busbar_kernel::auth::native_upgrade::NativeUpgradeRoute;
+use busbar_kernel::plugin_routes::RouteKind;
 use busbar_kernel::state::App;
 
 use super::boot::ListenerNeeds;
@@ -102,15 +103,24 @@ impl NativeListenerPlan {
             let slot = if name == "admin_listen" {
                 assemble_admin_slot(app, name, supplier.port.clone())?
             } else {
-                if app
-                    .plugin_routes
-                    .descriptors()
-                    .iter()
-                    .any(|route| route.auth != RouteAuth::Admin)
-                {
-                    return Err(
-                        "native plugin Need routes have no complete physical producer".into(),
-                    );
+                // The export kind's public routes are served here as keyed core lines
+                // (`core_lines`); an export instance's own routes are never mounted on the data
+                // listener; another kind's data route has no producer and refuses the candidate.
+                for route in app.plugin_routes.descriptors() {
+                    if route.auth == RouteAuth::Admin {
+                        continue;
+                    }
+                    if route.kind != RouteKind::Export {
+                        return Err(
+                            "native plugin Need routes have no complete physical producer".into(),
+                        );
+                    }
+                    if !super::min3_physical::is_public_export(&route) {
+                        tracing::warn!(
+                            "{}",
+                            unpublic_export_line(route.source_instance, route.path)
+                        );
+                    }
                 }
                 let core = core_lines(app, served);
                 if owners.core.as_ref() != core.as_slice() {
@@ -142,6 +152,9 @@ impl NativeListenerPlan {
                     &route_chains,
                     &served_core,
                 )?;
+                // A hook's child_dispatch grant names a plane, route and member this generation
+                // serves, or the generation is refused (DESIGN-REFINE section 23).
+                mounts.data.admit_child_grants(&app.hook_registry)?;
                 let guests = mounts.data.guests.clone();
                 // The projection must not omit a declared route merely because its verbs
                 // are unsupported by the actual HTTP mount. Assembly will check full masks.
@@ -152,7 +165,9 @@ impl NativeListenerPlan {
                             .get(&seat.instance)
                             .and_then(|routes| routes.get(&route.route))
                             .is_some_and(Option::is_none);
-                        if not_served {
+                        // A listing more than one plane declares is served on its first
+                        // declarer's line (`port_mount::guest_lines`).
+                        if not_served || mounts.data.listings.rides(&seat.instance, route.route) {
                             continue;
                         }
                         if !guests.lines().iter().any(|line| {
@@ -209,8 +224,19 @@ pub(crate) fn core_lines(app: &App, served: &Served) -> Vec<(String, RouteMethod
     let mut core = busbar_kernel::base_data_core_lines(app);
     if let Some(native) = &served.native {
         core.extend(super::provisioning::route_lines(&native.provisioning));
+        core.extend(super::connect_mount::route_lines(&native.connects));
     }
+    core.extend(super::min3_physical::data_export_lines(app));
     core
+}
+
+/// The one line logged, at boot and on every apply, for an export instance's own route: it is not
+/// public, so the data listener does not mount it.
+pub(crate) fn unpublic_export_line(instance: &str, path: &str) -> String {
+    format!(
+        "export route '{instance}' {path} is not served on the data listener: only an export \
+         instance's public routes are"
+    )
 }
 
 /// The configured data chain's entries (its opened instances) and the built-in members it names.
@@ -338,9 +364,15 @@ pub(crate) fn plan_route_names<'a>(
                 let Some(header) = header else {
                     continue;
                 };
+                // A signed route's chain is its signature verifier: the built-in `keys` verifies
+                // no sender's signature, so it never joins one by reading the header.
+                let signed = super::min3_physical::is_signed_route(route);
                 let chain: Vec<String> = readers
                     .iter()
                     .filter(|reader| reader.reads(header))
+                    .filter(|reader| {
+                        !(signed && reader.name == busbar_kernel::auth::native_chain::KEYS)
+                    })
                     .map(|reader| reader.name.to_owned())
                     .collect();
                 (!chain.is_empty()).then_some(chain)
@@ -368,6 +400,58 @@ pub(crate) fn unserved_line(instance: &str, route: u32, header: &str) -> String 
     )
 }
 
+/// D6, security: a route whose plane states caller class CALLER_SIGNED (D_ROUTE_CALLER) is served only once
+/// the operator's `<term>.routes.<id>.auth_instances` binds it. The loader hands such a route the principal
+/// mask (its bound instances yield the principal), so without this rule a data-chain credential would admit
+/// a caller to a route only a signed sender may reach. An unbound signed route is never mounted: the one
+/// boot line, and a request to it is answered as a request to no route.
+pub(crate) fn signed_unbound(
+    caller: Option<u32>,
+    instance: &str,
+    route: u32,
+    explicit: &busbar_kernel::config::min3::RouteAuthInstances,
+) -> bool {
+    caller == Some(busbar_plugin_abi::plane::CALLER_SIGNED)
+        && !explicit
+            .get(&(Box::from(instance), route))
+            .is_some_and(|names| !names.is_empty())
+}
+
+/// DESIGN-REFINE R11 (money): a bound CALLER_SIGNED route is admitted exactly as its admission states; when it
+/// states a money unit its unit is charged to the verdict principal's group, which comes from
+/// `auth.role_bindings.<instance>`. A billed signed route whose bound instances do not each bind a role with a
+/// `group` would admit a sender billed to nobody: it is not served.
+pub(crate) fn signed_billed_ungrouped(
+    caller: Option<u32>,
+    billed: bool,
+    bound: &[Box<str>],
+    bindings: &busbar_kernel::config::RoleBindings,
+) -> bool {
+    caller == Some(busbar_plugin_abi::plane::CALLER_SIGNED)
+        && billed
+        && !bound.iter().all(|instance| {
+            bindings
+                .get(&**instance)
+                .is_some_and(|roles| roles.values().any(|role| role.group.is_some()))
+        })
+}
+
+/// The one line logged, at boot and on every apply, for a billed signed route whose verifier binds no group.
+pub(crate) fn signed_ungrouped_line(instance: &str, route: u32, pattern: &str) -> String {
+    format!(
+        "route '{instance}/{route}' ({pattern}) is not served: it bills each signed delivery, and an auth \
+         instance it is bound to has no `auth.role_bindings.<instance>` role with a `group` to charge"
+    )
+}
+
+/// The one line logged, at boot and on every apply, for a signed route no configuration binds.
+pub(crate) fn signed_unbound_line(instance: &str, route: u32, pattern: &str) -> String {
+    format!(
+        "route '{instance}/{route}' ({pattern}) is not served: a signed route is served only once \
+         `routes.{route}.auth_instances` in its plane's section binds it to its auth instances"
+    )
+}
+
 /// The one line logged, at boot and on every apply, for a route no native path can admit.
 pub(crate) fn unadmitted_line(instance: &str, route: u32, pattern: &str, why: &str) -> String {
     format!("route '{instance}/{route}' ({pattern}) is not served: {why}")
@@ -386,11 +470,28 @@ fn route_chains(
         .as_ref()
         .and_then(|value| value.downcast_ref::<super::door_steps::DoorConfig>())
         .ok_or("native listener has no actual root configuration projection")?;
+    // AUTH-KEYS-AWS-CHAIN: the data chain's built-in `keys` is a reader too: it reads a core key
+    // from its carriers (`authorization`, as a Bearer, unless the operator names others). A route
+    // stating one of them as its credential header is judged by `keys` beside the instances that
+    // read it, so `auth.chain: [keys, aws]` admits a Bearer key on the Bedrock routes as 1.5.5 did.
+    // Only where the operator named `keys` in the data chain: a chain without it never judges a
+    // core token on any route.
+    let key_carriers: Vec<Box<str>> = owners.auth.key_carriers().names().map(Box::from).collect();
+    let keys = config
+        .data_chain
+        .iter()
+        .any(|name| name == busbar_kernel::auth::native_chain::KEYS)
+        .then_some((
+            busbar_kernel::auth::native_chain::KEYS,
+            key_carriers.as_slice(),
+        ));
     let readers = route_readers(
-        owners
-            .auth
-            .in_opened_order()
-            .map(|(name, instance)| (name, instance.opened.port.cred_headers())),
+        keys.into_iter().chain(
+            owners
+                .auth
+                .in_opened_order()
+                .map(|(name, instance)| (name, instance.opened.port.cred_headers())),
+        ),
         &config.data_chain,
         &app.admin_chain,
         &config.route_auth_instances,
@@ -419,7 +520,33 @@ fn route_chains(
                 use busbar_kernel::auth::route_record::Who;
                 route.record.who.has(Who::TICKET) && !route.record.who.has(Who::PRINCIPAL)
             };
-            let unserved = if matches!(own, Some(None)) && !ticket_alone {
+            let caller = seat.driver.port().route_caller(route.route);
+            let unserved = if signed_unbound(
+                caller,
+                &seat.instance,
+                route.route,
+                &config.route_auth_instances,
+            ) {
+                Some(signed_unbound_line(
+                    &seat.instance,
+                    route.route,
+                    &route.pattern,
+                ))
+            } else if signed_billed_ungrouped(
+                caller,
+                route.record.money == busbar_kernel::auth::route_record::Money::Unit,
+                config
+                    .route_auth_instances
+                    .get(&(Box::from(seat.instance.as_str()), route.route))
+                    .map_or(&[][..], Vec::as_slice),
+                &app.role_bindings,
+            ) {
+                Some(signed_ungrouped_line(
+                    &seat.instance,
+                    route.route,
+                    &route.pattern,
+                ))
+            } else if matches!(own, Some(None)) && !ticket_alone {
                 let header = route.cred_header.as_deref().unwrap_or_default();
                 Some(unserved_line(&seat.instance, route.route, header))
             } else if super::min3_physical::is_signed_route(route) {
@@ -432,7 +559,17 @@ fn route_chains(
                 // Nothing is served without its admission.
                 NativeUpgradeRoute::admits(app, seat, route)
             } else {
-                NativeDataRoute::admits(app, seat, route)
+                // A chain of `anonymous` alone never answers 401: the route's challenge is never
+                // written, so it does not decide the mount (no-auth serves every plane alike).
+                let names: &[String] = match own {
+                    Some(Some(names)) => names,
+                    _ => &config.data_chain,
+                };
+                let open_chain = !names.is_empty()
+                    && names
+                        .iter()
+                        .all(|name| name == busbar_kernel::auth::native_chain::ANONYMOUS);
+                NativeDataRoute::admits(app, seat, route, open_chain)
             } {
                 Some(unadmitted_line(
                     &seat.instance,
@@ -453,7 +590,14 @@ fn route_chains(
                     tracing::warn!("{line}");
                     None
                 }
-                (None, Some(Some(names))) => Some(chain_points(owners, names)?),
+                (None, Some(Some(names))) => Some(super::port_mount::OwnChain {
+                    entries: chain_points(owners, names)?,
+                    built_in: names
+                        .iter()
+                        .filter(|name| busbar_kernel::auth::native_chain::BuiltIn::is(name))
+                        .cloned()
+                        .collect(),
+                }),
                 (None, _) => continue,
             };
             chains

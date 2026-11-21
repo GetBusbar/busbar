@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::cost::{
     flat_card_present, representable_nano_rate, split_measurement_lane, split_plane_lane,
-    CellPrices, LaneClass, PlaneFees, RateCard, TierRates,
+    CellPrices, LaneClass, PlaneFees, RateCard,
 };
 
 /// COMPOSE one card map from the flat card and each plane's own card: a plane's lanes are qualified
@@ -69,6 +69,17 @@ impl RateCard {
         card
     }
 
+    /// This card with every named lane on it, priced or not: a lane configured with no unit is
+    /// named (every unit on it refuses as unpriced), never mistaken for a lane the card forgot.
+    fn naming<'l>(mut self, lanes: impl IntoIterator<Item = &'l str>) -> Self {
+        for lane in lanes {
+            if !self.prices.contains_key(lane) {
+                self.prices.insert(lane.to_string(), BTreeMap::new());
+            }
+        }
+        self
+    }
+
     /// Resolve a card from rates ALREADY in integer nano-units per unit — for a holder whose rates
     pub fn from_nano_rates(
         entries: impl IntoIterator<Item = (LaneClass, u64)>,
@@ -80,42 +91,60 @@ impl RateCard {
         )
     }
 
-    /// **THE CARD A DEPLOYMENT CONFIGURED**, built here and nowhere else.
-    pub fn from_config<'a>(
-        lanes: Option<impl IntoIterator<Item = (&'a str, TierRates)>>,
+    /// **THE CARD A DEPLOYMENT CONFIGURED**, built here and nowhere else (D3: planes declare their
+    /// billable units; the card prices `(lane, unit)`).
+    ///
+    /// Each lane brings the units ITS plane declared, each with its rate in integer nano-units per
+    /// unit, converted once at the config intake. No unit is reserved and none is special: the card
+    /// holds whatever the plane declared. `None` is a configured rate the card cannot hold, placed as
+    /// an UNPRICED cell so a hit refuses (#42), never a zero. A lane configured with no units is still
+    /// a lane the card names: every unit on it refuses as unpriced.
+    pub fn from_config<'a, U, C>(
+        lanes: Option<impl IntoIterator<Item = (&'a str, U)>>,
         per_request_fee: i64,
-    ) -> Self {
+    ) -> Self
+    where
+        U: IntoIterator<Item = (C, Option<u64>)>,
+        C: Into<String>,
+    {
         let Some(lanes) = lanes else {
             return RateCard::absent(per_request_fee);
         };
-        let mut by_plane: BTreeMap<&str, Vec<(LaneClass, Option<u64>)>> = BTreeMap::new();
+        type PlaneCells<'a> = (Vec<&'a str>, Vec<(LaneClass, Option<u64>)>);
+        let mut by_plane: BTreeMap<&str, PlaneCells<'a>> = BTreeMap::new();
         let mut has_measurements = false;
-        for (key, tiers) in lanes {
+        for (key, units) in lanes {
             if split_measurement_lane(key).is_some() {
                 has_measurements = true;
                 continue;
             }
             let (plane, lane) = split_plane_lane(key);
-            let cells = by_plane.entry(plane).or_default();
+            let (named, cells) = by_plane.entry(plane).or_default();
             if !lane.is_empty() {
+                named.push(lane);
                 cells.extend(
-                    tiers
-                        .by_class()
-                        .map(|(class, nanos)| (LaneClass::new(lane, class), nanos)),
+                    units
+                        .into_iter()
+                        .map(|(unit, nanos)| (LaneClass::new(lane, unit), nanos)),
                 );
             }
         }
         let flat_present = flat_card_present(by_plane.keys().copied())
             && (!by_plane.is_empty() || !has_measurements);
-        let flat = by_plane.remove("").unwrap_or_default();
+        let (flat_named, flat) = by_plane.remove("").unwrap_or_default();
         let mut card = if flat_present {
-            RateCard::from_cells(flat, per_request_fee)
+            RateCard::from_cells(flat, per_request_fee).naming(flat_named)
         } else {
             RateCard::absent(per_request_fee)
         };
         let planes = by_plane
             .into_iter()
-            .map(|(plane, cells)| (plane.to_string(), RateCard::from_cells(cells, 0)))
+            .map(|(plane, (named, cells))| {
+                (
+                    plane.to_string(),
+                    RateCard::from_cells(cells, 0).naming(named),
+                )
+            })
             .collect();
         card.planes = planes;
         card
@@ -208,6 +237,37 @@ impl RateCard {
         Some(card)
     }
 
+    /// **A SIGNED CORRECTION OF ONE PER-REQUEST FEE** (#79, ROOT-TERM-CUT): this card with the fee
+    /// `target` names set to `fee` minor units (never negative), exactly; every price and every
+    /// other fee, a plane's session fee included, kept. The flat fee is correctable on a card that
+    /// has a flat card or a flat fee, or prices no plane at all (1.5.5 history); a plane's on a card
+    /// that holds that plane's card or fees.
+    ///
+    /// # Errors
+    /// [`FeeRefused`] when the card holds no such fee to correct.
+    pub fn fee_corrected(
+        &self,
+        target: crate::cost::FeeTarget<'_>,
+        fee: i64,
+    ) -> Result<RateCard, crate::cost::FeeRefused> {
+        let mut card = self.clone();
+        match target {
+            crate::cost::FeeTarget::Flat => {
+                if !(card.present || card.fee != 0 || card.planes.is_empty()) {
+                    return Err(crate::cost::FeeRefused::NoFlatFee);
+                }
+                card.fee = fee.max(0);
+            }
+            crate::cost::FeeTarget::Plane(plane) => {
+                card.planes
+                    .get_mut(plane)
+                    .ok_or(crate::cost::FeeRefused::NoPlane)?
+                    .fee = fee.max(0);
+            }
+        }
+        Ok(card)
+    }
+
     /// **THE CARD'S DIGEST**: `sha256` over every figure the card prices with, in one fixed order.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
@@ -298,4 +358,9 @@ pub fn measurement_lane(kind: &str, namespace: &str) -> String {
         crate::cost::MEASUREMENT_LANE_PREFIX,
         kind.len()
     )
+}
+
+/// **A PLANE'S FEE LANE**, `"<plane>\u{1f}"`: the lane its fee units ([`PER_REQUEST`](crate::cost::PER_REQUEST),
+pub fn plane_fee_lane(plane: &str) -> String {
+    format!("{plane}{}", crate::cost::PLANE_LANE_SEP)
 }

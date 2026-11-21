@@ -259,7 +259,14 @@ pub(crate) fn resolve_projection(
     if errors.len() != before {
         return Projection::default();
     }
-    Projection::from_parts(&subscribed, &granted)
+    let projection = Projection::from_parts(&subscribed, &granted);
+    // A sink that names no `fields:` takes the produced defaults, the unit's label facts among
+    // them; an explicit `fields:` is exhaustive, so it never takes a member it did not name.
+    if fields.is_none() {
+        projection.with_attrs()
+    } else {
+        projection
+    }
 }
 
 fn resolve_fields_override(
@@ -487,15 +494,22 @@ pub(crate) fn configured_instance(
             })
         }
         None => {
-            errors.push(
-                coded::config_export_invalid(format!(
-                    "export.{name}.module: unknown exporter '{}'; the built-in export modules are \
-                 {}",
-                    def.module.trim(),
-                    linked_modules().join(" | ")
-                ))
-                .into(),
-            );
+            let word = def.module.trim();
+            let linked = linked_modules();
+            let detail = if linked.is_empty() {
+                format!(
+                    "export.{name}.module: unknown exporter '{word}': no installed export plugin \
+                     provides `{word}`; installed: none. Install the export plugin that answers to \
+                     `{word}` (its identity or a former name)"
+                )
+            } else {
+                format!(
+                    "export.{name}.module: unknown exporter '{word}'; the built-in export modules \
+                     are {}",
+                    linked.join(" | ")
+                )
+            };
+            errors.push(coded::config_export_invalid(detail).into());
             None
         }
     }
@@ -514,28 +528,53 @@ pub(crate) fn probe(
     read: Option<&(dyn std::any::Any + Send + Sync)>,
 ) -> Option<Probed> {
     let axis = axis()?;
-    let (streams, problems, recorder) = match sink_settings(axis, module, settings) {
-        Ok(cfg) => axis.probe(module, name, &cfg)?,
+    let (streams, mut problems, recorder) = match sink_settings(axis, module, settings) {
+        Ok(cfg) => axis.probe(module, name, &cfg, read)?,
         Err(e) => {
             let written = settings.prepare();
-            let (streams, _, _) = axis.probe(module, name, &written)?;
+            let (streams, _, _) = axis.probe(module, name, &written, read)?;
             (streams, vec![format!("export.{name}.settings: {e}")], None)
         }
     };
     let streams = streams.map(|b| declared_streams(&b));
-    Some((streams, problems, honoured(module, recorder, read)))
+    let recorder = honoured(module, recorder, settings, read).unwrap_or_else(|e| {
+        problems.push(format!("export.{name}.settings: {e}"));
+        None
+    });
+    Some((streams, problems, recorder))
 }
 
 /// The host recorder backs busbar's own `/metrics`, so only a FIRST-PARTY row (linked, or dropped in
 /// signed by the release key) may request it. A third party's recorder declaration is not honoured:
 /// its instance is an ordinary `metrics` subscriber and never the scrape sink (#65). Judged under `read`, the
-/// generation the question is about (DES-NATIVE-FIRST-PARTY r3 §3.1).
+/// generation the question is about (DES-NATIVE-FIRST-PARTY r3 §3.1). A field the image's schema marks
+/// with `RECORDER_SETTING` is taken from that public setting of the instance; nothing else of the
+/// bag is read.
 fn honoured(
     module: &str,
     recorder: Option<busbar_contract::export_calls::RecorderRequirements>,
+    settings: &busbar_contract::plugin_settings::Settings,
     read: Option<&(dyn std::any::Any + Send + Sync)>,
-) -> Option<busbar_contract::export_calls::RecorderRequirements> {
-    recorder.filter(|_| axis().is_some_and(|axis| axis.first_party(module, read)))
+) -> Result<Option<busbar_contract::export_calls::RecorderRequirements>, String> {
+    let Some(axis) = axis() else {
+        return Ok(None);
+    };
+    let Some(recorder) = recorder.filter(|_| axis.first_party(module, read)) else {
+        return Ok(None);
+    };
+    let marks = axis.recorder_settings(module, read)?;
+    if marks.is_empty() {
+        return Ok(Some(recorder));
+    }
+    let marked = marks.iter().map(|(setting, _)| setting.clone()).collect();
+    let view = settings.public_view(&crate::seal::acquire(), &marked);
+    use busbar_contract::json::JsonContainerTrait as _;
+    let stated = busbar_contract::json::to_value(&view)
+        .map_err(|e| e.to_string())?
+        .as_object()
+        .cloned()
+        .unwrap_or_else(busbar_contract::json::Map::new);
+    recorder.with_settings(&marks, &stated).map(Some)
 }
 
 pub(crate) fn sink_settings(
@@ -587,8 +626,10 @@ pub(crate) fn declared_streams(bytes: &[u8]) -> Vec<ExportStream> {
         .collect()
 }
 
-pub(crate) fn linked_modules() -> Vec<String> {
-    axis().map(|axis| axis.linked_modules()).unwrap_or_default()
+pub(crate) fn linked_modules(read: Option<&(dyn std::any::Any + Send + Sync)>) -> Vec<String> {
+    axis()
+        .map(|axis| axis.linked_modules(read))
+        .unwrap_or_default()
 }
 
 pub(crate) fn one_instance(module: &str) -> bool {
@@ -808,7 +849,20 @@ fn open_with(
         );
         let expected_recorder = if p.scrape { cfg.recorder } else { None };
         let opened_recorder = if projection.wants_stream(ExportStream::Metrics) {
-            honoured(module, sink.recorder_requirements(), cfg.read.get())
+            match honoured(
+                module,
+                sink.recorder_requirements(),
+                &def.settings,
+                cfg.read.get(),
+            ) {
+                Ok(recorder) => recorder,
+                Err(e) => {
+                    errors.push(
+                        coded::config_export_invalid(format!("export.{name}.settings: {e}")).into(),
+                    );
+                    continue;
+                }
+            }
         } else {
             None
         };

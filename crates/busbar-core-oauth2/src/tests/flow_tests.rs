@@ -171,23 +171,13 @@ fn the_start_cookie_carries_exactly_the_attributes_it_should() {
     use crate::config::{AsIdentity, OPERATOR_CONSENT_PATH, OPERATOR_DEVICE_PATH};
     use crate::consent::start_cookie;
 
-    for (issuer, secure_expected) in [
+    for (public_url, secure_expected) in [
         ("https://as.example.com", true),
         ("http://127.0.0.1:8080", false),
-        ("https://gw.example.com/tenant-a", true),
-        ("http://127.0.0.1:8080/oauth", false),
+        ("https://gw.example.com", true),
+        ("http://localhost:8080", false),
     ] {
-        let cfg = OauthAsCfg {
-            issuer: issuer.to_string(),
-            signing_key: None,
-            key_id: None,
-            default_grant: Vec::new(),
-            access_token_ttl_secs: None,
-            refresh_token_ttl_secs: None,
-            fapi2: false,
-            clients: Vec::new(),
-        };
-        let id = AsIdentity::from_cfg(&cfg).expect("valid issuer");
+        let id = AsIdentity::from_cfg(&OauthAsCfg::default(), public_url).expect("valid issuer");
         let c = start_cookie(&id, "deadbeef");
 
         let mut jar = Jar::new(secure_expected);
@@ -223,7 +213,7 @@ fn the_start_cookie_carries_exactly_the_attributes_it_should() {
         assert_eq!(
             c.contains("; Secure"),
             secure_expected,
-            "`Secure` follows the issuer's scheme ({issuer}): {c}"
+            "`Secure` follows the issuer's scheme ({public_url}): {c}"
         );
         assert!(
             c.contains(&format!(
@@ -239,9 +229,9 @@ fn the_start_cookie_carries_exactly_the_attributes_it_should() {
     }
 }
 
-async fn register_defaulting_to(plane: &crate::plane::AsPlane, client_id: &str, default: &[&str]) {
+async fn register_defaulting_to(issuer: &crate::issuer::Issuer, client_id: &str, default: &[&str]) {
     let scopes = ScopeSet::from_tokens(default.iter().copied()).expect("scope");
-    plane
+    issuer
         .server()
         .register_client(Client {
             client_id: ClientId::new(client_id),
@@ -259,20 +249,20 @@ async fn register_defaulting_to(plane: &crate::plane::AsPlane, client_id: &str, 
 
 #[tokio::test]
 async fn a_metadata_document_client_naming_no_scope_is_shown_the_default_it_is_granted() {
-    let plane = owner_plane().await;
-    plane
+    let issuer = owner_issuer().await;
+    issuer
         .server()
         .store()
         .set_fetcher(Arc::new(StubDocumentHost(json::json!({
             "client_id":CIMD_CLIENT_ID,"redirect_uris":[REDIRECT_URI],
-            "token_endpoint_auth_method":"none","client_name":"an agent",
+            "token_endpoint_auth_method":"none","client_name":"a client",
         }))));
-    let shown = plane
+    let shown = issuer
         .granted_scope(CIMD_CLIENT_ID, None)
         .await
         .expect("the actual owner resolves the consent grant");
-    let token = approved_token(&plane, CIMD_CLIENT_ID).await;
-    let record = plane
+    let token = approved_token(&issuer, CIMD_CLIENT_ID).await;
+    let record = issuer
         .server()
         .introspect(&token.access_token)
         .await
@@ -290,19 +280,20 @@ async fn a_metadata_document_client_naming_no_scope_is_shown_the_default_it_is_g
 #[tokio::test]
 async fn a_failed_default_scope_lookup_refuses_consent_and_recovers() {
     let fault = Arc::new(crate::testkit::MemoryBackend::default());
-    let plane = owner_plane_with_store(crate::testkit::memory_store_on(fault.clone()).await).await;
-    register_defaulting_to(&plane, CLIENT_ID, &[SCOPE]).await;
+    let issuer =
+        owner_issuer_with_store(crate::testkit::memory_store_on(fault.clone()).await).await;
+    register_defaulting_to(&issuer, CLIENT_ID, &[SCOPE]).await;
     fault.fail_client_read.store(true, Ordering::SeqCst);
     assert!(
-        plane.granted_scope(CLIENT_ID, None).await.is_err(),
+        issuer.granted_scope(CLIENT_ID, None).await.is_err(),
         "an unresolved grant cannot be approved"
     );
-    let shown = plane
+    let shown = issuer
         .granted_scope(CLIENT_ID, None)
         .await
         .expect("the lookup recovers");
-    let token = approved_token(&plane, CLIENT_ID).await;
-    let record = plane
+    let token = approved_token(&issuer, CLIENT_ID).await;
+    let record = issuer
         .server()
         .introspect(&token.access_token)
         .await
@@ -319,10 +310,10 @@ async fn a_failed_default_scope_lookup_refuses_consent_and_recovers() {
         "the recovered consent resolver names the grant"
     );
     const EMPTY: &str = "flow-test-shared-empty-default";
-    register_defaulting_to(&plane, EMPTY, &[]).await;
-    let shown = plane.granted_scope(EMPTY, None).await.unwrap();
-    let token = approved_token(&plane, EMPTY).await;
-    let record = plane
+    register_defaulting_to(&issuer, EMPTY, &[]).await;
+    let shown = issuer.granted_scope(EMPTY, None).await.unwrap();
+    let token = approved_token(&issuer, EMPTY).await;
+    let record = issuer
         .server()
         .introspect(&token.access_token)
         .await
@@ -358,16 +349,16 @@ impl crate::cimd::CimdFetch for StubDocumentHost {
 
 #[tokio::test]
 async fn a_client_id_metadata_document_admits_a_client_end_to_end() {
-    let plane = owner_plane().await;
-    plane
+    let issuer = owner_issuer().await;
+    issuer
         .server()
         .store()
         .set_fetcher(Arc::new(StubDocumentHost(json::json!({
             "client_id":CIMD_CLIENT_ID,"redirect_uris":[REDIRECT_URI],
-            "token_endpoint_auth_method":"none","client_name":"an agent","scope":SCOPE,
+            "token_endpoint_auth_method":"none","client_name":"a client","scope":SCOPE,
         }))));
-    let token = approved_token(&plane, CIMD_CLIENT_ID).await;
-    let record = plane
+    let token = approved_token(&issuer, CIMD_CLIENT_ID).await;
+    let record = issuer
         .server()
         .introspect(&token.access_token)
         .await
@@ -381,38 +372,22 @@ async fn a_client_id_metadata_document_admits_a_client_end_to_end() {
     assert_eq!(record.scope.to_string(), SCOPE);
 }
 
-async fn owner_plane() -> Arc<crate::plane::AsPlane> {
-    owner_plane_with_store(crate::testkit::memory_store().await).await
+async fn owner_issuer() -> crate::testkit::Serving {
+    owner_issuer_with_store(crate::testkit::memory_store().await).await
 }
 
-async fn owner_plane_with_store(
+async fn owner_issuer_with_store(
     store: Arc<busbar_kernel::persistence::facade::CoreStore>,
-) -> Arc<crate::plane::AsPlane> {
+) -> crate::testkit::Serving {
     let config = OauthAsCfg {
-        issuer: "https://as.example.com".into(),
         default_grant: vec![SCOPE.into()],
         ..Default::default()
     };
-    let block = busbar_contract::yaml::to_value(
-        config.authoring(&busbar_kernel::test_hooks::tokens::seal()),
-    )
-    .expect("owner config serializes");
-    crate::plane::seam_build::<crate::NoConnections>(
-        block,
-        Vec::new(),
-        Vec::new(),
-        None,
-        store,
-        crate::testkit::ADMIN_ORIGIN.to_string(),
-    )
-    .await
-    .expect("the actual owner seam builds over the supplied Store product")
-    .downcast::<crate::plane::AsPlane>()
-    .unwrap_or_else(|_| panic!("the owner seam returns its plane"))
+    crate::testkit::Serving::over(Some(&config), store).await
 }
 
 async fn approved_token(
-    plane: &crate::plane::AsPlane,
+    issuer: &crate::issuer::Issuer,
     client_id: &str,
 ) -> oauth_as::token::TokenResponse {
     let request = oauth_as::authorization::AuthorizationRequest::from_pairs([
@@ -422,12 +397,12 @@ async fn approved_token(
         ("code_challenge", CHALLENGE),
         ("code_challenge_method", "S256"),
     ]);
-    let validated = plane
+    let validated = issuer
         .server()
         .validate_authorization_request(&request)
         .await
         .expect("request validates");
-    let code = plane
+    let code = issuer
         .server()
         .issue_authorization_code(oauth_as::server::UserApproval::granted(
             &validated,
@@ -435,7 +410,7 @@ async fn approved_token(
         ))
         .await
         .expect("the approved owner request mints a code");
-    plane
+    issuer
         .server()
         .token(oauth_as::server::TokenRequest::AuthorizationCode {
             client_id: ClientId::new(client_id),
@@ -471,31 +446,15 @@ async fn an_unencodable_login_redirect_fails_closed_rather_than_proceeding() {
 #[tokio::test]
 async fn issued_code_tokens_retain_their_live_private_records_for_each_default_scope() {
     let config = OauthAsCfg {
-        issuer: "https://as.example.com".into(),
         default_grant: vec!["read".into(), "write".into()],
         ..Default::default()
     };
-    let block = busbar_contract::yaml::to_value(
-        config.authoring(&busbar_kernel::test_hooks::tokens::seal()),
-    )
-    .unwrap();
-    let opaque = crate::plane::seam_build::<crate::NoConnections>(
-        block,
-        Vec::new(),
-        Vec::new(),
-        None,
-        crate::testkit::memory_store().await,
-        crate::testkit::ADMIN_ORIGIN.to_string(),
-    )
-    .await
-    .expect("the actual owner seam builds over the supplied Store product");
-    let plane = opaque
-        .downcast::<crate::plane::AsPlane>()
-        .unwrap_or_else(|_| panic!("the owner seam returns its own plane"));
+    let issuer =
+        crate::testkit::Serving::over(Some(&config), crate::testkit::memory_store().await).await;
     for (index, default) in ["read", "read write", ""].into_iter().enumerate() {
         let client_id = format!("owner-record-{index}");
         let scope = ScopeSet::parse(default).expect("scope");
-        plane
+        issuer
             .server()
             .register_client(Client {
                 client_id: ClientId::new(&client_id),
@@ -516,12 +475,12 @@ async fn issued_code_tokens_retain_their_live_private_records_for_each_default_s
             ("code_challenge", CHALLENGE),
             ("code_challenge_method", "S256"),
         ]);
-        let validated = plane
+        let validated = issuer
             .server()
             .validate_authorization_request(&request)
             .await
             .expect("request validates");
-        let code = plane
+        let code = issuer
             .server()
             .issue_authorization_code(oauth_as::server::UserApproval::granted(
                 &validated,
@@ -529,7 +488,7 @@ async fn issued_code_tokens_retain_their_live_private_records_for_each_default_s
             ))
             .await
             .expect("the approved owner request mints a code");
-        let token = plane
+        let token = issuer
             .server()
             .token(oauth_as::server::TokenRequest::AuthorizationCode {
                 client_id: ClientId::new(&client_id),
@@ -540,7 +499,7 @@ async fn issued_code_tokens_retain_their_live_private_records_for_each_default_s
             })
             .await
             .expect("the approved code exchanges");
-        let record = plane
+        let record = issuer
             .server()
             .introspect(&token.access_token)
             .await

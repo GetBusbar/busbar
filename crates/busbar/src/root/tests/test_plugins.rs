@@ -208,8 +208,19 @@ pub fn seal(mut m: Manifest, lib: &[u8]) -> Vec<u8> {
     package(&m, lib)
 }
 
+/// `m` packed with `lib` and signed by `key` as its publisher's verifier admits it: a first-party
+/// manifest carries a real release seal rooted at `key` (the verifier refuses a first-party
+/// artifact with a bare manifest signature), a configured publisher's carries its manifest
+/// signature.
 pub fn signed(key: &SigningKey, m: Manifest, lib: &[u8]) -> Vec<u8> {
-    package(&sign(key, m, lib), lib)
+    if m.publisher == busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER {
+        package(
+            &busbar_plugin_loader::sign::seal_test_artifact(key, m, lib),
+            lib,
+        )
+    } else {
+        package(&sign(key, m, lib), lib)
+    }
 }
 
 pub fn package(m: &Manifest, lib: &[u8]) -> Vec<u8> {
@@ -288,13 +299,14 @@ pub const BUILD_BUSBAR_EXAMPLES: &str = "cargo build -p busbar --examples";
 #[cfg(test)]
 include!(concat!(env!("OUT_DIR"), "/common_test_sources.rs"));
 
-/// `token_verifier` is the cdylib lookup alone (the token-verifying `kind: auth` cdylib in the test
-/// profile directory): busbar-auth-oidc publishes no root test sources since its MIN-3 port (c882ae1), so
-/// the root crate and the default distribution look it up the same way.
+/// `token_verifier` is the cdylib lookup alone: the token-verifying `kind: auth` image is the OIDC product's
+/// separately built MIN-3 cdylib, named by `BUSBAR_TEST_AUTH_OIDC_CDYLIB` (the `oidc` row of
+/// `scripts/test-libs.sh`). busbar-auth-oidc publishes no root test sources since its MIN-3 port (c882ae1), so
+/// the root crate and the default distribution look it up the same way. Unset is `None`: the test fails, never skips.
 #[cfg(test)]
 pub(crate) mod token_verifier {
     pub fn token_verifier_cdylib_path() -> Option<std::path::PathBuf> {
-        super::cdylib_path("busbar_auth_oidc_plugin")
+        std::env::var_os("BUSBAR_TEST_AUTH_OIDC_CDYLIB").map(std::path::PathBuf::from)
     }
 }
 #[cfg(test)]

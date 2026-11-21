@@ -353,8 +353,7 @@ auth:
   admin_auth:
     - admin-tokens
   signing_key: {{ file: {key} }}
-{section}tools:
-  probe:
+{section}  probe:
     url: "{upstream}"
     verify_ttl: "0s"
     pin:

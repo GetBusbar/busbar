@@ -109,8 +109,18 @@ pub(crate) fn facts() -> crate::Facts {
         env: no_env,
         cwd: std::env::temp_dir(),
         ephemeral_stores: None,
+        moves: crate::Moves::default(),
+        operator: crate::Operator {
+            names: |_| false,
+            digest: |_| Err("no secret source resolves in this test".to_owned()),
+        },
     }
 }
+
+/// The data listener's plaintext acceptance the upgrade writes for a 1.5.5 config that served it to the
+/// network without TLS (UD-22; `listen` absent is 1.5.5's default, 0.0.0.0:8080), as the writer emits it.
+pub(crate) const CARRIED_LISTEN: &str = "listen_insecure_transport:\n  accept:\n  - plaintext\n  \
+     reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade\n";
 
 /// A strict parse that accepts every document.
 pub(crate) fn accept(_: &str, _: Option<&str>) -> Result<(), String> {

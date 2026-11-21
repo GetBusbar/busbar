@@ -50,19 +50,37 @@ pub struct TokenClaims {
     /// data plane.
     #[serde(default, rename = "a", skip_serializing_if = "Option::is_none")]
     pub aud: Option<String>,
-    /// The OAuth CLIENT id this token was minted through (wire name `cid`), for per-client
-    /// attribution. HOW MUCH THAT ATTRIBUTION IS WORTH DEPENDS ON THE CLIENT CLASS, and an audit
-    /// reader has to be told which: a CONFIDENTIAL client authenticated to the authorization
-    /// server, so its `cid` is cryptographically attributable; a PUBLIC (PKCE-only) client did
-    /// not, so its `cid` is self-asserted and names only who the client SAID it was. Carried,
-    /// never an admission input on the data plane — which is exactly why the weaker of the two
-    /// classes is tolerable here and would not be in an authorization decision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cid: Option<String>,
+    /// WHERE this token was minted (wire name `mv`): the issuing auth instance and the opaque
+    /// client reference that instance attributes the mint to, for per-client attribution. Core
+    /// never reads meaning into either value: how much the client reference is worth is the
+    /// issuing instance's to state. Carried, never an admission input.
+    #[serde(default, rename = "mv", skip_serializing_if = "Option::is_none")]
+    pub minted_via: Option<MintedVia>,
     /// The TICKET id (wire name `t`), 1.6.0: present only on a host-minted ticket, naming the record
     /// stored beside it and the single-use claim its admission spends. `None` on every key.
     #[serde(default, rename = "t", skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+}
+
+/// The `mv` claim: the auth instance that issued a token and the opaque client reference it
+/// names. Both are opaque to core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MintedVia {
+    /// The issuing auth instance (its `identity-providers` name).
+    #[serde(rename = "i")]
+    pub issuer: String,
+    /// The client reference the issuing instance attributes the mint to.
+    #[serde(rename = "c")]
+    pub client: String,
+}
+
+/// A borrowed [`MintedVia`], as a mint signs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MintedViaRef<'a> {
+    #[serde(rename = "i")]
+    pub issuer: &'a str,
+    #[serde(rename = "c")]
+    pub client: &'a str,
 }
 
 /// A verify failure. Every arm rejects fail-closed; the distinctions exist for the AUDIT log /
@@ -200,6 +218,20 @@ impl TokenSigner {
         key
     }
 
+    /// Signs `statement` with the engine identity key (ENGINE-IDENTITY-PROOF): the Ed25519 key of
+    /// [`engine_identity_seed`] over this signer's secret, derived per call (an `/info` read, off
+    /// the request path) and its seed wiped. Answers the key's raw public half and the signature,
+    /// both from this one key. The derivation is not a plane subkey, so no declared signing
+    /// domain can sign as the engine.
+    #[must_use]
+    pub fn sign_engine_identity(&self, statement: &[u8]) -> ([u8; 32], [u8; 64]) {
+        let seed =
+            busbar_contract::secure::SecureArray::from(engine_identity_seed(self.key.seed()));
+        let key = signing_key(&seed);
+        drop(seed);
+        (key.verifying_key().to_bytes(), key.sign(statement))
+    }
+
     pub fn mint(&self, sub: &str, exp: u64, generation: Option<&str>) -> String {
         self.sign_token(
             TOKEN_PREFIX,
@@ -209,7 +241,7 @@ impl TokenSigner {
                 kid: &self.kid,
                 generation,
                 aud: None,
-                cid: None,
+                minted_via: None,
                 ticket: None,
             },
         )
@@ -221,7 +253,7 @@ impl TokenSigner {
         exp: u64,
         generation: Option<&str>,
         aud: &str,
-        cid: Option<&str>,
+        minted_via: Option<MintedViaRef<'_>>,
     ) -> String {
         self.sign_token(
             TOKEN_PREFIX,
@@ -231,7 +263,7 @@ impl TokenSigner {
                 kid: &self.kid,
                 generation,
                 aud: Some(Audience::Uri(aud)),
-                cid,
+                minted_via,
                 ticket: None,
             },
         )
@@ -253,7 +285,7 @@ impl TokenSigner {
                 kid: &self.kid,
                 generation,
                 aud: Some(Audience::Ticket(consumer)),
-                cid: None,
+                minted_via: None,
                 ticket: Some(ticket),
             },
         )
@@ -277,8 +309,8 @@ struct MintClaims<'a> {
     generation: Option<&'a str>,
     #[serde(rename = "a", skip_serializing_if = "Option::is_none")]
     aud: Option<Audience<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cid: Option<&'a str>,
+    #[serde(rename = "mv", skip_serializing_if = "Option::is_none")]
+    minted_via: Option<MintedViaRef<'a>>,
     #[serde(rename = "t", skip_serializing_if = "Option::is_none")]
     ticket: Option<&'a str>,
 }
@@ -453,6 +485,20 @@ impl TokenVerifier {
 thread_local! {
     /// Domain subkey derivations on this thread (sha256 of the root secret plus a scalar mult).
     pub(crate) static SUBKEY_DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The label of the engine identity key's derivation. It differs from the plane subkey label in
+/// its first bytes, so no plane domain derives the same seed.
+const ENGINE_IDENTITY_LABEL: &[u8] = b"busbar/engine-identity/v1";
+
+/// sha256("busbar/engine-identity/v1" || secret): the engine identity key's seed. The key is a
+/// function of the configured `auth.signing_key` alone, so it is the same across restarts and
+/// a wiped Store, and every node of a fleet sharing the key states the same identity.
+fn engine_identity_seed(secret: &[u8; 32]) -> [u8; 32] {
+    let mut digest = crate::hashing::Sha256::new();
+    digest.update(ENGINE_IDENTITY_LABEL);
+    digest.update(secret);
+    digest.finalize()
 }
 
 /// sha256("busbar/subkey/v1" || secret || domain), hashed as a stream so no heap copy of the root

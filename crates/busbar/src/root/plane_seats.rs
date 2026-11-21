@@ -36,12 +36,13 @@ use busbar_contract::abi::host::conn::connector::{
 };
 use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
-    ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
+    ConnId, DeclaredConns, InstanceId, NeedId, OpenDesc, OwnedHead, PieceKind, PollConns,
 };
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::services::Caller;
 use busbar_contract::transport::wire::WireStatusClass;
 use busbar_core_connector::child_job::ContainedChild;
+use busbar_kernel::auth_bindings::native::NativeCredential;
 use busbar_kernel::channels::budget::InstanceBudget;
 use busbar_kernel::channels::carrier::{ChannelDriver, Events};
 use busbar_kernel::channels::signals::SignalRegistry;
@@ -123,6 +124,8 @@ pub(crate) struct SeatShared {
     pub(crate) catalogs: BTreeMap<String, Arc<CatalogSeat>>,
     /// Root-retained stable instance accounts, shared with every serving/draining generation.
     pub(crate) channel_budgets: BTreeMap<String, InstanceBudget>,
+    /// Root-retained instance breakers, shared the same way: learned health survives an apply.
+    pub(crate) breakers: BTreeMap<String, Arc<super::adapters::RetainedBreaker>>,
     pub(crate) signals: Arc<SignalRegistry>,
     pub(crate) secrets: Arc<dyn SpawnSecrets>,
     pub(crate) kernel: Arc<Kernel>,
@@ -131,6 +134,77 @@ pub(crate) struct SeatShared {
     pub(crate) table: Option<ConnTable>,
     /// Each instance's section `pools:` (members, fallback, `member_granted`), walked natively (#108).
     pub(crate) section_pools: SectionPoolsByInstance,
+    /// The serving kernel's trust judge, which every seat's walk runs Verify against (ONE-PATH step
+    /// 2). `None` = no durable trust record is attached: no book holds a destination.
+    pub(crate) trust: Option<Arc<busbar_kernel::trust::book::TrustBook>>,
+    /// Each instance's registration auth bindings, by the registration's destination: the binding
+    /// its `auth:` names, opened in this generation's auth set. A registration with none is absent.
+    pub(crate) registration_auth: BTreeMap<String, Arc<RegistrationAuth>>,
+}
+
+/// One instance's registration auth bindings, by destination ([`registration_rows`] sealed by
+/// `min3_outbound_auth::prepare`). Each holds the auth instance and asks it per attempt; no binding
+/// holds a credential's bytes, and the plane is handed none.
+pub(crate) type RegistrationAuth =
+    BTreeMap<busbar_kernel_egress::ports::DestinationId, busbar_kernel::plane_driver::AuthBinding>;
+
+/// The selected auth rows of `instance`'s registrations whose `auth:` binds a shared credential
+/// (`Declared::resolve_bindings` already ran): one per pool that walks the registration, its own
+/// pool and every section pool naming it, each selecting the auth instance the binding names. A
+/// per-caller binding (`upstream_credentials: connection`) has no row: it presents the caller's
+/// own grant ([`SeatPool::presenting`] marks its route `connection_required`), never a shared one.
+pub(crate) fn registration_rows(
+    instance: &str,
+    declared: &busbar_kernel::upstreams::Declared,
+    pool: &SeatPool,
+    sections: Option<&BTreeMap<String, ConfiguredSectionPool>>,
+) -> Vec<super::min3_outbound_auth::SelectedRow> {
+    use super::min3_outbound_auth::{SelectedRow, Selection};
+    use busbar_kernel::auth_bindings::native::SelectedRouteKey;
+    let mut rows = Vec::new();
+    for member in &pool.members {
+        let Some(auth) = declared
+            .definitions
+            .get(&member.upstream)
+            .and_then(|def| def.auth.clone())
+            .filter(|auth| !auth.caller)
+        else {
+            continue;
+        };
+        let mode = declared
+            .parsed
+            .get(&member.upstream)
+            .and_then(|cfg| cfg.upstream_credentials)
+            .unwrap_or(busbar_contract::config::UpstreamCreds::Own);
+        let lane = format!(
+            "{instance}{}{}",
+            busbar_kernel::governance::PLANE_LANE_SEP,
+            member.upstream
+        );
+        let walked = sections.into_iter().flatten().filter(|(name, section)| {
+            name.as_str() != instance
+                && section
+                    .pool
+                    .members
+                    .iter()
+                    .any(|listed| *listed == *member.upstream)
+        });
+        for pool in std::iter::once(instance).chain(walked.map(|(name, _)| name.as_str())) {
+            rows.push(SelectedRow {
+                key: SelectedRouteKey {
+                    plane: instance.into(),
+                    pool: pool.into(),
+                    member: lane.as_str().into(),
+                },
+                destination: member.destination,
+                upstream: member.upstream.clone(),
+                selection: Selection::Instance(auth.instance.clone()),
+                mode,
+                cache_max_s: auth.cache_max_s,
+            });
+        }
+    }
+    rows
 }
 
 /// What one seat runs over.
@@ -355,7 +429,17 @@ pub(crate) struct UpstreamHttp {
     table: ConnTable,
     needs: BTreeMap<Box<str>, NeedId>,
     accept: Accept,
+    /// Each registration's shared auth binding (the one its walked route carries), by its name: the
+    /// destination it is selected under and the binding. A registration whose `auth:` binds a
+    /// credential and has none here is never sent bare.
+    bound: BTreeMap<Box<str>, HeldAuth>,
 }
+
+/// One registration's auth binding on a held request: its destination and the binding itself.
+type HeldAuth = (
+    busbar_kernel_egress::ports::DestinationId,
+    busbar_kernel::plane_driver::AuthBinding,
+);
 
 /// `path` joined onto `base` (one `/` between them).
 fn joined(base: &str, path: &str) -> String {
@@ -374,6 +458,123 @@ fn head_target(url: &str) -> &str {
         Some(at) => &rest[at..],
         None => "/",
     }
+}
+
+impl UpstreamHttp {
+    /// The credential a held request to `upstream` presents, asked of the auth instance its
+    /// registration's `auth:` binds, through the binding's handle, for this request's own
+    /// `target`, exactly as its walked route asks it per attempt; `None` when the registration
+    /// binds none. Fail-closed: a per-caller binding (a held channel carries no caller grant), a
+    /// binding this seat did not open, and a failed credential call are each `Unavailable`, so the
+    /// request is never sent bare.
+    async fn credential(
+        &self,
+        upstream: &UpstreamDef,
+        request: &HeldRequest<'_>,
+        target: &str,
+    ) -> Result<Option<NativeCredential>, RecordsDenied> {
+        use busbar_kernel::auth_bindings::native::SelectedCredential;
+        use busbar_kernel::plane_driver::AuthBinding;
+        use busbar_plugin_abi::types::{Bytes, Pair, Str};
+        let Some(auth) = upstream.auth.as_ref() else {
+            return Ok(None);
+        };
+        let refused = |why: &str| {
+            tracing::warn!(
+                instance = %self.instance,
+                upstream = %upstream.name,
+                "a held upstream request was refused: {why}"
+            );
+            RecordsDenied::Unavailable
+        };
+        if auth.caller {
+            return Err(refused(
+                "its registration presents each caller's own connection, which a held channel does not carry",
+            ));
+        }
+        let Some((destination, AuthBinding::Native(rows))) = self.bound.get(&*upstream.name) else {
+            return Err(refused("its registration's auth binding was not opened"));
+        };
+        let member = format!(
+            "{}{}{}",
+            self.instance,
+            busbar_kernel::governance::PLANE_LANE_SEP,
+            upstream.name
+        );
+        let Ok(SelectedCredential::Required(binding)) =
+            rows.select(&self.instance, &member, *destination)
+        else {
+            return Err(refused(
+                "its registration's auth binding selects no credential",
+            ));
+        };
+        // The one list the binding is lent: the plane's lines, read in place.
+        let mut headers = Vec::with_capacity(request.headers.len());
+        busbar_kernel::auth::upstream_binding::upstream_head(
+            &mut headers,
+            request.headers.iter().map(|(name, value)| Pair {
+                name: Str::new(name),
+                value: Bytes::new(value),
+            }),
+            std::iter::empty(),
+        );
+        // A held request carries no body.
+        let input = busbar_ports::auth::UpstreamIn {
+            method: request.method,
+            url: target,
+            headers: &headers,
+            body_sha256: binding
+                .needs_body_hash()
+                .then(|| busbar_contract::crypto::sha256(&[])),
+            caller_cred: &[],
+            scope: None,
+            caller_grant: None,
+            min_valid_s: 0,
+        };
+        let cx = busbar_ports::CallCx {
+            deadline: std::time::Instant::now() + Duration::from_millis(HELD_OPEN_MS),
+            request_id: 0,
+            stack: Default::default(),
+            mono_ns: 0,
+        };
+        binding
+            .credential(cx, &input)
+            .await
+            .map(Some)
+            .map_err(|_| refused("its registration's credential is unavailable"))
+    }
+}
+
+/// The head a held request opens with: the credential's lines first, then the plane's own lines,
+/// less any the credential names, any line a framer owns (when a credential rides) and any
+/// sealed-fields line the plane wrote; then the credential's names on the one sealed-fields line,
+/// as a walked route's head carries them. Answers whether the head requires a secured connection.
+fn held_head(request: &HeldRequest<'_>, credential: Option<NativeCredential>) -> (OwnedHead, bool) {
+    use busbar_contract::conn::{is_sealed_fields_field, SEALED_FIELDS_FIELD};
+    let mut head = OwnedHead::with_capacity(request.headers.len() + 2);
+    let bound = credential.is_some();
+    let (sealed, require_secure) = credential.as_ref().map_or((Vec::new(), false), |found| {
+        (found.sealed_names(), found.require_secure())
+    });
+    if let Some(found) = credential {
+        found.append_to(&mut head);
+    }
+    for (name, value) in &request.headers {
+        let dropped = is_sealed_fields_field(name.as_bytes())
+            || (bound
+                && (busbar_kernel::auth::upstream_binding::framer_owned(name)
+                    || sealed.iter().any(|own| own.eq_ignore_ascii_case(name))));
+        if !dropped {
+            head.push((*name).to_owned(), value.to_vec());
+        }
+    }
+    if !sealed.is_empty() {
+        head.push(
+            SEALED_FIELDS_FIELD.to_owned(),
+            sealed.join(",").into_bytes(),
+        );
+    }
+    (head, require_secure)
 }
 
 impl HeldHttp for UpstreamHttp {
@@ -403,15 +604,16 @@ impl HeldHttp for UpstreamHttp {
                 );
                 return Err(RecordsDenied::Unavailable);
             }
+            let credential = self.credential(upstream, &request, &target).await?;
+            let (head, require_secure) = held_head(&request, credential);
             let conn = self
                 .table
                 .conns
-                .open(
+                .open_owned(
                     self.owner,
                     need,
                     &OpenDesc {
                         target: &target,
-                        fields: &request.headers,
                         timeout_ms: HELD_OPEN_MS,
                         method: request.method.as_bytes(),
                         head_target: head_target(&target).as_bytes(),
@@ -419,6 +621,9 @@ impl HeldHttp for UpstreamHttp {
                         plaintext_accepted: !names_tls(&target),
                         ..OpenDesc::default()
                     },
+                    head,
+                    require_secure,
+                    None,
                 )
                 .map_err(|_| RecordsDenied::Unavailable)?;
             let mut body = HeldBody {
@@ -525,104 +730,296 @@ impl Drop for HeldBody {
 /// Join only the exact sealed associations to the candidate's configured pool policies.
 /// Registration membership remains in its own default pool and CHANNEL table.
 /// Each plane instance's section pools, by instance name.
-pub(crate) type SectionPoolsByInstance = BTreeMap<String, Arc<BTreeMap<String, SectionPool>>>;
+pub(crate) type SectionPoolsByInstance =
+    BTreeMap<String, Arc<BTreeMap<String, ConfiguredSectionPool>>>;
 
-/// Read each plane section's `pools:` exactly as the 1.5.5 door did: members,
-/// `on_exhausted.fallback_pool` and `member_granted`. These become native walks (#108).
+/// One plane section pool as configured: what its walk and its request admission read, and its
+/// `breaker:` block, which goes to its walk (never to the plane).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConfiguredSectionPool {
+    pub(crate) pool: SectionPool,
+    /// Each member's core-owned tier, in `pool.members`' order (`declared_groups`): the walk offers
+    /// the lowest tier first, so a pool that writes no tier is walked in its declared order.
+    pub(crate) tiers: Vec<u32>,
+    pub(crate) breaker: Option<busbar_kernel::config::BreakerCfg>,
+}
+
+/// Where one instance's plane image says its member groups and its registrations sit in its block
+/// (D_GROUP_PATH, D_UPSTREAM_PATH), as its admitted description states them. A plane that states no
+/// group path keeps its groups under the block's reserved `pools:` word.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DeclaredPaths {
+    pub(crate) groups: Vec<String>,
+    pub(crate) upstreams: Vec<String>,
+    /// The plane states dialects and declares member paths: its members and groups are the
+    /// provider catalog's (ROOT-TERM-CUT G4), so no section walk is read for it.
+    pub(crate) catalog: bool,
+}
+
+/// Each plane section's member groups, read where its plane declares them through THE ONE READER
+/// (`busbar_kernel::plane_driver::request_admission::declared_groups`, every plane alike): members,
+/// `on_exhausted.fallback_pool`, `member_granted` and each member's tier. These become native
+/// walks (#108). `paths` holds each instance's declared paths; an instance absent from it declares
+/// none.
+///
+/// Under the reserved `pools:` word (a plane that declares no group path) each pool is first judged
+/// by the section pools' own rules ([`reserved_pools_judged`]) and its `breaker:` block read there.
 ///
 /// # Errors
-/// A section's pool is malformed (the 1.5.5 refusal).
+/// A group the reader refuses (a `members` that is no list, a member naming no entry, a tier that is
+/// no `u32`, one name at two group paths), or a reserved-word pool the section pools' rules refuse,
+/// as BUSBAR-3127 naming the instance and where it was written.
 pub(crate) fn section_pools(
     sections: &BTreeMap<&'static str, busbar_contract::yaml::Value>,
+    paths: &BTreeMap<String, DeclaredPaths>,
 ) -> Result<SectionPoolsByInstance, String> {
     sections
         .iter()
         .map(|(instance, section)| {
-            let pools = pools_of(section).map_err(|why| format!("{instance}: {why}"))?;
+            let declared = paths.get(*instance);
+            if declared.is_some_and(|paths| paths.catalog) {
+                return Ok(((*instance).to_owned(), Arc::new(BTreeMap::new())));
+            }
+            let groups: Vec<&str> = declared
+                .map(|paths| paths.groups.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let upstreams: Vec<&str> = declared
+                .map(|paths| paths.upstreams.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            // The reserved `pools:` word is core's, so there every pool is a section pool and is
+            // held to the section pools' rules; at a path the plane declares, the plane owns the
+            // rest of each group's entry.
+            let mut breakers = if groups.is_empty() {
+                reserved_pools_judged(instance, section)?
+            } else {
+                BTreeMap::new()
+            };
+            let read = busbar_kernel::plane_driver::request_admission::declared_groups(
+                section, &groups, &upstreams,
+            )
+            .map_err(|why| plane_pool_invalid(format!("{}: {why}", section_key(instance))))?;
+            let pools = read
+                .into_iter()
+                .map(|(name, group)| {
+                    let configured = ConfiguredSectionPool {
+                        pool: group.pool,
+                        tiers: group.tiers,
+                        breaker: breakers.remove(&name),
+                    };
+                    (name, configured)
+                })
+                .collect();
             Ok(((*instance).to_owned(), Arc::new(pools)))
         })
         .collect()
 }
 
-/// One section's reserved `pools:` sub-key: each named pool's members, its
-/// `on_exhausted.fallback_pool` and whether it is `member_granted`. A section that is no mapping
-/// states no pool.
-fn pools_of(
-    section: &busbar_contract::yaml::Value,
-) -> Result<BTreeMap<String, SectionPool>, String> {
-    use busbar_contract::yaml::{MappingExt, Value, ValueExt as _};
-    let Some(declared) = section
-        .as_mapping()
-        .and_then(|map| map.get_key(busbar_contract::section::RESERVED_POOLS_KEY))
-        .and_then(Value::as_mapping)
-    else {
-        return Ok(BTreeMap::new());
-    };
-    let mut pools = BTreeMap::new();
-    for (name, pool) in declared {
-        let Some(name) = name.as_str() else {
-            continue;
-        };
-        let members = pool_members(pool).map_err(|e| format!("pool '{name}': {e}"))?;
-        let fallback = pool
-            .get(super::door_steps::ON_EXHAUSTED_KEY)
-            .and_then(|on| on.get(super::door_steps::FALLBACK_POOL_KEY))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let member_granted = pool
-            .get(busbar_contract::section::POOL_MEMBER_GRANTED_KEY)
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        pools.insert(
-            name.to_owned(),
-            SectionPool {
-                members,
-                fallback,
-                member_granted,
-            },
-        );
-    }
-    Ok(pools)
+/// The fields a pool under a plane section's reserved `pools:` word honours. Any other refuses the
+/// boot: a field written and not honoured would change nothing while the operator believes it does
+/// (the 1.5.5 door refused them the same way).
+const SECTION_POOL_FIELDS: [&str; 4] = [
+    busbar_contract::section::POOL_MEMBERS_KEY,
+    super::door_steps::ON_EXHAUSTED_KEY,
+    busbar_contract::section::POOL_MEMBER_GRANTED_KEY,
+    SECTION_POOL_BREAKER_KEY,
+];
+
+/// The fewest members a failover pool has (CONFIG_PLANE_POOL_INVALID): one has nowhere to fail
+/// over to.
+const SECTION_POOL_MIN_MEMBERS: usize = 2;
+
+/// A plane section pool's refusal under its own code (BUSBAR-3127).
+fn plane_pool_invalid(detail: String) -> String {
+    busbar_kernel::diagnostics::coded::config_plane_pool_invalid(detail).to_string()
 }
 
-/// A pool's member names, in order. A member is a name, `{name, tier}` or an llm pool's
-/// `{model, ..}`; a member naming neither, or a tier that is no `u32`, refuses the load: skipping
-/// it would load a pool whose walk reaches no member.
-fn pool_members(pool: &busbar_contract::yaml::Value) -> Result<Vec<String>, String> {
-    use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY};
-    use busbar_contract::yaml::{Value, ValueExt as _};
-    let Some(list) = pool.get(POOL_MEMBERS_KEY).and_then(Value::as_sequence) else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::with_capacity(list.len());
-    for (i, m) in list.iter().enumerate() {
-        if let Some(name) = m.as_str() {
-            out.push(name.to_owned());
-            continue;
+/// The top-level key plane instance `instance`'s section is written under (its root term,
+/// DESIGN-REFINE G2), as the start grammar records it: what a refusal's path names.
+fn section_key(instance: &str) -> &str {
+    crate::root::boot::images::start_images_grammar()
+        .map_or(instance, |grammar| grammar.section_key_of(instance))
+}
+
+/// Each pool under `section`'s reserved `pools:` word held to the section pools' rules (the 1.5.5
+/// boot refusals, restored): `pools:` is a map of named pools, each a map that writes `members:`
+/// and only the fields a section pool honours, with at least two members, an `on_exhausted` that
+/// is exactly `{ fallback_pool: <name> }`, a boolean `member_granted` and a `breaker:` block held
+/// to the top-level pools' rule. Returns each pool's breaker block, by pool name. The members
+/// themselves are read (and a malformed one refused) by the one group reader.
+///
+/// # Errors
+/// The first pool those rules refuse, as BUSBAR-3127 naming where it was written; a breaker block
+/// in the top-level pools' own words and code.
+fn reserved_pools_judged(
+    instance: &str,
+    section: &busbar_contract::yaml::Value,
+) -> Result<BTreeMap<String, busbar_kernel::config::BreakerCfg>, String> {
+    use super::door_steps::{FALLBACK_POOL_KEY, ON_EXHAUSTED_KEY};
+    use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, RESERVED_POOLS_KEY};
+    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+    let key = section_key(instance);
+    let at = format!("{key}: /{RESERVED_POOLS_KEY}");
+    let declared = match section
+        .as_mapping()
+        .and_then(|map| map.get_key(RESERVED_POOLS_KEY))
+    {
+        None | Some(Value::Null) => return Ok(BTreeMap::new()),
+        Some(Value::Map(declared)) => declared,
+        Some(_) => {
+            return Err(plane_pool_invalid(format!(
+                "{at}: must be a map of named pools (`<name>: {{ {POOL_MEMBERS_KEY}: [..] }}`)"
+            )))
         }
-        let Some(name) = m
-            .get(POOL_MEMBER_NAME_KEY)
-            .or_else(|| m.get(POOL_MEMBER_MODEL_KEY))
-            .and_then(Value::as_str)
-        else {
-            return Err(format!(
-                "member {i} names no entry (expected `{POOL_MEMBER_NAME_KEY}` or `{POOL_MEMBER_MODEL_KEY}`)"
-            ));
+    };
+    let mut breakers = BTreeMap::new();
+    for (name, pool) in declared {
+        let Some(name) = name.as_str() else {
+            return Err(plane_pool_invalid(format!(
+                "{at}: a pool's name must be a string"
+            )));
         };
-        if let Some(written) = m.get(busbar_contract::section::POOL_MEMBER_TIER_KEY) {
-            if written
-                .as_u64()
-                .and_then(|t| u32::try_from(t).ok())
-                .is_none()
-            {
-                return Err(format!(
-                    "member '{name}' has tier {written:?}, which is no unsigned integer that fits u32"
-                ));
+        // Where the one group reader says it is (an RFC 6901 token).
+        let here = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
+        let Some(fields) = pool.as_mapping() else {
+            return Err(plane_pool_invalid(format!(
+                "{here}: a pool must be a map (`{POOL_MEMBERS_KEY}: [..]`)"
+            )));
+        };
+        if let Some((field, _)) = fields.iter().find(|(field, _)| {
+            field
+                .as_str()
+                .is_none_or(|field| !SECTION_POOL_FIELDS.contains(&field))
+        }) {
+            return Err(plane_pool_invalid(format!(
+                "{here}: unknown field `{}`; a `{key}:` pool honours only {}",
+                field.as_str().unwrap_or("<a key that is no string>"),
+                SECTION_POOL_FIELDS
+                    .map(|known| format!("`{known}`"))
+                    .join(", ")
+            )));
+        }
+        match pool.get(POOL_MEMBERS_KEY).map(Value::as_sequence) {
+            None => {
+                return Err(plane_pool_invalid(format!(
+                    "{here}: `{POOL_MEMBERS_KEY}:` is no list of member names"
+                )))
+            }
+            Some(Some(members)) if members.len() < SECTION_POOL_MIN_MEMBERS => {
+                return Err(plane_pool_invalid(format!(
+                    "{here}: a failover pool needs at least TWO members (it has {}). A pool with \
+                     one member has nowhere to fail over to, so it changes nothing; remove it or \
+                     add the second registration",
+                    members.len()
+                )))
+            }
+            // A `members` that is no list is the group reader's to refuse, in its words.
+            Some(_) => {}
+        }
+        if let Some(on) = pool.get(ON_EXHAUSTED_KEY) {
+            let fallback = on
+                .as_mapping()
+                .filter(|fields| fields.len() == 1)
+                .and_then(|_| on.get(FALLBACK_POOL_KEY))
+                .and_then(Value::as_str);
+            if fallback.is_none() {
+                return Err(plane_pool_invalid(format!(
+                    "{here}: `{ON_EXHAUSTED_KEY}` must be `{{ {FALLBACK_POOL_KEY}: <another pool \
+                     of {at}> }}`"
+                )));
             }
         }
-        out.push(name.to_owned());
+        if pool
+            .get(POOL_MEMBER_GRANTED_KEY)
+            .is_some_and(|written| written.as_bool().is_none())
+        {
+            return Err(plane_pool_invalid(format!(
+                "{here}: `{POOL_MEMBER_GRANTED_KEY}` must be true or false"
+            )));
+        }
+        if let Some(block) = pool.get(SECTION_POOL_BREAKER_KEY) {
+            breakers.insert(name.to_owned(), breaker_of(&here, block)?);
+        }
     }
-    Ok(out)
+    Ok(breakers)
+}
+
+/// A section pool's `breaker:` block, held to the top-level pools' rule in its own words and code.
+fn breaker_of(
+    here: &str,
+    block: &busbar_contract::yaml::Value,
+) -> Result<busbar_kernel::config::BreakerCfg, String> {
+    let breaker: busbar_kernel::config::BreakerCfg =
+        busbar_contract::yaml::from_value(block.clone())
+            .map_err(|e| plane_pool_invalid(format!("{here}/{SECTION_POOL_BREAKER_KEY}: {e}")))?;
+    let mut refused = Vec::new();
+    busbar_kernel::config_validate::check_pool_breaker(here, &breaker, &mut refused);
+    if refused.is_empty() {
+        Ok(breaker)
+    } else {
+        Err(refused.join("\n"))
+    }
+}
+
+/// A section pool's core-owned `breaker:` block (the top-level pools' key), lifted off before the
+/// plane sees its section ([`plane_section`]).
+const SECTION_POOL_BREAKER_KEY: &str = "breaker";
+
+/// A section's top-level words only core reads (G1: a plane's bag is its block, core's words
+/// lifted): the all-section `hooks:` attach list (core attaches it and judges its references from
+/// its own view of the section) and `usage_observations:` (core's accounting policy). The third
+/// reserved section word, `upstream_credentials:`, stays: it is the section's credential default
+/// a plane's own grammar applies to its registrations (plane-mcp refuses `passthrough` with it).
+const CORE_ONLY_SECTION_KEYS: [&str; 2] = [
+    busbar_contract::section::REGISTRATION_HOOKS_KEY,
+    busbar_contract::section::USAGE_OBSERVATIONS_KEY,
+];
+
+/// The section a plane is handed: as written, with core's own words lifted off: its
+/// [`CORE_ONLY_SECTION_KEYS`], and each section pool's core-owned words. A pool's `breaker:` block
+/// goes to its walk, never to the plane; each member reaches the plane as its bare name (its tier
+/// is the walk's). Core keeps reading every lifted word from the section it holds.
+pub(crate) fn plane_section(
+    section: &busbar_contract::yaml::Value,
+) -> busbar_contract::yaml::Value {
+    use busbar_contract::section::{
+        POOL_MEMBERS_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY, RESERVED_POOLS_KEY,
+    };
+    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
+    let mut handed = section.clone();
+    if let Some(block) = handed.as_mapping_mut() {
+        for key in CORE_ONLY_SECTION_KEYS {
+            block.remove_key(key);
+        }
+    }
+    let Some(pools) = handed
+        .get_mut(RESERVED_POOLS_KEY)
+        .and_then(|pools| pools.as_mapping_mut())
+    else {
+        return handed;
+    };
+    for pool in pools.values_mut() {
+        let Some(fields) = pool.as_mapping_mut() else {
+            continue;
+        };
+        fields.remove_key(SECTION_POOL_BREAKER_KEY);
+        let Some(members) = fields
+            .get_key_mut(POOL_MEMBERS_KEY)
+            .and_then(|members| members.as_sequence_mut())
+        else {
+            continue;
+        };
+        for member in members.iter_mut() {
+            let bare = member
+                .get(POOL_MEMBER_NAME_KEY)
+                .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(bare) = bare {
+                *member = Value::from(bare);
+            }
+        }
+    }
+    handed
 }
 
 /// The section pools this seat walks: each pool keeps only its members that are walked URL
@@ -634,10 +1031,11 @@ fn pool_members(pool: &busbar_contract::yaml::Value) -> Result<Vec<String>, Stri
 fn extend_sections(
     instance: &str,
     seat: &mut SeatPool,
-    sections: &BTreeMap<String, SectionPool>,
+    sections: &BTreeMap<String, ConfiguredSectionPool>,
 ) -> Result<BTreeMap<String, SectionPool>, String> {
     let walked: BTreeMap<String, SectionPool> = sections
         .iter()
+        .map(|(name, configured)| (name, &configured.pool))
         .filter_map(|(name, pool)| {
             let members: Vec<String> = pool
                 .members
@@ -672,11 +1070,18 @@ fn extend_sections(
                     "{instance}{}{member}",
                     busbar_kernel::governance::PLANE_LANE_SEP
                 );
-                Some(busbar_kernel_egress::Member::new(
-                    walked.destination,
-                    lane,
-                    1,
-                ))
+                let mut walked = busbar_kernel_egress::Member::new(walked.destination, lane, 1);
+                // The member's configured tier, read off its declared position.
+                walked.tier = sections.get(name.as_str()).map_or(0, |declared| {
+                    declared
+                        .pool
+                        .members
+                        .iter()
+                        .position(|listed| listed == member)
+                        .and_then(|at| declared.tiers.get(at).copied())
+                        .unwrap_or(0)
+                });
+                Some(walked)
             })
             .collect();
         let mut pool = busbar_kernel_egress::Pool::new(name, members);
@@ -705,6 +1110,54 @@ fn extend_sections(
             (name.clone(), pool)
         })
         .collect())
+}
+
+/// Each of a plane's section pools against the registrations of every plane of this boot: a pool
+/// named like one of its own section's registrations, a member that is another plane's
+/// registration, or a member no registration of its section defines refuses the plane
+/// (BUSBAR-3127), naming it.
+///
+/// # Errors
+/// The first such pool, as above.
+fn judge_section_pools(
+    instance: &str,
+    upstreams: &BTreeMap<String, Arc<ConfiguredUpstreams>>,
+    sections: &BTreeMap<String, ConfiguredSectionPool>,
+) -> Result<(), String> {
+    let defines = |plane: &str, name: &str| {
+        upstreams
+            .get(plane)
+            .is_some_and(|table| table.names().any(|registered| registered == name))
+    };
+    let key = section_key(instance);
+    for (name, configured) in sections {
+        let here = format!("{key}: pool `{name}`");
+        if defines(instance, name) {
+            return Err(plane_pool_invalid(format!(
+                "{here}: `{name}` is also the name of a `{key}:` registration; give the pool \
+                 its own name"
+            )));
+        }
+        for member in &configured.pool.members {
+            if defines(instance, member) {
+                continue;
+            }
+            let other = upstreams
+                .keys()
+                .find(|plane| plane.as_str() != instance && defines(plane, member));
+            return Err(plane_pool_invalid(match other {
+                Some(other) => format!(
+                    "{here}: member `{member}` is a registration of the `{}:` section; a \
+                     pool may not straddle two planes",
+                    section_key(other)
+                ),
+                None => format!(
+                    "{here}: member `{member}` names no registration of the `{key}:` section"
+                ),
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// A section pool's listed member reads as the same registration target as on the seat's own
@@ -757,11 +1210,14 @@ fn extend_catalog(
                     .associations
                     .get(&(name.clone(), qualified.clone()))
                     .ok_or("catalog pool member has no sealed association")?;
+                // The member's capacities (`capacity.<name>=<decimal>` tags) are what a plane's
+                // needs (W_NEEDS) are met by; a capacity tag core cannot read refuses the pool.
                 let mut walked = busbar_kernel_egress::Member::new(
                     association.destination,
                     qualified,
                     member.weight,
-                );
+                )
+                .with_capacity_tags(member.tags.iter().map(String::as_str))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
                 walked.context_max = association.context_max.map(|limit| limit as u64);
                 walked.passthrough = association.credential_mode
@@ -832,7 +1288,114 @@ fn probe_targets(pool: &SeatPool) -> Vec<ProbeTarget> {
     targets
 }
 
-/// The seat's egress walk over `table`: its members' needs declared and their anchors sealed, then the walk.
+/// The breaker cell of each pool the seat walks: a catalog pool's configured block, a section pool's
+/// configured block, else the default cell.
+fn breaker_policy(
+    pool: &SeatPool,
+    catalog: Option<&CatalogSeat>,
+    sections: &BTreeMap<String, ConfiguredSectionPool>,
+) -> super::adapters::BreakerPolicy {
+    pool.pools.keys().fold(
+        super::adapters::BreakerPolicy::new()
+            .with_default_cell(busbar_kernel::store::pool_breaker_cfg(None)),
+        |policy, name| {
+            let configured = catalog
+                .and_then(|catalog| catalog.pools.get(name.as_str()))
+                .and_then(|pool| pool.config.breaker.as_ref())
+                .or_else(|| {
+                    sections
+                        .get(name.as_str())
+                        .and_then(|section| section.breaker.as_ref())
+                });
+            policy.with_pool(
+                name.as_str(),
+                busbar_kernel::store::pool_breaker_cfg(configured),
+            )
+        },
+    )
+}
+
+/// Each catalog destination's lifetime request budget (`models.<m>.max_requests`): one budget per
+/// configured model, shared by that model's destinations in every pool it is a member of (the
+/// budget is lane-global, docs/circuit-breaker.md), as its concurrency slots are. A model with no
+/// cap (`-1`, the default) declares none. A capped route with no sealed destination refuses: a cap
+/// that reaches no destination would serve it uncapped.
+fn lifetime_budgets(
+    catalog: Option<&CatalogSeat>,
+    retained: &super::adapters::RetainedBreaker,
+) -> Result<
+    Vec<(
+        busbar_kernel_breaker::DestinationId,
+        Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
+    )>,
+    String,
+> {
+    let Some(catalog) = catalog else {
+        return Ok(Vec::new());
+    };
+    let mut by_model = BTreeMap::<&str, Arc<busbar_kernel_breaker::budget::LifetimeBudget>>::new();
+    let mut budgets = Vec::new();
+    for (pair, target) in catalog.plan.targets() {
+        if target.max_requests < 0 {
+            continue;
+        }
+        let association = catalog
+            .sealed
+            .associations
+            .get(pair)
+            .ok_or("a model's max_requests has no sealed destination to cap")?;
+        let budget = by_model
+            .entry(target.model.as_str())
+            .or_insert_with(|| retained.carried_budget(target.model.as_str(), target.max_requests));
+        budgets.push((association.destination, Arc::clone(budget)));
+    }
+    retained.keep_budgets_of(&by_model.keys().copied().collect());
+    Ok(budgets)
+}
+
+/// Each destination the seat walks, with the route its learned breaker health is kept under across
+/// applies: a model route by its walk pool and qualified member (its catalog association), a
+/// registration by its upstream's name, each with the endpoint it dials.
+fn breaker_routes(
+    pool: &SeatPool,
+    catalog: Option<&CatalogSeat>,
+) -> Vec<(
+    busbar_kernel_egress::ports::DestinationId,
+    super::adapters::RouteIdentity,
+)> {
+    let models: foldhash::HashMap<_, _> = catalog
+        .into_iter()
+        .flat_map(|catalog| catalog.sealed.associations.iter())
+        .map(|(pair, association)| (association.destination, pair))
+        .collect();
+    pool.members
+        .iter()
+        .map(|member| {
+            let route = pool.routes.get(&member.destination);
+            let base_url = route
+                .map(|route| route.base_url.clone())
+                .unwrap_or_default();
+            let identity = match models.get(&member.destination) {
+                Some((walk, qualified)) => super::adapters::RouteIdentity::Model {
+                    pool: walk.clone(),
+                    member: qualified.clone(),
+                    provider: route
+                        .map(|route| route.provider.as_str().to_owned())
+                        .unwrap_or_default(),
+                    base_url,
+                },
+                None => super::adapters::RouteIdentity::Registration {
+                    upstream: member.upstream.to_string(),
+                    base_url,
+                },
+            };
+            (member.destination, identity)
+        })
+        .collect()
+}
+
+/// The seat's egress walk over `table`: its members' needs declared and their anchors sealed, then the walk,
+/// recording into the instance's `retained` breaker.
 /// `stated_ceiling_secs`: the session ceiling the seat's plane states (D_SESSION_CEILING_S, `0` = none),
 /// the same value the listener bounds the seat's upgraded sessions by.
 fn egress_of(
@@ -841,6 +1404,8 @@ fn egress_of(
     table: &ConnTable,
     pool: &SeatPool,
     catalog: Option<&CatalogSeat>,
+    sections: &BTreeMap<String, ConfiguredSectionPool>,
+    retained: &super::adapters::RetainedBreaker,
     stated_ceiling_secs: u64,
 ) -> Result<busbar_kernel::plane_driver::Egress, String> {
     for member in &pool.members {
@@ -865,6 +1430,34 @@ fn egress_of(
                             member.upstream
                         )
                     })?;
+            // Every need the member rides (its WebSocket spelling) is declared over its own scheme and
+            // held to the member's anchors and private reach exactly as its own need is.
+            for (need, _) in &route.rides {
+                let base_url = route
+                    .ride(need.0.checked_add(1).ok_or("ride need IDs exhausted")?)
+                    .ok_or("a member's ride has no base URL")?
+                    .base_url;
+                table
+                    .declared
+                    .declare(owner, *need, &upstream_need(base_url), None, None)
+                    .map_err(|refused| {
+                        format!(
+                            "upstream `{}` of plane `{instance}` cannot be reached over its WebSocket \
+                             spelling: the connection table refused its scheme or target ({refused:?})",
+                            member.upstream
+                        )
+                    })?;
+                table
+                    .conns
+                    .anchor(owner, *need, &route.provider, base_url, route.anchors_for(*need))
+                    .map_err(|refused| {
+                        format!(
+                            "upstream `{}` of plane `{instance}`: its trust anchors could not be sealed \
+                             on its WebSocket spelling ({refused:?})",
+                            member.upstream
+                        )
+                    })?;
+            }
         }
     }
     let names: Vec<(busbar_kernel_egress::ports::DestinationId, String)> = pool
@@ -873,19 +1466,7 @@ fn egress_of(
         .flat_map(|walked| walked.members.iter())
         .map(|member| (member.destination, member.name.as_str().to_owned()))
         .collect();
-    let cell = || busbar_kernel::store::pool_breaker_cfg(None);
-    let policy = pool.pools.keys().fold(
-        super::adapters::BreakerPolicy::new().with_default_cell(cell()),
-        |policy, name| {
-            let configured = catalog.and_then(|catalog| catalog.pools.get(name.as_str()));
-            policy.with_pool(
-                name.as_str(),
-                busbar_kernel::store::pool_breaker_cfg(
-                    configured.and_then(|pool| pool.config.breaker.as_ref()),
-                ),
-            )
-        },
-    );
+    let policy = breaker_policy(pool, catalog, sections);
     let limits = busbar_kernel::config::limits::installed();
     let (hard_down_cooldown_secs, max_honored_retry_after_secs) = limits.as_ref().map_or(
         (
@@ -894,14 +1475,24 @@ fn egress_of(
         ),
         |l| (l.hard_down_cooldown_secs, l.max_honored_retry_after_secs),
     );
-    let unit = busbar_kernel_breaker::BreakerUnit::new()
-        .with_limits(hard_down_cooldown_secs, max_honored_retry_after_secs);
+    // The instance's retained breaker, never one of this generation's own: what the seat learned
+    // survives the apply on each route that survives it (docs/admin-api.md, "by identity").
+    let breaker = retained
+        .generation(
+            breaker_routes(pool, catalog),
+            policy,
+            (hard_down_cooldown_secs, max_honored_retry_after_secs),
+        )
+        .map_err(|why| format!("plane `{instance}`: {why}"))?;
+    for (destination, budget) in lifetime_budgets(catalog, retained)? {
+        breaker
+            .share_budget(destination, budget)
+            .map_err(|why| format!("plane `{instance}`: {why}"))?;
+    }
     Ok(busbar_kernel::plane_driver::Egress {
         caller: owner,
         conns: Arc::clone(&table.conns),
-        breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(
-            super::adapters::BreakerAdapter::new(unit, policy),
-        )),
+        breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
         capacity: Arc::new(super::egress_ports::MemberPermits {
             limits: catalog
                 .into_iter()
@@ -932,32 +1523,65 @@ fn egress_of(
     })
 }
 
-/// Dormant probes for a seat whose plane states FB_PROBES: recovery probes only
-/// (`HealthModeInput::Dead`: a member is probed while the breaker holds it off), the limits' default interval and
-/// timeout. `None` = the plane states no probes or walks no member.
+/// Probes for a seat whose plane states FB_PROBES. A provider-backed member runs by its provider entry's
+/// `health:` block (docs/configuration.md "Health probing": `mode` default `none`, a keyless provider never
+/// probed); a member no provider entry states (a registration or section upstream) gets recovery probes only
+/// (`HealthModeInput::Dead`: probed while the breaker holds it off). An unstated interval or timeout is the
+/// process-wide `health.default_probe_*`. `None` = the plane states no probes or walks no member.
 fn probes_of(
     port: &Arc<dyn PlanePort>,
     egress: &PortEgress,
     pool: &SeatPool,
+    catalog: Option<&CatalogSeat>,
 ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+    use busbar_kernel::config::providers::HealthMode;
     if port.facts() & busbar_plugin_abi::plane::FB_PROBES == 0 || pool.members.is_empty() {
         return None;
     }
+    let (default_interval, default_timeout) = busbar_kernel::config::limits::installed().map_or(
+        (
+            busbar_kernel::config::limits::DEFAULT_PROBE_INTERVAL_SECS,
+            busbar_kernel::config::limits::DEFAULT_PROBE_TIMEOUT_SECS,
+        ),
+        |l| (l.default_probe_interval_secs, l.default_probe_timeout_secs),
+    );
     let members = probe_targets(pool);
     let schedule = Arc::new(ProbeSchedule::new(members.len()));
     let probers: Vec<ProbeMember> = members
         .iter()
         .enumerate()
-        .map(|(index, member)| ProbeMember {
-            index,
-            name: member.name().to_owned(),
-            cfg: ProbeCfg::resolve(
-                HealthModeInput::Dead,
-                None,
-                None,
-                busbar_kernel::config::limits::DEFAULT_PROBE_INTERVAL_SECS,
-                busbar_kernel::config::limits::DEFAULT_PROBE_TIMEOUT_SECS,
-            ),
+        .map(|(index, member)| {
+            let cfg = match catalog
+                .and_then(|catalog| catalog.plan.target(&member.pool, &member.qualified_member))
+            {
+                Some(target) => {
+                    let health = target.health.as_ref();
+                    let mode = match health.map(|health| health.mode) {
+                        Some(HealthMode::Active) => HealthModeInput::Active,
+                        Some(HealthMode::Dead) => HealthModeInput::Dead,
+                        Some(HealthMode::None) | None => HealthModeInput::None,
+                    };
+                    ProbeCfg::resolve(
+                        mode,
+                        health.and_then(|health| health.interval_secs),
+                        health.and_then(|health| health.timeout_secs),
+                        default_interval,
+                        default_timeout,
+                    )
+                }
+                None => ProbeCfg::resolve(
+                    HealthModeInput::Dead,
+                    None,
+                    None,
+                    default_interval,
+                    default_timeout,
+                ),
+            };
+            ProbeMember {
+                index,
+                name: member.name().to_owned(),
+                cfg,
+            }
         })
         .collect();
     let dialect = port
@@ -1007,8 +1631,10 @@ fn channels_of(
 /// `insecure_transport.accept` (`InstanceSpec.limits.accept`).
 ///
 /// # Errors
-/// An upstream states a TLS check this path cannot enforce, or the connection table refused a member's need or
-/// anchors: the plane does not open (a configured upstream is never silently unreachable or unchecked).
+/// An upstream states a TLS check this path cannot enforce, its `tls.client_identity` does not resolve through
+/// custody to a certificate chain and its key, or the connection table refused a member's need or anchors (its
+/// client identity among them): the plane does not open (a configured upstream is never silently unreachable,
+/// unchecked, or stripped of the identity it is configured to present).
 pub(crate) fn compose(
     shared: &SeatShared,
     instance: &str,
@@ -1026,7 +1652,47 @@ pub(crate) fn compose(
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
-    let registration = Arc::new(SeatPool::of(instance, upstreams)?);
+    let mut registration = SeatPool::of(instance, upstreams)?;
+    // Each registration's shared auth binding, opened in this generation's auth set, rides its
+    // route: the walk asks the bound instance for the credential per attempt, so neither the
+    // route nor the plane ever holds its bytes. A registration whose `auth:` binds a shared
+    // credential and has no binding here does not compose: it is never dialled bare.
+    let bindings = shared.registration_auth.get(instance);
+    for (destination, binding) in bindings.into_iter().flat_map(|bound| bound.iter()) {
+        registration
+            .routes
+            .get_mut(destination)
+            .ok_or_else(|| {
+                format!("plane {instance}: a registration auth binding has no registration route")
+            })?
+            .auth = Some(binding.clone());
+    }
+    for member in &registration.members {
+        let shared_binding = upstreams
+            .get(&member.upstream)
+            .and_then(|def| def.auth.clone())
+            .is_some_and(|auth| !auth.caller);
+        let bound = registration
+            .routes
+            .get(&member.destination)
+            .is_some_and(|route| route.auth.is_some());
+        if shared_binding && !bound {
+            return Err(format!(
+                "plane {instance}: registration `{}` binds `auth:`, but no auth binding was opened for it",
+                member.upstream
+            ));
+        }
+    }
+    let registration = Arc::new(registration);
+    // Held HTTP channels present the same binding the walked route carries.
+    let held_auth: BTreeMap<Box<str>, HeldAuth> = registration
+        .members
+        .iter()
+        .filter_map(|member| {
+            let auth = registration.routes.get(&member.destination)?.auth.clone()?;
+            Some((member.upstream.clone(), (member.destination, auth)))
+        })
+        .collect();
     let catalog = shared.catalogs.get(instance);
     let mut pool = SeatPool {
         pool: registration.pool.clone(),
@@ -1034,19 +1700,19 @@ pub(crate) fn compose(
         routes: registration.routes.clone(),
         members: registration.members.clone(),
     };
-    // The section's own pools walk natively over these registrations (#108).
-    let sections = Arc::new(extend_sections(
-        instance,
-        &mut pool,
-        shared
-            .section_pools
-            .get(instance)
-            .map_or(&BTreeMap::new(), |pools| pools.as_ref()),
-    )?);
+    // The section's own pools walk natively over these registrations (#108), each judged first
+    // against the registrations of every plane of this boot.
+    let no_sections = BTreeMap::new();
+    let configured_sections = shared
+        .section_pools
+        .get(instance)
+        .map_or(&no_sections, |pools| pools.as_ref());
+    judge_section_pools(instance, &shared.upstreams, configured_sections)?;
+    let sections = Arc::new(extend_sections(instance, &mut pool, configured_sections)?);
     // No kind is inferred, from the instance, the image or the seat carrying a catalog: the plane
     // states it. The kind this seat's walk judges a key under is the walk kind its routes' records
-    // state (llm `pool`: a key's `allowed_pools` is judged as 1.5.5 judged it, a restricted key
-    // reaches its pools only; MCP `mcp_server`; A2A `agent`). A seat none of whose routes walks
+    // state: a key's `allowed_<kind>s` grant is judged for that plane-declared kind, and a
+    // restricted key reaches only the members it names. A seat none of whose routes walks
     // states no kind, and only an unrestricted key passes a walk it should never start.
     let stated = routes
         .data
@@ -1102,12 +1768,18 @@ pub(crate) fn compose(
     let inventory_targets = Arc::clone(&targets);
     let (upstream, held, probes) = match &shared.table {
         Some(table) => {
+            let retained = shared
+                .breakers
+                .get(instance)
+                .ok_or_else(|| format!("plane {instance}: no retained breaker was supplied"))?;
             let egress = egress_of(
                 instance,
                 owner,
                 table,
                 &pool,
                 catalog.map(Arc::as_ref),
+                configured_sections,
+                retained,
                 busbar_kernel::plane_driver::port::session_ceiling_secs(port.as_ref()),
             )?;
             let walk = PortEgress::new(
@@ -1116,14 +1788,19 @@ pub(crate) fn compose(
                 pool.pool.clone(),
                 accept,
                 targets,
+                busbar_kernel::plane_driver::verify_step::SeatVerify::new(
+                    shared.trust.clone(),
+                    instance,
+                ),
             );
-            let probes = probes_of(&port, &walk, &pool);
+            let probes = probes_of(&port, &walk, &pool, catalog.map(Arc::as_ref));
             let held: Arc<dyn HeldHttp> = Arc::new(UpstreamHttp {
                 owner,
                 instance: Arc::from(instance),
                 table: table.clone(),
                 needs: registration_needs,
                 accept,
+                bound: held_auth,
             });
             let walk: Arc<dyn PortUpstream> = Arc::new(walk);
             (Some(walk), Some(held), probes)

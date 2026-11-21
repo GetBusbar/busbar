@@ -112,7 +112,7 @@ async fn app(cost: CostModel) -> busbar_kernel::state::App {
     let operator = crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": {"chain": [], "admin_auth": [operator]},
             "store": {"module": module, "settings": settings},
@@ -162,10 +162,10 @@ struct BreakdownRead {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct ModelRead {
+struct MemberRead {
     #[serde(rename = "provider")]
     upstream: String,
-    model: String,
+    member: String,
     #[serde(flatten)]
     usage: BreakdownRead,
 }
@@ -183,7 +183,7 @@ impl serde::Serialize for BreakdownRead {
     }
 }
 
-impl serde::Serialize for ModelRead {
+impl serde::Serialize for MemberRead {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serde::Serialize::serialize(&self.usage.wire, serializer)
     }
@@ -198,7 +198,7 @@ impl serde::Serialize for KeyRead {
 #[derive(Debug, serde::Deserialize)]
 struct UsageRead {
     total: BreakdownRead,
-    by_model: Vec<ModelRead>,
+    by_member: Vec<MemberRead>,
     by_key: Vec<KeyRead>,
     rate_card_version: Option<String>,
 }
@@ -224,9 +224,9 @@ async fn read(app: busbar_kernel::state::App, bucket: Option<u64>) -> UsageRead 
     let mut view: UsageRead = json::parse_foreign(&bytes).expect("the actual usage response");
     view.total.wire = wire["total"].clone();
     for (row, wire) in view
-        .by_model
+        .by_member
         .iter_mut()
-        .zip(wire["by_model"].as_array().unwrap())
+        .zip(wire["by_member"].as_array().unwrap())
     {
         row.usage.wire = wire.clone();
     }
@@ -358,7 +358,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
     let request_cost = call_count * OLD_REQUEST_MINOR * MICROS_PER_MINOR;
     assert_eq!(view.total.spend_micros, class_cost + request_cost);
     assert_eq!(view.total.classes[TOOL_CLASS].cost, class_cost);
-    assert_eq!(view.by_model[0].usage.classes[TOOL_CLASS].cost, class_cost);
+    assert_eq!(view.by_member[0].usage.classes[TOOL_CLASS].cost, class_cost);
     assert_eq!(view.rate_card_version, Some(old_seq.hex()));
 }
 
@@ -592,8 +592,8 @@ async fn a_pools_row_keeps_the_flat_fee() {
     assert_eq!((book, admin), (10, 10 * MICROS_PER_MINOR));
     assert_eq!(
         busbar_core_admin::v1::service::row_lane(POOLS_MODEL, pools_plane),
-        POOLS_MODEL,
-        "the fallback plane's key is a pools row"
+        format!("{pools_plane}{PLANE_LANE_SEP}{POOLS_MODEL}"),
+        "a row metered under the fallback plane's key is that plane's lane, as the writer laned it"
     );
     assert_eq!(
         busbar_core_admin::v1::service::row_lane(POOLS_MODEL, POOLS_PROVIDER),
@@ -658,7 +658,7 @@ async fn a_planes_class_rides_its_usage_row_with_its_count_and_its_cost() {
         },
     )]);
     let row = view
-        .by_model
+        .by_member
         .iter()
         .find(|r| r.upstream == fee_plane)
         .expect("the plane's row");
@@ -678,7 +678,7 @@ async fn a_planes_class_rides_its_usage_row_with_its_count_and_its_cost() {
 }
 
 #[tokio::test]
-async fn a_token_only_row_carries_no_classes_key_as_on_1_5_5() {
+async fn a_token_only_row_serves_its_tokens_as_classes() {
     if !isolated() {
         return;
     }
@@ -688,15 +688,39 @@ async fn a_token_only_row_carries_no_classes_key_as_on_1_5_5() {
         output: 500_000,
     };
     let (_, view) = serve_calls_view(|| carded_cost(70_000, 3, 0), &[t]).await;
-    let row = view.by_model.first().expect("the pools row");
-    assert!(row.usage.classes.is_empty());
-    let wire = json::to_value(row).expect("the row serializes");
-    assert!(
-        wire.get("classes").is_none(),
-        "a token-only row is 1.5.5's shape: {wire}"
+    let row = view.by_member.first().expect("the pools row");
+    let counts = |classes: &BTreeMap<String, ClassUsage>| {
+        classes
+            .iter()
+            .map(|(class, usage)| (class.clone(), usage.count))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let want = BTreeMap::from([
+        ("input".to_string(), 1_000_000),
+        ("output".to_string(), 500_000),
+    ]);
+    assert_eq!(
+        counts(&row.usage.classes),
+        want,
+        "the row's token counts are its classes"
     );
-    let total = json::to_value(&view.total).expect("the total serializes");
-    assert!(total.get("classes").is_none());
+    assert_eq!(counts(&view.total.classes), want, "the total sums them");
+    for wire in [
+        json::to_value(row).expect("the row serializes"),
+        json::to_value(&view.total).expect("the total serializes"),
+    ] {
+        for field in [
+            "tokens_input",
+            "tokens_output",
+            "tokens_cache_read",
+            "tokens_cache_creation",
+        ] {
+            assert!(
+                wire.get(field).is_none(),
+                "no core token field `{field}` on the wire: {wire}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -739,7 +763,7 @@ async fn a_pools_open_class_is_priced_and_itemized_on_every_usage_read() {
     let (_, view) = serve_calls_view(|| carded_cost(70_000, 3, 0), &calls).await;
     assert_eq!(view.total.spend_micros, 610 * MICROS_PER_MINOR);
     assert_eq!(
-        view.by_model
+        view.by_member
             .iter()
             .map(|r| r.usage.spend_micros)
             .sum::<i64>(),
@@ -750,9 +774,9 @@ async fn a_pools_open_class_is_priced_and_itemized_on_every_usage_read() {
         "total".to_string(),
         json::to_value(&view.total).expect("the total serializes"),
     )];
-    for r in &view.by_model {
+    for r in &view.by_member {
         wires.push((
-            format!("model row {}/{}", r.model, r.upstream),
+            format!("member row {}/{}", r.member, r.upstream),
             json::to_value(r).expect("the row serializes"),
         ));
     }

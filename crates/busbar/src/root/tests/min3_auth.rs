@@ -309,20 +309,19 @@ async fn store_app() -> Arc<busbar_kernel::state::App> {
     std::fs::write(&operator_token, "actual-min3-auth-operator")
         .expect("write the operator credential");
     let operator = plugins::bind_operator();
-    let mut document = serde_json::json!({
+    let mut document = busbar_contract::json::json!({
         "public_url": "https://gw.example",
         "providers": {},
-        "models": {},
         "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing} },
         "identity-providers": {},
         "store": { "module": module, "settings": plugins::application_store_settings(&directory) },
         "advanced": {},
     });
-    document["identity-providers"][operator] = serde_json::json!({
+    document["identity-providers"][operator] = busbar_contract::json::json!({
         "module": operator, "settings": { "sha256": plugins::operator_sha256_of(&operator_token) },
     });
     let deploy = busbar_kernel::config::deploy_from_deserializer(
-        document,
+        &document,
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the deployment parses");
@@ -379,6 +378,7 @@ async fn admin_fixture() -> (
     let set = Arc::new(AuthSet {
         instances: BTreeMap::from([("provider-42".into(), instance(42, port.clone()))]),
         opened: vec!["provider-42".into()],
+        key_carriers: Default::default(),
         owners: Arc::new(AuthOwners {
             issued: owners.clone(),
             replay: owners.clone(),
@@ -755,6 +755,7 @@ async fn native_identity_without_grants_stays_identified_and_cannot_claim() {
     let set = Arc::new(AuthSet {
         instances: BTreeMap::from([("provider-42".into(), instance(42, port))]),
         opened: vec!["provider-42".into()],
+        key_carriers: Default::default(),
         owners: Arc::new(AuthOwners {
             issued: owners.clone(),
             replay: owners.clone(),
@@ -790,6 +791,7 @@ async fn missing_native_admin_coverage_refuses_candidate_construction() {
     let empty = Arc::new(AuthSet {
         instances: BTreeMap::new(),
         opened: Vec::new(),
+        key_carriers: Default::default(),
         owners: Arc::new(AuthOwners {
             issued: owners.clone(),
             replay: owners,
@@ -835,6 +837,7 @@ async fn an_operator_credential_with_settings_and_no_opened_instance_refuses_the
         Arc::new(AuthSet {
             instances: BTreeMap::new(),
             opened: Vec::new(),
+            key_carriers: Default::default(),
             owners: Arc::new(AuthOwners {
                 issued: owners.clone(),
                 replay: owners.clone(),
@@ -892,6 +895,7 @@ async fn the_default_admin_chain_with_no_operator_credential_installs_and_denies
     let empty = Arc::new(AuthSet {
         instances: BTreeMap::new(),
         opened: Vec::new(),
+        key_carriers: Default::default(),
         owners: Arc::new(AuthOwners {
             issued: owners.clone(),
             replay: owners,

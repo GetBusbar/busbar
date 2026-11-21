@@ -34,7 +34,7 @@ use busbar_plugin_abi::records::{tag, Out, Records, Reply, TokenRec, Writer};
 use busbar_plugin_abi::types::{Bytes, KindCode, Slice, Status, Str};
 use busbar_plugin_abi::Plane;
 
-use crate::call::kinds::plane::{OnSession, Proxy};
+use crate::call::kinds::plane::{self as session_calls, Proxy};
 use crate::call::Mono;
 use crate::instance::{ErrorBook, SlotRecord};
 
@@ -224,15 +224,14 @@ fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
 
     // The control: the same non-lifecycle call without the forged context is OK and the instance stays live.
     let mut buf = Pool::global().acquire(MAX_OUT);
-    let honest = session
-        .upstream(&mut buf, Mono::NONE, &target(0))
+    let honest = session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(0))
         .expect("an honest upstream answers");
     assert!(honest.is_ok());
     drop(buf);
     assert!(inst.is_live(), "an honest call is not a fault");
 
     let mut buf = Pool::global().acquire(MAX_OUT);
-    let forged = session.upstream(&mut buf, Mono::NONE, &target(FORGE)).err();
+    let forged = session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(FORGE)).err();
     assert!(
         leads_with_forged(buf.bytes()),
         "the image crossed the forged session TOKEN first"
@@ -247,7 +246,7 @@ fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
 
     let mut buf = Pool::global().acquire(MAX_OUT);
     assert_eq!(
-        session.upstream(&mut buf, Mono::NONE, &target(0)).err(),
+        session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(0)).err(),
         Some(CallError::Quarantined),
         "a quarantined instance was called again"
     );
@@ -266,6 +265,7 @@ fn caller(inst: &Instance) -> Caller<'_> {
         deadline: Instant::now(),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: inst.limits,
     }
 }

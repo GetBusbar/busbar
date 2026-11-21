@@ -1249,7 +1249,7 @@ fn read_generation(rows: &dyn RecordRows, bytes: &[u8], depth: usize) -> Result<
     Ok(head)
 }
 
-/// Early anchor-store fence, including --ignore-overlay, before effective config is recovered.
+/// Early anchor-store fence, including --config-only, before effective config is recovered.
 fn guard_rows(
     rows: &dyn RecordRows,
     store_sha256: &str,
@@ -1461,7 +1461,7 @@ async fn native_receipt_snapshot(
     let mut snapshot = BTreeMap::new();
     for (address, bytes) in collection.rows {
         let bytes =
-            busbar_contract::kinds::RecordBytes::new(bytes.expose(&crate::seal::lend()).clone())
+            busbar_contract::kinds::RecordBytes::new(bytes.into_exposed(&crate::seal::lend()))
                 .map_err(|_| "principal receipt exceeds original record bound")?;
         snapshot.insert(address.key[prefix.len()..].to_vec(), bytes);
     }
@@ -2047,21 +2047,57 @@ pub async fn verify(
     verify_poststate(plan, core.clone(), overlay, now, &head.extra_carry).await
 }
 
+/// One admitted native auth image (a compiled-in or dropped-in image that is not a plugin row),
+/// as the composition root admitted it: what [`requirements`] reads of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeAuthImage {
+    /// The image's verified identity.
+    pub identity: String,
+    /// The alias it is admitted under.
+    pub alias: String,
+    /// The image's settings schema (D_SCHEMA), as admitted.
+    pub settings_schema: Option<String>,
+    /// The digest of the archive a dropped-in image arrived in; `None` for a linked image, which
+    /// is bound to the running executable.
+    pub archive_sha256: Option<String>,
+}
+
+static NATIVE_AUTH_IMAGES: std::sync::OnceLock<Vec<NativeAuthImage>> = std::sync::OnceLock::new();
+
+/// The composition root installs the native auth images it admitted, once, before the first
+/// [`requirements`] reading. A second installation is refused.
+pub fn install_native_auth_images(images: Vec<NativeAuthImage>) -> Result<(), String> {
+    NATIVE_AUTH_IMAGES
+        .set(images)
+        .map_err(|_| "native auth images are installed once".to_owned())
+}
+
 /// Read a generic annotation from the admitted auth schema, never provider protocol fields.
 /// Linked auth code is bound to the complete running executable; dropped code to its archive.
 pub fn requirements(
     cfg: &crate::config::RootCfg,
     registry: &dyn busbar_contract::plugin_rows::PluginRows,
 ) -> Result<Vec<Requirement>, String> {
+    requirements_of(
+        &cfg.identity_providers,
+        registry,
+        NATIVE_AUTH_IMAGES.get().map_or(&[][..], Vec::as_slice),
+    )
+}
+
+/// [`requirements`] over the identity providers and every admitted auth image: plugin rows and
+/// `native` images alike, by one enumeration whatever their arrival.
+pub fn requirements_of(
+    providers: &crate::config::IdentityProviders,
+    registry: &dyn busbar_contract::plugin_rows::PluginRows,
+    native: &[NativeAuthImage],
+) -> Result<Vec<Requirement>, String> {
     let mut requirements = Vec::new();
-    for (provider, definition) in &cfg.identity_providers {
-        let Some(row) = registry.resolve(&definition.module) else {
+    for (provider, definition) in providers {
+        let Some(image) = admitted_auth_image(&definition.module, registry, native) else {
             continue;
         };
-        if row.kind != "auth" {
-            continue;
-        }
-        let schema: serde_json::Value = match row.settings_schema.as_deref() {
+        let schema: serde_json::Value = match image.settings_schema.as_deref() {
             Some(text) => {
                 serde_json::from_str(text).map_err(|_| "invalid admitted auth settings schema")?
             }
@@ -2091,9 +2127,9 @@ pub fn requirements(
         let product_sha256 = if format.is_empty() {
             String::new()
         } else {
-            match registry.archive_sha256(&definition.module) {
+            match image.archive_sha256 {
                 Some(hash) => hash,
-                None if row.linked => executable_sha256()?,
+                None if image.linked => executable_sha256()?,
                 None => {
                     return Err("auth principal provenance has no admitted artifact digest".into());
                 }
@@ -2101,7 +2137,7 @@ pub fn requirements(
         };
         requirements.push(Requirement {
             provider: provider.clone(),
-            plugin: row.name.clone(),
+            plugin: image.name,
             format,
             domain_sha256,
             product_sha256,
@@ -2110,6 +2146,40 @@ pub fn requirements(
     }
     requirements.sort();
     Ok(requirements)
+}
+
+/// What [`requirements_of`] reads of one admitted auth image, whatever its arrival.
+struct AdmittedAuthImage {
+    name: String,
+    settings_schema: Option<String>,
+    archive_sha256: Option<String>,
+    linked: bool,
+}
+
+/// The admitted auth image `module` names (its name, alias or identity): a plugin row of kind
+/// auth, else a native image. `None`: no admitted auth image answers it.
+fn admitted_auth_image(
+    module: &str,
+    registry: &dyn busbar_contract::plugin_rows::PluginRows,
+    native: &[NativeAuthImage],
+) -> Option<AdmittedAuthImage> {
+    if let Some(row) = registry.resolve(module) {
+        return (row.kind == "auth").then(|| AdmittedAuthImage {
+            archive_sha256: registry.archive_sha256(module),
+            name: row.name,
+            settings_schema: row.settings_schema,
+            linked: row.linked,
+        });
+    }
+    native
+        .iter()
+        .find(|image| image.identity == module || image.alias == module)
+        .map(|image| AdmittedAuthImage {
+            name: image.identity.clone(),
+            settings_schema: image.settings_schema.clone(),
+            archive_sha256: image.archive_sha256.clone(),
+            linked: image.archive_sha256.is_none(),
+        })
 }
 
 /// What [`running_executable`] opens, as its refusals name it.
@@ -2511,3 +2581,7 @@ async fn initialize_namespace(
 #[cfg(test)]
 #[path = "../../governance/tests/principal_transition_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/marked_native_auth.rs"]
+mod marked_native_auth;

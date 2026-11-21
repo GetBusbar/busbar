@@ -9,39 +9,41 @@
 //! - the custody prefix of the opened secret instances, published by `BootSecrets::resolver`.
 //!
 //! A reference resolves through custody: the plugin sees the reference's settings only (I2). Nothing here opens
-//! an instance; the boot walk opens every configured and shorthand instance.
+//! an instance; the boot walk opens every configured and shorthand instance. What runs off the request path
+//! (publishing the images' grammar, the [`busbar_contract::secret::SecretAxis`] impl the kernel's resolver
+//! asks) is in `off_path::native_secrets`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
-use busbar_contract::plugin_settings::Settings;
-use busbar_contract::redacted::Secret;
-use busbar_contract::secret::{SecretAxis, SecretBytes, SecretCalls, SecretRefused};
-use busbar_contract::secret_ref::{SecretRef, SourceReference, Sugars};
+use busbar_contract::secret_ref::Sugars;
 use busbar_kernel::config::grammar::SecretSource;
 
 use crate::root::secret_custody::BootSecrets;
 
 /// The admitted native secret images, as their grammar states them.
-struct Admitted {
-    sugars: Sugars,
+pub(crate) struct Admitted {
+    pub(crate) sugars: Sugars,
     /// Every name and alias of an admitted secret image, with its identity and reference schema.
-    sources: BTreeMap<String, SecretSource>,
+    pub(crate) sources: BTreeMap<String, SecretSource>,
     /// The names and aliases of the linked (compiled-in) secret images.
-    linked: BTreeSet<String>,
+    pub(crate) linked: BTreeSet<String>,
+    /// The names and aliases of the secret images that declare module-level settings (a describe
+    /// D_SCHEMA for their `secrets.<module>` block), linked and dropped-in alike.
+    pub(crate) declaring_schema: BTreeSet<String>,
 }
 
 /// The opened secret instances and the executor their synchronous readers dispatch onto.
-struct Opened {
-    prefix: Arc<BootSecrets>,
-    runtime: tokio::runtime::Handle,
+pub(crate) struct Opened {
+    pub(crate) prefix: Arc<BootSecrets>,
+    pub(crate) runtime: tokio::runtime::Handle,
 }
 
 /// The native secret axis: one per process ([`NATIVE`]).
 pub(crate) struct NativeSecrets {
-    admitted: ArcSwapOption<Admitted>,
-    opened: ArcSwapOption<Opened>,
+    pub(crate) admitted: ArcSwapOption<Admitted>,
+    pub(crate) opened: ArcSwapOption<Opened>,
 }
 
 /// The process's native secret axis, installed as `RootInstall.secret_axis`.
@@ -51,27 +53,6 @@ pub(crate) static NATIVE: NativeSecrets = NativeSecrets {
 };
 
 impl NativeSecrets {
-    /// Publish the native secret grammar the images prepare judged. `linked` names the identities of the linked
-    /// images; every name a grammar source carries for one of them is linked.
-    pub(crate) fn publish_images<'a>(
-        &self,
-        grammar: &busbar_kernel::config::Grammar,
-        linked: impl Iterator<Item = &'a str>,
-    ) {
-        let linked: BTreeSet<&str> = linked.collect();
-        let names = grammar
-            .secret_sources
-            .iter()
-            .filter(|(_, source)| linked.contains(source.identity.as_str()))
-            .map(|(name, _)| name.clone())
-            .collect();
-        self.admitted.store(Some(Arc::new(Admitted {
-            sugars: grammar.sugars.clone(),
-            sources: grammar.secret_sources.clone(),
-            linked: names,
-        })));
-    }
-
     /// Publish the custody prefix of the opened secret instances, with the executor resolution runs on.
     pub(crate) fn publish_opened(
         &self,
@@ -82,6 +63,15 @@ impl NativeSecrets {
             prefix: Arc::clone(prefix),
             runtime,
         })));
+    }
+
+    /// Forget the opened prefix when it is `prefix` (its instances are closing): a later resolution answers
+    /// "no secret instance is open" instead of reaching a closed instance. A prefix published since is kept.
+    pub(crate) fn withdraw_opened(&self, prefix: &Arc<BootSecrets>) {
+        self.opened.rcu(|opened| match opened {
+            Some(opened) if Arc::ptr_eq(&opened.prefix, prefix) => None,
+            other => other.clone(),
+        });
     }
 
     /// The shorthand the admitted native secret images declare.
@@ -104,108 +94,11 @@ impl NativeSecrets {
             .unwrap_or_default()
     }
 
-    fn source(&self, module: &str) -> Option<SecretSource> {
+    pub(crate) fn source(&self, module: &str) -> Option<SecretSource> {
         self.admitted
             .load()
             .as_ref()
             .and_then(|admitted| admitted.sources.get(module).cloned())
-    }
-}
-
-impl SecretAxis for NativeSecrets {
-    fn sugars(&self) -> Sugars {
-        NativeSecrets::sugars(self)
-    }
-
-    fn answers(&self, module: &str) -> bool {
-        self.source(module).is_some()
-    }
-
-    fn linked(&self, module: &str) -> bool {
-        self.admitted
-            .load()
-            .as_ref()
-            .is_some_and(|admitted| admitted.linked.contains(module))
-    }
-
-    /// A reference's settings against the image's reference schema (D_REF_SCHEMA), before anything resolves.
-    fn check(&self, module: &str, settings: &Settings) -> Result<(), Vec<String>> {
-        let Some(source) = self.source(module) else {
-            return Ok(());
-        };
-        let check = busbar_contract::json::SchemaCheck::new(source.ref_schema.as_bytes()).map_err(
-            |_| {
-                vec![format!(
-                    "secret module '{module}' has an invalid reference schema"
-                )]
-            },
-        )?;
-        let encoded = settings
-            .encode()
-            .map_err(|_| vec!["the reference settings could not be encoded".to_owned()])?;
-        let seal = busbar_kernel::seal::lend();
-        if check.is_valid(encoded.expose(&seal)) {
-            Ok(())
-        } else {
-            Err(vec![format!(
-                "the settings do not match secret module '{module}''s reference schema"
-            )])
-        }
-    }
-
-    fn shared(&self, module: &str) -> Result<Arc<dyn SecretCalls>, String> {
-        if self.source(module).is_none() {
-            return Err(format!(
-                "secret module '{module}' is not an admitted native secret image"
-            ));
-        }
-        let opened = self.opened.load_full().ok_or_else(|| {
-            format!("secret module '{module}' is admitted but no secret instance is open yet")
-        })?;
-        Ok(Arc::new(Calls {
-            module: module.to_owned(),
-            opened,
-        }))
-    }
-
-    /// A native secret image is configured under `secrets:` and opened by the boot walk, never per reference:
-    /// with no module-level settings this is the module's open instance.
-    fn open(
-        &self,
-        module: &str,
-        settings: Option<&Settings>,
-        _resolve: &dyn Fn(&SecretRef) -> Result<SecretBytes, String>,
-    ) -> Result<Arc<dyn SecretCalls>, String> {
-        if settings.is_some_and(|settings| !settings.is_empty()) {
-            return Err(format!(
-                "secret module '{module}' is a native secret image: configure it under `secrets:`, which the \
-                 boot opens; it is not opened per reference"
-            ));
-        }
-        self.shared(module)
-    }
-}
-
-/// One module's resolution through custody.
-struct Calls {
-    module: String,
-    opened: Arc<Opened>,
-}
-
-impl SecretCalls for Calls {
-    fn resolve(&self, settings: &[u8]) -> Result<Secret<Vec<u8>>, SecretRefused> {
-        let settings: Settings =
-            busbar_contract::json::parse(settings).map_err(|_| SecretRefused {
-                error_kind: busbar_contract::secret::codes::ERROR_KIND_INVALID,
-                text: "the reference settings are not a JSON object".to_owned(),
-            })?;
-        let reference = SecretRef::Source(SourceReference {
-            module: self.module.clone(),
-            settings,
-        });
-        self.opened
-            .prefix
-            .resolve_blocking(&self.opened.runtime, reference)
     }
 }
 

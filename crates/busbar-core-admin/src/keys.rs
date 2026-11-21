@@ -27,7 +27,7 @@ use busbar_kernel::audit_ring as audit;
 use busbar_kernel::config::parse::parse_duration_secs;
 use busbar_kernel::diagnostics::{
     diag_debug, diag_error, ADMIN_CREATEKEY_MALFORMED_BODY, ADMIN_STORE_OPERATION_FAILED,
-    ADMIN_STORE_TASK_JOIN_FAILED, ADMIN_UPDATEKEY_MALFORMED_BODY, CREATEKEY_UNKNOWN_POOL,
+    ADMIN_STORE_TASK_JOIN_FAILED, ADMIN_UPDATEKEY_MALFORMED_BODY,
 };
 use busbar_kernel::governance::{NewKeySpec, VirtualKey};
 
@@ -55,7 +55,8 @@ pub(crate) struct CreateKeyReq {
     /// is absent (a key with no group has nothing to provision).
     #[serde(default)]
     parent: Option<String>,
-    /// Pools this key may target. OMITTED = ALL pools; an explicit `[]` = NO pools.
+    /// Pools this key may target: a list = those pools, `["*"]` = every pool, `[]` = none. Deny by
+    /// default: a mint that states no `allowed_*` member at all reaches nothing.
     #[serde(default)]
     allowed_pools: Option<Vec<String>>,
     /// Optional mint-time labels echoed onto this key's metric series; never interpreted by
@@ -73,10 +74,11 @@ pub(crate) struct CreateKeyReq {
     /// Optional exact resource audience for this bearer; omitted preserves ordinary key tokens.
     #[serde(default)]
     audience: Option<String>,
-    /// When true, ALSO issue an AWS-style access-key-id + secret access key (the MinIO/S3-compatible
-    /// model) so a Bedrock-SDK client can authenticate via inbound SigV4. Both are returned ONCE.
+    /// Issued credential kinds to ALSO mint beside the token: each entry names the issued kind an
+    /// admitted auth plugin declares (its `D_ISSUED_KIND`), minted to that plugin's declared shape.
+    /// A mint issues at most one. Each issued credential is returned ONCE in the answer's `issued`.
     #[serde(default)]
-    issue_aws_credential: bool,
+    issue: Vec<String>,
     /// Make this key an ADMIN credential (ADMIN-API r5 section 2.1): a scope ceiling and the verbs
     /// held. Only a `full` principal may mint one, and an admin key carries no other grant.
     #[serde(default)]
@@ -96,6 +98,41 @@ pub(crate) struct AdminReq {
 }
 
 impl CreateKeyReq {
+    /// Deny by default (ARCH-DECISIONS §7): a mint that states no `allowed_*` grant at all
+    /// (`plane_stated`: whether any other kind's member was given) holds none, so the key reaches
+    /// nothing until it is granted. It is stored scoped and empty, never unscoped.
+    fn deny_by_default(&mut self, plane_stated: bool) {
+        if self.allowed_pools.is_none() && !plane_stated {
+            self.allowed_pools = Some(Vec::new());
+        }
+    }
+
+    /// Whether this mint asks for an issued credential beside the token.
+    fn issues_credential(&self) -> bool {
+        !self.issue.is_empty()
+    }
+
+    /// The one issued kind this mint asks for and the shape it mints with, judged against the
+    /// kinds the admitted auth plugins declare (`admitted`, their `D_ISSUED_KIND` and
+    /// `D_ISSUED_SHAPE`). `Ok(None)`: no issued credential asked. Refused: more than one kind, or
+    /// a kind no admitted plugin declares.
+    fn issued_kind(
+        &self,
+        admitted: &busbar_kernel::issued::IssuedShapes,
+    ) -> Result<Option<(String, busbar_contract::auth_calls::IssuedShape)>, String> {
+        let want = match self.issue.as_slice() {
+            [] => return Ok(None),
+            [one] => one.as_str(),
+            _ => return Err("`issue` names more than one kind; a mint issues at most one".into()),
+        };
+        match issued_shape(admitted, want) {
+            Ok(shape) => Ok(Some((want.to_owned(), shape))),
+            Err(_) => Err(format!(
+                "`issue` names `{want}`, which no admitted auth plugin declares as its issued kind"
+            )),
+        }
+    }
+
     fn validate_audience(&self) -> Result<(), &'static str> {
         if self
             .audience
@@ -104,8 +141,8 @@ impl CreateKeyReq {
         {
             return Err("audience must be a nonempty string");
         }
-        if self.audience.is_some() && self.issue_aws_credential {
-            return Err("audience cannot be combined with issue_aws_credential");
+        if self.audience.is_some() && self.issues_credential() {
+            return Err("audience cannot be combined with an issued credential");
         }
         Ok(())
     }
@@ -125,7 +162,7 @@ impl CreateKeyReq {
         let mixed = self.group.is_some()
             || self.parent.is_some()
             || self.audience.is_some()
-            || self.issue_aws_credential
+            || self.issues_credential()
             || has_plane_grants
             || self
                 .allowed_pools
@@ -133,7 +170,7 @@ impl CreateKeyReq {
                 .is_some_and(|pools| !pools.is_empty());
         if mixed {
             return Err(
-                "an `admin` key carries no other grant: no group, audience, pool or plane grant, and no AWS credential"
+                "an `admin` key carries no other grant: no group, audience, pool or plane grant, and no issued credential"
                     .into(),
             );
         }
@@ -350,12 +387,15 @@ fn etag_basis(k: &VirtualKey) -> Value {
         .flatten()
         .filter(|s| s.kind != "pool")
     {
-        by_kind
-            .entry(busbar_contract::records::scope_kinds::wire_field_for(
-                &s.kind,
-            ))
-            .or_default()
-            .push(s.value.as_str());
+        // Each kind under its plane's grant name, `allowed_<root term>`: the kinds of one plane
+        // share it, each item stated once. A kind no loaded plane declares has no name to state.
+        let Some(field) = busbar_kernel::plane_grants::grant::grant_field(&s.kind) else {
+            continue;
+        };
+        let values = by_kind.entry(field).or_default();
+        if !values.contains(&s.value.as_str()) {
+            values.push(s.value.as_str());
+        }
     }
     for (field, values) in by_kind {
         meta[field] = json!(values);
@@ -424,7 +464,7 @@ fn key_meta(k: &VirtualKey) -> Value {
     meta
 }
 
-/// The shape `issue_aws_credential` mints with (IF §12.8): the declaring auth plugin's D_ISSUED_SHAPE, read from
+/// The shape an issued credential mints with (IF §12.8): the declaring auth plugin's D_ISSUED_SHAPE, read from
 /// the kernel's `IssuedShapes`, never from the plugin's statement marks. No admitted plugin declaring `kind`
 /// answers core's refusal text. Minting is unchanged: CSPRNG through `busbar_crypto`, every symbol after the
 /// prefix with equal weight.
@@ -501,22 +541,51 @@ async fn key_view_of(
         .map_err(|e| Box::new(internal_error("key_view", &e)))
 }
 
+/// The one spelling of "every item of this kind" in a grant is `["*"]` (GRANT-SCOPE rule 3): `*`
+/// is legal only as the sole member of one kind's list, and no item of any kind is named `*`.
+/// `primary` is the `allowed_pools` member, `plane` every plane grant (`allowed_<root term>`) member.
+fn wildcard_refusal(
+    primary: Option<&[String]>,
+    plane: Option<&[busbar_contract::records::ScopeRef]>,
+) -> Option<String> {
+    let mut by_kind: std::collections::BTreeMap<&str, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for scope in plane.into_iter().flatten() {
+        by_kind
+            .entry(scope.kind.as_str())
+            .or_default()
+            .push(scope.value.as_str());
+    }
+    let primary = primary.map(|list| list.iter().map(String::as_str).collect::<Vec<_>>());
+    primary
+        .iter()
+        .chain(by_kind.values())
+        .any(|list| list.len() > 1 && list.contains(&"*"))
+        .then(|| {
+            "`*` stands alone: `[\"*\"]` grants every item of one kind, and no item is named `*`"
+                .to_string()
+        })
+}
+
 fn lift_plane_grants(
     body: Value,
 ) -> Option<(Value, Option<Vec<busbar_contract::records::ScopeRef>>)> {
     let Value::Object(mut fields) = body else {
         return Some((body, None));
     };
-    let grant_fields: Vec<(String, String)> = fields
+    let grant_fields: Vec<(String, Vec<String>)> = fields
         .keys()
         .filter_map(|field| {
-            busbar_kernel::governance::plane_grant_kind(field).map(|kind| (field.clone(), kind))
+            busbar_kernel::governance::plane_grant_kinds(field).map(|kinds| (field.clone(), kinds))
         })
         .collect();
     let mut plane: Option<Vec<busbar_contract::records::ScopeRef>> = None;
-    for (field, kind) in grant_fields {
+    for (field, kinds) in grant_fields {
         let value = fields.remove(&field)?;
-        if !busbar_kernel::governance::plane_declares_kind(&kind) {
+        if !kinds
+            .iter()
+            .all(|kind| busbar_kernel::governance::plane_declares_kind(kind))
+        {
             return None;
         }
         if value.is_null() {
@@ -524,11 +593,13 @@ fn lift_plane_grants(
         }
         let names = value.as_array()?;
         let list = plane.get_or_insert_with(Vec::new);
-        for name in names {
-            list.push(busbar_contract::records::ScopeRef {
-                kind: kind.clone(),
-                value: name.as_str()?.to_string(),
-            });
+        for kind in &kinds {
+            for name in names {
+                list.push(busbar_contract::records::ScopeRef {
+                    kind: kind.clone(),
+                    value: name.as_str()?.to_string(),
+                });
+            }
         }
     }
     Some((Value::Object(fields), plane))
@@ -813,7 +884,12 @@ async fn claim_in_store(
     key: (String, String),
     fingerprint: [u8; 32],
 ) -> Result<Result<Claim, Refused>, crate::idempotency::BindingMismatch> {
-    durable::claim_bound(&store, &key, fingerprint, busbar_kernel::store::now()).await
+    // The replay window is the store's clock, shared by every node (DES-345 §1), never this node's.
+    let now = match durable::store_now(&store).await {
+        Ok(now) => now,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    durable::claim_bound(&store, &key, fingerprint, now).await
 }
 
 async fn settle_in_store(
@@ -824,7 +900,11 @@ async fn settle_in_store(
     let Some(claim) = claim else {
         return;
     };
-    if let Err(why) = durable::settle(&store, &claim, busbar_kernel::store::now(), &settled).await {
+    let outcome = match durable::store_now(&store).await {
+        Ok(now) => durable::settle(&store, &claim, now, &settled).await,
+        Err(why) => Err(format!("{why:?}")),
+    };
+    if let Err(why) = outcome {
         diag_error!(ADMIN_STORE_OPERATION_FAILED, operation = "idempotency.settle", error = %why, "the store did not keep an Idempotency-Key's outcome; a retry is refused as in flight until the claim lapses");
     }
 }
@@ -1065,6 +1145,18 @@ async fn create_key_owned(
         );
     }
 
+    if let Some(message) = wildcard_refusal(req.allowed_pools.as_deref(), plane_scopes.as_deref()) {
+        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+    }
+
+    // The issued credential this mint asks for: the kind and shape an admitted auth plugin declares.
+    let issued = match req.issued_kind(app.auth.issued_shapes()) {
+        Ok(issued) => issued,
+        Err(message) => {
+            return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+        }
+    };
+
     let admin_grant = match req.admin_grant(plane_scopes.as_ref().is_some_and(|p| !p.is_empty())) {
         Ok(grant) => grant,
         Err(message) => {
@@ -1081,6 +1173,7 @@ async fn create_key_owned(
         }
         req.allowed_pools = Some(Vec::new());
     }
+    req.deny_by_default(plane_scopes.is_some());
 
     if req.name.len() > MAX_KEY_NAME_LEN {
         return key_err(
@@ -1107,7 +1200,7 @@ async fn create_key_owned(
         );
     }
 
-    if req.issue_aws_credential && !gov.at_rest_enabled() {
+    if issued.is_some() && !gov.at_rest_enabled() {
         return key_err(
             who,
             &AdminError::Conflict(busbar_kernel::governance::at_rest::NO_KEY_REFUSAL.to_string()),
@@ -1150,38 +1243,19 @@ async fn create_key_owned(
 
     let requested_scopes =
         busbar_kernel::governance::grant_scopes(req.allowed_pools.clone(), plane_scopes.clone());
-    let (requested_pools, grants_other_kinds) =
-        busbar_kernel::governance::mint_policy::requested_grant(requested_scopes.as_deref());
-    let mint_req = MintRequest {
-        roles: caller_roles,
-        requested_pools: requested_pools.as_deref(),
-        grants_other_kinds,
-        requested_ttl_secs: requested_ttl,
-        explicit_ttl: explicit,
-        requested_mode: Some(requested_binding_mode),
-    };
+    let mint_req = MintRequest::new(
+        caller_roles,
+        requested_scopes.as_deref(),
+        requested_ttl,
+        explicit,
+        Some(requested_binding_mode),
+    );
     let exp = match app.mint_policy.check_mint(&mint_req) {
         Ok(ttl) => now.saturating_add(ttl),
         Err(msg) => return key_err(who, &AdminError::Validation(msg), Cond::KeyExpiryFields),
     };
 
     let allowed_pools = req.allowed_pools;
-    for pool in allowed_pools.iter().flatten() {
-        if !app
-            .engine_tables_view()
-            .pools()
-            .iter()
-            .any(|(n, _)| *n == pool.as_str())
-        {
-            diag_debug!(
-                CREATEKEY_UNKNOWN_POOL,
-                pool = %pool,
-                key_name = %req.name,
-                "create_key: allowed_pools entry names no configured pool (possible typo; \
-                 key still created - configure the pool later to activate this entry)"
-            );
-        }
-    }
 
     if req.group.is_none() && req.parent.is_some() {
         return key_err(
@@ -1200,7 +1274,7 @@ async fn create_key_owned(
             key_id: String,
         },
         TokenOnly(Box<(busbar_kernel::governance::VirtualKey, Secret<String>)>),
-        Aws(
+        Issued(
             Box<(
                 busbar_kernel::governance::VirtualKey,
                 Secret<String>,
@@ -1227,9 +1301,7 @@ async fn create_key_owned(
     };
 
     let audience = req.audience;
-    let issued = req
-        .issue_aws_credential
-        .then(|| app.auth.issued_credential());
+    let issued_kind = issued.as_ref().map(|(kind, _)| kind.clone());
     let want_group = req.group.clone();
     let want_parent = req.parent.clone();
     let gov = gov.clone();
@@ -1286,20 +1358,20 @@ async fn create_key_owned(
 
 
 
-        let provision_record = provisioned.as_ref().map(|installed| {
+        let provision_names = provisioned.as_ref().map(|_| {
             (
-                installed.clone(),
                 want_group.clone().unwrap_or_default(),
                 want_parent.clone().unwrap_or_default(),
                 txn_actor.clone(),
             )
         });
 
-        let mint = async move {
+        // `installed`: the published generation that provisioned the group (none: no provision).
+        let mint = move |installed: Option<std::sync::Arc<busbar_kernel::state::App>>| async move {
             let identity_guard = gov.identity_mint_guard(spec.minted_by.as_deref().unwrap_or("")).await;
 
 
-            if let Some((installed, group, parent, actor)) = provision_record {
+            if let (Some(installed), Some((group, parent, actor))) = (installed, provision_names) {
                 audit::AUDIT.record_by(
                     "group.provision",
                     &format!("group:{group}"),
@@ -1312,17 +1384,9 @@ async fn create_key_owned(
                 if let Some((group, n)) = check_key_cap(&gov, cap, cap_group.as_deref(), None).await? {
                     return Ok(MintOutcome::AtCap { group, n, cap });
                 }
-                if let Some(issued) = &issued {
-
-
-
-                    let Some((kind, shape)) = issued else {
-                        return Err(busbar_kernel::governance::RecordStoreError::fixed(
-                            "no linked auth plugin states the shape of the credential to issue",
-                        ).into());
-                    };
+                if let Some((kind, shape)) = &issued {
                     gov.mint_signed_with_credential_claimed_async(spec, exp, now, kind, shape, &identity_guard).await
-                        .map(|m| MintOutcome::Aws(Box::new(m)))
+                        .map(|m| MintOutcome::Issued(Box::new(m)))
                 } else {
                     match audience.as_deref() {
                         Some(audience) => gov.mint_signed_for_audience_claimed_async(spec, exp, now, audience, &identity_guard).await,
@@ -1348,21 +1412,41 @@ async fn create_key_owned(
             )))
         };
         match provisioned {
-
-
-            Some(installed) => {
+            // The judged copy only names the group tree; the published generation is built fresh
+            // over disk and the Store overlay (never the serving App's native owners).
+            Some(judged) => {
+                let groups = judged.groups_registry.clone();
                 let group = want_group.clone().unwrap_or_default();
-                Ok(crate::v1::json::Outcome::commit_async_then(
-                    installed.clone(),
-                    busbar_kernel::governance::group_provision::persist_provisioned_group_async(
-                        installed,
-                        group,
-                        txn_actor.clone(),
-                    ),
-                    mint,
-                ))
+                let actor = txn_actor.clone();
+                let origin = format!("group.provision by {txn_actor}");
+                let snapshot = current.clone();
+                Ok(txn.store_write_async(async move {
+                    let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_groups(
+                        &snapshot,
+                        groups,
+                        "group.provision",
+                    ))
+                    .await?;
+                    let installed = std::sync::Arc::new(next);
+                    Ok(crate::v1::json::Outcome::commit_rates_async_then(
+                        installed.clone(),
+                        busbar_kernel::governance::group_provision::persist_provisioned_group_async(
+                            installed.clone(),
+                            group,
+                            actor,
+                        ),
+                        limits,
+                        origin,
+                        async move {
+                            if let Some(rotate) = rotate {
+                                rotate.await;
+                            }
+                            mint(Some(installed)).await
+                        },
+                    ))
+                }))
             }
-            None => Ok(txn.store_write_async(mint)),
+            None => Ok(txn.store_write_async(mint(None))),
         }
     })
     .await;
@@ -1382,7 +1466,7 @@ async fn create_key_owned(
         }
     };
 
-    let (key, token, aws) = match minted {
+    let (key, token, issued_secret) = match minted {
         MintOutcome::Applied { key_id } => {
             audit::AUDIT.record_by(
                 "key.create",
@@ -1422,7 +1506,7 @@ async fn create_key_owned(
             let (key, token) = *b;
             (key, token, None)
         }
-        MintOutcome::Aws(b) => {
+        MintOutcome::Issued(b) => {
             let (key, token, access_key_id, secret_access_key) = *b;
             (key, token, Some((access_key_id, secret_access_key)))
         }
@@ -1450,10 +1534,9 @@ async fn create_key_owned(
     body["expires_at"] = json!(exp);
 
     body["group_provisioned"] = json!(provisioned_group);
-    if let Some((access_key_id, secret_access_key)) = aws {
-        body["aws_access_key_id"] = json!(access_key_id);
-        body["aws_secret_access_key"] =
-            json!(secret_access_key.expose(&busbar_kernel::seal::lend()));
+    if let (Some((public_id, secret)), Some(kind)) = (issued_secret, issued_kind) {
+        let secret = secret.expose(&busbar_kernel::seal::lend());
+        body["issued"] = json!([{ "kind": kind, "public_id": public_id, "secret": secret }]);
     }
     let response = commit_key_answer(idem_reservation.take(), StatusCode::CREATED, &body);
     settle_in_store(
@@ -1969,16 +2052,13 @@ async fn rotate_key_owned(
         else {
             return Ok(RotateOutcome::Unknown);
         };
-        let (pools, grants_other_kinds) =
-            busbar_kernel::governance::mint_policy::requested_grant(key.allowed_scopes.as_deref());
-        let ttl = match policy.check_mint(&MintRequest {
-            roles: &caller_roles,
-            requested_pools: pools.as_deref(),
-            grants_other_kinds,
-            requested_ttl_secs: DEFAULT_KEY_TTL_SECS,
-            explicit_ttl: false,
-            requested_mode: key.binding_mode.as_deref(),
-        }) {
+        let ttl = match policy.check_mint(&MintRequest::new(
+            &caller_roles,
+            key.allowed_scopes.as_deref(),
+            DEFAULT_KEY_TTL_SECS,
+            false,
+            key.binding_mode.as_deref(),
+        )) {
             Ok(ttl) => ttl,
             Err(msg) => return Ok(RotateOutcome::PastCeiling(msg)),
         };

@@ -42,7 +42,9 @@ pub(super) fn schema_document() -> Value {
     host::definitions(&mut definitions);
     let mut secret = busbar_contract::secret_ref::oneof_schema();
     secret["writeOnly"] = json!(true);
-    secret["description"] = json!("Core user-input SecretRef grammar. Plugin-declared shorthand is resolved separately; use explicit module/settings for portable forms. Never an inline credential.");
+    secret["description"] = json!(
+        "Core user-input SecretRef grammar. Plugin-declared shorthand is resolved separately; use explicit module/settings for portable forms. Never an inline credential."
+    );
     definitions.insert("SecretRef".into(), secret);
     let accept = json!({"enum":["plaintext","unverified_tls"]});
     let mut insecure = object(json!({
@@ -50,7 +52,9 @@ pub(super) fn schema_document() -> Value {
         "reason":nullable(json!({"type":"string"}))
     }));
     insecure["required"] = json!(["accept"]);
-    insecure["description"] = json!("TRANSPORT-SECURITY-POLICY §4: the insecure transports this instance accepts, beside its module. Absent or null: verified TLS only.");
+    insecure["description"] = json!(
+        "TRANSPORT-SECURITY-POLICY §4: the insecure transports this instance accepts, beside its module. Absent or null: verified TLS only."
+    );
     insecure["x-busbar-runtime-validation"] =
         json!(["the accepted list and its reason are judged at load (BUSBAR-3163)"]);
     definitions.insert("InsecureTransport".into(), insecure);
@@ -64,7 +68,9 @@ pub(super) fn schema_document() -> Value {
         "items":{},"minItems":0,"maxItems":2,
         "description":"Existing positional parser form: [], [module], or [module, settings]. Omitted trailing fields use the same defaults as the object form."
     }]});
-    store["description"] = json!("The singular store wrapper, canonically an object. Its parser also accepts a positional array. Omitted module defaults to an empty string and omitted settings to an empty object; configuration resolution requires a selected store module.");
+    store["description"] = json!(
+        "The singular store wrapper, canonically an object. Its parser also accepts a positional array. Omitted module defaults to an empty string and omitted settings to an empty object; configuration resolution requires a selected store module."
+    );
     store["x-busbar-runtime-validation"] = json!([
         "a store selection is required and its module must resolve to an admitted store",
         "module lifecycle settings after host secret resolution",
@@ -82,7 +88,9 @@ pub(super) fn schema_document() -> Value {
         "items":{},"minItems":1,"maxItems":2,
         "description":"Existing positional parser form: [module] or [module, settings]. Omitted settings default to an empty object."
     }]});
-    secret_module["description"] = json!("One named secret instance under secrets (IF §8.2), keyed by its instance name, canonically an object: module names the admitted secret image (or a declared former name) and settings are its own initialization settings. The parser also accepts a positional array. Per-reference SecretRef settings are a separate input.");
+    secret_module["description"] = json!(
+        "One named secret instance under secrets (IF §8.2), keyed by its instance name, canonically an object: module names the admitted secret image (or a declared former name) and settings are its own initialization settings. The parser also accepts a positional array. Per-reference SecretRef settings are a separate input."
+    );
     secret_module["x-busbar-runtime-validation"] = json!([
         "module must resolve to an admitted secret image; built-in env/file modules take no module-level configuration",
         "initialization SecretRefs resolve only through the bootstrap env/file resolvers, never another secret plugin",
@@ -92,13 +100,16 @@ pub(super) fn schema_document() -> Value {
     definitions.insert("SecretModule".into(), secret_module);
     let mut secrets = dictionary(reference("SecretModule"));
     secrets["default"] = json!({});
-    secrets["description"] = json!("Module-keyed secret initialization map. Module selection and bootstrap SecretRef restrictions are runtime validation, not new wrapper fields.");
+    secrets["description"] = json!(
+        "Module-keyed secret initialization map. Module selection and bootstrap SecretRef restrictions are runtime validation, not new wrapper fields."
+    );
     let scope = nullable(json!({"enum":["read-only","full"]}));
     definitions.insert(
         "BrowserLogin".into(),
         object(json!({
-            "client_id":nullable(json!({"type":"string"})),
-            "client_secret":nullable(reference("SecretRef"))
+            "max_failures":nullable(json!({"type":"integer","minimum":0,"maximum":u32::MAX,
+                "x-busbar-integer-token":"unsigned"})),
+            "failure_window":nullable(json!({"type":"string"}))
         })),
     );
     let mut identity = object(json!({
@@ -141,11 +152,13 @@ pub(super) fn schema_document() -> Value {
         "admin_scope":scope,"verbs":{"anyOf":[{"const":"*"},{"type":"array","items":{"enum":verb_names}},{"type":"null"}],
             "x-busbar-runtime-validation":"Names must be declared by this build's admin verb table."}
     }));
-    // The owner accepts any nonempty kind between allowed_ and s, except pool (owned above).
-    // Dot matches line terminators too: the owning parser uses string prefix/suffix, not ASCII IDs.
-    binding["patternProperties"] = json!({"^allowed_(?!pools$)[\\s\\S]+s$":strings()});
+    // A plane grant is `allowed_<root term>`: the owner accepts any nonempty root term after
+    // allowed_, except pools (owned above), and never appends an s; whether a loaded plane declares
+    // the term is runtime validation's. Dot matches line terminators too: the owning parser uses a
+    // string prefix, not ASCII IDs.
+    binding["patternProperties"] = json!({"^allowed_(?!pools$)[\\s\\S]+$":strings()});
     binding["x-busbar-runtime-validation"] = json!([
-        "plane grant kinds must be declared by an installed plane",
+        "plane grant root terms must be declared by an installed plane",
         "verb names must exist in the closed admin table",
         "group and pool references"
     ]);
@@ -167,7 +180,7 @@ pub(super) fn schema_document() -> Value {
     ]);
     definitions.insert("Auth".into(), auth);
     definitions.insert("Export".into(), export_schema());
-    let mut document = json!({
+    let document = json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "x-busbar-settings-profile":"integer-token-v1",
         "$defs":definitions,
@@ -177,8 +190,6 @@ pub(super) fn schema_document() -> Value {
             "identity-providers":dictionary(reference("IdentityProvider")),
             "export":dictionary(reference("Export")),
             "providers":dictionary(reference("ProviderDeployment")),
-            "models":dictionary(reference("Model")),
-            "pools":reference("Pools"),
             "plugins":reference("Plugins"),
             "oauth_as":nullable(reference("OAuthAS")),
             "groups":dictionary(reference("Group")),
@@ -190,7 +201,6 @@ pub(super) fn schema_document() -> Value {
         "x-busbar-partial":true,
         "description":"User-input forms for host-owned fields and installed planes that explicitly declare raw user-configuration schemas. Not a complete boot schema: undeclared top-level blocks remain with their owning parser. The provider catalog is a separate document using ProviderCatalogEntry."
     });
-    super::plane_input_schemas::extend(&mut document);
     document
 }
 
@@ -251,7 +261,11 @@ fn export_schema() -> Value {
     }
     schema["allOf"] = json!(rules);
     schema["x-busbar-capabilities"] = capabilities;
-    schema["x-busbar-runtime-validation"] = json!(["module exists and carries each selected stream", "omitted streams use the module's carried streams; fields are checked against those defaults", "module lifecycle settings after host secret resolution"]);
+    schema["x-busbar-runtime-validation"] = json!([
+        "module exists and carries each selected stream",
+        "omitted streams use the module's carried streams; fields are checked against those defaults",
+        "module lifecycle settings after host secret resolution"
+    ]);
     schema
 }
 
@@ -276,8 +290,6 @@ pub(super) fn extension() -> Value {
             "secrets":"host SecretModuleCfg map keyed by module; initialization settings resolve only bootstrap env/file SecretRefs",
             "providers":"host ProviderDeploy grammar; protocol-specific remainder belongs to the plane",
             "provider_catalog":"separate document: map of ProviderCatalogEntry",
-            "models":"host ModelCfg",
-            "pools":"owning PoolsCfg/PoolCfg grammar; requires the installed pool plane",
             "other_plane_sections":"declaring plane owns its user-input grammar; lifecycle settings_schema is not a substitute"
         },
         "validation":"This generated form contract does not certify boot. Resolve plugin and plane capabilities, references, secret material, duration/URL semantics and cross-field policy using the normal configuration validation path. Plugin lifecycle schemas describe the resolved settings crossing, not raw user SecretRef input."})

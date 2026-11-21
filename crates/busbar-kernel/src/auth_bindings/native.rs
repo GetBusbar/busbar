@@ -4,7 +4,7 @@
 //! Generation-owned native credentials, selected by the actual pool/member attempt.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_contract::config::UpstreamCreds;
@@ -18,9 +18,7 @@ use busbar_ports::{CallCx, PortError};
 
 use super::OwnedUpstreamIn;
 use crate::audit_ring::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
-use crate::custody::{
-    CredCache, CredGet, CredKey, CredObserver, CredOutcome, CredentialCache, CONFIRM_AFTER,
-};
+use crate::custody::{CredCache, CredGet, CredKey, CredOutcome, CredentialCache, CONFIRM_AFTER};
 use crate::diagnostics::{UPSTREAM_CREDENTIAL_LAPSED, UPSTREAM_CREDENTIAL_REFRESH_FAILED};
 use crate::refresh::{Report, Throttle, HOST_REPORT};
 
@@ -53,11 +51,12 @@ pub struct NativeBinding {
 }
 
 /// The audit action of every BUSBAR-8026/8027 report and of a recovery.
-pub const REFRESH_ACTION: &str = "upstream_credential.refresh";
+const REFRESH_ACTION: &str = "upstream_credential.refresh";
 
 /// Names a binding's member in its credential reports. Its source is the auth instance that mints the value: the
 /// members it serves share one BUSBAR-8026 rate. Never carries the credential or a digest of it.
-struct NativeReport {
+/// The credential cache hands it the outcomes of the binding's keys ([`CredCache::observe`]).
+pub(crate) struct NativeReport {
     plane: Box<str>,
     pool: Box<str>,
     member: Box<str>,
@@ -68,6 +67,23 @@ struct NativeReport {
 }
 
 impl NativeReport {
+    /// The report of `spec`'s member, to `report`.
+    pub(crate) fn of(spec: &NativeBindingSpec, report: &'static dyn Report) -> Self {
+        Self {
+            plane: spec.key.plane.clone(),
+            pool: spec.key.pool.clone(),
+            member: spec.key.member.clone(),
+            upstream: spec.upstream.clone(),
+            auth_instance: spec.auth_instance,
+            style: if spec.style_flags & STYLE_SCOPE != 0 {
+                "scoped"
+            } else {
+                "shared"
+            },
+            report,
+        }
+    }
+
     fn source(&self) -> String {
         format!("auth:{}", self.auth_instance)
     }
@@ -94,8 +110,10 @@ fn millis(d: Duration) -> String {
     d.as_millis().to_string()
 }
 
-impl CredObserver for NativeReport {
-    fn observe(&self, outcome: CredOutcome, now: Instant, gate: &Throttle) {
+impl NativeReport {
+    /// One outcome of the binding's keys, as the cache settled it. `now` is the settling clock
+    /// reading; `gate` is the cache's per-source report throttle.
+    pub(crate) fn observe(&self, outcome: CredOutcome, now: Instant, gate: &Throttle) {
         use busbar_plugin_abi::fail::refused::R_NOT_FOUND;
         use tracing::Level;
         match outcome {
@@ -237,21 +255,12 @@ impl NativeBinding {
         {
             return Err(refused());
         }
-        let observer = Arc::new(NativeReport {
-            plane: spec.key.plane.clone(),
-            pool: spec.key.pool.clone(),
-            member: spec.key.member.clone(),
-            upstream: spec.upstream.clone(),
-            auth_instance: spec.auth_instance,
-            style: if spec.style_flags & STYLE_SCOPE != 0 {
-                "scoped"
-            } else {
-                "shared"
-            },
-            report,
-        });
-        let weak: Weak<dyn CredObserver> = Arc::downgrade(&observer) as Weak<dyn CredObserver>;
-        cache.observe(spec.auth_instance, spec.credential_namespace, weak);
+        let observer = Arc::new(NativeReport::of(&spec, report));
+        cache.observe(
+            spec.auth_instance,
+            spec.credential_namespace,
+            Arc::downgrade(&observer),
+        );
         Ok(Self {
             spec,
             port,

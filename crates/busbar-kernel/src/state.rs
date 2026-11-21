@@ -90,7 +90,7 @@ pub struct App {
     /// Operator opt-in (env `BUSBAR_INCREMENTAL_SCAN`) for the gate's incremental-scan tenant. `false`
     /// (the default) ⇒ every gate screens the full projection every turn, byte-identical to 1.5.4; the
     /// firing sites pass `incremental: None`. Env-driven, not config, so activating it does not touch
-    /// the frozen `config-schema.snapshot.json` / config-stability gate.
+    /// the `config-schema.snapshot.json` baseline.
     pub incremental_scan: bool,
     /// THE PER-PLANE FAILOVER POOL MAPS, keyed by the plane's stable
     /// decl key (the opaque registry key) — a registry-keyed map in place of the former plane-named
@@ -173,6 +173,10 @@ pub struct App {
     /// Rebuilt on boot AND reload (`build_app_from_config`), Arc-shared so `App::clone` is cheap.
     pub admin_modules: Arc<crate::auth::AdminAuthChain>,
     pub native_admin: Option<Arc<crate::auth::native_admin::NativeAdmin>>,
+    /// The configured data chain, as a listener slot binds it: what judges a head no route carries
+    /// (a line session's credential, the token exchange's). `None`: no data chain is configured,
+    /// so nobody is admitted there.
+    pub native_data: Option<Arc<crate::auth::native_chain::NativeChain>>,
     /// The RESOLVED hosted-login methods (`auth.methods:`, 1.5.2) — each opened as a login
     /// capable `kind: auth` plugin over ABI v2, keyed by the config method/module name (insertion
     /// order = login-page button order). Carries the CORE-only confidential-client secret and the
@@ -184,19 +188,14 @@ pub struct App {
     /// `base_url` (verbatim, no `/v1`). `None` ⇒ no hosted login (config_validate requires it when
     /// any `browser_login` method is configured). Rebuilt on every apply/reload.
     pub public_url: Option<String>,
-    /// THE AUTHORIZATION SERVER (`oauth_as:`), or `None` when this deployment is not one.
+    /// THE ISSUER OF CORE CREDENTIALS (OAUTH-CORE section 2): built on every boot and reload, with
+    /// or without an `oauth_as:` settings block, and serving nothing until its preconditions hold
+    /// (`public_url`, a core store, a protected resource). `None` only in a build that links no
+    /// owner (`crate::issuer::seam`); the composition root always installs one.
     ///
-    /// `None` is the whole zero-cost-when-off property: nothing is constructed, nothing is
-    /// allocated, no signing key exists, no sweeper runs and no route is mounted. See
-    /// `crate::oauth_as`.
-    ///
-    /// TYPE-ERASED (`Arc<dyn Any + Send + Sync>`, not `Arc<busbar_core_oauth2::plane::AsPlane>`): the
-    /// concrete plane object lives in the sibling `busbar-core-oauth2` crate, which depends on
-    /// busbar-core ONE-WAY — core naming `busbar_core_oauth2::plane::AsPlane` here would be the reverse
-    /// edge Cargo refuses as a cycle. The real type is built and downcast on the `busbar-core-oauth2`
-    /// side of the seam (`crate::oauth_as::seam`); core only carries the opaque handle and knows
-    /// `Some`/`None`.
-    pub oauth_as: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// OPAQUE: the owner (`busbar-core-oauth2`) depends on the kernel one-way, so the kernel carries
+    /// its handle and hands it back through the seam, and never looks inside.
+    pub issuer: Option<crate::issuer::seam::IssuerHandle>,
     /// DEMOTIONS THAT OUTLIVE THE PROCESS THAT TOOK THEM — the write side of the durable quarantine
     /// record, and the reason a restart no longer hands a demoted upstream its approval back.
     ///
@@ -413,7 +412,7 @@ pub struct AppParts {
 
     pub public_url: Option<String>,
 
-    pub oauth_as: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    pub issuer: Option<crate::issuer::seam::IssuerHandle>,
 
     pub demotion_record: Arc<crate::trust::demotion::DemotionRecord>,
 
@@ -547,6 +546,32 @@ impl App {
         Ok(())
     }
 
+    /// A group-only change on this unpublished copy of the current App (admin group create,
+    /// replace, delete; mint auto-provisioning): the groups and the CostModel are replaced
+    /// together, and a current selected policy is re-prepared for the new CostModel against its
+    /// unchanged actual targets. AppHandle's publication gate activates it as it activates a
+    /// reload's, so no App is ever published with a policy compiled for another cost model.
+    pub fn replace_groups(
+        &mut self,
+        groups: std::collections::BTreeMap<String, crate::config::GroupCfg>,
+    ) -> Result<(), Vec<String>> {
+        if self.pending_selected_policy.is_some() || self.selected_predecessor.is_some() {
+            return Err(vec![
+                "a group change applies only to the published App, not a prepared candidate".into(),
+            ]);
+        }
+        let cost = Arc::new(self.cost.with_groups(&groups));
+        if let Some(current) = self.selected_policy.clone() {
+            let pending = current.regroup(&groups, Arc::clone(&cost))?;
+            self.selected_policy = None;
+            self.selected_predecessor = Some(current);
+            self.pending_selected_policy = Some(Arc::new(std::sync::Mutex::new(Some(pending))));
+        }
+        self.cost = cost;
+        self.groups_registry = groups;
+        Ok(())
+    }
+
     fn check_selected_preparation(&self, prior: &App) -> Result<(), String> {
         match &self.pending_selected_policy {
             Some(pending) => {
@@ -626,7 +651,7 @@ impl App {
             admin_chain,
             admin_modules,
             public_url,
-            oauth_as,
+            issuer,
             demotion_record,
             amendments,
             planes,
@@ -710,9 +735,10 @@ impl App {
             admin_chain,
             admin_modules,
             native_admin: None,
+            native_data: None,
             login_methods,
             public_url,
-            oauth_as,
+            issuer,
             demotion_record,
             amendments,
             planes,
@@ -808,8 +834,9 @@ impl App {
         }
     }
 
-    pub fn oauth_as_any(&self) -> Option<&Arc<dyn std::any::Any + Send + Sync>> {
-        self.oauth_as.as_ref()
+    /// The handle of the issuer of core credentials, when this build links its owner.
+    pub fn issuer(&self) -> Option<&crate::issuer::seam::IssuerHandle> {
+        self.issuer.as_ref()
     }
 }
 
@@ -931,6 +958,10 @@ pub struct AppHandle {
     /// The read-only trust handle over the serving kernel (TRUST-ADMIN-PRODUCER-DESIGN r3 §2.1):
     /// what the `core/trust` reads borrow. Set once, by value, before the handle is shared.
     trust: Option<busbar_kernel::trust::TrustReadout>,
+    /// The process's readiness inputs (stopping, durability admission). Every listener's
+    /// `/readyz` reads them here, whichever generation's router answers it. Set once by the root
+    /// before serving.
+    probes: std::sync::OnceLock<Arc<crate::endpoints::ProbeState>>,
 }
 
 pub type ApplyFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
@@ -954,7 +985,24 @@ impl AppHandle {
             appliers: std::sync::Mutex::new(Vec::new()),
             door_refuser: std::sync::OnceLock::new(),
             trust: None,
+            probes: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Bind the process's readiness inputs; the first binding stands (a later one is refused
+    /// with the probes it carried).
+    pub fn set_probes(
+        &self,
+        probes: Arc<crate::endpoints::ProbeState>,
+    ) -> Result<(), Arc<crate::endpoints::ProbeState>> {
+        self.probes.set(probes)
+    }
+
+    /// The process's readiness inputs; `None` until the root binds them (readiness then
+    /// reports not ready).
+    #[must_use]
+    pub fn probes(&self) -> Option<&Arc<crate::endpoints::ProbeState>> {
+        self.probes.get()
     }
 
     /// This handle with the serving kernel's read-only trust handle (r3 §2.2).
@@ -1264,6 +1312,7 @@ impl AppHandle {
 
     pub(crate) fn check_candidate_generation(&self, next: &App) -> Result<(), String> {
         self.check_config_publication()?;
+        next.root_rules.check_publication(next)?;
         next.check_selected_preparation(&self.load())?;
         if let Some(held) = next
             .publication_generation

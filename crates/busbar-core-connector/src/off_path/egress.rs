@@ -489,13 +489,20 @@ pub(crate) mod guard {
         }
 
         /// A config commit: the metadata lists `d` states (the carve-outs and the extra refusals)
-        /// replace the ones in force, whole.
+        /// replace the ones in force, whole. A change moves the guard's publication generation on, once the new
+        /// lists are in force: no connection kept or shared under the old lists is lent again
+        /// (`crate::guard::generation`). The same lists published again change nothing and retire nothing.
         pub fn publish(&self, d: &Destinations) {
-            let lists = Arc::new(Metadata::from_config(d));
-            *self
+            let lists = Metadata::from_config(d);
+            let mut held = self
                 .metadata
                 .write()
-                .unwrap_or_else(PoisonError::into_inner) = lists;
+                .unwrap_or_else(PoisonError::into_inner);
+            if held.blocked == lists.blocked {
+                return;
+            }
+            *held = Arc::new(lists);
+            crate::guard::published();
         }
     }
 

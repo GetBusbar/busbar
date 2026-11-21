@@ -32,6 +32,7 @@ fn caller(chain: u64) -> Caller<'static> {
         deadline: Instant::now() + Duration::from_secs(3),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -458,6 +459,57 @@ fn inband_tls_is_verified_before_reuse_and_mismatches_discard() {
         ));
         needs.release(&cx);
         host.finish().unwrap();
+        server.abort();
+    });
+}
+#[test]
+fn starttls_answers_the_far_end_channel_binding_of_the_served_leaf() {
+    run(async {
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        let (pem, key) = certificate();
+        let (addr, server) = tls_echo(&pem, &key, true, vec![]).await;
+        let needs = tls_host(addr, &pem, "localhost", vec![]);
+        let dest = addr.to_string();
+        let cx = caller(1);
+        let n = OpenNeed {
+            dest: &dest,
+            tls: TlsMode::Inband {
+                sni: "localhost",
+                alpn: "",
+                trust: 0,
+                cert: None,
+            },
+            egress: 2,
+        };
+        let a = needs.open_answer(&cx, n).await.unwrap();
+        needs
+            .write_answer(&cx, ConnId(a.id), b"TLS?")
+            .await
+            .unwrap();
+        needs.read_answer(&cx, ConnId(a.id), 2).await.unwrap();
+        let (_, _, binding) = needs
+            .socket_report()
+            .unwrap()
+            .starttls(
+                &cx,
+                a.id,
+                TlsMode::Required {
+                    sni: "localhost",
+                    alpn: "",
+                    trust: 0,
+                },
+            )
+            .await
+            .unwrap();
+        let leaf = CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+        assert_eq!(
+            &binding[..],
+            &busbar_core_connector::tls::client::end_point_binding(leaf.as_ref())[..]
+        );
+        assert!(matches!(binding.len(), 32 | 48 | 64));
+        needs.close(&cx, ConnId(a.id), false).await;
+        needs.release(&cx);
+        needs.socket_report().unwrap().finish().unwrap();
         server.abort();
     });
 }

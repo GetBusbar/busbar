@@ -59,7 +59,7 @@ fn host_reference_input(reference: crate::config::SecretRef) -> crate::config::R
     crate::test_hooks::operator::bind();
     let deploy: crate::config::DeployCfg =
         busbar_contract::json::from_value(&busbar_contract::json::json!({
-            "providers": {}, "models": {}, "auth": {"chain": []},
+            "providers": {}, "auth": {"chain": []},
             "store": {"module": "inert-store-metadata"},
         }))
         .expect("host policy input parses");

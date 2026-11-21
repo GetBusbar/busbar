@@ -8,6 +8,7 @@ use crate::tls::Tls;
 use busbar_contract::crypto::testing::rcgen;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use tokio_util::compat::TokioAsyncReadCompatExt;
 
 /// The default trust is genuinely nothing decided — the whole basis for the byte-identity claim.
 #[test]
@@ -464,4 +465,46 @@ async fn member_ca_preserves_effective_pins_identity_and_retained_policy() {
         ..Default::default()
     };
     assert!(seal_with_policy(Some(&base), Some(&wrong_pin), &malformed).is_err());
+}
+
+/// PUSH-CORE (owner ruling via PM): a push pinned to an operator CA (`agents.push.ca`) trusts ONLY that CA. A peer
+/// whose chain the host's trust would otherwise accept (here: its CA added as an extra anchor, as a public root or
+/// the outbound trust store would) is refused under the pin; the pinned CA's own peer is reached.
+#[tokio::test]
+async fn a_ca_pinned_dial_refuses_a_chain_the_host_would_otherwise_trust() {
+    let (pinned_ca, pinned_chain, pinned_key) = ca_and_leaf(&["hook.test"]);
+    let (other_ca, other_chain, other_key) = ca_and_leaf(&["hook.test"]);
+    let host_trust = EgressTrust {
+        extra_anchors: vec![other_ca],
+        ..EgressTrust::default()
+    };
+    dial(
+        server(&other_chain, &other_key, None),
+        &host_trust,
+        "hook.test",
+    )
+    .await
+    .expect("control: the host's own trust accepts the other CA's peer");
+    let pinned = || {
+        crate::off_path::tls::pinned_roots_config(std::slice::from_ref(&pinned_ca))
+            .expect("a usable pinned config")
+    };
+    dial_config(
+        server(&other_chain, &other_key, None),
+        pinned(),
+        "hook.test",
+    )
+    .await
+    .expect_err("under the pin, a chain to any other root is refused, never trusted on top");
+    dial_config(
+        server(&pinned_chain, &pinned_key, None),
+        pinned(),
+        "hook.test",
+    )
+    .await
+    .expect("the pinned CA's own peer is reached");
+    assert!(
+        crate::off_path::tls::pinned_roots_config(&[]).is_err(),
+        "no pinned root is never the public roots"
+    );
 }

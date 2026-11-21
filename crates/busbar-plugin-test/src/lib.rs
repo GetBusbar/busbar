@@ -13,6 +13,9 @@
 pub use busbar_contract::canary_scan;
 pub mod errors;
 pub mod fake_needs;
+/// The cross-dialect table readers (DESIGN-REFINE §24.3): pinned documents, `cells.tsv`,
+/// `shapes.tsv` and the cases, which the engine's translation-matrix runner reads.
+pub mod spec;
 /// The IF §14 kind suites and `migrate` (W1-T1).
 pub mod suites;
 

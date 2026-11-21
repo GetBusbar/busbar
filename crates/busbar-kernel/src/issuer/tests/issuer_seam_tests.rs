@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The issuer seam with a test owner installed: core asks one question, gets one verdict, and maps
+//! it to admission the way every other credential is mapped.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use super::seam::{
+    admission_of, install, judge, Issued, IssuerBuild, IssuerHandle, IssuerSeam, IssuerVerdict,
+    Presentation,
+};
+use crate::auth::native_data::DataRefused;
+use crate::core_routes::CoreRouter;
+
+/// The audience every grant of the test owner names.
+pub(crate) const URL: &str = "https://gw.example.com/resource/a";
+/// The test owner's own proof field: it proves possession by echoing `<method> <url>`.
+const PROOF_FIELD: &str = "x-test-proof";
+
+fn issued(bound: bool) -> Issued {
+    Issued {
+        subject: "user-1".to_owned(),
+        client: "client-1".to_owned(),
+        scopes: vec!["read".to_owned()],
+        audience: URL.to_owned(),
+        bound,
+        live_until_s: 4_102_444_800,
+    }
+}
+
+fn owner_judge<'a>(
+    _handle: &'a IssuerHandle,
+    presented: Presentation<'a>,
+) -> Pin<Box<dyn Future<Output = IssuerVerdict> + Send + 'a>> {
+    Box::pin(async move {
+        let field = |name: &str| {
+            presented
+                .fields
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| *v)
+        };
+        let proven = field(PROOF_FIELD)
+            .is_some_and(|p| p == format!("{} {}", presented.method, presented.url));
+        // The upgrade route's presentation (`auth::tests::native_upgrade_tests`): one token held live
+        // under its proof `proof-for:<url>`, for GET only.
+        let possessed = presented.method == "GET"
+            && field("dpop") == Some(format!("proof-for:{}", presented.url).as_str());
+        // A token shaped as the real owner issues it (a JWS whose payload names its audience,
+        // `auth::native_data::tests::issued_by_core`): its last segment says what this owner holds.
+        let issued_jws = field("authorization")
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| token.split('.').count() == 3)
+            .and_then(|token| token.rsplit('.').next());
+        match issued_jws {
+            Some("issued-live") => return IssuerVerdict::Live(issued(false)),
+            Some("issued-dead") => return IssuerVerdict::Dead,
+            Some("issued-unavailable") => return IssuerVerdict::Unavailable,
+            _ => {}
+        }
+        match field("authorization") {
+            Some("DPoP good") if possessed => IssuerVerdict::Live(issued(true)),
+            Some(other) if other.starts_with("DPoP ") => IssuerVerdict::Dead,
+            Some("Bearer issued-live") => IssuerVerdict::Live(issued(false)),
+            Some("Bearer issued-bound") if proven => IssuerVerdict::Live(issued(true)),
+            Some("Bearer issued-bound" | "Bearer issued-dead") => IssuerVerdict::Dead,
+            Some("Bearer issued-unavailable") => IssuerVerdict::Unavailable,
+            _ => IssuerVerdict::NotMine,
+        }
+    })
+}
+
+fn owner_build(
+    _: IssuerBuild,
+) -> Pin<Box<dyn Future<Output = Result<IssuerHandle, String>> + Send>> {
+    Box::pin(async { Ok(Arc::new(()) as IssuerHandle) })
+}
+
+fn same(router: CoreRouter) -> CoreRouter {
+    router
+}
+
+/// The test owner's challenge: it names the resource, so a test can see which route it was written
+/// for.
+pub(crate) fn owner_challenge(audience: &str) -> Option<String> {
+    Some(format!("Bearer resource=\"{audience}\""))
+}
+
+static OWNER: std::sync::Once = std::sync::Once::new();
+
+/// The kernel's one test owner, installed once per process (the seam is process-wide), and a
+/// handle it judges with. Every kernel test that needs an issuer uses this one.
+pub(crate) fn owner() -> IssuerHandle {
+    OWNER.call_once(|| {
+        install(IssuerSeam {
+            input_schema: || busbar_contract::json::json!({"type": "object"}),
+            check: |_| Ok(Vec::new()),
+            build: owner_build,
+            mount: same,
+            mount_operator: same,
+            judge: owner_judge,
+            challenge: owner_challenge,
+        });
+    });
+    Arc::new(())
+}
+
+async fn verdict_of(fields: &[(&str, &str)]) -> IssuerVerdict {
+    let handle = owner();
+    judge(
+        &handle,
+        Presentation {
+            method: "POST",
+            url: URL,
+            fields,
+        },
+    )
+    .await
+}
+
+fn status_of(refused: DataRefused) -> u16 {
+    refused
+        .refusal(true)
+        .expect("an issuer refusal is always answered")
+        .row(false)
+        .status
+}
+
+#[tokio::test]
+async fn bound_without_proof_is_dead() {
+    let bare = verdict_of(&[("authorization", "Bearer issued-bound")]).await;
+    assert_eq!(bare, IssuerVerdict::Dead);
+    assert_eq!(status_of(admission_of(bare).unwrap_err()), 401);
+
+    let elsewhere = format!("POST {URL}/other");
+    let misproven = verdict_of(&[
+        ("authorization", "Bearer issued-bound"),
+        (PROOF_FIELD, &elsewhere),
+    ])
+    .await;
+    assert_eq!(admission_of(misproven), Err(DataRefused::Credential));
+
+    let proof = format!("POST {URL}");
+    let proven = verdict_of(&[
+        ("authorization", "Bearer issued-bound"),
+        (PROOF_FIELD, &proof),
+    ])
+    .await;
+    assert_eq!(admission_of(proven), Ok(Some(issued(true))));
+}
+
+#[tokio::test]
+async fn dead_is_401_and_unavailable_is_503() {
+    let dead = verdict_of(&[("authorization", "Bearer issued-dead")]).await;
+    assert_eq!(admission_of(dead), Err(DataRefused::Credential));
+    assert_eq!(status_of(DataRefused::Credential), 401);
+
+    let unavailable = verdict_of(&[("authorization", "Bearer issued-unavailable")]).await;
+    assert_eq!(admission_of(unavailable), Err(DataRefused::Unavailable));
+    assert_eq!(status_of(DataRefused::Unavailable), 503);
+
+    let live = verdict_of(&[("authorization", "Bearer issued-live")]).await;
+    assert_eq!(admission_of(live), Ok(Some(issued(false))));
+}
+
+#[tokio::test]
+async fn not_mine_goes_on_down_the_chain() {
+    for fields in [
+        &[("authorization", "Bearer someone-elses")][..],
+        &[("authorization", "Basic dXNlcjpwYXNz")][..],
+        &[][..],
+    ] {
+        let verdict = verdict_of(fields).await;
+        assert_eq!(verdict, IssuerVerdict::NotMine);
+        assert_eq!(
+            admission_of(verdict),
+            Ok(None),
+            "not mine is neither an admission nor a refusal"
+        );
+    }
+}
+
+#[test]
+fn the_seam_names_no_protocol() {
+    // Spelled in pieces so this file does not hold the words it looks for.
+    let words = [
+        ["oa", "uth"].concat(),
+        ["dp", "op"].concat(),
+        ["c", "nf"].concat(),
+        ["j", "kt"].concat(),
+        ["pla", "ne"].concat(),
+    ];
+    for (file, source) in [
+        ("issuer/mod.rs", include_str!("../mod.rs")),
+        ("issuer/seam.rs", include_str!("../seam.rs")),
+    ] {
+        let lower = source.to_ascii_lowercase();
+        for word in &words {
+            assert!(
+                !lower.contains(word.as_str()),
+                "{file} names `{word}`: the issuer seam is generic and protocol-free"
+            );
+        }
+    }
+}
+
+#[test]
+fn clock_work_is_held_by_tick() {
+    let tick = include_str!("../../tick.rs");
+    let code: String = tick
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code.contains("seam::"),
+        "tick.rs holds its own clock-work list; it calls no seam module"
+    );
+    assert!(
+        code.contains("Weak<dyn ClockWork>"),
+        "tick.rs keeps the generic list of clock work"
+    );
+}

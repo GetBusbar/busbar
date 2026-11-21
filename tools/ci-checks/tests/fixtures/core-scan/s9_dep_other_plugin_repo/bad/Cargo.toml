@@ -1,0 +1,3 @@
+[package]
+name = "busbar-transport-grpc"
+version = "1.6.0"

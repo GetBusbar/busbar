@@ -160,22 +160,39 @@ macro_rules! diag_debug {
     };
 }
 
-/// A plugin instance's scheduled tick failed; the driver retries it with backoff instead of
-/// stopping. Emitted by the plugin loader's tick driver, which names no kernel catalog.
+/// RETIRED in 1.6.0: nothing emits it. The plugin loader drives no tick for a secret or auth
+/// plugin instance, so there is no scheduled tick that can fail.
 pub const PLUGIN_TICK_FAILED: Diagnostic = Diagnostic {
     code: 8029,
     class: Class::Governance,
     slug: "plugin-tick-failed",
-    title: "A plugin instance's scheduled tick failed",
+    title: "A plugin instance's scheduled tick failed — RETIRED",
     severity: Severity::Actionable,
-    summary: "busbar drives the tick of each secret and auth plugin instance that asks for one \
-              (its own token refresh or version watch). A tick answered neither ready nor \
-              pending (it failed, faulted or timed out). The schedule does not stop: the tick is \
-              retried with a jittered backoff (1 second doubling to 60 seconds) until it succeeds \
-              or the instance closes. Reported on the first failure and then at most once a \
-              minute per instance.",
-    action: "Check the plugin's own log lines for the instance named. A tick that keeps failing \
-             usually means the plugin cannot reach the service it refreshes against.",
+    summary: "RETIRED. Nothing emits this code: busbar drives no scheduled tick for a secret or \
+              auth plugin instance, so there is no tick that can fail and be retried. A plugin \
+              that refreshes its own credential reports its failures in its own log lines, under \
+              its own `BUSBAR-<plugin>-NNNN` codes.",
+    action: "Nothing emits this code. Check the plugin's own log lines for the instance named.",
+    since: "1.6.0",
+    retired: true,
+};
+
+/// A plugin reported an error number it did not declare in D_ERRORS (PLUGIN-ERROR-CODES §2.5).
+/// WARN once per instance slot; the text is kept without a code; no audit row. Emitted by the
+/// plugin loader's error book, which names no kernel catalog.
+pub const PLUGIN_ERROR_NUMBER_UNDECLARED: Diagnostic = Diagnostic {
+    code: 6019,
+    class: Class::Plugins,
+    slug: "plugin-error-number-undeclared",
+    title: "A plugin reported an error number it did not declare",
+    severity: Severity::Actionable,
+    summary: "A plugin failed a call or wrote a log line with an error number that is not in its \
+              D_ERRORS declaration (or declared none), or above 9999. Core kept the plugin's text \
+              and wrote no `BUSBAR-<plugin>-NNNN` code for it. This warning fires once per \
+              instance; the instance keeps serving.",
+    action: "Report the plugin to its author with the logged `number`: the plugin's \
+             docs/diagnostics.json and its declared numbers disagree (its C-ERRORS conformance \
+             case catches this in its own CI).",
     since: "1.6.0",
     retired: false,
 };
@@ -188,9 +205,9 @@ pub const USAGE_TAP_DECODE_FAILED: Diagnostic = Diagnostic {
     title: "Usage tap: read_response failed to decode a same-protocol 2xx body",
     severity: Severity::BenignRecurring,
     summary: "The usage tap's `read_response` could not decode a same-protocol 2xx body into the \
-              IR, so it bills 0 tokens for the request. Warned once per (protocol, reason); \
+              IR, so it bills 0 units for the request. Warned once per (protocol, reason); \
               BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.",
-    action: "None — self-heals per request. If a metered dialect bills 0 tokens repeatedly, the \
+    action: "None — self-heals per request. If a metered upstream bills 0 units repeatedly, the \
              upstream's response shape may have changed; check for a busbar update covering it.",
     since: "1.6.0",
     retired: false,
@@ -201,18 +218,6 @@ pub const USAGE_TAP_DECODE_FAILED: Diagnostic = Diagnostic {
 /// Every docs link a code renders is this base followed by the code's [`Banner`]; nothing else
 /// spells the host, the path or the version.
 pub const ERROR_DOCS_BASE: &str = "https://getbusbar.com/docs/1.6/errors/";
-
-/// The major.minor the docs base links (`"1.6"`), read out of [`ERROR_DOCS_BASE`] so the two can
-/// never disagree. The page generator files pages under this version.
-#[must_use]
-pub fn error_docs_version() -> &'static str {
-    ERROR_DOCS_BASE
-        .trim_end_matches('/')
-        .trim_end_matches("/errors")
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-}
 
 /// `Display`s as the code's docs page, e.g. `https://getbusbar.com/docs/1.6/errors/BUSBAR-3101`.
 /// Zero-allocation; built only from [`ERROR_DOCS_BASE`] and the code.
@@ -399,8 +404,8 @@ pub const CONFIG_RESERVED_NAME: Diagnostic = Diagnostic {
     slug: "config-reserved-name",
     title: "A registration is named with a reserved word",
     severity: Severity::Fatal,
-    summary: "Inside a section that registers named entries (`pools:`, `tools:`, `agents:`, \
-              `streams:`, `decisions:` and the rest), a few keys belong to Busbar: the \
+    summary: "Inside a section that registers named entries (`<kind>s:` — the root term each plane \
+              declares), a few keys belong to Busbar: the \
               section-level `hooks`, `upstream_credentials` and `usage_observations`, and the \
               core-owned settings `pools`, `breaker`, `on_exhausted`, `affinity`, `gates`, `tier`, \
               `repeatable`, `work`, `timeout`, `rate_card` and `fees`. A registration that takes one \
@@ -417,6 +422,7 @@ pub const CONFIG_RESERVED_NAME: Diagnostic = Diagnostic {
 pub static CONTRACT_TEXTS: &[ErrorText] = &[ErrorText {
     code: CONFIG_RESERVED_NAME.code,
     text: crate::section::RESERVED_NAME_TEXT,
-    example: "pools:\n  hooks:            # a pool named `hooks`\n    members: [gpt-4o]",
-    example_detail: "a pool may not be named `hooks` (reserved in `pools:`)",
+    example:
+        "<section>:\n  hooks:            # a registration named `hooks`\n    members: [<member>]",
+    example_detail: "a registration may not be named `hooks` (reserved in `<section>:`)",
 }];

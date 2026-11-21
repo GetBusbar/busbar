@@ -42,6 +42,9 @@ enum Script {
     /// the transport's fault reading of it); a success then completes, any other status then FAILS
     /// the stream, as such a transport reports a non-success end.
     Ended(u32, WireStatusClass, Option<WireFault>, Vec<&'static [u8]>),
+    /// An answer of this status, with this fault reading, whose head carries these field lines
+    /// (`name: value\r\n` each) and no body.
+    Headed(u32, Option<WireFault>, &'static [u8]),
     Silent,
     Refused,
     /// The open answers this error, after the dial was asked for.
@@ -113,7 +116,7 @@ fn piece(kind: PieceKind, len: usize, status: Option<(u32, Option<u64>)>) -> Pie
             _ => WireStatusClass::FarEndFault,
         }),
         status_code: status.map(|(c, _)| c),
-        status_namespace: status.map(|_| "test-status".to_owned()),
+        status_namespace: status.map(|_| "test-status".into()),
         retry_after_secs: status.and_then(|(_, r)| r),
 
         fault: status.and_then(|(c, _)| match c {
@@ -238,6 +241,16 @@ impl Conns for Table {
                 }
                 (pieces, bytes)
             }
+            Script::Headed(status, fault, fields) => (
+                VecDeque::from([
+                    Piece {
+                        fault,
+                        ..piece(PieceKind::Fields, fields.len(), Some((status, None)))
+                    },
+                    piece(PieceKind::Completion, 0, None),
+                ]),
+                VecDeque::from([fields.to_vec(), Vec::new()]),
+            ),
             Script::Broken(status, chunks) => {
                 self.broken.lock().unwrap().insert(id);
                 let mut pieces = VecDeque::new();
@@ -369,6 +382,8 @@ impl PollConns for Table {
         Poll::Ready(Ok(p))
     }
 }
+
+type Observed = Vec<(DestinationId, Outcome)>;
 
 /// A breaker that classifies by the transport's fault reading and records every outcome it is told.
 #[derive(Default)]
@@ -569,9 +584,6 @@ impl Fielding for Done {
     }
 }
 impl OutboundAuth for Bearer {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Ok(1)
-    }
     fn fields_now(&self, _: u64, r: &FieldsRequest) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.stall.load(Ordering::SeqCst) {
@@ -709,6 +721,269 @@ fn rig(
     }
 }
 
+/// The write-ahead journal's two writes, counted.
+#[derive(Default)]
+struct Counted {
+    dispatched: AtomicU64,
+    abandoned: AtomicU64,
+}
+impl Journal for Counted {
+    fn dispatched(&self, _: &Dispatched) -> Result<(), DurabilityUnavailable> {
+        self.dispatched.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+    fn abandoned(&self, _: &Dispatched) {
+        self.abandoned.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The rig's walk for a probe round driven from outside this module (`port_probes_tests`
+/// `a_probe_writes_no_dispatch_record`): pool `p`, its member `m0` (destination 1) at `a.test`,
+/// which answers a 200 when `served`, else refuses the open. Its journal counts both writes.
+pub(crate) struct ProbeEgress {
+    pub(crate) egress: Arc<Egress>,
+    table: Arc<Table>,
+    book: Arc<Book>,
+    journal: Arc<Counted>,
+}
+
+impl ProbeEgress {
+    pub(crate) fn new(served: bool) -> Self {
+        Self::of(if served {
+            Script::Answer(200, None, vec![b""])
+        } else {
+            Script::Refused
+        })
+    }
+
+    /// The same walk, its member answering `status` with a short body; the transport reads the status
+    /// as the rig's table does (401/403 hard, 408/429/5xx transient, any other 4xx the caller's).
+    pub(crate) fn answering(status: u32) -> Self {
+        Self::of(Script::Answer(status, None, vec![b"probe answer"]))
+    }
+
+    /// Two members of pool `p`, each answering 200 (`port_egress_tests` operator egress): `m0` at
+    /// `a.test` presenting its own configured credential, and `m1` at `b.test`, whose configured
+    /// binding relays the caller's credential (passthrough).
+    pub(crate) fn pair() -> Self {
+        Self::over(&[
+            ("a.test", Script::Answer(200, None, vec![b"a"])),
+            ("b.test", Script::Answer(200, None, vec![b"b"])),
+        ])
+    }
+
+    /// The URL of every connection the far end was asked to open, in order.
+    pub(crate) fn opened_urls(&self) -> Vec<String> {
+        self.table
+            .opened
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|row| row.0.clone())
+            .collect()
+    }
+
+    fn of(script: Script) -> Self {
+        Self::over(&[("a.test", script)])
+    }
+
+    fn over(hosts: &[(&'static str, Script)]) -> Self {
+        let mut r = rig(hosts, OnExhausted::Status503, None);
+        let journal = Arc::new(Counted::default());
+        r.egress.journal = Arc::clone(&journal) as Arc<dyn Journal>;
+        Self {
+            egress: Arc::new(r.egress),
+            table: r.table,
+            book: r.book,
+            journal,
+        }
+    }
+
+    /// How many connections the far end was asked to open.
+    pub(crate) fn opened(&self) -> usize {
+        self.table.opened.lock().unwrap().len()
+    }
+
+    /// The write-ahead journal's (dispatch, abandon) records.
+    pub(crate) fn journal(&self) -> (u64, u64) {
+        (
+            self.journal.dispatched.load(Ordering::SeqCst),
+            self.journal.abandoned.load(Ordering::SeqCst),
+        )
+    }
+
+    /// The member budget the walk spent and refunded.
+    pub(crate) fn budget(&self) -> (u64, u64) {
+        (
+            self.book.spent.load(Ordering::SeqCst),
+            self.book.refunded.load(Ordering::SeqCst),
+        )
+    }
+
+    /// The outcomes the breaker was told as organic traffic, and as probe findings.
+    pub(crate) fn outcomes(&self) -> (Observed, Observed) {
+        (
+            self.book.observed.lock().unwrap().clone(),
+            self.book.probed.lock().unwrap().clone(),
+        )
+    }
+}
+
+/// A probe plane that asks `GET /health` and states F_PROBE_OK at `end`: 1 when `well`, else 0.
+struct OneProbePlane {
+    well: bool,
+}
+
+struct OneProbeSession;
+
+fn one_probe_unasked() -> busbar_ports::PortError {
+    busbar_ports::PortError::Refused {
+        code: 1,
+        text: "not a probe call".into(),
+        error: None,
+    }
+}
+
+impl crate::plane_driver::port_session::Calls for OneProbePlane {
+    type Session = OneProbeSession;
+
+    fn request(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<OneProbeSession, busbar_ports::PortError> {
+        Err(one_probe_unasked())
+    }
+
+    fn piece(
+        &self,
+        _: &mut OneProbeSession,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Ok(())
+    }
+
+    fn rewrite(
+        &self,
+        _: &mut OneProbeSession,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Ok(())
+    }
+
+    fn end(
+        &self,
+        _: OneProbeSession,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        sink(busbar_ports::plane::PlaneOut::Fact(
+            busbar_plugin_abi::plane::F_PROBE_OK,
+            busbar_ports::FactRef::U(u64::from(self.well)),
+        ));
+        Ok(())
+    }
+
+    fn probe(
+        &self,
+        _: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<OneProbeSession, busbar_ports::PortError> {
+        sink(busbar_ports::plane::PlaneOut::UpMethod("GET"));
+        sink(busbar_ports::plane::PlaneOut::UpPath("/health"));
+        sink(busbar_ports::plane::PlaneOut::UpEnd);
+        Ok(OneProbeSession)
+    }
+
+    fn render(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Err(one_probe_unasked())
+    }
+
+    fn upstream(
+        &self,
+        _: &mut OneProbeSession,
+        _: &busbar_ports::plane::TargetIn<'_>,
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), busbar_ports::PortError> {
+        Err(one_probe_unasked())
+    }
+}
+
+struct OneProbeEffects;
+
+impl crate::plane_driver::port_session::Effects for OneProbeEffects {
+    fn emit(&self, _: u64, _: &[u8]) {}
+}
+
+/// PROBE-ONCE (NEEDS 214; v1.5.5 `a_probe_recovers_a_tripped_member`: `probed == [(TRIPPED, Success)]`): one
+/// probe round over the production walk ([`EgressProbes`](crate::plane_driver::port_egress::EgressProbes) driven
+/// by [`PortProbes`](crate::plane_driver::port_probes::PortProbes)) tells the breaker exactly ONE finding, the
+/// plane's, whether the member served the probe, served it and the plane read it unwell, or refused the dial. The
+/// far end's own transport reading is not a second finding, so a member recovers or trips in exactly the number
+/// of probes its setting states.
+#[tokio::test]
+async fn one_probe_round_reports_one_finding() {
+    let transient = Outcome::Transient { retry_after: None };
+    for (case, served, well, finding) in [
+        ("served", true, true, Outcome::Success),
+        ("refused by the plane", true, false, transient),
+        ("refused dial", false, true, transient),
+    ] {
+        let rig = ProbeEgress::new(served);
+        let targets: crate::plane_driver::port_egress::Targets = Arc::new(|_: &str, _: &str| {
+            Some(crate::plane_driver::port_egress::MemberTarget {
+                base_path: "/v1".into(),
+                ..crate::plane_driver::port_egress::MemberTarget::bare()
+            })
+        });
+        let walk = crate::plane_driver::port_egress::PortEgress::new(
+            Arc::clone(&rig.egress),
+            Arc::new(crate::teller::Kernel::new()),
+            POOL.into(),
+            busbar_plugin_abi::host_side::caller::Accept::default(),
+            targets,
+            crate::plane_driver::verify_step::SeatVerify::new(None, POOL),
+        );
+        let far = walk.probes(vec![crate::plane_driver::port_egress::ProbeTarget {
+            destination: DestinationId::new(1),
+            pool: POOL.into(),
+            qualified_member: "m0".into(),
+        }]);
+        let probes = crate::plane_driver::port_probes::PortProbes::new(
+            Arc::new(OneProbePlane { well }),
+            Arc::new(far),
+            "openai".into(),
+            "probe-model".into(),
+            Arc::new(OneProbeEffects),
+        );
+
+        probes.probe(0, Duration::from_secs(1)).await;
+
+        assert_eq!(rig.opened(), 1, "{case}: the probe was dialled once");
+        let (observed, probed) = rig.outcomes();
+        assert!(
+            observed.is_empty(),
+            "{case}: a probe is no organic traffic: {observed:?}"
+        );
+        assert_eq!(
+            probed,
+            vec![(DestinationId::new(1), finding)],
+            "{case}: one probe round, one finding"
+        );
+    }
+}
+
 fn token() -> Pass<Route> {
     let kernel = crate::teller::Kernel::new();
     Pass::mint(kernel.seal())
@@ -745,6 +1020,110 @@ async fn selected_registration_probes_retain_the_exact_pool_and_member() {
     assert!(rig.table.opened.lock().unwrap().is_empty());
 }
 
+/// v1.5.5 `an_undeclared_plane_and_a_passthrough_member_are_never_probed` (PROOF-093-D row 83): a member
+/// that relays its caller's credential is never probed. `probe_selected` answers no far end for a member
+/// whose configured binding is passthrough, nor for a pool member marked passthrough, while the pool's
+/// ordinary member is probeable; nothing is dialled. (A plane that states no FB_PROBES is given no probe
+/// target at all: crates/busbar/src/root/tests/plane_seats.rs, "a plane that states no FB_PROBES is never
+/// probed".)
+#[tokio::test]
+async fn an_undeclared_plane_and_a_passthrough_member_are_never_probed() {
+    let second = Duration::from_secs(1);
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m0", DestinationId::new(1), second)
+            .is_some(),
+        "the pool's ordinary member is probed"
+    );
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m1", DestinationId::new(2), second)
+            .is_none(),
+        "the rig's second member's configured binding is passthrough: it is never probed"
+    );
+    r.egress.pools.get_mut(POOL).unwrap().members[0].passthrough = true;
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m0", DestinationId::new(1), second)
+            .is_none(),
+        "a pool member marked passthrough is never probed, whatever its binding"
+    );
+    assert!(
+        r.table.opened.lock().unwrap().is_empty(),
+        "nothing is dialled"
+    );
+}
+
+/// OWED-095 G:38 (cut-root/TESTS.tsv:493; docs/configuration.md "A provider declaring
+/// `api_key: none` ... is not probed regardless of the `health` block"): a member whose selected
+/// native row takes no credential (a keyless provider: `SelectedCredential::None`) is never probed,
+/// while the pool's keyed member (a required native credential) is; nothing is dialled.
+#[tokio::test]
+async fn a_keyless_lane_is_not_probed() {
+    use crate::auth_bindings::native::{NativeRouteBindings, SelectedCredential};
+    use crate::auth_bindings::native_tests::{native_binding, NativePort};
+    let second = Duration::from_secs(1);
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let keyed = native_binding(Arc::new(NativePort::default()), 0, 1);
+    r.egress
+        .routes
+        .get_mut(&DestinationId::new(1))
+        .unwrap()
+        .auth = Some(AuthBinding::Native(
+        NativeRouteBindings::new([(
+            POOL.into(),
+            "m0".into(),
+            DestinationId::new(1),
+            SelectedCredential::Required(keyed),
+        )])
+        .unwrap(),
+    ));
+    r.egress
+        .routes
+        .get_mut(&DestinationId::new(2))
+        .unwrap()
+        .auth = Some(AuthBinding::Native(
+        NativeRouteBindings::new([(
+            POOL.into(),
+            "m1".into(),
+            DestinationId::new(2),
+            SelectedCredential::None,
+        )])
+        .unwrap(),
+    ));
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m0", DestinationId::new(1), second)
+            .is_some(),
+        "the keyed member is probed"
+    );
+    assert!(
+        r.egress
+            .probe_selected(POOL, "m1", DestinationId::new(2), second)
+            .is_none(),
+        "the keyless member is never probed"
+    );
+    assert!(
+        r.table.opened.lock().unwrap().is_empty(),
+        "nothing is dialled"
+    );
+}
+
 fn request() -> OutboundRequest {
     OutboundRequest {
         text: false,
@@ -779,35 +1158,6 @@ fn route() -> UnitRoute {
         pool: POOL.into(),
         ..UnitRoute::default()
     }
-}
-
-/// Egress one attempt through a passthrough member, the unit's route carrying `caller`, and
-/// answer the caller credential each of the member's auth calls was lent (SINGLE-PATH SP-AU6, read
-/// from the claim on in `inbound_caller_secret.rs`).
-pub(crate) async fn lent_on_egress(
-    caller: Option<crate::auth::CallerCredential>,
-) -> Vec<Option<Vec<u8>>> {
-    let mut r = rig(
-        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
-        OnExhausted::Status503,
-        None,
-    );
-    for member in &mut r.egress.pools.get_mut(POOL).unwrap().members {
-        member.passthrough = true;
-    }
-    let t = token();
-    let far = r.egress.unit(UnitRoute {
-        caller_credential: caller,
-        ..route()
-    });
-    let Pick::Member { passthrough, .. } = far.member(&t, 1).await else {
-        panic!("a member");
-    };
-    assert!(passthrough, "the member relays its caller's credential");
-    assert!(far.send(&t, request()).await);
-    let _ = drain(&far, &t).await;
-    let lent = r.auth.callers.lock().unwrap().clone();
-    lent
 }
 
 async fn read_out(far: &EgressFarEnd<'_>, t: &Pass<Route>) {
@@ -1215,6 +1565,57 @@ async fn an_answered_failure_of_an_at_most_once_operation_is_not_retried_elsewhe
     );
 }
 
+/// C31 (docs/security.md:288-290): a redirect's target never reaches the plane. An at-most-once
+/// operation's answered failure is relayed as it came, but a failing answer's `location` names a
+/// destination the guard never judged and is never kept; a success's `location` (a created resource)
+/// is kept as the plane's keep rule says, and the rule's other fields reach the plane either way.
+#[tokio::test]
+async fn a_failing_answers_location_never_reaches_the_plane() {
+    const HEAD: &[u8] = b"location: http://elsewhere.test/v1/chat\r\nx-request-id: r1\r\n";
+    for (status, fault, location_kept) in
+        [(302, Some(WireFault::Transient), false), (201, None, true)]
+    {
+        let mut r = rig(
+            &[("a.test", Script::Headed(status, fault, HEAD))],
+            OnExhausted::Status503,
+            None,
+        );
+        for route in r.egress.routes.values_mut() {
+            route.keep = super::ResponseKeep {
+                mode: busbar_contract::abi::host::conn::connector::KEEP_ALL_EXCEPT_DENIED,
+                ..super::ResponseKeep::default()
+            };
+        }
+        let t = token();
+        let far = r.egress.unit(UnitRoute {
+            once: true,
+            ..route()
+        });
+        let Pick::Member { .. } = far.member(&t, 1).await else {
+            panic!("a member")
+        };
+        assert!(far.send(&t, request()).await);
+        let head = far.next(&t).await.expect("a piece");
+        assert!(!head.fail_over, "{status}: {head:?}");
+        assert_eq!(head.status.map(|s| s.0), Some(status));
+        let names: Vec<&[u8]> = head.head.iter().map(|(n, _)| n.as_slice()).collect();
+        assert!(
+            names.contains(&b"x-request-id".as_slice()),
+            "{status}: the plane's keep rule still holds: {names:?}"
+        );
+        assert_eq!(
+            names.contains(&b"location".as_slice()),
+            location_kept,
+            "{status}: {names:?}"
+        );
+        assert_eq!(
+            r.table.opened.lock().unwrap().len(),
+            1,
+            "{status}: one dial, the location's target is never dialled"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_401_takes_the_member_down_and_is_relayed_to_the_plane() {
     let r = rig(
@@ -1256,6 +1657,100 @@ async fn a_401_takes_the_member_down_and_is_relayed_to_the_plane() {
         r.table.opened.lock().unwrap().len(),
         1,
         "one egress: the next member is never dialled"
+    );
+}
+
+/// 1.6 growth (plane.rs FC_MEMBER_DOWN): the plane's member-down verdict takes a member down for every
+/// caller only when the attempt presented the member's own credential. On a passthrough attempt the
+/// credential that failed is the caller's: one caller's bad key never takes the shared member down.
+#[tokio::test]
+async fn a_member_down_verdict_on_the_callers_own_credential_never_takes_the_shared_member_down() {
+    for (member, observed) in [
+        ("m0", vec![(DestinationId::new(1), Outcome::HardDown)]),
+        ("m1", Vec::new()),
+    ] {
+        let r = rig(
+            &[
+                ("a.test", Script::Answer(400, None, vec![b"down"])),
+                ("b.test", Script::Answer(400, None, vec![b"down"])),
+            ],
+            OnExhausted::Status503,
+            None,
+        );
+        let t = token();
+        let far = r.egress.unit(UnitRoute {
+            allowed_member: Some(member.into()),
+            caller_credential: Some(crate::auth::CallerCredential::adopted(
+                busbar_contract::Secret::new(b"caller-key".to_vec()),
+            )),
+            ..route()
+        });
+        let Pick::Member {
+            name, passthrough, ..
+        } = far.member(&t, 1).await
+        else {
+            panic!("a member")
+        };
+        assert_eq!((name.as_str(), passthrough), (member, member == "m1"));
+        assert!(far.send(&t, request()).await);
+        let p = far.next(&t).await.expect("a piece");
+        assert!(!p.fail_over, "the plane reads the answer: {p:?}");
+        far.judged(&t, FAULT_HARD);
+        assert_eq!(*r.book.observed.lock().unwrap(), observed, "{member}");
+    }
+}
+
+fn need(name: &str, at_least: u64) -> crate::plane_driver::port_upstream::Need {
+    crate::plane_driver::port_upstream::Need {
+        name: name.into(),
+        at_least,
+    }
+}
+
+/// 1.6 growth (plane.rs W_NEEDS): the walk takes only a member whose `capacity.<name>` meets every need, the
+/// hooks are shown only those, and a raised need narrows the walk from the next pick on. A member that
+/// carries no capacity of the name never meets a need of it.
+#[tokio::test]
+async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"small"])),
+            ("b.test", Script::Answer(200, None, vec![b"large"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    {
+        let members = &mut r.egress.pools.get_mut(POOL).unwrap().members;
+        members[0].capacity = Arc::from([(Box::from("window"), 1000)]);
+        members[1].capacity = Arc::from([(Box::from("window"), 4000), (Box::from("depth"), 1)]);
+    }
+    let t = token();
+
+    let far = r.egress.unit(route());
+    far.need(&t, &[need("window", 1000)]);
+    assert_eq!(
+        far.candidates(&t).unwrap().members.len(),
+        2,
+        "at the need is enough"
+    );
+    far.need(&t, &[need("window", 2000)]);
+    let candidates = far.candidates(&t).unwrap();
+    assert_eq!(candidates.members.len(), 1);
+    assert_eq!(candidates.members[0].idx, 1);
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
+
+    let far = r.egress.unit(route());
+    far.need(&t, &[need("window", 500), need("depth", 1)]);
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m1"));
+
+    let far = r.egress.unit(route());
+    far.need(&t, &[need("window", 8000)]);
+    assert!(far.candidates(&t).unwrap().members.is_empty());
+    assert!(!matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(
+        r.table.opened.lock().unwrap().is_empty(),
+        "nothing was dialled"
     );
 }
 
@@ -2487,6 +2982,7 @@ async fn a_required_restrict_refuses_at_the_fallback_pool() {
                 tags_any: vec!["baa".into()],
                 on_empty: crate::config::PolicyOnError::Reject,
                 name: "compliance".into(),
+                by_policy: false,
             }],
             ..Constraint::default()
         },
@@ -3110,9 +3606,6 @@ struct ByHandle {
 }
 
 impl OutboundAuth for ByHandle {
-    fn open_outbound(&self, _: &str, _: &[u8], _: &serde_json::Value) -> Result<u64, String> {
-        Ok(1)
-    }
     fn fields_now(&self, handle: u64, _: &FieldsRequest) -> Option<Fields> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Some(Fields::Ready(vec![AuthField {
@@ -3920,14 +4413,14 @@ async fn protected_auth_never_uses_a_raw_connector_and_does_not_blame_the_destin
 #[test]
 fn opaque_status_namespace_survives_without_a_reserved_fallback() {
     let mut answer = piece(PieceKind::Fields, 0, Some((0, None)));
-    answer.status_namespace = Some("vendor-unknown-numbering".to_owned());
+    answer.status_namespace = Some("vendor-unknown-numbering".into());
     let code = super::wire_code(&answer).expect("zero is a valid numbered status");
     assert_eq!(code.namespace.as_ref(), "vendor-unknown-numbering");
     assert_eq!(code.code, 0);
     assert_eq!(code.in_namespace("other-vendor"), None);
     answer.status_namespace = None;
     assert!(super::wire_code(&answer).is_none());
-    answer.status_namespace = Some("".to_owned());
+    answer.status_namespace = Some("".into());
     assert!(super::wire_code(&answer).is_none());
 }
 
@@ -3959,7 +4452,7 @@ fn delegated_service(
     unit: u64,
     ask: busbar_contract::services::OutboundAuthorization<'_>,
 ) -> busbar_contract::services::Stored {
-    use busbar_contract::services::{HostServices, Ran};
+    use busbar_contract::services::Ran;
     match services.outbound_authorize(
         caller,
         Some(unit),
@@ -4527,8 +5020,259 @@ async fn a_shed_followed_by_a_credential_refusal_is_the_walks_answer() {
     }
 }
 
+/// Walks the port path's egress walk ([`EgressWalk`](crate::plane_driver::port_egress::EgressWalk)) over this
+/// rig's production far end to its end: every member picked is sent the exchange and, when that fails, told
+/// the failure the attempt loop tells it. Answers the Retry-After the walk states for the exhausted session
+/// (`Members::retry_after`, the wait core stamps on the P_EXHAUSTED answer's head).
+async fn exhausted_wait_over(hosts: &[(&'static str, Script)]) -> Option<u32> {
+    exhausted_end_over(&rig(hosts, OnExhausted::Status503, None))
+        .await
+        .0
+}
+
+/// [`exhausted_wait_over`] over `r`: the walk's end as the exhausted session reads it, the Retry-After
+/// (`Members::retry_after`) and why the last attempt sent nothing (`Members::unsent`, the `FACT_UNSENT` the
+/// P_EXHAUSTED piece carries). No member of these walks serves: every answer is one the plane fails over from.
+async fn exhausted_end_over(r: &Rig) -> (Option<u32>, Option<u32>) {
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::port_session::UpExchange;
+    use crate::plane_driver::port_upstream::{Failure, Members, UpSend, Wants};
+    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
+
+    let t = token();
+    let make = |_: &Wants, _: Option<&RequestPoolReceipt>| r.egress.unit(route());
+    let targets = |_: &str, _: &str| Some(MemberTarget::bare());
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, POOL);
+    let walk = EgressWalk::new(&make, &t, &targets, &verify);
+    let (mut members, mut send) = (walk.members(), walk.sender());
+    let unsent = Failure {
+        verdict: ATT_RETRY,
+        class: FC_SERVER,
+        retry_after_s: 0,
+    };
+    let mut picks = 0;
+    while let Some(member) = members.next(&Wants::default()).await {
+        picks += 1;
+        assert!(picks <= 8, "the walk ends");
+        let exchange = UpExchange {
+            method: Some("POST".into()),
+            path: Some("/chat".into()),
+            body: b"{}".to_vec(),
+            ..UpExchange::default()
+        };
+        // An answer (a shed) the plane reads as RETRY, a send that failed as the attempt loop reports it.
+        let _answered = send.open(&member, exchange).await.is_ok();
+        members.failed(&member, &unsent);
+    }
+    (members.retry_after(), members.unsent())
+}
+
+/// ONE-PATH step 2, VERIFY (E11, BA-F-6), in the walk itself: every member the egress walk has in
+/// hand is verified before it can be dialled. Members the trust book holds and the operator has
+/// not approved (a declared pin still pending) are never handed out, and a walk left with no
+/// verified member is refused `R_NOT_TRUSTED`, not "no route". The control: the same members with
+/// no book holding them are configured destinations and are walked as before, with no refusal.
+#[tokio::test]
+async fn the_walk_verifies_every_member_before_it_is_dialled() {
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::port_upstream::{Members, Wants};
+    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use crate::plane_driver::verify_step::SeatVerify;
+    use crate::trust::book::TrustBook;
+    use crate::trust::reverify::Policy;
+    use crate::trust::section::{DeclaredPin, TrustEntry};
+    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+
+    let pending = || TrustEntry {
+        pin: Some(DeclaredPin {
+            mechanism: "fingerprint".into(),
+            root: false,
+            peer_key: false,
+            key: None,
+            fingerprint: Some("sha256:declared".into()),
+        }),
+        policy: Policy {
+            ttl_ms: 0,
+            recovery_backoff_ms: 0,
+        },
+        approved: std::collections::BTreeMap::new(),
+    };
+    let held = TrustBook::default();
+    held.admit(
+        &Arc::<str>::from(POOL),
+        [("m0".to_owned(), pending()), ("m1".to_owned(), pending())],
+        [],
+    );
+    let held = Arc::new(held);
+    for (book, untrusted) in [(Some(held), true), (None, false)] {
+        let r = rig(
+            &[
+                ("a.test", Script::Answer(200, None, vec![b"ok"])),
+                ("b.test", Script::Answer(200, None, vec![b"ok"])),
+            ],
+            OnExhausted::Status503,
+            None,
+        );
+        let verify = SeatVerify::new(book, POOL);
+        let t = token();
+        let make = |_: &Wants, _: Option<&RequestPoolReceipt>| r.egress.unit(route());
+        let targets = |_: &str, _: &str| Some(MemberTarget::bare());
+        let walk = EgressWalk::new(&make, &t, &targets, &verify);
+        let mut members = walk.members();
+        let picked = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            members.next(&Wants::default()),
+        )
+        .await
+        .expect("the walk ends");
+        if untrusted {
+            assert_eq!(
+                picked.map(|member| member.upstream),
+                None,
+                "a member the operator never approved is never handed out to be dialled"
+            );
+            assert_eq!(
+                members.refusal(),
+                Some(R_NOT_TRUSTED),
+                "a walk with no verified member left is refused as not trusted"
+            );
+        } else {
+            assert!(
+                picked.is_some(),
+                "a configured member no book holds is walked"
+            );
+            assert_eq!(members.refusal(), None);
+        }
+    }
+}
+
+/// v1.5.5 `an_exhausted_walk_whose_last_member_refused_its_credential_fails_credential_unavailable`
+/// (PROOF-093-C row 163, P094 ruling on NEEDS 163): a walk that exhausts because its LAST attempted member
+/// could not present its credential is no overload, and a retry meets the same refusal, so the exhausted
+/// session's answer states no Retry-After, whether that member was the only one, came after a shed, or came
+/// after another credential refusal. A walk whose last member shed keeps its wait (the control).
+#[tokio::test]
+async fn an_exhausted_walk_whose_last_member_refused_its_credential_fails_credential_unavailable() {
+    let refused = || Script::OpenFails(ConnError::AuthRefused);
+    let shed = || Script::Answer(503, None, vec![b"x"]);
+    for hosts in [
+        vec![("a.test", refused())],
+        vec![("a.test", shed()), ("b.test", refused())],
+        vec![
+            ("a.test", refused()),
+            ("b.test", Script::OpenFails(ConnError::AuthFailed)),
+        ],
+    ] {
+        let names: Vec<&str> = hosts.iter().map(|(host, _)| *host).collect();
+        assert_eq!(
+            exhausted_wait_over(&hosts).await,
+            None,
+            "{names:?}: the last member's credential was refused: no Retry-After"
+        );
+    }
+    assert_eq!(
+        exhausted_wait_over(&[("a.test", refused()), ("b.test", shed())]).await,
+        Some(2),
+        "the last member shed: the walk's retryable answer and its wait stand"
+    );
+}
+
+/// v1.5.5 `a_walk_that_exhausted_with_nothing_sent_names_why_on_its_refused_piece` (PROOF-093-C row 154, P094
+/// ruling on NEEDS 163): a walk none of whose attempts sent a request names its last attempt's pre-byte class
+/// on its exhausted piece (`FACT_UNSENT` after the REFUSAL, port_serve's `exhausted`), so a plane can tell a hop
+/// that never left from one that left and failed over; a walk that sent an attempt names none. The ABI's class
+/// numbers are the wire refusal codes of the same classes, one per class.
+#[tokio::test]
+async fn a_walk_that_exhausted_with_nothing_sent_names_why_on_its_refused_piece() {
+    use busbar_plugin_abi::fail::unsent::{
+        UN_AUTH_FAILED, UN_FIELD_NAME, UN_NEED_UNBOUND, UN_NO_ATTEMPT, UN_NO_ROUTE,
+        UN_OPEN_REFUSED, UN_TARGET_NOT_PATH, UN_UNRECORDED,
+    };
+    let classes = [
+        (UN_NO_ATTEMPT, RefusalCode::UnsentNoAttempt),
+        (UN_NO_ROUTE, RefusalCode::UnsentNoRoute),
+        (UN_NEED_UNBOUND, RefusalCode::UnsentNeedUnbound),
+        (UN_TARGET_NOT_PATH, RefusalCode::UnsentTargetNotPath),
+        (UN_FIELD_NAME, RefusalCode::UnsentFieldName),
+        (UN_UNRECORDED, RefusalCode::UnsentUnrecorded),
+        (UN_AUTH_FAILED, RefusalCode::UnsentAuthFailed),
+        (UN_OPEN_REFUSED, RefusalCode::UnsentOpenRefused),
+    ];
+    for (class, code) in classes {
+        assert_eq!(class, code.code(), "{code:?}");
+    }
+    assert_eq!(
+        RefusalCode::ALL.iter().filter(|code| code.unsent()).count(),
+        classes.len(),
+        "one class per pre-byte refusal"
+    );
+
+    let shed = rig(
+        &[("a.test", Script::Answer(503, None, vec![b"x"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    assert_eq!(
+        exhausted_end_over(&shed).await,
+        (Some(2), None),
+        "a walk whose last attempt left names no class"
+    );
+    let credential = rig(
+        &[("a.test", Script::OpenFails(ConnError::AuthRefused))],
+        OnExhausted::Status503,
+        None,
+    );
+    assert_eq!(
+        exhausted_end_over(&credential).await.1,
+        Some(UN_AUTH_FAILED),
+        "the member's credential could not be presented: nothing left"
+    );
+    let unopened = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    unopened.table.fail_defaults.store(true, Ordering::SeqCst);
+    assert_eq!(
+        exhausted_end_over(&unopened).await.1,
+        Some(UN_OPEN_REFUSED),
+        "the connection table refused to open the attempt: nothing left"
+    );
+    assert!(unopened.table.opened.lock().unwrap().is_empty());
+    let after_a_shed = rig(
+        &[
+            ("a.test", Script::Answer(503, None, vec![b"x"])),
+            ("b.test", Script::OpenFails(ConnError::AuthRefused)),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    assert_eq!(
+        exhausted_end_over(&after_a_shed).await,
+        (None, None),
+        "a walk that sent an attempt names no pre-byte class (and its credential refusal states no wait)"
+    );
+    let neither = rig(
+        &[
+            ("a.test", Script::OpenFails(ConnError::AuthRefused)),
+            ("b.test", Script::OpenFails(ConnError::AuthFailed)),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    assert_eq!(
+        exhausted_end_over(&neither).await.1,
+        Some(UN_AUTH_FAILED),
+        "no attempt left: the last one's class is named"
+    );
+}
+
 #[path = "auth_fields_copy_tests.rs"]
 mod auth_fields_copy_tests;
+
+#[path = "native_credential_custody_tests.rs"]
+mod native_credential_custody_tests;
 
 #[tokio::test]
 async fn native_credential_hashes_exact_body_bytes() {
@@ -4803,4 +5547,47 @@ async fn an_attempt_moves_its_fields_into_the_head_and_copies_no_value() {
         extra < values + values / 2,
         "the far end copied the fields' values ({extra} bytes over {values} for one copy): {sent:?}"
     );
+}
+
+/// A provider's `base_url` is a prefix, not the API root: the far end's URL is `base_url` (less its
+/// trailing `/`s) followed by the plane's own path, which always begins `/v1/<operation>` for an
+/// OpenAI-protocol provider. This is v1.5.5's composition, kept for upgrades; docs/providers.md says
+/// so and its examples carry no `/v1`.
+#[test]
+fn test_base_url_is_a_prefix_the_plane_appends_its_v1_path_to() {
+    let url = |base: &str, target: &str| {
+        let mut out = String::new();
+        join_into(&mut out, base, target.as_bytes());
+        out
+    };
+    for (base, target, want) in [
+        (
+            "http://h",
+            "/v1/chat/completions",
+            "http://h/v1/chat/completions",
+        ),
+        (
+            "http://h/",
+            "/v1/chat/completions",
+            "http://h/v1/chat/completions",
+        ),
+        (
+            "http://h/prefix",
+            "/v1/chat/completions",
+            "http://h/prefix/v1/chat/completions",
+        ),
+        (
+            "http://h/prefix/",
+            "/v1/audio/speech",
+            "http://h/prefix/v1/audio/speech",
+        ),
+        // A base_url that already ends /v1 is a prefix like any other: the path doubles.
+        (
+            "http://h/v1",
+            "/v1/chat/completions",
+            "http://h/v1/v1/chat/completions",
+        ),
+    ] {
+        assert_eq!(url(base, target), want, "{base} + {target}");
+    }
 }

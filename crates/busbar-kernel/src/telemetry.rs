@@ -372,11 +372,12 @@ pub fn pool_queued_on(pool_label: &str, depth: i64) {
         .unwrap_or_else(|p| p.into_inner())
         .get(pool_label)
         .map(Arc::clone);
-    let pool = match kept {
-        Some(pool) => pool,
-        None => crate::cold::host::telemetry_pool_label(pool_label),
-    };
-    metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
+    match kept {
+        Some(pool) => {
+            metrics::gauge!(crate::snapshot::POOL_QUEUED, "pool" => pool).set(depth as f64);
+        }
+        None => crate::cold::host::telemetry_pool_queued_first(pool_label, depth),
+    }
 }
 
 pub fn translation(from: &str, to: &str) {
@@ -674,7 +675,7 @@ impl ThreadBank {
 thread_local! {
     /// This thread's bank. Created on first emission; the registry keeps a second `Arc` so the
     /// aggregator can read a dead thread's final totals (counters are cumulative — dropping a dead
-    /// thread's cells unread would make the exposed totals REGRESS, which Prometheus rejects).
+    /// thread's cells unread would make the exposed totals REGRESS, which a counter consumer rejects).
     ///
     /// A bank whose thread has exited is RELEASED at the next flush, not kept: its counters are
     /// folded into each slot's `retired` base and its histogram buffers drained, and then the

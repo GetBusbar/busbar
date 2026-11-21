@@ -54,17 +54,17 @@ impl RequestRoutes {
 }
 
 impl RequestAllocation {
-    /// The retained Task supplied FORWARD + W_UPSTREAM. W_MODEL may not select a different domain.
+    /// The retained Task supplied FORWARD + W_UPSTREAM. A W_MEMBER may not select a different domain.
     /// A command is never a pool member, so the pool selection does not decide it: the key's
     /// own grant of the command in the seat's declared kind does (K2, PM ruling 2 on #462).
     /// No FarEnd, exchange or synthetic URL is minted for a configured command.
     pub fn registration(
         self,
         routes: &RequestRoutes,
-        model: Option<&str>,
+        member: Option<&str>,
         upstream: &str,
     ) -> Result<RequestPoolReceipt, AdmissionError> {
-        if model.is_some() {
+        if member.is_some() {
             return Err(AdmissionError::Route);
         }
         let definition = routes
@@ -73,8 +73,7 @@ impl RequestAllocation {
         if !routes.key_admits(&self.key, upstream) {
             return Err(AdmissionError::Scope);
         }
-        let mut receipt =
-            self.resolve(routes, RequestDomain::Registration(upstream.into()), None)?;
+        let mut receipt = self.resolve(routes, RequestDomain::Named(upstream.into()), None)?;
         receipt.command = Some(SelectedCommand { definition });
         Ok(receipt)
     }
@@ -96,17 +95,20 @@ impl AdmittedRequest {
     pub fn accepts_forward(
         &self,
         routes: &RequestRoutes,
-        model: Option<&str>,
+        member: Option<&str>,
         upstream: Option<&str>,
     ) -> bool {
         if let Some(selected) = self.registered_command() {
             return self.is_live()
-                && model.is_none()
+                && member.is_none()
                 && Arc::ptr_eq(&self.routes, &routes.identity)
                 && upstream
                     .and_then(|name| routes.command_registration(name))
                     .is_some_and(|definition| Arc::ptr_eq(selected, &definition));
         }
-        self.accepts_route(routes, model)
+        self.accepts_route(
+            routes,
+            crate::plane_driver::port_upstream::walk_selector(member, upstream),
+        )
     }
 }

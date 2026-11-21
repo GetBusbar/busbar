@@ -77,7 +77,7 @@ pub fn redact_userinfo(url: &str) -> String {
     crate::cold::redact_userinfo(url)
 }
 
-/// A provider BASE URL with its authority's userinfo removed (`scheme://user:pass@host:port/path` ->
+/// An upstream BASE URL with its authority's userinfo removed (`scheme://user:pass@host:port/path` ->
 /// `scheme://host:port/path`), through core's one redactor (IF §12.16).
 pub use busbar_plugin_abi::host_side::scrub::strip_userinfo;
 

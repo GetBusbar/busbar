@@ -462,7 +462,7 @@ fn session_expired() -> Response {
 /// Spend the login's state: a cookie completes at most once, fleet-wide.
 async fn claim_once(app: &App, cookie: &LoginCookie) -> Result<(), Box<Response>> {
     let expires_at = cookie.iat.saturating_add(u64::from(LOGIN_COOKIE_MAX_AGE));
-    match claim_login_state(app, &cookie.state, expires_at).await {
+    match claim_login_state(app, &cookie.state, cookie.iat, expires_at).await {
         StateClaim::Fresh => Ok(()),
         StateClaim::Replayed => Err(clear_and(session_expired())),
         StateClaim::Unavailable => Err(clear_and(provider_unreachable(None))),
@@ -687,7 +687,16 @@ fn error_page(status: StatusCode, heading: &str, message: &str) -> Response {
         heading = esc(heading),
         message = esc(message),
     ));
-    (status, [(header::CACHE_CONTROL, "no-store")], Page(body)).into_response()
+    let mut resp = (status, [(header::CACHE_CONTROL, "no-store")], Page(body)).into_response();
+    // RFC 9110 section 15.5.2: a 401 carries `WWW-Authenticate`; a declined sign-in page keeps
+    // its HTML and states core's generic challenge.
+    if status == StatusCode::UNAUTHORIZED {
+        resp.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            header::HeaderValue::from_static(busbar_kernel::auth::core_answer::GENERIC_CHALLENGE),
+        );
+    }
+    resp
 }
 
 fn signed_out() -> Response {
@@ -906,3 +915,7 @@ pub(crate) const SEAM: LoginSeam = LoginSeam {
 #[cfg(test)]
 #[path = "tests/hosted_login_tests.rs"]
 mod hosted_login_tests;
+
+#[cfg(test)]
+#[path = "tests/hosted_login_challenge_tests.rs"]
+mod hosted_login_challenge_tests;

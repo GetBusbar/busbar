@@ -5,7 +5,6 @@
 //! edit the attach lists as durable document edits, and `HookView.attachments` reads them back.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use busbar_contract::json;
 
@@ -15,6 +14,8 @@ const WITNESS: &str = "actual root hook attachment assertions completed";
 struct Served {
     addr: std::net::SocketAddr,
     handle: tokio::task::JoinHandle<()>,
+    /// The served deployment's owners, kept for as long as it serves.
+    _kept: crate::distribution::rig::native_admin::Kept,
     dir: std::path::PathBuf,
     client: reqwest::Client,
 }
@@ -85,9 +86,11 @@ async fn serve(name: &str, require_if_match: bool) -> Served {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([5u8; 32])).unwrap();
     std::fs::write(&operator_token, "admintok").unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key },
                   "require_if_match": require_if_match },
         "store": { "module": module, "settings": settings },
@@ -105,53 +108,21 @@ async fn serve(name: &str, require_if_match: bool) -> Served {
     let providers_path = directory.join("providers.json");
     std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    // The base configuration file defines exactly the `base` hook.
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .base_hooks(HashSet::from(["base".to_string()]))
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .unwrap();
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
-    let base_hook_names: HashSet<String> = config.hooks.keys().cloned().collect();
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .unwrap()
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone()).unwrap();
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        base_hook_names,
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .unwrap();
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module).await.unwrap();
-    limits.keep().await.unwrap();
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let router =
-        busbar_kernel::build_router(crate::root::real_store::hydrated(Arc::new(app)).await);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    .await;
+    let (addr, handle, kept) = served.into_parts();
     Served {
         addr,
         handle,
+        _kept: kept,
         dir: directory,
         client: reqwest::Client::new(),
     }

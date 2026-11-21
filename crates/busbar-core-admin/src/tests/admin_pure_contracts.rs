@@ -56,6 +56,59 @@ fn key_replay_names_match_the_actual_http_controls() {
     );
 }
 
+/// A mint names the issued kind an admitted auth plugin declares, never a plugin-specific field
+/// (CC-37): the kind is judged against the declaration, and no plugin's own spelling is accepted.
+#[test]
+fn a_mint_issues_only_the_kind_an_admitted_auth_plugin_declares() {
+    let req =
+        |body: serde_json::Value| -> super::CreateKeyReq { serde_json::from_value(body).unwrap() };
+    use busbar_kernel::issued::{IssuedShape, IssuedShapes};
+    let shape = IssuedShape {
+        id_prefix: "PK".into(),
+        id_len: 6,
+        id_alphabet: "ABC".into(),
+        secret_len: 8,
+        secret_alphabet: "xyz".into(),
+    };
+    let declared = |kind: &str| IssuedShapes::new(vec![(kind, shape.clone())]);
+    let none = IssuedShapes::default();
+    let plain = req(serde_json::json!({"name": "plain"}));
+    assert_eq!(plain.issued_kind(&declared("planted-kind")), Ok(None));
+    assert_eq!(plain.issued_kind(&none), Ok(None));
+
+    let named = req(serde_json::json!({"name": "n", "issue": ["planted-kind"]}));
+    assert_eq!(
+        named.issued_kind(&declared("planted-kind")),
+        Ok(Some((
+            "planted-kind".to_owned(),
+            busbar_contract::auth_calls::IssuedShape {
+                id_prefix: "PK".into(),
+                id_len: 6,
+                id_alphabet: "ABC".into(),
+                secret_len: 8,
+                secret_alphabet: "xyz".into(),
+            }
+        ))),
+        "the mint carries the declaring plugin's shape"
+    );
+    assert!(named.issued_kind(&declared("other-kind")).is_err());
+    assert!(named.issued_kind(&none).is_err());
+
+    let two = req(serde_json::json!({"name": "two", "issue": ["planted-kind", "planted-kind"]}));
+    assert!(two.issued_kind(&declared("planted-kind")).is_err());
+    assert!(
+        serde_json::from_value::<super::CreateKeyReq>(
+            serde_json::json!({"name": "l", "issue_aws_credential": true})
+        )
+        .is_err(),
+        "a plugin-specific mint flag is not a core field"
+    );
+    let audience = req(serde_json::json!({
+        "name": "a", "audience": "https://gateway.example/x", "issue": ["planted-kind"]
+    }));
+    assert!(audience.validate_audience().is_err());
+}
+
 #[test]
 fn audience_key_mint_validates_explicit_scope_without_changing_default_requests() {
     for body in [
@@ -68,7 +121,7 @@ fn audience_key_mint_validates_explicit_scope_without_changing_default_requests(
     for body in [
         serde_json::json!({"name": "empty", "audience": ""}),
         serde_json::json!({"name": "blank", "audience": "  "}),
-        serde_json::json!({"name": "unsupported", "audience": "https://gateway.example/v1/realtime", "issue_aws_credential": true}),
+        serde_json::json!({"name": "unsupported", "audience": "https://gateway.example/v1/realtime", "issue": ["planted-kind"]}),
     ] {
         let req: super::CreateKeyReq = serde_json::from_value(body).unwrap();
         assert!(req.validate_audience().is_err());
@@ -77,4 +130,46 @@ fn audience_key_mint_validates_explicit_scope_without_changing_default_requests(
         serde_json::json!({"name": "wrong-type", "audience": 7})
     )
     .is_err());
+}
+
+/// GRANT-SCOPE rule 3 at the mint door: `["*"]` alone grants every item of one kind; `*` beside
+/// another item, in any kind's list, is refused.
+#[test]
+fn a_wildcard_grant_stands_alone() {
+    let scope = |kind: &str, value: &str| busbar_contract::records::ScopeRef {
+        kind: kind.into(),
+        value: value.into(),
+    };
+    let star = vec!["*".to_string()];
+    let mixed = vec!["*".to_string(), "a".to_string()];
+    assert_eq!(super::wildcard_refusal(None, None), None);
+    assert_eq!(super::wildcard_refusal(Some(&star), None), None);
+    assert!(super::wildcard_refusal(Some(&mixed), None).is_some());
+    assert_eq!(
+        super::wildcard_refusal(None, Some(&[scope("zed", "*"), scope("yak", "b")])),
+        None
+    );
+    assert!(super::wildcard_refusal(None, Some(&[scope("zed", "*"), scope("zed", "b")])).is_some());
+}
+
+/// ARCH-DECISIONS §7: a key minted with no `allowed_*` member reaches nothing. The mint stores it
+/// scoped and empty (never unscoped); a stated grant of any kind is kept as written.
+#[test]
+fn a_mint_with_no_grant_reaches_nothing() {
+    let req =
+        |body: serde_json::Value| -> super::CreateKeyReq { serde_json::from_value(body).unwrap() };
+    let mut bare = req(serde_json::json!({"name": "bare"}));
+    bare.deny_by_default(false);
+    assert_eq!(bare.allowed_pools, Some(Vec::new()));
+
+    let mut other_kind = req(serde_json::json!({"name": "other"}));
+    other_kind.deny_by_default(true);
+    assert_eq!(
+        other_kind.allowed_pools, None,
+        "another kind's grant scopes the key"
+    );
+
+    let mut all = req(serde_json::json!({"name": "all", "allowed_pools": ["*"]}));
+    all.deny_by_default(false);
+    assert_eq!(all.allowed_pools, Some(vec!["*".to_string()]));
 }

@@ -15,9 +15,9 @@ use super::request_admission::{
 use crate::host_services::InvocationContext;
 use crate::refusal::ClientRefusal;
 
-/// The refusal of a key that does not hold a grant of the pool or model the plane named: v1.5.5's
-/// 403 and its vendor-neutral text (ingress `pool_authorized`), which names neither the key nor
-/// the pool. Decided before any money, so nothing is charged.
+/// The refusal of a key that does not hold a grant of the resource the plane named (the member or
+/// member group of the route's walk): v1.5.5's 403 and its vendor-neutral text, which names neither
+/// the key nor the resource. Decided before any money, so nothing is charged.
 pub(crate) fn scope_refusal() -> ClientRefusal {
     ClientRefusal {
         status: 403,
@@ -26,12 +26,29 @@ pub(crate) fn scope_refusal() -> ClientRefusal {
     }
 }
 
-/// A walk the key may not take is answered (403, before money); any other failure to resolve the
-/// walk is not the caller's to see.
+/// The refusal of a forwarded name no route of the seat serves (no catalog walk, section pool,
+/// member or registration holds it, or no name and no configured default): v1.5.5's 404 for an
+/// unknown model, reason `no_destination` (class NotFound). Decided before any money and before
+/// any upstream is dialled, so nothing is charged. `R_NOT_FOUND` lets the plane answer in its own
+/// dialect's not-found words; core's text names nothing.
+pub(crate) fn no_destination_refusal() -> ClientRefusal {
+    ClientRefusal {
+        status: 404,
+        code: busbar_plugin_abi::fail::refused::R_NOT_FOUND,
+        text: crate::auth::admission_table::TEXT_NO_ROUTE.into(),
+    }
+}
+
+/// A walk the key may not take is answered (403, before money); a name no route serves is
+/// answered not found (404 `no_destination`, before money); any other failure to resolve the walk
+/// (a stale or out-of-phase request) is not the caller's to see.
 pub(crate) fn forward_refused(error: super::request_admission::AdmissionError) -> SessionError {
     match error {
         super::request_admission::AdmissionError::Scope => {
             SessionError::AdmissionRefused(scope_refusal())
+        }
+        super::request_admission::AdmissionError::Route => {
+            SessionError::AdmissionRefused(no_destination_refusal())
         }
         _ => SessionError::NotDriven,
     }
@@ -280,7 +297,6 @@ impl Pending {
             .unwrap()
             .take()
             .ok_or_else(|| unresolved("the allocation was already taken"))?;
-        let mut members = members;
         let receipt = match wants {
             Some(wants)
                 if wants
@@ -291,7 +307,7 @@ impl Pending {
                 allocation
                     .registration(
                         &self.routes,
-                        wants.model.as_deref(),
+                        wants.member.as_deref(),
                         wants
                             .upstream
                             .as_deref()
@@ -300,14 +316,13 @@ impl Pending {
                     .map_err(|_| unresolved("the command registration did not resolve"))?
             }
             Some(wants) => {
-                let members = members
-                    .as_deref_mut()
-                    .ok_or_else(|| unresolved("a FORWARD on a seat with no walk"))?;
+                let members =
+                    members.ok_or_else(|| unresolved("a FORWARD on a seat with no walk"))?;
                 let walk = members
                     .request_walk()
                     .ok_or_else(|| unresolved("the seat's members state no walk"))?;
                 let receipt = allocation
-                    .forward(&self.routes, walk, wants.model.as_deref())
+                    .forward(&self.routes, walk, wants.walk_selector())
                     .map_err(|error| {
                         if !matches!(error, super::request_admission::AdmissionError::Scope) {
                             tracing::warn!(?error, "a request's walk could not be resolved");
@@ -426,9 +441,9 @@ impl Books for Pending {
     fn running(&self, usage: &super::usage::SessionUsage) -> Option<super::Checkpoint> {
         self.ordinary_books()?.running(usage)
     }
-    fn refused(&self, why: super::usage::UsageInvalid) {
+    fn refused(&self, why: super::usage::UsageInvalid, usage: &super::usage::SessionUsage) {
         if let Some(books) = self.ordinary_books() {
-            books.refused(why);
+            books.refused(why, usage);
         }
     }
     fn dialled(&self) {

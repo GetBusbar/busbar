@@ -352,7 +352,7 @@ impl LaneRuntime for HealthState {
         let hard_down_cooldown_secs = self.unit.hard_down_cooldown_secs();
         diag_warn!(
             LANE_HARD_DOWN_ALL_CELLS,
-            model = %ls.member,
+            member = %ls.member,
             reason,
             cooldown_secs = hard_down_cooldown_secs,
             "lane hard-down (all cells); sticky cooldown (recovers via half-open probe)"

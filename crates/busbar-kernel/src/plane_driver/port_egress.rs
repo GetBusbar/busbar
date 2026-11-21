@@ -28,7 +28,9 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use busbar_contract::abi::transport::{FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT};
+use busbar_contract::abi::transport::{
+    FAULT_CALLER, FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
+};
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::NeedId;
 use busbar_contract::kept::Text;
@@ -36,8 +38,8 @@ use busbar_kernel_egress::ports::{DestinationId, Outcome};
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, CARRIER_DEFAULT, CARRIER_HTTP, CARRIER_WEBSOCKET, FC_RATE_LIMIT, MSG_BINARY, MSG_FIN,
-    MSG_TEXT, OUTBOUND_NONE,
+    ATT_HARD, CARRIER_DEFAULT, CARRIER_HTTP, CARRIER_WEBSOCKET, FC_MEMBER_DOWN, FC_RATE_LIMIT,
+    FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE,
 };
 
 use super::far_end::{Egress, UnitRoute};
@@ -45,11 +47,14 @@ use super::port_probes::ProbeFar;
 use super::port_serve::{Ran, SessionRun};
 use super::port_session::{Owned, SessionError, UpExchange};
 use super::port_upstream::{
-    Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity, UpChunks, UpOpen,
-    UpReply, UpSend, Wants, Whole,
+    target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity,
+    UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
 };
 use super::request_admission::{AdmittedRequest, RequestPoolReceipt, RequestWalk};
-use super::route::{operator_name, FarEnd, OutboundRequest, Pick, RIDE_WEBSOCKET};
+pub(crate) use super::route::operator_name;
+use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_WEBSOCKET};
+use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
+use super::verify_step::SeatVerify;
 use crate::teller::Kernel;
 use crate::upstreams::UpstreamDef;
 
@@ -131,6 +136,12 @@ pub type Targets = Arc<dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync>
 pub struct SessionFacts {
     pub unit: busbar_contract::UnitKey,
     pub pending: Option<Arc<super::port_admission::Pending>>,
+    /// The request's deadline (its DATA binding's), where it has one: what the walk judges an attempt it
+    /// drops unfinished by.
+    pub deadline: Option<std::time::Instant>,
+    /// Where the walk notes its attempts for the unit's `busbar::request` summary
+    /// ([`super::timing::UnitSummary`]); `None` while the summary is off: the walk keeps none.
+    pub(crate) log: Option<AttemptLog>,
 }
 
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this
@@ -142,24 +153,97 @@ pub trait PortUpstream: Send + Sync {
     fn target(&self, _pool: &str, _qualified_member: &str) -> Option<MemberTarget> {
         None
     }
+    /// THE SEAT'S LANE HEALTH at `now` (whole wall seconds, the breaker's scale), as the live
+    /// generation reads it: `None` = this walk has no member; `Some(true)` = one of its members is
+    /// one its breaker does not suppress (probes and traffic record into that breaker);
+    /// `Some(false)` = the breaker holds every member off. Reads only; admits nothing.
+    fn usable(&self, _now: u64) -> Option<bool> {
+        None
+    }
     fn walk<'a>(
         &'a self,
         facts: SessionFacts,
         run: SessionRun<'a>,
     ) -> BoxFut<'a, Result<Ran, SessionError>>;
+    /// THE OPERATOR'S EGRESS (DECISIONS-LOG OPERATOR-EGRESS): the FORWARD of an admin route the
+    /// operator chain admitted, walked for `operator` to the one member the plane names (its
+    /// W_UPSTREAM) and to nothing else. No unit is opened and nothing is billed: the session's
+    /// books are its audit rows. A walk that offers no operator egress refuses it, so the session
+    /// is not driven (fail closed); nothing is dialled.
+    fn operator_walk<'a>(
+        &'a self,
+        _operator: &'a OperatorEgress,
+        _facts: SessionFacts,
+        _run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async { Err(SessionError::NotDriven) })
+    }
+    /// A HOST-BOUND CHILD'S TARGET (LEDGER S-R11): whether `member` (an operator member name) is a
+    /// member of the pool this walk walks: the one member a hook's child grant binds its child to,
+    /// judged before the child opens anything. Default: no member, so a walk that cannot say
+    /// serves no bound child (fail closed).
+    fn reaches_member(&self, _member: &str) -> bool {
+        false
+    }
+    /// THE WALK OF A HOST-BOUND CHILD (LEDGER S-R11): this walk confined to the one member `member`
+    /// of the pool it walks, on every pick, retry and spill. The plane's own wants (W_UPSTREAM,
+    /// affinity) and a hook's ranking only narrow it further; nothing widens it. Default: refused,
+    /// so the session is not driven and nothing is dialled (fail closed).
+    fn bound_walk<'a>(
+        &'a self,
+        _member: &'a str,
+        _facts: SessionFacts,
+        _run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async { Err(SessionError::NotDriven) })
+    }
+}
+
+/// Who an operator egress runs for: the plane instance whose admin route stated the FORWARD and
+/// the principal the admin gate admitted. Both are named by the egress's audit record.
+#[derive(Clone, Debug)]
+pub struct OperatorEgress {
+    pub instance: String,
+    pub principal: String,
+}
+
+/// The walk an admin route is handed ([`super::port_admin::answer`]): the seat's own walk, entered
+/// only through [`PortUpstream::operator_walk`]. A session that carries a customer admission is
+/// never walked here (an operator egress bills no one), and the customer walk is never reached
+/// through it.
+pub struct OperatorUpstream {
+    inner: Arc<dyn PortUpstream>,
+    operator: OperatorEgress,
+}
+
+impl OperatorUpstream {
+    #[must_use]
+    pub fn new(inner: Arc<dyn PortUpstream>, operator: OperatorEgress) -> Self {
+        Self { inner, operator }
+    }
+}
+
+impl PortUpstream for OperatorUpstream {
+    fn walk<'a>(
+        &'a self,
+        facts: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        if facts.pending.is_some() {
+            return Box::pin(async { Err(SessionError::NotDriven) });
+        }
+        self.inner.operator_walk(&self.operator, facts, run)
+    }
 }
 
 /// The member in hand: its candidate, its preparation number, its provider and its target definition.
 type InHand = (Candidate, u32, Box<str>, Option<TargetDefinition>);
 
-/// The lane a member's money is priced, ledgered and metered under. A provider model is its
-/// configured model name, the key the root `rate_card:` prices it by (v1.5.5's lane); any other
-/// member is its plane-qualified name, priced by its plane's own card.
+/// The lane a member's money is priced, ledgered and metered under: its plane-qualified name
+/// (`<instance><SEP><member>`), priced by its plane's own card. A provider model is a member of
+/// its plane like any other (ROOT-TERM-CUT: no flat root card prices a bare model name).
 fn money_lane(member: &Candidate) -> &str {
-    match member.identity {
-        TargetIdentity::Model { .. } => &member.upstream,
-        TargetIdentity::Registration => &member.qualified_member,
-    }
+    &member.qualified_member
 }
 
 /// One session's walk over a [`FarEnd`] built from the session's wants. What changes as the walk goes is kept in
@@ -173,6 +257,12 @@ struct Shared<'a, F: FarEnd> {
     selected: Owned<Option<InHand>>,
     token: &'a Pass<Route>,
     targets: &'a (dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync),
+    /// ONE-PATH step 2: every member in hand is verified before it is dialled.
+    verify: &'a SeatVerify,
+    /// Members Verify refused, and members it verified, in this walk: a walk that ends with none
+    /// verified and one refused is refused as not trusted.
+    untrusted: Owned<bool>,
+    verified: Owned<bool>,
     /// Picks made so far (the walk's attempt number).
     picks: Owned<u32>,
     preparations: Owned<u32>,
@@ -180,9 +270,71 @@ struct Shared<'a, F: FarEnd> {
     names: Owned<(Text, Text)>,
     /// The Retry-After the walk stated when it found no member left.
     exhausted_wait: Owned<Option<u32>>,
+    /// The unit the walk's attempts are recorded under, and the request's deadline.
+    unit: Option<u64>,
+    deadline: Option<std::time::Instant>,
+    /// Sends made so far (the attempt number of the `forward_once` span).
+    attempts: Owned<u32>,
+    /// The member in hand as the attempt records it, until it is sent.
+    picked: Owned<Option<Picked>>,
+    /// The attempt in flight: its span, boundaries and note.
+    attempt: Owned<Option<AttemptTiming>>,
+    /// Where the walk notes its attempts for the unit's summary: handed in ([`EgressWalk::log`])
+    /// only while the per-request summary is enabled.
+    log: Option<AttemptLog>,
+}
+
+impl<F: FarEnd> Drop for Shared<'_, F> {
+    fn drop(&mut self) {
+        // The walk is over: the attempt it left open ends ([`AttemptTiming`]'s drop judges how),
+        // its note joining the others for the unit's summary, which the unit emits as it ends.
+        drop(self.attempt.take());
+    }
+}
+
+/// The member a pick put in hand, as its attempt records it.
+struct Picked {
+    lane: Box<str>,
+    provider: Box<str>,
+    route_wait: Option<Duration>,
 }
 
 impl<F: FarEnd> Shared<'_, F> {
+    /// Whether an attempt's span or its note records anything (below the hot-path level with the
+    /// summary off, no clock is read for an attempt).
+    fn recording(&self) -> bool {
+        self.log.is_some() || crate::observability::hotpath_enabled()
+    }
+
+    /// The member in hand is being sent: its attempt opens, beneath the unit's span. The attempt
+    /// before it, if the walk left it open, ends here.
+    fn open_attempt(&self, far: &F) {
+        let attempt = self.attempts.get().saturating_add(1);
+        self.attempts.set(attempt);
+        let picked = self.picked.take();
+        let (lane, provider, route_wait) = picked
+            .as_ref()
+            .map_or(("", "", None), |p| (&*p.lane, &*p.provider, p.route_wait));
+        let timing = AttemptTiming::new(
+            far.attempt_span(self.token),
+            &AttemptOpen {
+                unit: self.unit,
+                attempt,
+                route_wait,
+                deadline: self.deadline,
+                lane,
+                provider,
+                log: self.log.as_ref(),
+            },
+        );
+        self.attempt.set(Some(timing));
+    }
+
+    /// The far end refused the send or failed it over before the plane saw it.
+    /// Also the walk's failing over from the attempt the plane judged a failure.
+    fn attempt_failed(&self, far: &F) {
+        failed_over(far, self.token, Some(&self.attempt));
+    }
     fn far(&self, wants: &Wants) -> Option<&F> {
         if self.request_walk.is_some() && !self.admitted.get().is_some_and(AdmittedRequest::is_live)
         {
@@ -318,11 +470,13 @@ pub(crate) async fn prepare_fixture<
 }
 
 impl<'a, F: FarEnd> EgressWalk<'a, F> {
-    /// `make` builds the far end from the session's wants, at the first pick.
+    /// `make` builds the far end from the session's wants, at the first pick; `verify` judges every
+    /// member it picks before it is dialled.
     pub fn new(
         make: &'a (dyn Fn(&Wants, Option<&RequestPoolReceipt>) -> F + Sync),
         token: &'a Pass<Route>,
         targets: &'a (dyn Fn(&str, &str) -> Option<MemberTarget> + Send + Sync),
+        verify: &'a SeatVerify,
     ) -> Self {
         Self {
             shared: Shared {
@@ -334,12 +488,43 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 selected: Owned::new(None),
                 token,
                 targets,
+                verify,
+                untrusted: Owned::new(false),
+                verified: Owned::new(false),
                 picks: Owned::new(0),
                 preparations: Owned::new(0),
                 names: Owned::new((Text::EMPTY, Text::EMPTY)),
                 exhausted_wait: Owned::new(None),
+                unit: None,
+                deadline: None,
+                attempts: Owned::new(0),
+                picked: Owned::new(None),
+                attempt: Owned::new(None),
+                log: None,
             },
         }
+    }
+
+    /// The unit this walk's attempts are recorded under.
+    #[must_use]
+    pub fn unit(mut self, unit: u64) -> Self {
+        self.shared.unit = Some(unit);
+        self
+    }
+
+    /// The request's deadline: an attempt the walk drops unfinished at or past it was cancelled by it.
+    #[must_use]
+    pub fn deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
+        self.shared.deadline = deadline;
+        self
+    }
+
+    /// Where the walk notes each attempt it makes for the unit's `busbar::request` summary;
+    /// `None` (the summary is off) keeps no note and reads no clock for one.
+    #[must_use]
+    pub(crate) fn log(mut self, log: Option<AttemptLog>) -> Self {
+        self.shared.log = log;
+        self
     }
 
     pub(crate) fn pending(
@@ -404,12 +589,17 @@ impl<F: FarEnd> WalkSend<'_, '_, F> {
     }
 }
 
-/// The breaker's reading of the plane's verdict (the old `OnPieceOut::fault`).
+/// The breaker's reading of the plane's verdict (the old `OnPieceOut::fault`). FC_MEMBER_DOWN is the
+/// member down for every request until its breaker recovers, whatever the verdict (on a passthrough attempt
+/// the far end records nothing: the credential that failed is the caller's own). FC_RETRY_ELSEWHERE is a
+/// request this member cannot serve and another may: nothing counts against the member's health.
 fn fault_of(failure: &Failure) -> u8 {
-    if failure.verdict == ATT_HARD {
+    if failure.verdict == ATT_HARD || failure.class == FC_MEMBER_DOWN {
         FAULT_HARD
     } else if failure.class == FC_RATE_LIMIT {
         FAULT_RATE_LIMIT
+    } else if failure.class == FC_RETRY_ELSEWHERE {
+        FAULT_CALLER
     } else {
         FAULT_TRANSIENT
     }
@@ -492,20 +682,28 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         let s = self.0;
         s.selected.set(None);
         let far = s.far(wants)?;
+        // The picks are made under the needs in force (a retry elsewhere may have raised them).
+        far.need(s.token, &wants.needs);
         loop {
             let n = s.picks.get().saturating_add(1);
             s.picks.set(n);
-            match far.member(s.token, n).await {
+            // The pick's wait is read only while an attempt's span or note records it.
+            let began = s.recording().then(super::timing::traced_now);
+            let picked = far.member(s.token, n).await;
+            let route_wait =
+                began.map(|began| super::timing::traced_now().saturating_duration_since(began));
+            match picked {
                 Pick::Member {
                     name,
                     pool,
+                    passthrough,
                     provider,
-                    ..
                 } => {
                     let Some(target) = (s.targets)(&pool, &name) else {
                         continue;
                     };
-                    // The plane's candidate states its pool and member as its own text.
+                    // The plane's candidate states its pool and member as its own text, and whether
+                    // this attempt presents the caller's own credential (TGT_CALLER_OWNED).
                     let candidate = Candidate {
                         pool: pool.as_str().into(),
                         upstream: String::from_utf8_lossy(operator_name(name.as_bytes())).into(),
@@ -514,9 +712,19 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         resource: target.resource,
                         provider: target.provider,
                         base_path: target.base_path,
-                        flags: target.flags,
+                        flags: target_flags(target.flags, passthrough),
                         params: target.params,
                     };
+                    // VERIFY (ONE-PATH step 2): a member the operator's approval does not cover is
+                    // never dialled (audited `destination_unverified`); the walk moves on.
+                    if s.verify
+                        .member(&candidate.upstream, candidate.flags)
+                        .is_err()
+                    {
+                        s.untrusted.set(true);
+                        continue;
+                    }
+                    s.verified.set(true);
                     // A member whose lane the request's rate card cannot price is never dialled:
                     // the call is refused before it is served, never served as free (#42).
                     if s.pending
@@ -533,6 +741,11 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     s.names.set((name, pool));
                     let preparation = s.preparations.get().checked_add(1)?;
                     s.preparations.set(preparation);
+                    s.picked.set(Some(Picked {
+                        lane: candidate.qualified_member.clone(),
+                        provider: provider.as_str().into(),
+                        route_wait,
+                    }));
                     s.selected.set(Some((
                         candidate.clone(),
                         preparation,
@@ -561,6 +774,8 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             // The plane's own wait (a body Retry-After it read) rides with its verdict into the breaker (§12.3).
             let wait = (failure.retry_after_s > 0).then_some(failure.retry_after_s);
             far.judged_waiting(self.0.token, fault_of(failure), wait);
+            // The walk fails over from the attempt the plane judged.
+            self.0.attempt_failed(far);
         }
     }
 
@@ -569,6 +784,11 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         if let Some(far) = s.far.get() {
             far.judged_stating(s.token, FAULT_NONE, None);
         }
+        s.attempt.with(|attempt| {
+            if let Some(attempt) = attempt.as_mut() {
+                attempt.served();
+            }
+        });
         // The unit's money follows the member that served it: its lane and its provider.
         if let Some(pending) = &s.pending {
             s.selected.with(|held| {
@@ -583,7 +803,33 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
     }
 
     fn retry_after(&self) -> Option<u32> {
-        self.0.exhausted_wait.get()
+        let s = self.0;
+        // A walk that ended on a member whose credential could not be presented is no overload: a retry
+        // meets the same refusal, so the exhausted answer states no wait (P094 ruling, NEEDS 163).
+        if s.far
+            .get()
+            .is_some_and(|far| far.credential_refused(s.token))
+        {
+            return None;
+        }
+        s.exhausted_wait.get()
+    }
+
+    fn unsent(&self) -> Option<u32> {
+        let s = self.0;
+        // Only a pre-byte class is named: a local fault (Internal) is the host's own and no reason of the walk's.
+        s.far
+            .get()?
+            .unsent(s.token)
+            .filter(|code| code.unsent())
+            .map(|code| code.code())
+    }
+
+    fn refusal(&self) -> Option<u32> {
+        let s = self.0;
+        // No verified member remained: the unit is refused as not trusted, alike on every plane.
+        (s.untrusted.get() && !s.verified.get())
+            .then_some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED)
     }
 }
 
@@ -675,6 +921,30 @@ pub struct Chunks<'a, F: FarEnd> {
     queued: Vec<(u32, Vec<u8>)>,
     /// The code the far end closed with, from the cut piece that ended the read (`FarPiece::close_code`).
     closed: Option<u32>,
+    /// The walk's attempt in flight, which observes every piece read (none on a probe).
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
+}
+
+/// `piece` of the reply is read: the attempt in flight observes it.
+fn observe(attempt: Option<&Owned<Option<AttemptTiming>>>, piece: &FarPiece) {
+    if let Some(attempt) = attempt {
+        attempt.with(|attempt| {
+            if let Some(attempt) = attempt.as_mut() {
+                attempt.piece(piece);
+            }
+        });
+    }
+}
+
+/// The far end has no piece left: its reply ended where its last piece did.
+fn ran_out(attempt: Option<&Owned<Option<AttemptTiming>>>) {
+    observe(
+        attempt,
+        &FarPiece {
+            last: true,
+            ..FarPiece::default()
+        },
+    );
 }
 
 impl<F: FarEnd> UpChunks for Chunks<'_, F> {
@@ -685,8 +955,10 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
         while !self.done {
             let Some(piece) = self.far.next(self.token).await else {
                 self.done = true;
+                ran_out(self.attempt);
                 break;
             };
+            observe(self.attempt, &piece);
             if piece.last {
                 self.done = true;
                 if piece.cut {
@@ -713,8 +985,10 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
         while !self.done {
             let Some(piece) = self.far.next(self.token).await else {
                 self.done = true;
+                ran_out(self.attempt);
                 break;
             };
+            observe(self.attempt, &piece);
             if piece.last {
                 self.done = true;
                 if piece.cut {
@@ -797,25 +1071,54 @@ async fn whole_body<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
     Ok(body.unwrap_or_default())
 }
 
-/// Sends `exchange` through `far` and reads the reply's head.
+/// Sends `exchange` through `far` and reads the reply's head. `attempt`: the walk's attempt in flight, which
+/// observes the reply (`None` on a probe, which is no request's attempt).
 async fn open_on<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
     request: OutboundRequest,
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
 ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
     if !far.send(token, request).await {
+        failed_over(far, token, attempt);
         return Err(SendFailed);
     }
-    read_open(far, token).await
+    read_open(far, token, attempt).await
+}
+
+/// The far end refused the send, or its walk's own table failed it over: the attempt ends as a retry, for the
+/// reason the far end names.
+fn failed_over<F: FarEnd>(
+    far: &F,
+    token: &Pass<Route>,
+    attempt: Option<&Owned<Option<AttemptTiming>>>,
+) {
+    if let Some(attempt) = attempt {
+        let reason = far.failure(token);
+        attempt.with(|attempt| {
+            if let Some(attempt) = attempt.as_mut() {
+                attempt.retry(reason);
+            }
+        });
+    }
 }
 
 async fn read_open<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
 ) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
-    let first = far.next(token).await.ok_or(SendFailed)?;
+    let Some(first) = far.next(token).await else {
+        ran_out(attempt);
+        return Err(SendFailed);
+    };
+    observe(attempt, &first);
     // The walk's own status table failed this attempt over before the plane could see it.
-    if first.fail_over || (first.last && first.cut) {
+    if first.fail_over {
+        failed_over(far, token, attempt);
+        return Err(SendFailed);
+    }
+    if first.last && first.cut {
         return Err(SendFailed);
     }
     let (code, _class) = first.status.ok_or(SendFailed)?;
@@ -841,6 +1144,7 @@ async fn read_open<'a, F: FarEnd>(
             done: first.last,
             queued: Vec::new(),
             closed: None,
+            attempt,
         },
     })
 }
@@ -891,12 +1195,14 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
                     .clone(),
             )
             .ok_or_else(SelectedSendError::internal)?;
+        s.open_attempt(far);
         let sent = far.send_selected(s.token, request, &mut handoff).await;
         let attempt = handoff.take_committed()?;
         Ok(SelectedOpen {
             opened: if sent {
-                read_open(far, s.token).await
+                read_open(far, s.token, Some(&s.attempt)).await
             } else {
+                s.attempt_failed(far);
                 Err(SendFailed)
             },
             attempt,
@@ -918,7 +1224,8 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
         let request = s.request(exchange).ok_or(SendFailed)?;
-        let mut opened = open_on(far, s.token, request).await?;
+        s.open_attempt(far);
+        let mut opened = open_on(far, s.token, request, Some(&s.attempt)).await?;
         opened.rest.queued = queued;
         Ok(opened)
     }
@@ -931,7 +1238,7 @@ fn affinity_of(key: &str) -> u64 {
 }
 
 /// The route one session walks under, from what the plane wanted (§8.6).
-fn route_of(
+pub(crate) fn route_of(
     pool: Text,
     unit: busbar_contract::UnitKey,
     accept: Accept,
@@ -941,7 +1248,7 @@ fn route_of(
         allowed_member: wants.upstream.as_deref().map(str::to_owned),
         unit,
         pool,
-        affinity: wants.affinity.as_deref().map(affinity_of),
+        affinity: wants.sticky.as_deref().map(affinity_of),
         wants_stream: wants.stream,
         accept,
         ..UnitRoute::default()
@@ -1003,16 +1310,18 @@ pub use crate::off_path::plane_port_egress::upstream_targets;
 
 /// The production [`PortUpstream`]: the instance's pool walked over the kernel's [`Egress`].
 pub struct PortEgress {
-    egress: Arc<Egress>,
+    pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
-    pool: String,
-    accept: Accept,
+    pub(crate) pool: String,
+    pub(crate) accept: Accept,
     targets: Targets,
+    verify: SeatVerify,
 }
 
 impl PortEgress {
     /// `pool` is the pool the plane instance walks, `accept` its core-held `insecure_transport.accept`
-    /// (`Accept::default()` = verified TLS only), `targets` how a member reads as a plane `Target`.
+    /// (`Accept::default()` = verified TLS only), `targets` how a member reads as a plane `Target`,
+    /// `verify` the instance's Verify every walk runs on each member before dialling it.
     #[must_use]
     pub fn new(
         egress: Arc<Egress>,
@@ -1020,6 +1329,7 @@ impl PortEgress {
         pool: String,
         accept: Accept,
         targets: Targets,
+        verify: SeatVerify,
     ) -> Self {
         Self {
             egress,
@@ -1027,6 +1337,7 @@ impl PortEgress {
             pool,
             accept,
             targets,
+            verify,
         }
     }
 
@@ -1035,6 +1346,19 @@ impl PortEgress {
     pub(crate) fn far_end(
         &self,
         facts: &SessionFacts,
+        wants: &Wants,
+        receipt: Option<&RequestPoolReceipt>,
+    ) -> super::far_end::EgressFarEnd<'_> {
+        self.far_end_bound(facts, None, wants, receipt)
+    }
+
+    /// [`Self::far_end`], confined to `bound` (a host-bound child's member, [`PortUpstream::bound_walk`])
+    /// when there is one: a present member grant naming exactly that member of the pool walked denies
+    /// every other member and every other pool, on fallback and retry too.
+    pub(crate) fn far_end_bound(
+        &self,
+        facts: &SessionFacts,
+        bound: Option<&str>,
         wants: &Wants,
         receipt: Option<&RequestPoolReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
@@ -1050,7 +1374,13 @@ impl PortEgress {
                 .as_ref()
                 .map(|pending| Arc::clone(pending.context().generation().core().units()));
         }
-        self.egress.unit(route)
+        if let Some(member) = bound {
+            route.member_grants = Some(std::collections::BTreeMap::from([(
+                route.pool.as_str().to_owned(),
+                vec![member.to_owned()],
+            )]));
+        }
+        self.egress.unit(route).needing(&wants.needs)
     }
 
     /// How a member of this walk reads as a plane `Target`.
@@ -1081,6 +1411,18 @@ impl PortUpstream for PortEgress {
         (self.targets)(pool, qualified_member)
     }
 
+    fn usable(&self, now: u64) -> Option<bool> {
+        let breaker = (self.egress.breaker)();
+        let mut members = self
+            .egress
+            .pools
+            .values()
+            .flat_map(|pool| pool.members.iter())
+            .peekable();
+        members.peek()?;
+        Some(members.any(|member| !breaker.suppressing(member.destination, now)))
+    }
+
     fn walk<'a>(
         &'a self,
         facts: SessionFacts,
@@ -1091,7 +1433,10 @@ impl PortUpstream for PortEgress {
             let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
                 self.far_end(&facts, wants, receipt)
             };
-            let mut walk = EgressWalk::new(&make, &token, self.targets());
+            let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
+                .unit(facts.unit.get())
+                .deadline(facts.deadline)
+                .log(facts.log.clone());
             if let Some(pending) = &facts.pending {
                 walk = walk
                     .pending(Arc::clone(pending))
@@ -1101,25 +1446,106 @@ impl PortUpstream for PortEgress {
             run.run(&mut members, &mut sender).await
         })
     }
+
+    fn reaches_member(&self, member: &str) -> bool {
+        !member.is_empty()
+            && self
+                .egress
+                .pools
+                .get(self.pool.as_str())
+                .is_some_and(|pool| {
+                    pool.members
+                        .iter()
+                        .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
+                })
+    }
+
+    fn bound_walk<'a>(
+        &'a self,
+        member: &'a str,
+        facts: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async move {
+            if !self.reaches_member(member) {
+                return Err(SessionError::NotDriven);
+            }
+            let token = self.token();
+            let make = |wants: &Wants, receipt: Option<&RequestPoolReceipt>| {
+                self.far_end_bound(&facts, Some(member), wants, receipt)
+            };
+            let mut walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
+                .unit(facts.unit.get())
+                .deadline(facts.deadline)
+                .log(facts.log.clone());
+            if let Some(pending) = &facts.pending {
+                walk = walk
+                    .pending(Arc::clone(pending))
+                    .map_err(|_| SessionError::NotDriven)?;
+            }
+            let (mut members, mut sender) = (walk.members(), walk.sender());
+            run.run(&mut members, &mut sender).await
+        })
+    }
+
+    fn operator_walk<'a>(
+        &'a self,
+        operator: &'a OperatorEgress,
+        facts: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async move {
+            // An operator egress carries no customer admission: it opens no unit and bills no one.
+            if facts.pending.is_some() {
+                return Err(SessionError::NotDriven);
+            }
+            let token = self.token();
+            // The member the plane named (its W_UPSTREAM; empty = none), read once, at the first pick.
+            let asked: OnceLock<Box<str>> = OnceLock::new();
+            let make = |wants: &Wants, _receipt: Option<&RequestPoolReceipt>| {
+                let named =
+                    asked.get_or_init(|| wants.upstream.as_deref().unwrap_or_default().into());
+                self.operator_far_end(named, wants)
+            };
+            let walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
+                .deadline(facts.deadline);
+            let (mut members, mut sender) = (walk.members(), walk.sender());
+            let ran = run.run(&mut members, &mut sender).await;
+            // Every operator egress the plane asked for is recorded, whoever it reached: applied
+            // when the named member answered, rejected when nothing was reached.
+            if let Some(named) = asked.get() {
+                let reached = ran.as_ref().is_ok_and(|ran| ran.member.is_some());
+                crate::cold::plane_driver::operator_egress_audit(
+                    &operator.instance,
+                    named,
+                    reached,
+                    &operator.principal,
+                );
+            }
+            ran
+        })
+    }
 }
 
 /// The probe service's far end: one probe exchange to one member, judged like any other dial, and the finding
 /// handed to the breaker.
 pub struct EgressProbes {
-    egress: Arc<Egress>,
+    pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
-    accept: Accept,
+    pub(crate) accept: Accept,
     members: Vec<ProbeTarget>,
     targets: Targets,
 }
 
 /// The probe exchange of one member: a far end built for that destination alone, its reply read whole.
 pub struct ProbeSender {
-    egress: Arc<Egress>,
+    pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
-    accept: Accept,
+    pub(crate) accept: Accept,
     selected: ProbeTarget,
     timeout: Duration,
+    /// The far end's own reading of the answer last read ([`UpSend::reading`]).
+    read: Option<Outcome>,
 }
 
 impl ProbeSender {
@@ -1128,6 +1554,7 @@ impl ProbeSender {
         member: &Candidate,
         exchange: UpExchange,
     ) -> Result<UpReply, SendFailed> {
+        self.read = None;
         if member.pool.as_ref() != self.selected.pool
             || member.qualified_member.as_ref() != self.selected.qualified_member
         {
@@ -1148,12 +1575,15 @@ impl ProbeSender {
             return Err(SendFailed);
         };
         let request = request_of(&name, &pool, 1, exchange).ok_or(SendFailed)?;
-        let mut open = open_on(&far, &token, request).await?;
-        Ok(UpReply {
+        let mut open = open_on(&far, &token, request, None).await?;
+        let reply = UpReply {
             status: open.status,
             body: whole_body(&mut open.rest).await?,
             headers: open.headers,
-        })
+        };
+        // The far end's own reading of this answer: the round's finding where the plane states none.
+        self.read = far.probe_read();
+        Ok(reply)
     }
 }
 
@@ -1166,6 +1596,10 @@ impl UpSend for ProbeSender {
         exchange: UpExchange,
     ) -> Result<UpOpen<Whole>, SendFailed> {
         self.reply(member, exchange).await.map(UpReply::opened)
+    }
+
+    fn reading(&self) -> Option<Outcome> {
+        self.read
     }
 }
 
@@ -1190,7 +1624,8 @@ impl ProbeFar for EgressProbes {
             upstream: selected.name().into(),
             provider: target.provider,
             base_path: target.base_path,
-            flags: target.flags,
+            // A probe presents no caller's credential (a member that relays one is never probed).
+            flags: target_flags(target.flags, false),
             params: target.params,
         })
     }
@@ -1212,6 +1647,7 @@ impl ProbeFar for EgressProbes {
             accept: self.accept,
             selected: selected.clone(),
             timeout,
+            read: None,
         })
     }
 
@@ -1219,13 +1655,32 @@ impl ProbeFar for EgressProbes {
         let Some(selected) = self.members.get(member) else {
             return;
         };
+        let breaker = (self.egress.breaker)();
         let outcome = match outcome {
             ProbeOutcome::Healthy => Outcome::Success,
             ProbeOutcome::Unhealthy => Outcome::Transient { retry_after: None },
             ProbeOutcome::Declined => return,
+            // The plane's verdict, read as the request path reads it (`failed`): its fault and its own wait.
+            ProbeOutcome::Failed(failure) => {
+                breaker
+                    .classify(
+                        selected.destination,
+                        busbar_kernel_egress::ports::UpstreamStatus {
+                            fault: busbar_contract::transport::wire::WireFault::from_code(
+                                fault_of(&failure),
+                            ),
+                            retry_after: (failure.retry_after_s > 0)
+                                .then_some(failure.retry_after_s),
+                            ..busbar_kernel_egress::ports::UpstreamStatus::default()
+                        },
+                    )
+                    .outcome
+            }
+            // The plane stated no reading: the far end's own, by the request path's table.
+            ProbeOutcome::Read(outcome) => outcome,
         };
         let token = Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call());
-        (self.egress.breaker)().probed(
+        breaker.probed(
             selected.destination,
             outcome,
             self.egress.clock.now().wall_ns / 1_000_000_000,
@@ -1237,3 +1692,7 @@ impl ProbeFar for EgressProbes {
 #[cfg(test)]
 #[path = "tests/port_egress_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/port_attempt_timing_tests.rs"]
+mod attempt_timing_tests;

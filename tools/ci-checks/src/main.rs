@@ -32,6 +32,7 @@
 //! - `c-transport`, `export-streams`, `no-licence`, `core-scan`: source checks over core (C-TRANSPORT
 //!   test 11, C-EXPORT-STREAMS, C-NO-LICENCE (a), the §15.8 core scan). `loc-report` prints per-file
 //!   production and test lines (a report, no gate).
+//! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
@@ -85,7 +86,7 @@ const CHECKS: [&str; 19] = [
     "record-op-source",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 7] = [
+const ARG_CHECKS: [&str; 9] = [
     "template-drift",
     "patch-drift",
     "no-host-link",
@@ -93,11 +94,14 @@ const ARG_CHECKS: [&str; 7] = [
     "c-alias",
     "core-scan",
     "loc-report",
+    "core-boundary",
+    "plugin-boundary",
 ];
 
 /// A check's findings, or the error that stopped it.
 pub(crate) type Outcome = Result<Vec<String>, String>;
 
+mod boundary;
 mod core_scan;
 mod core_src;
 mod fleet;
@@ -111,7 +115,7 @@ const SEAM: &str = "busbar-crypto";
 /// The backend inside the seam: a private build swaps it by `[patch]`.
 const BACKEND: &str = "busbar-crypto-backend";
 /// Crypto crates reachable only through the seam. `sha2`, `hmac` and `md-5` are what
-/// `postgres-protocol`'s SCRAM builds itself (#289).
+/// a SCRAM client builds itself (#289; the postgres store authenticates through the host).
 const SEAM_ONLY: [&str; 8] = [
     "ring",
     "sha2",
@@ -163,6 +167,8 @@ fn main() -> ExitCode {
             "patch-drift" => supply::patch_drift_cli(&root, rest),
             "no-host-link" => host_link::no_host_link(rest),
             "plugin-rules" => plugin_rules::plugin_rules(rest),
+            "core-boundary" => boundary::core_boundary(&root, rest),
+            "plugin-boundary" => boundary::plugin_boundary(&root, rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
                 CHECKS.join(", "),
@@ -790,3 +796,6 @@ mod record_op_source_tests;
 
 #[cfg(test)]
 mod release_targets_tests;
+
+#[cfg(test)]
+mod core_scan_tests;

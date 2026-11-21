@@ -110,9 +110,16 @@ fn an_unverified_caller_gets_the_one_401_and_learns_nothing_else() {
             reply.header("content-type"),
             reply.text()
         );
+        // RFC 6750 §3.1: a presented credential that is rejected is told `invalid_token`, one
+        // code whatever check rejected it; a caller that presented none is told no error.
+        let expected = if asked.ends_with("[no credential]") {
+            "Bearer"
+        } else {
+            "Bearer error=\"invalid_token\""
+        };
         assert_eq!(
             reply.header("www-authenticate"),
-            Some("Bearer"),
+            Some(expected),
             "{asked}: the challenge names no realm, resource or reason"
         );
         assert_eq!(

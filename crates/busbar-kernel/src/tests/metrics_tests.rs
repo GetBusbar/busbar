@@ -991,8 +991,8 @@ macro_rules! gauge_plane {
                     subject_noun: "member",
                     admin_noun: "member",
                     audit_kind: "member",
-                    card_signing_domain: None,
-                    card_kid_prefix: None,
+                    signing_domain: None,
+                    signing_kid_prefix: None,
                     owned_config_sections: &[],
                     billable_classes: $classes,
                     class_parents: &[],
@@ -1026,7 +1026,6 @@ macro_rules! gauge_plane {
                 viewer: None,
                 retain_verify_gates: None,
                 default_section: None,
-                resolve_provider: None,
                 door: None,
             };
     };

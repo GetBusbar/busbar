@@ -690,9 +690,9 @@ impl Needs for FakeNeeds {
         #[cfg(feature = "target-sockets")]
         if self.socket_route(cx, c) {
             let host = self.sockets.as_ref().ok_or(NeedErr::Invalid)?;
-            let (flags, alpn) = host.starttls(cx, c.0, tls).await?;
+            let (flags, alpn, binding) = host.starttls(cx, c.0, tls).await?;
             res.set(0, flags);
-            if let Err(error) = res.put0(&alpn) {
+            if let Err(error) = res.put0(&alpn).and_then(|()| res.put1(&binding)) {
                 self.close(cx, c, false).await;
                 return Err(error);
             }

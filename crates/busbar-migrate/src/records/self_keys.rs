@@ -7,7 +7,7 @@
 //! writes it, so the subject's next self-serve login resolves the same key, its usage and audit
 //! still attributed to the same id.
 
-use busbar_contract::records::VirtualKey;
+use busbar_contract::records::{ScopeRef, VirtualKey};
 
 use super::SelfId;
 
@@ -58,8 +58,23 @@ fn marker_epoch(key: &VirtualKey) -> Option<u64> {
     (id == key.id).then(|| epoch.parse().ok()).flatten()
 }
 
-/// Convert one KEY row in place. Idempotent: a converted row has `idp_subject`.
+/// KEY ACCESS = DENY BY DEFAULT (owner, ARCH-DECISIONS.md §7): a 1.6.0 key with no grant reaches
+/// nothing, and a 1.5.5 key with no `allowed_pools` reached every pool (v1.5.5 `scope_allowed`:
+/// `None` = all; the LLM plane was its only kind). Such a key is carried with `allowed_pools: ["*"]`,
+/// the same reach; a stated list (`[]` included) is kept exactly, and no other kind is granted.
+/// `true` when the grant was written.
+pub fn keep_pool_reach(key: &mut VirtualKey) -> bool {
+    if key.allowed_scopes.is_some() {
+        return false;
+    }
+    key.allowed_scopes = Some(vec![ScopeRef::pool("*")]);
+    true
+}
+
+/// Convert one KEY row in place: its 1.5.5 pool reach kept ([`keep_pool_reach`]), then a
+/// self-serve key resolved. Idempotent: a converted row has `idp_subject`.
 pub fn convert(key: &mut VirtualKey, self_id: Option<SelfId<'_>>) -> Verdict {
+    keep_pool_reach(key);
     if key.idp_subject.is_some() {
         return Verdict::Converted;
     }

@@ -62,14 +62,18 @@ pub(crate) const AUTH_WINDOW: Duration = Duration::from_secs(30);
 pub(crate) const EXPORT_ATTEMPTS: u32 = 3;
 /// Attempts a store, secret, auth-refresh or admin call gets (one call plus two retries).
 pub(crate) const CALL_ATTEMPTS: u32 = 3;
-/// Attempts a queued push gets before it is dropped.
-pub(crate) const PUSH_ATTEMPTS: u32 = 8;
+/// Attempts a queued push gets in all before it is dropped (docs/a2a.mdx, push delivery: "at most three attempts in
+/// all").
+pub(crate) const PUSH_ATTEMPTS: u32 = 3;
+/// The wait after a push's first failed attempt; it doubles once, to 500 ms (docs/a2a.mdx: "250 ms then 500 ms").
+const PUSH_FIRST_WAIT: Duration = Duration::from_millis(250);
+/// The jitter a push wait carries on top of its base, as a fraction of it (docs/a2a.mdx: "up to 20% jitter").
+const PUSH_JITTER: f64 = 0.2;
 /// The `STREAM_CONTENT` id (IF §8.5): bounded by the redelivery horizon, not by a count.
 const STREAM_CONTENT: u32 = 9;
 
 const EXPORT_BACKOFF: Backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(60));
 const CALL_BACKOFF: Backoff = Backoff::new(Duration::from_millis(200), Duration::from_secs(10));
-const PUSH_BACKOFF: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
 const PROBE_BACKOFF: Backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(60));
 
 /// The production [`RetryPolicy`]. The jitter draw is a field so a test can pin a schedule.
@@ -161,7 +165,19 @@ impl RetryPolicy for Policy {
                     self.bounded(EXPORT_BACKOFF, EXPORT_ATTEMPTS, attempt, err)
                 }
             }
-            RetrySite::PlanePush => self.bounded(PUSH_BACKOFF, PUSH_ATTEMPTS, attempt, err),
+            // The site's schedule: 250 ms after the first failed attempt, 500 ms after the second, each with up to
+            // 20% jitter added (never shorter), never under the receiver's own Retry-After; the third failed attempt
+            // is the last. Only a transient failure (a transport error, a 5xx or a 429, as the sink classifies the
+            // answer) is retried; a refused delivery or destination stops at once.
+            RetrySite::PlanePush => {
+                if attempt == 0 || attempt >= PUSH_ATTEMPTS || !is_transient(err) {
+                    Retry::Stop
+                } else {
+                    let base = PUSH_FIRST_WAIT.saturating_mul(1 << (attempt - 1).min(31));
+                    let jitter = base.mul_f64(PUSH_JITTER * (self.draw)().clamp(0.0, 1.0));
+                    Retry::After((base + jitter).max(retry_after(err)).min(MAX_WAIT))
+                }
+            }
             // A probe is periodic health evidence: it keeps trying, slowly.
             RetrySite::PlaneProbe => {
                 if is_transient(err) {

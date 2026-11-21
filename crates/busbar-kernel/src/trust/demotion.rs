@@ -22,7 +22,7 @@ pub struct DemotionRow {
 
 pub struct Snapshot {
     pub demotions: Vec<DemotionRow>,
-    pub decisions: Vec<RulingRow>,
+    pub rulings: Vec<RulingRow>,
 }
 
 /// Why a decision write did not definitely apply (TRUST-ADMIN-PRODUCER-DESIGN r3 §4.4).
@@ -355,7 +355,7 @@ impl DemotionRecord {
         self.settle_pending(None).await?;
         let mut snapshot = Snapshot {
             demotions: vec![],
-            decisions: vec![],
+            rulings: vec![],
         };
         let Some(owner) = self.owner() else {
             return Ok(snapshot);
@@ -384,7 +384,7 @@ impl DemotionRecord {
                         if key != decision_key(&row)? {
                             return Err("trust persistence: ruling identity mismatch".into());
                         }
-                        snapshot.decisions.push(row);
+                        snapshot.rulings.push(row);
                     }
                     _ => return Err("trust persistence: unknown record".into()),
                 }
@@ -404,7 +404,7 @@ impl DemotionRecord {
             .ok_or_else(|| "trust persistence: no store is attached".to_string())?;
         let mut snapshot = Snapshot {
             demotions: vec![],
-            decisions: vec![],
+            rulings: vec![],
         };
         let mut after = None;
         loop {
@@ -424,7 +424,7 @@ impl DemotionRecord {
                     }
                     Some(b'R') => {
                         snapshot
-                            .decisions
+                            .rulings
                             .push(busbar_contract::json::parse(value).map_err(error)?);
                     }
                     _ => return Err("trust persistence: unknown record".into()),
@@ -440,8 +440,8 @@ impl DemotionRecord {
     pub async fn read(&self) -> Result<Vec<DemotionRow>, String> {
         Ok(self.snapshot().await?.demotions)
     }
-    pub async fn decisions(&self) -> Result<Vec<RulingRow>, String> {
-        Ok(self.snapshot().await?.decisions)
+    pub async fn rulings(&self) -> Result<Vec<RulingRow>, String> {
+        Ok(self.snapshot().await?.rulings)
     }
     #[cfg(test)]
     pub async fn list(&self) -> Vec<DemotionRow> {

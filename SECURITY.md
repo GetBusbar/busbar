@@ -92,7 +92,7 @@ Issues of particular interest include:
   1.6.0 a plugin receives the credentials it is configured with, and native code can read Busbar's
   own process memory; see [threat model T9 and T10](THREAT_MODEL.md).)
 - Calling an MCP tool or A2A agent whose advertised definition differs from the one approved
-  (a way around verify-on-call; see [tool and agent trust](docs/tool-and-agent-trust.md)).
+  (a way around verify-on-call; see [tool and agent trust](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/tool-and-agent-trust.md)).
 - Denial of service against the gateway or its circuit breaker.
 - The circuit breaker mis-attributing a client fault as an upstream fault (or vice
   versa) in a way that drains a pool or leaks state across requests.

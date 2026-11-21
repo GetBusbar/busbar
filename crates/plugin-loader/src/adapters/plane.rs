@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 pub mod protected_reply;
 
-use crate::call::kinds::plane::{OnSession as _, Proxy};
+use crate::call::kinds::plane::{self as session_calls, Proxy};
 use crate::call::Mono;
 use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
@@ -93,10 +93,78 @@ pub struct PlaneDescribe {
     /// protocol's specification or its own documented default. `None`: the plane states none (a
     /// describe written before the item), and the engine puts no ceiling of its own in its place.
     pub session_ceiling_s: Option<u64>,
+    /// D_RETAIN_MAX, at most once: how many LK_RETAIN records core keeps for one instance of this plane,
+    /// across every caller scope, the oldest-written out first. `None`: the plane states none (a describe
+    /// written before the item), and an LK_RETAIN STORE fails.
+    pub retain_max: Option<u64>,
     /// D_CHECKED_KIND, one per kind: the scope kinds the plane checks a caller's grant under that no
     /// route's admission states. Core declares them beside the route-stated kinds. Empty: the plane
     /// states none (a describe written before the item).
     pub checked_kinds: Vec<Box<str>>,
+    /// 1.6 growth (E01): D_ROOT_TERM, the one root config key this plane owns. `None`: a describe
+    /// written before the item.
+    pub root_term: Option<Box<str>>,
+    /// D_ADOPTS_ROOT*: (legacy dotted path, dotted path inside the plane's block), for migrate.
+    pub adopts_roots: Vec<(Box<str>, Box<str>)>,
+    /// D_ROUTE_CALLER*: (route, CALLER_*), at most one per route.
+    pub route_callers: Vec<(u32, u32)>,
+    /// D_WANT_KEY*: the capacity names W_NEEDS may state.
+    pub want_keys: Vec<Box<str>>,
+    /// D_FACT_KEY*: (key, FK_* flags, name).
+    pub fact_keys: Vec<(u32, u32, Box<str>)>,
+    /// D_REFUSAL_ENVELOPE*: the routes whose every refusal the plane renders.
+    pub refusal_envelope_routes: Vec<u32>,
+    /// D_PROJECT_KEY*: the projection keys PROJECT_FIELD may state.
+    pub project_keys: Vec<Box<str>>,
+    /// D_CONTENT_TYPE: the plane's content document name.
+    pub content_type: Option<Box<str>>,
+    /// D_LEGACY_CLASS*: (legacy name, declared usage class), for migrate.
+    pub legacy_classes: Vec<(Box<str>, Box<str>)>,
+    /// D_GROUP_PATH*: RFC 6901 pointers to this plane's member groups (`*`-final), at most four.
+    pub group_paths: Vec<Box<str>>,
+    /// D_ROUTE_SPAN*: (route, entry-span name), at most one per declared route. Core builds one callsite
+    /// per name at bind and reads no word of it. Empty: the plane states none (a describe written before
+    /// the item), and its routes open core's `forward` span alone.
+    pub route_spans: Vec<(u32, Box<str>)>,
+}
+
+/// The spans core opens itself: a plane may not state either as a route's entry span.
+const CORE_SPANS: [&str; 2] = ["forward", "forward_once"];
+
+/// A 1.6 name: `[a-z]` then up to `max - 1` of `[a-z0-9]` and `extra`.
+fn name_ok(w: &str, max: usize, extra: &[u8]) -> bool {
+    let b = w.as_bytes();
+    (1..=max).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
+}
+
+/// A dotted config path (D_ADOPTS_ROOT): 1..=128 bytes of dot-separated `[a-z0-9_-]` segments.
+fn dotted_ok(w: &str) -> bool {
+    (1..=128).contains(&w.len())
+        && w.split('.').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+        })
+}
+
+/// The old AUTH_* bits that mean caller class `class` (D6). A signed sender is a principal once its bound
+/// auth instance has verified it, so SIGNED admits the principal bit beside the signed-ingress one.
+fn bits_of_class(class: u32) -> u32 {
+    match class {
+        p::CALLER_ANYONE => p::AUTH_OPTIONAL | p::AUTH_PUBLIC,
+        p::CALLER_SIGNED => p::AUTH_PRINCIPAL | p::AUTH_SIGNED_INGRESS,
+        _ => p::AUTH_PRINCIPAL | p::AUTH_TICKET | p::AUTH_OPERATOR,
+    }
+}
+
+/// The AUTH_* mask a stated caller class stands for while core still reads the mask: the contract's one
+/// function (`route1::caller_mask`). SIGNED is a principal: the route's bound auth instances (core config, D6)
+/// yield it; the rule "a signed route is not served until bound" is core's, read from `route_callers`.
+fn mask_of_class(class: u32, flags: u32) -> u32 {
+    route1::caller_mask(class, flags)
 }
 
 /// The longest session ceiling the engine can enforce: whole seconds its nanosecond clock holds.
@@ -128,7 +196,11 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.route");
                 let (r, tail) = rec.pod_tail::<p::RouteRec>().map_err(|_| bad)?;
                 let pattern = core::str::from_utf8(tail).map_err(|_| bad)?;
-                route_rules(&r)?;
+                // 1.6 growth: a route that states its caller class (D_ROUTE_CALLER) may leave the mask 0;
+                // its rules are judged once the class is known, after the walk.
+                if r.auth != 0 {
+                    route_rules(&r)?;
+                }
                 if pattern.is_empty() || d.routes.iter().any(|x| x.route == r.route) {
                     return Err(bad);
                 }
@@ -276,6 +348,13 @@ pub fn decode_describe(
                     return Err(bad);
                 }
             }
+            t::D_RETAIN_MAX => {
+                let bad = DescribeInvalid("describe.retain_max");
+                let v: U64Rec = rec.pod().map_err(|_| bad)?;
+                if v.value == 0 || d.retain_max.replace(v.value).is_some() {
+                    return Err(bad);
+                }
+            }
             t::D_CHECKED_KIND => {
                 let bad = DescribeInvalid("describe.checked_kind");
                 let kind = rec.text().map_err(|_| bad)?;
@@ -310,9 +389,199 @@ pub fn decode_describe(
             // D_UPSTREAM_PATH is judged with every kind's describe (`upstream_paths::validate`, from
             // `chains::decode_described`, before this decoder runs): `*`-final, at most four, disjoint.
             t::D_UPSTREAM_PATH | t::D_PROVIDER_SCHEMA | t::D_DIALECT_AUTH => {}
+            // 1.6 growth (E01): the items below are decoded and held; their consumers read them from here.
+            t::D_ROOT_TERM => {
+                let bad = DescribeInvalid("describe.root_term");
+                let term = rec.text().map_err(|_| bad)?;
+                if !name_ok(term, 32, b"_") || d.root_term.replace(term.into()).is_some() {
+                    return Err(bad);
+                }
+            }
+            t::D_ADOPTS_ROOT => {
+                let bad = DescribeInvalid("describe.adopts_root");
+                let mut parts = Records::new(rec.body);
+                let mut text = |tag: u16| -> Result<&str, DescribeInvalid> {
+                    let r = parts.next().ok_or(bad)?.map_err(|_| bad)?;
+                    if r.tag != tag {
+                        return Err(bad);
+                    }
+                    r.text().map_err(|_| bad)
+                };
+                let (from, into) = (text(t::AR_FROM)?, text(t::AR_INTO)?);
+                if parts.next().is_some()
+                    || !dotted_ok(from)
+                    || !dotted_ok(into)
+                    || d.adopts_roots.len() == 32
+                    || d.adopts_roots.iter().any(|(f, _)| f.as_ref() == from)
+                {
+                    return Err(bad);
+                }
+                d.adopts_roots.push((from.into(), into.into()));
+            }
+            t::D_ROUTE_CALLER => {
+                let bad = DescribeInvalid("describe.route_caller");
+                let c: p::RouteCallerRec = rec.pod().map_err(|_| bad)?;
+                if !(p::CALLER_HOLDER..=p::CALLER_SIGNED).contains(&c.class)
+                    || d.route_callers.iter().any(|(r, _)| *r == c.route)
+                {
+                    return Err(bad);
+                }
+                d.route_callers.push((c.route, c.class));
+            }
+            t::D_WANT_KEY | t::D_PROJECT_KEY => {
+                let (bad, list, cap) = if rec.tag == t::D_WANT_KEY {
+                    (DescribeInvalid("describe.want_key"), &mut d.want_keys, 32)
+                } else {
+                    (
+                        DescribeInvalid("describe.project_key"),
+                        &mut d.project_keys,
+                        64,
+                    )
+                };
+                let name = rec.text().map_err(|_| bad)?;
+                if !name_ok(name, 64, b"_.")
+                    || list.len() == cap
+                    || list.iter().any(|k| k.as_ref() == name)
+                {
+                    return Err(bad);
+                }
+                list.push(name.into());
+            }
+            t::D_FACT_KEY => {
+                let bad = DescribeInvalid("describe.fact_key");
+                let (k, tail) = rec.pod_tail::<p::KeyDeclRec>().map_err(|_| bad)?;
+                let name = core::str::from_utf8(tail).map_err(|_| bad)?;
+                if !(p::FACT_KEY_FIRST..=p::FACT_KEY_LAST).contains(&k.key)
+                    || k.flags & !(p::FK_TEXT | p::FK_LABEL) != 0
+                    || !name_ok(name, 64, b"_.")
+                    || d.fact_keys.len() == 64
+                    || d.fact_keys
+                        .iter()
+                        .any(|(key, _, n)| *key == k.key || n.as_ref() == name)
+                {
+                    return Err(bad);
+                }
+                d.fact_keys.push((k.key, k.flags, name.into()));
+            }
+            t::D_REFUSAL_ENVELOPE => {
+                let bad = DescribeInvalid("describe.refusal_envelope");
+                let h: p::RouteHeaderRec = rec.pod().map_err(|_| bad)?;
+                if h._r != 0 || d.refusal_envelope_routes.contains(&h.route) {
+                    return Err(bad);
+                }
+                d.refusal_envelope_routes.push(h.route);
+            }
+            t::D_ROUTE_SPAN => {
+                let bad = DescribeInvalid("describe.route_span");
+                let (h, tail) = rec.pod_tail::<p::RouteHeaderRec>().map_err(|_| bad)?;
+                let name = core::str::from_utf8(tail).map_err(|_| bad)?;
+                if h._r != 0
+                    || !name_ok(name, 32, b"_")
+                    || CORE_SPANS.contains(&name)
+                    || d.route_spans.iter().any(|(r, _)| *r == h.route)
+                {
+                    return Err(bad);
+                }
+                d.route_spans.push((h.route, name.into()));
+            }
+            t::D_LEGACY_CLASS => {
+                let bad = DescribeInvalid("describe.legacy_class");
+                let mut parts = Records::new(rec.body);
+                let mut text = |tag: u16| -> Result<&str, DescribeInvalid> {
+                    let r = parts.next().ok_or(bad)?.map_err(|_| bad)?;
+                    if r.tag != tag {
+                        return Err(bad);
+                    }
+                    r.text().map_err(|_| bad)
+                };
+                let (from, class) = (text(t::LG_FROM)?, text(t::LG_CLASS)?);
+                if parts.next().is_some()
+                    || !word_ok(from, 64)
+                    || class_text(class.as_bytes()).is_err()
+                    || d.legacy_classes.len() == 64
+                    || d.legacy_classes.iter().any(|(f, _)| f.as_ref() == from)
+                {
+                    return Err(bad);
+                }
+                d.legacy_classes.push((from.into(), class.into()));
+            }
+            t::D_GROUP_PATH => {
+                let bad = DescribeInvalid("describe.group_path");
+                let pointer = rec.text().map_err(|_| bad)?;
+                let path = crate::upstream_paths::tokens(pointer).ok_or(bad)?;
+                let starred = path.last().map(String::as_str) == Some("*")
+                    && !path[..path.len() - 1].iter().any(|t| t == "*");
+                let overlaps = d.group_paths.iter().any(|prior| {
+                    let prior = crate::upstream_paths::tokens(prior).unwrap_or_default();
+                    let n = prior.len().min(path.len());
+                    prior[..n]
+                        .iter()
+                        .zip(&path[..n])
+                        .all(|(a, b)| a == b || a == "*" || b == "*")
+                });
+                if !starred || overlaps || d.group_paths.len() == 4 {
+                    return Err(bad);
+                }
+                d.group_paths.push(pointer.into());
+            }
+            t::D_CONTENT_TYPE => {
+                let bad = DescribeInvalid("describe.content_type");
+                let name = rec.text().map_err(|_| bad)?;
+                let b = name.as_bytes();
+                let ok = (1..=64).contains(&b.len())
+                    && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+                    && b.iter().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c)
+                    });
+                if !ok || d.content_type.replace(name.into()).is_some() {
+                    return Err(bad);
+                }
+            }
+            // D9: a retired number is a fault for ever, never read as what it once meant.
+            tag if p::RETIRED_TAGS.contains(&tag) => {
+                return Err(DescribeInvalid("describe.retired"))
+            }
             tag if tag < 0x0100 => {}
             _ => return Err(DescribeInvalid("describe")),
         }
+    }
+    // 1.6 growth: each stated caller class names a declared route. A route with mask 0 takes the mask its
+    // class stands for (core reads the mask until it reads the class), then meets the route rules; a route
+    // stating both must mean one class by every bit of its mask.
+    for &(route, class) in &d.route_callers {
+        let r = d
+            .routes
+            .iter_mut()
+            .find(|r| r.route == route)
+            .ok_or(DescribeInvalid("describe.route_caller"))?;
+        if r.auth == 0 {
+            r.auth = mask_of_class(class, r.flags);
+            route_rules(&p::RouteRec {
+                route: r.route,
+                methods: r.methods,
+                flags: r.flags,
+                auth: r.auth,
+            })?;
+        } else if r.auth & !bits_of_class(class) != 0 {
+            return Err(DescribeInvalid("describe.route_caller"));
+        }
+    }
+    if d.routes.iter().any(|r| r.auth == 0) {
+        return Err(DescribeInvalid("describe.route.auth"));
+    }
+    if !d
+        .refusal_envelope_routes
+        .iter()
+        .all(|route| d.routes.iter().any(|r| r.route == *route))
+    {
+        return Err(DescribeInvalid("describe.refusal_envelope"));
+    }
+    if !d
+        .route_spans
+        .iter()
+        .all(|(route, _)| d.routes.iter().any(|r| r.route == *route))
+    {
+        return Err(DescribeInvalid("describe.route_span"));
     }
     for (route, name) in headers {
         let r = d.routes.iter_mut().find(|r| r.route == route);
@@ -362,6 +631,14 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.probes"));
     }
     d.usage_classes = usage_classes.into();
+    // D_LEGACY_CLASS maps a legacy name onto a class this plane declares, never onto one it does not.
+    if !d
+        .legacy_classes
+        .iter()
+        .all(|(_, class)| d.usage_classes.iter().any(|u| u.class == *class))
+    {
+        return Err(DescribeInvalid("describe.legacy_class"));
+    }
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
@@ -492,6 +769,13 @@ struct Seen {
     selected: bool,
     prepared: bool,
     channel: bool,
+    /// The record before this one opened an upstream exchange (UP_CARRIER, UP_NEW) on CARRIER_DEFAULT: the one
+    /// place its T_PROTOCOL may stand.
+    protocol_slot: bool,
+    /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
+    raised: bool,
+    /// An ATTEMPT classed FC_RETRY_ELSEWHERE: the one failure a raised need may ride.
+    retry_elsewhere: bool,
 }
 
 /// A misplaced record: FAULT BadRecords naming the tag.
@@ -572,7 +856,14 @@ fn walk(
             return Err(misplaced(rec.tag));
         }
         place(call, &mut s, &rec)?;
-        let out = item(&rec).map_err(fault)?;
+        let out = match rec.tag {
+            t::PROJECT_FIELD => project_field(&rec, declaration).map_err(fault)?,
+            t::CONTENT => content(&rec, declaration).map_err(fault)?,
+            g::FACT | g::FACT_TEXT if fact_key(&rec).map_err(fault)? == p::W_NEEDS => {
+                need(&rec, declaration).map_err(fault)?
+            }
+            _ => item(&rec).map_err(fault)?,
+        };
         if call == Call::Channel
             && matches!(&out, PlaneOut::Channel { carrier, .. } if *carrier != p::CARRIER_STDIO)
         {
@@ -584,6 +875,10 @@ fn walk(
             }
         }
         sink(out);
+    }
+    // A raised need rides only the failure that says another member may serve the request.
+    if s.raised && !s.retry_elsewhere {
+        return Err(misplaced(g::FACT_TEXT));
     }
     let late = s.forward && (s.intent || s.client);
     if late
@@ -609,6 +904,9 @@ fn walk(
 fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
     let tag = rec.tag;
     let bad = Err(misplaced(tag));
+    // T_PROTOCOL stands right after the UP_CARRIER or UP_NEW that opened its exchange on CARRIER_DEFAULT, once
+    // (E01-NAMES: the carrier is then CARRIER_DEFAULT; the word, not a number, names the transport).
+    let protocol_slot = core::mem::take(&mut s.protocol_slot);
     if call == Call::Channel {
         match tag {
             t::CHANNEL if !core::mem::replace(&mut s.channel, true) => {}
@@ -651,17 +949,18 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::RESPOND | t::BODY | t::MSG | t::END | t::TRAILERS => flow,
         t::FORWARD | t::EXPECT => call == Call::Request || call == Call::Piece(p::FROM_CORE),
         t::UP_CARRIER => upstream,
+        t::T_PROTOCOL => protocol_slot,
         t::RESOURCE_ECHO => {
             call == Call::Upstream && !core::mem::replace(&mut s.resource_echo, true)
         }
         g::H_METHOD | g::H_PATH | t::UP_SCOPE => s.head && (upstream || flow),
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
-        g::CONVERSATION => call == Call::Request,
+        g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::MINT | t::SIGN | t::CONNECT | t::TRUST => flow,
-        t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY => flow,
+        t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
     };
@@ -710,9 +1009,15 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::UP_NEW => {
             s.head = true;
             s.up = true;
+            s.protocol_slot = rec.pod::<p::UpNew>().map_err(fault)?.carrier == p::CARRIER_DEFAULT;
+        }
+        t::UP_CARRIER => {
+            s.up = true;
+            s.protocol_slot =
+                rec.pod::<p::UpCarrier>().map_err(fault)?.carrier == p::CARRIER_DEFAULT;
         }
         t::RESOURCE_ECHO
-        | t::UP_CARRIER
+        | t::T_PROTOCOL
         | g::H_METHOD
         | g::H_PATH
         | t::UP_SCOPE
@@ -723,6 +1028,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             s.intent = true
         }
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
+        t::I_ISSUE_FOR_RESOURCE => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -730,14 +1036,20 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                 return bad;
             }
             s.decline |= decline;
+            s.retry_elsewhere |= a.class == p::FC_RETRY_ELSEWHERE;
             s.no_client |= matches!(a.verdict, p::ATT_RETRY | p::ATT_HARD | p::ATT_DECLINE);
         }
         g::FACT | g::FACT_TEXT => {
             let key = rec.pod_tail::<FactTextRec>().map_err(fault)?.0.key;
             if is_want(key) {
-                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT").
+                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"). The one want a
+                // `piece(FROM_UPSTREAM)` answer may state without it is W_NEEDS, the raised need of an
+                // FC_RETRY_ELSEWHERE failure (checked once the whole answer is read).
                 if !s.forward {
-                    return bad;
+                    if key != p::W_NEEDS || call != Call::Piece(p::FROM_UPSTREAM) {
+                        return bad;
+                    }
+                    s.raised = true;
                 }
             }
         }
@@ -812,11 +1124,24 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
         t::UP_CARRIER => {
             let c: p::UpCarrier = rec.pod()?;
-            check(c.carrier <= p::CARRIER_RTC && c.outbound <= p::OUTBOUND_NONE)?;
+            check(c.carrier <= p::CARRIER_DATAGRAM && c.outbound <= p::OUTBOUND_NONE)?;
             PlaneOut::UpCarrier {
                 carrier: c.carrier,
                 outbound: c.outbound,
             }
+        }
+        t::T_PROTOCOL => {
+            // `[a-z][a-z0-9.+-]{0,31}` (E01-NAMES).
+            let word = rec.text()?;
+            let b = word.as_bytes();
+            check(
+                (1..=32).contains(&b.len())
+                    && b[0].is_ascii_lowercase()
+                    && b.iter().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c)
+                    }),
+            )?;
+            PlaneOut::UpProtocol(word)
         }
         g::H_METHOD => PlaneOut::UpMethod(rec.text()?),
         g::H_PATH => PlaneOut::UpPath(rec.text()?),
@@ -826,7 +1151,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::UP_CUT => empty(PlaneOut::UpCut)?,
         t::UP_NEW => {
             let n: p::UpNew = rec.pod()?;
-            check(n.exchange >= 1 && n.carrier <= p::CARRIER_RTC)?;
+            check(n.exchange >= 1 && n.carrier <= p::CARRIER_DATAGRAM)?;
             check(n.outbound <= p::OUTBOUND_NONE && n._r == 0)?;
             PlaneOut::UpNew {
                 exchange: n.exchange,
@@ -872,7 +1197,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::ATTEMPT => {
             let (a, reason) = rec.pod_tail::<p::AttemptRec>()?;
             check((p::ATT_OK..=p::ATT_DECLINE).contains(&a.verdict))?;
-            check(a.class <= p::FC_CONTENT_POLICY)?;
+            check(a.class <= p::FC_MEMBER_DOWN)?;
             PlaneOut::Attempt {
                 verdict: a.verdict,
                 class: a.class,
@@ -910,7 +1235,9 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
         t::STORE => {
             let (st, tail) = rec.pod_tail::<p::StoreRec>()?;
-            check(st.flags & !(p::LK_CALLER | p::LK_CHAIN) == 0)?;
+            check(st.flags & !(p::LK_CALLER | p::LK_CHAIN | p::LK_RETAIN) == 0)?;
+            // LK_RETAIN bounds a plain record, never a chain entry.
+            check(st.flags & p::LK_CHAIN == 0 || st.flags & p::LK_RETAIN == 0)?;
             let (key, value) = split(tail, st.key_len)?;
             check(!key.is_empty())?;
             PlaneOut::Store {
@@ -937,6 +1264,9 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 &[
                     (g::H_METHOD, 1, 1),
                     (t::PUSH_URL, 1, 1),
+                    // PUSH-CORE: the operator CA handle and the plane's own reference, each optional, once.
+                    (t::PUSH_TRUST, 0, 1),
+                    (t::PUSH_REF, 0, 1),
                     (g::PAIR, 0, usize::MAX),
                     (t::BODY, 1, 1),
                 ],
@@ -1027,6 +1357,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::MINT => mint(rec)?,
+        t::I_ISSUE_FOR_RESOURCE => issue(rec)?,
         t::SIGN => {
             let (sg, payload) = rec.pod_tail::<p::SignRec>()?;
             check(sg.flags == p::SIGN_JWS_COMPACT || sg.flags == p::SIGN_JWS_DETACHED)?;
@@ -1093,6 +1424,55 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         tag => return Err(RecErr::Unknown(tag)),
+    })
+}
+
+/// The most bytes one PROJECT_FIELD value holds (busbar-plugin-abi plane `PROJECT_FIELD`: ≤ 1,024).
+const MAX_PROJECT_VALUE: usize = 1024;
+
+/// The most bytes one CONTENT document holds (busbar-plugin-abi plane `CONTENT`: ≤ 4 MiB).
+const MAX_CONTENT: usize = 4 * 1024 * 1024;
+
+/// PROJECT_FIELD (1.6 growth): a name the plane declared (D_PROJECT_KEY) and its text value. A name it did not
+/// declare is a fault, never handed on.
+fn project_field<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>, RecErr> {
+    let (key, value) = rec.pair()?;
+    check(declaration.is_project_key(key) && value.len() <= MAX_PROJECT_VALUE)?;
+    Ok(PlaneOut::ProjectField(key, utf8(value)?))
+}
+
+/// The key of a FACT or FACT_TEXT record (both start with it).
+fn fact_key(rec: &Rec<'_>) -> Result<u32, RecErr> {
+    Ok(rec.pod_tail::<FactTextRec>()?.0.key)
+}
+
+/// W_NEEDS (1.6 growth): FACT_TEXT `<want-key>=<decimal u64>`, the want key one the plane declared
+/// (D_WANT_KEY). Any other need, or a need stated as a number, is a fault, never handed on.
+fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>, RecErr> {
+    check(rec.tag == g::FACT_TEXT)?;
+    let (f, text) = rec.pod_tail::<FactTextRec>()?;
+    check(f._r == 0)?;
+    let text = utf8(text)?;
+    let (name, least) = text.split_once('=').ok_or(RecErr::Size)?;
+    check(
+        declaration.is_want_key(name)
+            && !least.is_empty()
+            && least.bytes().all(|b| b.is_ascii_digit())
+            && least.parse::<u64>().is_ok(),
+    )?;
+    Ok(PlaneOut::Want(f.key, FactRef::Text(text)))
+}
+
+/// CONTENT (1.6 growth): the plane's content document, of the type it declared (D_CONTENT_TYPE). A plane that
+/// declared no content type states no CONTENT.
+fn content<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
+    let content_type = declaration
+        .content_type()
+        .ok_or(RecErr::Unknown(t::CONTENT))?;
+    check(rec.body.len() <= MAX_CONTENT)?;
+    Ok(PlaneOut::Content {
+        content_type,
+        bytes: rec.body,
     })
 }
 
@@ -1343,6 +1723,31 @@ fn mint<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     })
 }
 
+/// I_ISSUE_FOR_RESOURCE: IssueRec, then nested IR_RESOURCE (TEXT `<kind>:<value>`, ≤ 256 bytes, both halves
+/// non-empty) and IR_RECORD? (≤ MAX_ISSUED_RECORD), nothing else; `flags` ⊆ ISSUE_ONCE. Whether the caller may
+/// hold a credential for the resource is core's judgement when it resolves the intent, not the adapter's.
+fn issue<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
+    let (i, tail) = rec.pod_tail::<p::IssueRec>()?;
+    check(i.flags & !p::ISSUE_ONCE == 0)?;
+    let mut n = Nested::new(tail);
+    let resource = n.bounded(t::IR_RESOURCE, 256)?;
+    check(
+        resource
+            .split_once(':')
+            .is_some_and(|(kind, value)| !kind.is_empty() && !value.is_empty()),
+    )?;
+    let record = n.one(t::IR_RECORD)?;
+    check(record.is_none_or(|r| r.len() as u64 <= p::MAX_ISSUED_RECORD))?;
+    n.done()?;
+    Ok(PlaneOut::IssueForResource {
+        check: i.check,
+        flags: i.flags,
+        ttl_s: i.ttl_s,
+        resource,
+        record,
+    })
+}
+
 /// CHANNEL: ChanRec, then nested TEXT key (1..=128 bytes) and, for CARRIER_HTTP, the head H_METHOD, H_PATH, PAIR*.
 ///
 /// IF reading: §8.6 says "ChanRec + key, then head records"; the key is the first nested record so the head can
@@ -1527,6 +1932,7 @@ impl<N: Needs> PlaneAdapter<N> {
             deadline: cx.deadline,
             stack: cx.stack,
             out_of_process: false,
+            mono_ns: cx.mono_ns,
             limits: inst.limits,
         }
     }
@@ -1571,6 +1977,14 @@ impl<N: Needs> PlaneAdapter<N> {
             &self.describe.usage_classes,
             &self.describe.attempt_classes,
         )
+        .map(|declaration| {
+            declaration
+                .with_projection(
+                    &self.describe.project_keys,
+                    self.describe.content_type.as_deref(),
+                )
+                .with_wants(&self.describe.want_keys)
+        })
         .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
 
@@ -1668,6 +2082,26 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         PlaneAdapter::route_challenge(self, route)
     }
 
+    fn route_span(&self, route: u32) -> Option<&str> {
+        self.describe
+            .route_spans
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, name)| &**name)
+    }
+
+    fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+        &self.describe.fact_keys
+    }
+
+    fn route_caller(&self, route: u32) -> Option<u32> {
+        self.describe
+            .route_callers
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, class)| *class)
+    }
+
     fn dialects(&self) -> &[Box<str>] {
         &self.describe.dialects
     }
@@ -1703,8 +2137,16 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         self.describe.session_ceiling_s
     }
 
+    fn retain_max(&self) -> Option<u64> {
+        self.describe.retain_max
+    }
+
     fn checked_kinds(&self) -> &[Box<str>] {
         &self.describe.checked_kinds
+    }
+
+    fn refusal_envelope(&self, route: u32) -> bool {
+        self.describe.refusal_envelope_routes.contains(&route)
     }
 
     fn admin_openapi(&self) -> Option<&str> {
@@ -1817,7 +2259,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             ))));
         }
         sync_out(max_out, |out| {
-            let answer = s.upstream(out, NOW, &view).map_err(PortError::Call)?;
+            let answer = session_calls::upstream(s, out, NOW, &view).map_err(PortError::Call)?;
             self.finish(Call::Upstream, &answer, sink, selected, None)
         })
     }
@@ -1844,7 +2286,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         }
         let view = target(tgt);
         sync_out(max_out, |out| {
-            let answer = s.channel(out, NOW, &view).map_err(PortError::Call)?;
+            let answer = session_calls::channel(s, out, NOW, &view).map_err(PortError::Call)?;
             self.finish(Call::Channel, &answer, sink, None, None)
         })
     }
@@ -1860,8 +2302,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = s
-                .piece(out, NOW, from, exchange, flags, bytes)
+            let answer = session_calls::piece(s, out, NOW, from, exchange, flags, bytes)
                 .map_err(PortError::Call)?;
             self.finish(Call::Piece(from), &answer, sink, None, Some(exchange))
         })
@@ -1880,8 +2321,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         if !Arc::ptr_eq(self.proxy.instance(), s.instance()) {
             return Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)));
         }
-        let (answer, len) = s
-            .piece_fixed(out, NOW, from, exchange, flags, bytes)
+        let (answer, len) = session_calls::piece_fixed(s, out, NOW, from, exchange, flags, bytes)
             .map_err(PortError::Call)?;
         // Same whole-answer validation and failure translation as pooled piece. No effect escapes
         // until the caller classifies the validated fixed backing and admits its complete answer.
@@ -1922,7 +2362,8 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = s.rewrite(out, NOW, conversation).map_err(PortError::Call)?;
+            let answer =
+                session_calls::rewrite(s, out, NOW, conversation).map_err(PortError::Call)?;
             self.finish(Call::Rewrite, &answer, sink, None, None)
         })
     }
@@ -1930,7 +2371,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     fn end(&self, s: PlaneSession, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = s.end(out, NOW).map_err(PortError::Call)?;
+            let answer = session_calls::end(s, out, NOW).map_err(PortError::Call)?;
             self.finish(Call::End, &answer, sink, None, None)
         })
     }
@@ -2056,6 +2497,47 @@ mod tests {
     use super::*;
     use busbar_plugin_abi::records::{Reply, Writer};
 
+    /// PUSH-CORE: a PUSH tail may name its operator CA (PUSH_TRUST) and the plane's reference (PUSH_REF), each at
+    /// most once, between PUSH_URL and the headers; anywhere else, or twice, the answer is malformed.
+    #[test]
+    fn a_push_tail_takes_one_ca_handle_and_one_reference_after_its_url() {
+        let push = |trust: usize, reference: usize, reference_last: bool| {
+            let mut tail = Reply::new();
+            tail.put_text(g::H_METHOD, "POST").unwrap();
+            tail.put_text(t::PUSH_URL, "https://callback.example/")
+                .unwrap();
+            for _ in 0..trust {
+                tail.put_pod(t::PUSH_TRUST, &U32Rec { value: 1, _r: 0 })
+                    .unwrap();
+            }
+            let refs = |tail: &mut Reply| {
+                for _ in 0..reference {
+                    tail.put_text(t::PUSH_REF, "task-1").unwrap();
+                }
+            };
+            if !reference_last {
+                refs(&mut tail);
+            }
+            tail.put_pair(g::PAIR, "content-type", b"application/json")
+                .unwrap();
+            if reference_last {
+                refs(&mut tail);
+            }
+            tail.put(t::BODY, b"{}").unwrap();
+            let mut out = Reply::new();
+            out.put_pod_tail(t::PUSH, &p::PushRec { ttl_s: 0 }, tail.as_bytes())
+                .unwrap();
+            let rec = Records::new(out.as_bytes()).next().unwrap().unwrap();
+            item(&rec).map(|_| ())
+        };
+        assert!(push(0, 0, false).is_ok(), "neither: as before");
+        assert!(push(1, 1, false).is_ok(), "both, in order");
+        assert!(push(0, 1, false).is_ok() && push(1, 0, false).is_ok());
+        assert!(push(2, 0, false).is_err(), "a second CA");
+        assert!(push(0, 2, false).is_err(), "a second reference");
+        assert!(push(0, 1, true).is_err(), "a reference after the headers");
+    }
+
     #[test]
     fn resource_echo_is_unique_upstream_only_and_checked_before_delivery() {
         use busbar_plugin_abi::resource_admission::{write_echo, DescriptorEcho};
@@ -2110,6 +2592,80 @@ mod tests {
             None,
             Records::new(out.as_bytes()),
             &mut |_| panic!("partial delivery")
+        )
+        .is_err());
+    }
+
+    /// E01 phase 2 item 5 (ARCH-E13 consumer): a `request` answer's PROJECT_FIELD and CONTENT reach core by
+    /// the names and the content type the plane declared; anything it did not declare is a fault, delivered
+    /// to nobody.
+    #[test]
+    fn a_request_answer_hands_on_declared_project_fields_and_the_declared_content() {
+        let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
+        let bare = Declaration::new(0, &[], &[]).unwrap();
+        let declaration = bare.with_projection(&keys, Some("chat1"));
+        fn decode(
+            declaration: Declaration<'_>,
+            call: Call,
+            out: &Reply,
+        ) -> Result<Vec<String>, FaultReason> {
+            let mut got = Vec::new();
+            let decoded = decode_answer(
+                call,
+                false,
+                declaration,
+                None,
+                None,
+                Records::new(out.as_bytes()),
+                &mut |item| {
+                    got.push(match item {
+                        PlaneOut::ProjectField(key, value) => format!("field {key}={value}"),
+                        PlaneOut::Content {
+                            content_type,
+                            bytes,
+                        } => format!("content {content_type} {}", bytes.len()),
+                        _ => "other".to_owned(),
+                    });
+                },
+            );
+            decoded.map(|()| got)
+        }
+
+        let mut out = Reply::new();
+        out.put_pair(t::PROJECT_FIELD, "model", b"m-1").unwrap();
+        out.put_pair(t::PROJECT_FIELD, "message_count", b"7")
+            .unwrap();
+        out.put(t::CONTENT, b"{\"messages\":[]}").unwrap();
+        assert_eq!(
+            decode(declaration, Call::Request, &out).unwrap(),
+            [
+                "field model=m-1",
+                "field message_count=7",
+                "content chat1 15"
+            ]
+        );
+        // Only in a `request` answer.
+        assert!(decode(declaration, Call::Upstream, &out).is_err());
+        // A plane that declared no projection states none of it.
+        assert!(decode(bare, Call::Request, &out).is_err());
+
+        let mut undeclared = Reply::new();
+        undeclared
+            .put_pair(t::PROJECT_FIELD, "end_user", b"someone")
+            .unwrap();
+        assert!(decode(declaration, Call::Request, &undeclared).is_err());
+
+        let mut long = Reply::new();
+        long.put_pair(t::PROJECT_FIELD, "model", &[b'm'; MAX_PROJECT_VALUE + 1])
+            .unwrap();
+        assert!(decode(declaration, Call::Request, &long).is_err());
+
+        let mut untyped = Reply::new();
+        untyped.put(t::CONTENT, b"{}").unwrap();
+        assert!(decode(
+            declaration.with_projection(&keys, None),
+            Call::Request,
+            &untyped
         )
         .is_err());
     }
@@ -2631,6 +3187,33 @@ mod tests {
         );
     }
 
+    /// PS-8: a STORE may mark its record retained (LK_RETAIN, bounded by D_RETAIN_MAX), in the caller's scope
+    /// or the instance's; a chain entry is never retained.
+    #[test]
+    fn lk_retain_marks_a_plain_store_and_never_a_chain_entry() {
+        let one = |flags: u32| {
+            let mut r = Reply::new();
+            let rec = p::StoreRec {
+                flags,
+                key_len: 6,
+                ttl_s: 0,
+            };
+            r.put_pod_tail(t::STORE, &rec, b"task/1done").unwrap();
+            run(Call::Request, &r)
+        };
+        assert_eq!(one(p::LK_RETAIN).unwrap(), ["other"]);
+        assert_eq!(one(p::LK_RETAIN | p::LK_CALLER).unwrap(), ["other"]);
+        assert_eq!(
+            one(p::LK_RETAIN | p::LK_CHAIN),
+            Err(FaultReason::BadRecords(RecErr::Size))
+        );
+        assert_eq!(
+            one(16),
+            Err(FaultReason::BadRecords(RecErr::Size)),
+            "no other bit"
+        );
+    }
+
     #[test]
     fn attempt_verdicts_stand_where_section_8_6_puts_them() {
         let mut r = Reply::new();
@@ -2648,6 +3231,119 @@ mod tests {
         respond(&mut r, 401);
         assert!(run(Call::Piece(p::FROM_UPSTREAM), &r).is_ok());
         assert_eq!(run(Call::Upstream, &r), Err(bad(t::ATTEMPT)));
+    }
+
+    fn attempt_of(r: &mut Reply, verdict: u32, class: u32) {
+        let rec = p::AttemptRec {
+            verdict,
+            class,
+            retry_after_s: 0,
+        };
+        r.put_pod_tail(t::ATTEMPT, &rec, b"").unwrap();
+    }
+
+    /// Every item the sink saw under a declaration that names `want_keys` (D_WANT_KEY*), as labels.
+    fn run_wanting(
+        call: Call,
+        want_keys: &[Box<str>],
+        r: &Reply,
+    ) -> Result<Vec<String>, FaultReason> {
+        let mut seen = Vec::new();
+        decode_answer(
+            call,
+            true,
+            Declaration::legacy().with_wants(want_keys),
+            None,
+            None,
+            Records::new(r.as_bytes()),
+            &mut |o: PlaneOut<'_>| seen.push(label(&o)),
+        )?;
+        Ok(seen)
+    }
+
+    /// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE, FC_MEMBER_DOWN): a plane answer may class its failure as
+    /// either; a class past the last one the contract names is still malformed.
+    #[test]
+    fn the_retry_elsewhere_and_member_down_classes_load_and_a_class_past_them_refuses() {
+        for class in [p::FC_RETRY_ELSEWHERE, p::FC_MEMBER_DOWN] {
+            let mut r = Reply::new();
+            attempt_of(&mut r, p::ATT_RETRY, class);
+            assert_eq!(
+                run(Call::Piece(p::FROM_UPSTREAM), &r).unwrap(),
+                ["attempt 2"],
+                "class {class}"
+            );
+        }
+        let mut r = Reply::new();
+        attempt_of(&mut r, p::ATT_RETRY, p::FC_MEMBER_DOWN + 1);
+        assert_eq!(
+            run(Call::Piece(p::FROM_UPSTREAM), &r),
+            Err(FaultReason::BadRecords(RecErr::Size))
+        );
+    }
+
+    /// 1.6 growth (plane.rs W_NEEDS): a need is FACT_TEXT `<want-key>=<decimal u64>` naming a capacity the
+    /// plane declared (D_WANT_KEY); it rides a FORWARD (the first need) or a `piece(FROM_UPSTREAM)` answer
+    /// whose ATTEMPT is FC_RETRY_ELSEWHERE (the raised need). Any other need is malformed or misplaced.
+    #[test]
+    fn a_need_names_a_declared_capacity_and_rides_a_forward_or_a_retry_elsewhere() {
+        let keys: [Box<str>; 1] = [Box::from("window")];
+        let forwarded = |need: &str| {
+            let mut r = Reply::new();
+            forward(&mut r);
+            r.put_fact_text(p::W_NEEDS, need).unwrap();
+            run_wanting(Call::Request, &keys, &r)
+        };
+        assert_eq!(
+            forwarded("window=900").unwrap(),
+            ["forward false", "want 0x107"]
+        );
+        let size = Err(FaultReason::BadRecords(RecErr::Size));
+        for bad in [
+            "other=900",
+            "window=",
+            "=900",
+            "window=9x",
+            "window=+9",
+            "window=-9",
+            "window=18446744073709551616",
+            "window",
+        ] {
+            assert_eq!(forwarded(bad), size, "{bad}");
+        }
+        let mut r = Reply::new();
+        forward(&mut r);
+        r.put_fact(p::W_NEEDS, 900).unwrap();
+        assert_eq!(
+            run_wanting(Call::Request, &keys, &r),
+            size,
+            "a need is text"
+        );
+
+        let raised = |class: u32| {
+            let mut r = Reply::new();
+            attempt_of(&mut r, p::ATT_RETRY, class);
+            r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+            run_wanting(Call::Piece(p::FROM_UPSTREAM), &keys, &r)
+        };
+        assert_eq!(
+            raised(p::FC_RETRY_ELSEWHERE).unwrap(),
+            ["attempt 2", "want 0x107"]
+        );
+        assert_eq!(raised(p::FC_SERVER), Err(bad(g::FACT_TEXT)));
+        let mut r = Reply::new();
+        r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+        attempt_of(&mut r, p::ATT_RETRY, p::FC_RETRY_ELSEWHERE);
+        assert!(
+            run_wanting(Call::Piece(p::FROM_UPSTREAM), &keys, &r).is_ok(),
+            "the need may come before its ATTEMPT"
+        );
+        let mut r = Reply::new();
+        r.put_fact_text(p::W_NEEDS, "window=4000").unwrap();
+        assert_eq!(
+            run_wanting(Call::Piece(p::FROM_CORE), &keys, &r),
+            Err(bad(g::FACT_TEXT))
+        );
     }
 
     #[test]

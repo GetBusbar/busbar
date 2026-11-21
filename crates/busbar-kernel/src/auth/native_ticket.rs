@@ -27,8 +27,10 @@
 //! store that cannot answer is the 503. A presented ticket that is refused never falls through to
 //! the route's chain.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use foldhash::HashMap;
 
 use busbar_contract::records::VirtualKey;
 use busbar_contract::secure::SecureVec;
@@ -37,6 +39,7 @@ use busbar_ports::auth::Identity;
 
 use super::admission_table::{Admission, Facts, Verified, VerifyBy};
 use super::route_record::{RouteRecord, Who};
+use crate::governance::TicketRefusal as MintRefusal;
 use crate::host_services::Standing;
 use crate::plane_driver::port_intents::Namespace;
 use crate::plane_grants::{TicketAdmitted, TicketDenied, TicketMint, Tickets};
@@ -46,13 +49,55 @@ use crate::plugin_records::RecordsDenied;
 /// expiry core answers is the one the plane tells its client).
 pub const TICKET_LIFE_MAX_S: u64 = 600;
 
-/// The most unredeemed tickets one issuer key holds on one node: the 1.6 ticket custody's
-/// per-key bound (`TICKET_CUSTODY_PER_KEY`, ed9b07727e), whose test refused the 257th.
+/// The default of `auth.one_time_tokens.max_unused_per_key`: the most unredeemed tickets one issuer
+/// key holds on one node. The 1.6 ticket custody's per-key bound (`TICKET_CUSTODY_PER_KEY`,
+/// ed9b07727e), whose test refused the 257th.
 pub const TICKETS_PER_KEY_MAX: usize = 256;
 
-/// The most unredeemed tickets one node holds across every key: the 1.6 ticket custody's node
-/// bound (`TICKET_CUSTODY_CAP`, ed9b07727e). Sixteen saturated keys fill a node.
+/// The default of `auth.one_time_tokens.max_unused_per_node`: the most unredeemed tickets one node
+/// holds across every key. The 1.6 ticket custody's node bound (`TICKET_CUSTODY_CAP`,
+/// ed9b07727e). Sixteen saturated keys fill a node.
 pub const TICKETS_PER_NODE_MAX: usize = 4_096;
+
+/// The operator's bounds on unused one-time tokens (`auth.one_time_tokens`): always applied, defaults
+/// [`TICKETS_PER_KEY_MAX`] and [`TICKETS_PER_NODE_MAX`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TicketCaps {
+    /// `auth.one_time_tokens.max_unused_per_key`.
+    pub per_key: usize,
+    /// `auth.one_time_tokens.max_unused_per_node`.
+    pub per_node: usize,
+}
+
+impl TicketCaps {
+    /// The defaults.
+    pub const DEFAULT: Self = Self {
+        per_key: TICKETS_PER_KEY_MAX,
+        per_node: TICKETS_PER_NODE_MAX,
+    };
+
+    /// The config loader's check: each bound at least one, and a key's bound within the node's.
+    pub fn checked(self) -> Result<Self, &'static str> {
+        if self.per_key == 0 {
+            return Err("auth.one_time_tokens.max_unused_per_key must be at least 1");
+        }
+        if self.per_node == 0 {
+            return Err("auth.one_time_tokens.max_unused_per_node must be at least 1");
+        }
+        if self.per_key > self.per_node {
+            return Err(
+                "auth.one_time_tokens.max_unused_per_key must not exceed auth.one_time_tokens.max_unused_per_node",
+            );
+        }
+        Ok(self)
+    }
+}
+
+impl Default for TicketCaps {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// The door of a native ticket route: the audience a ticket is minted for when its plane states
 /// none (IF §8.6 `MT_AUDIENCE`: "the route class it is good for, `ticket`") and the audience every
@@ -62,7 +107,7 @@ pub const TICKET_DOOR: &str = "ticket";
 
 /// The largest record a plane may store with a ticket (IF §12.11 `MAX_TICKET_RECORD`), less the
 /// room the issuer binding takes in the same row.
-pub const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
+const PLANE_RECORD_MAX: usize = 65_536 - BINDING_ROOM;
 
 /// The room kept for the issuer binding in a ticket's row.
 const BINDING_ROOM: usize = 16_384;
@@ -91,15 +136,162 @@ pub const fn selected_by(by: VerifyBy) -> bool {
 /// names only its subject; the key it binds is the one entered here. Two requests that state the
 /// same subject under different keys (two providers naming one subject) make that subject's mint
 /// ambiguous, and an ambiguous mint is refused.
+///
+/// It is also the node's book of unredeemed tickets: every mint holds a slot under its issuer key
+/// until the ticket is redeemed or expires, within the operator's [`TicketCaps`].
 #[derive(Default)]
 pub struct Issuers {
     held: Mutex<HashMap<(u64, Box<str>), Held>>,
+    unredeemed: Mutex<Unredeemed>,
+}
+
+/// The unredeemed tickets minted on this node: each issuer key's count by expiry, and the total,
+/// under the bounds they are held to.
+#[derive(Default)]
+pub(crate) struct Unredeemed {
+    pub(crate) by_key: HashMap<Box<str>, BTreeMap<u64, usize>>,
+    pub(crate) total: usize,
+    caps: TicketCaps,
+}
+
+impl Unredeemed {
+    /// Let go of every ticket of `key` that has expired at `now_s`.
+    fn prune_key(&mut self, key: &str, now_s: u64) {
+        let Some(held) = self.by_key.get_mut(key) else {
+            return;
+        };
+        let live = held.split_off(&now_s.saturating_add(1));
+        let expired: usize = std::mem::replace(held, live).values().sum();
+        self.total -= expired;
+        if held.is_empty() {
+            self.by_key.remove(key);
+        }
+    }
+
+    /// Hold one more ticket of `key` expiring at `expires_at`, or say why the node holds no more.
+    fn hold(&mut self, key: &str, expires_at: u64, now_s: u64) -> Result<(), MintRefusal> {
+        self.prune_key(key, now_s);
+        if let Some(held) = self.by_key.get(key) {
+            if held.values().sum::<usize>() >= self.caps.per_key {
+                let earliest = held.keys().next().copied().unwrap_or(now_s);
+                return Err(MintRefusal::KeySaturated {
+                    retry_after_secs: retry_after(earliest, now_s),
+                });
+            }
+        }
+        if self.total >= self.caps.per_node {
+            // The full node's sweep, out of line: it runs only when the node's book is full.
+            self.prune_all(now_s);
+            if self.total >= self.caps.per_node {
+                let earliest = self
+                    .by_key
+                    .values()
+                    .filter_map(|held| held.keys().next().copied())
+                    .min()
+                    .unwrap_or(now_s);
+                return Err(MintRefusal::NodeSaturated {
+                    retry_after_secs: retry_after(earliest, now_s),
+                });
+            }
+        }
+        match self.by_key.get_mut(key) {
+            Some(held) => {
+                *held.entry(expires_at).or_insert(0) += 1;
+                self.total += 1;
+            }
+            // The key's first unredeemed ticket: its name is keyed once, out of line.
+            None => self.first_hold(key, expires_at),
+        }
+        Ok(())
+    }
+
+    /// One ticket of `key` expiring at `expires_at` is no longer unredeemed.
+    fn release(&mut self, key: &str, expires_at: u64) {
+        let Some(held) = self.by_key.get_mut(key) else {
+            return;
+        };
+        let Some(count) = held.get_mut(&expires_at) else {
+            return;
+        };
+        *count -= 1;
+        if *count == 0 {
+            held.remove(&expires_at);
+        }
+        self.total -= 1;
+        if held.is_empty() {
+            self.by_key.remove(key);
+        }
+    }
+}
+
+/// The seconds until the slot expiring at `earliest` frees, at least one.
+fn retry_after(earliest: u64, now_s: u64) -> u32 {
+    u32::try_from(earliest.saturating_sub(now_s))
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+/// One ticket's slot in the node's book, held while its mint is in flight: given back when the mint
+/// fails or is dropped, kept once the ticket is minted.
+struct Slot<'a> {
+    issuers: &'a Issuers,
+    key: &'a str,
+    expires_at: u64,
+    kept: bool,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.issuers.release(self.key, self.expires_at);
+        }
+    }
 }
 
 struct Held {
     key: Arc<VirtualKey>,
     count: usize,
     ambiguous: bool,
+}
+
+/// A served principal's seat (plane instance, subject) as the `held` map is asked for it: the
+/// owned key the map holds and a lent `(instance, &str)` hash and compare alike, so a lookup
+/// never boxes the subject.
+trait SeatKey {
+    fn seat(&self) -> (u64, &str);
+}
+
+impl SeatKey for (u64, Box<str>) {
+    fn seat(&self) -> (u64, &str) {
+        (self.0, &self.1)
+    }
+}
+
+impl SeatKey for (u64, &str) {
+    fn seat(&self) -> (u64, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn SeatKey + 'a> for (u64, Box<str>) {
+    fn borrow(&self) -> &(dyn SeatKey + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn SeatKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.seat() == other.seat()
+    }
+}
+
+impl Eq for dyn SeatKey + '_ {}
+
+/// The same hash as the owned `(u64, Box<str>)` key: the instance, then the subject as a `str`.
+impl std::hash::Hash for dyn SeatKey + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.seat(), state);
+    }
 }
 
 fn same_key(a: &VirtualKey, b: &VirtualKey) -> bool {
@@ -109,6 +301,16 @@ fn same_key(a: &VirtualKey, b: &VirtualKey) -> bool {
 impl Issuers {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// A book whose unredeemed tickets are held to `caps` (`auth.one_time_tokens`, checked at load).
+    pub fn with_caps(caps: TicketCaps) -> Arc<Self> {
+        let book = Self::default();
+        book.unredeemed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .caps = caps;
+        Arc::new(book)
     }
 
     /// `subject`, verified and judged as `key`, is being served on plane instance `instance`.
@@ -137,10 +339,37 @@ impl Issuers {
     /// being served there, or two are under different keys.
     fn issuer(&self, instance: u64, subject: &str) -> Option<Arc<VirtualKey>> {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        // The lookup key borrows nothing from the map: the subject is boxed once per mint.
-        held.get(&(instance, Box::<str>::from(subject)))
+        // The lookup key is lent: the subject is never boxed to ask.
+        held.get(&(instance, subject) as &dyn SeatKey)
             .filter(|entry| !entry.ambiguous)
             .map(|entry| Arc::clone(&entry.key))
+    }
+
+    /// Hold a slot for one ticket of `key` expiring at `expires_at`, before anything is written.
+    fn hold<'a>(
+        &'a self,
+        key: &'a str,
+        expires_at: u64,
+        now_s: u64,
+    ) -> Result<Slot<'a>, MintRefusal> {
+        self.unredeemed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .hold(key, expires_at, now_s)?;
+        Ok(Slot {
+            issuers: self,
+            key,
+            expires_at,
+            kept: false,
+        })
+    }
+
+    /// A ticket of `key` expiring at `expires_at` was redeemed, or its mint did not complete.
+    fn release(&self, key: &str, expires_at: u64) {
+        self.unredeemed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .release(key, expires_at);
     }
 }
 
@@ -170,50 +399,56 @@ impl Drop for Serving {
 }
 
 /// What a ticket's row says of its issue, beside the plane's own record.
-struct Binding {
+struct Binding<'a> {
     /// The issuer's governed key, as it was judged when the ticket was minted.
     key: VirtualKey,
-    /// The audience the ticket was minted for: the door it opens.
-    door: String,
+    /// The audience the ticket was minted for: the door it opens. Lent by the mint, or by the row
+    /// it was read from.
+    door: &'a str,
     expires_at: u64,
 }
 
-impl Binding {
-    /// The row: the mark, the expiry, the door, the key record, then the plane's record.
+impl Binding<'_> {
+    /// The row: the mark, the expiry, the door, the key record, then the plane's record. The key
+    /// record is written into the row in place; its length word is filled in after it.
     fn seal(&self, plane_record: &[u8]) -> Option<Vec<u8>> {
-        let key = serde_json::to_vec(&self.key).ok()?;
         let door = self.door.as_bytes();
-        if key.len() + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM
-            || plane_record.len() > PLANE_RECORD_MAX
-        {
+        if plane_record.len() > PLANE_RECORD_MAX {
             return None;
         }
-        let mut row = Vec::with_capacity(
-            BINDING_MARK.len() + 8 + 2 + door.len() + 4 + key.len() + plane_record.len(),
-        );
+        let mut row = Vec::with_capacity(BINDING_ROOM + plane_record.len());
         row.extend_from_slice(BINDING_MARK);
         row.extend_from_slice(&self.expires_at.to_be_bytes());
         row.extend_from_slice(&u16::try_from(door.len()).ok()?.to_be_bytes());
         row.extend_from_slice(door);
-        row.extend_from_slice(&u32::try_from(key.len()).ok()?.to_be_bytes());
-        row.extend_from_slice(&key);
+        let len_at = row.len();
+        row.extend_from_slice(&[0; 4]);
+        busbar_contract::json::to_writer(&mut row, &self.key).ok()?;
+        let key_len = row.len() - len_at - 4;
+        if key_len + door.len() + BINDING_MARK.len() + 8 + 2 + 4 > BINDING_ROOM {
+            return None;
+        }
+        row.get_mut(len_at..len_at + 4)?
+            .copy_from_slice(&u32::try_from(key_len).ok()?.to_be_bytes());
         row.extend_from_slice(plane_record);
         Some(row)
     }
+}
 
+impl<'r> Binding<'r> {
     /// The binding of `row` and the plane's record after it; `None` for a row no bound mint wrote.
-    fn open(row: &[u8]) -> Option<(Self, &[u8])> {
+    fn open(row: &'r [u8]) -> Option<(Self, &'r [u8])> {
         let rest = row.strip_prefix(BINDING_MARK.as_slice())?;
         let (expires_at, rest) = rest.split_at_checked(8)?;
         let expires_at = u64::from_be_bytes(expires_at.try_into().ok()?);
         let (len, rest) = rest.split_at_checked(2)?;
         let (door, rest) =
             rest.split_at_checked(usize::from(u16::from_be_bytes([len[0], len[1]])))?;
-        let door = std::str::from_utf8(door).ok()?.to_owned();
+        let door = std::str::from_utf8(door).ok()?;
         let (len, rest) = rest.split_at_checked(4)?;
         let len = usize::try_from(u32::from_be_bytes(len.try_into().ok()?)).ok()?;
         let (key, plane_record) = rest.split_at_checked(len)?;
-        let key: VirtualKey = serde_json::from_slice(key).ok()?;
+        let key: VirtualKey = busbar_contract::json::parse(key).ok()?;
         Some((
             Self {
                 key,
@@ -302,6 +537,8 @@ impl<T: Tickets> IssuerBound<T> {
             );
             return Err(TicketDenied::Invalid);
         };
+        // The row is taken: whatever is decided below, the ticket is no longer unredeemed.
+        self.issuers.release(&binding.key.id, binding.expires_at);
         if binding.door != door {
             tracing::info!(
                 plane = plane.name,
@@ -372,10 +609,25 @@ impl<T: Tickets> Tickets for IssuerBound<T> {
             }
             let binding = Binding {
                 key: (*key).clone(),
-                door: m.audience.to_owned(),
+                door: m.audience,
                 expires_at: now_s.saturating_add(ttl_s),
             };
             let row = SecureVec::from(binding.seal(m.record).ok_or(RecordsDenied::TooLarge)?);
+            // The issuer key's unredeemed tickets are bounded on this node, and so are the
+            // node's: a saturated mint is refused before any row is written.
+            let mut slot = match self.issuers.hold(&key.id, binding.expires_at, now_s) {
+                Ok(slot) => slot,
+                Err(refusal) => {
+                    tracing::info!(
+                        plane = who.name,
+                        key = %key.id,
+                        retry_after_s = refusal.retry_after_secs(),
+                        "{}",
+                        refusal.reason()
+                    );
+                    return Err(RecordsDenied::Quota);
+                }
+            };
             let minted = self
                 .inner
                 .mint(
@@ -393,6 +645,8 @@ impl<T: Tickets> Tickets for IssuerBound<T> {
                     },
                 )
                 .await?;
+            // The ticket is unredeemed until its redemption or its expiry gives the slot back.
+            slot.kept = true;
             // The issuance is recorded with who it is for and how long it lives, never its text.
             tracing::info!(
                 plane = who.name,

@@ -8,10 +8,10 @@ use busbar_contract::records::ScopeRef;
 use crate::config::groups::LimitMetric;
 
 pub use busbar_kernel_ledger::cost::{
-    budget_remaining, measurement_lane, plane_fee_lane, price_era, price_ledger, Author,
-    CardEntryDraft, EntryId, EntryKey, History, HistorySeq, HistoryView, LedgerEntry, MeteredRow,
-    Money, MoneyError, PlaneFees, RateCard, RawRateEra, Tally, TierRates, PER_SESSION,
-    PLANE_LANE_SEP, STANDARD_TIER_BP,
+    budget_remaining, measurement_lane, plane_fee_lane, price_era, price_ledger, Author, EntryId,
+    EntryKey, History, HistorySeq, HistoryView, LedgerEntry, MeteredRow, Money, MoneyError,
+    PlaneFees, PriceEntryDraft, RateCard, RawRateEra, Tally, PER_SESSION, PLANE_LANE_SEP,
+    STANDARD_TIER_BP,
 };
 
 pub const GROUP_BUCKET_PREFIX: &str = "group:";
@@ -183,18 +183,8 @@ impl CostModel {
     ) -> Self {
         let card = busbar_kernel_ledger::cost::RateCard::from_config(
             rate_card.map(|card| {
-                card.iter().map(|(model, r)| {
-                    let raw = r.raw_tier_rates();
-                    (
-                        model.as_str(),
-                        busbar_kernel_ledger::cost::TierRates {
-                            input: raw.input,
-                            output: raw.output,
-                            cache_read: raw.cache_read,
-                            cache_write: raw.cache_write,
-                        },
-                    )
-                })
+                card.iter()
+                    .map(|(lane, r)| (lane.as_str(), r.raw_tier_rates().units()))
             }),
             per_request_fee,
         )
@@ -216,17 +206,19 @@ impl CostModel {
                     .into_iter()
                     .flatten()
                     .map(|(lane, entry)| {
-                        let prices = [
-                            ("input".to_owned(), entry.input_utok),
-                            ("output".to_owned(), entry.output_utok),
-                            ("cache_read".to_owned(), entry.cache_read_utok),
-                            ("cache_write".to_owned(), entry.cache_write_rate()),
-                        ]
-                        .into_iter()
-                        .chain(entry.units.iter().map(|(class, price)| {
-                            (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
-                        }))
-                        .collect();
+                        // The token classes as the lane prices them: by `units` on a 1.6.0 lane
+                        // (a class it leaves out has no price), else by the 1.5.5 fields.
+                        let prices = busbar_contract::records::RESERVED_UNITS
+                            .iter()
+                            .filter_map(|class| {
+                                entry
+                                    .token_micro_rate(class)
+                                    .map(|price| ((*class).to_owned(), price))
+                            })
+                            .chain(entry.units.iter().map(|(class, price)| {
+                                (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
+                            }))
+                            .collect();
                         (lane.clone(), prices)
                     })
                     .collect(),

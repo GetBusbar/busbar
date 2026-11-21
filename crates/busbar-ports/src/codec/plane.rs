@@ -442,10 +442,11 @@ pub fn encode_chan_attach(
     w.put_pod_tail(tag::CH_ATTACH, &attach, ready_tail)
 }
 
-/// One CAT_MODEL text per model, in the order core shows them (`render(RENDER_CATALOG)`'s arg).
-pub fn encode_catalog(w: &mut impl Writer, models: &[&str]) -> Result<(), Full> {
-    for model in models {
-        w.put_text(tag::CAT_MODEL, model)?;
+/// One CAT_MEMBER text per granted member of the route's walk kind, in the order core shows them
+/// (`render(RENDER_CATALOG)`'s arg). CAT_MEMBER (1.6 growth, E01) replaces CAT_MODEL: core names members, never models.
+pub fn encode_catalog(w: &mut impl Writer, members: &[&str]) -> Result<(), Full> {
+    for member in members {
+        w.put_text(tag::CAT_MEMBER, member)?;
     }
     Ok(())
 }
@@ -509,6 +510,21 @@ pub fn encode_minted(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> 
         };
         let text = if status == 0 { ticket } else { "" };
         w.put_pod_tail(tag::MINTED, &ans, text.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// One I_ISSUED per I_ISSUE_FOR_RESOURCE, in intent order: `status` 0 = issued (`credential` = the client-facing
+/// text, opaque to the plane), else a generic REFUSED code (`credential` is ignored and `expires_at_s` is 0).
+pub fn encode_issued(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> Result<(), Full> {
+    for &(check, status, expires_at_s, credential) in answers {
+        let ans = plane::IssuedRec {
+            check,
+            status,
+            expires_at_s: if status == 0 { expires_at_s } else { 0 },
+        };
+        let text = if status == 0 { credential } else { "" };
+        w.put_pod_tail(tag::I_ISSUED, &ans, text.as_bytes())?;
     }
     Ok(())
 }
@@ -876,14 +892,15 @@ mod tests {
     }
 
     #[test]
-    fn a_catalog_is_one_cat_model_text_per_model() {
+    fn a_catalog_is_one_cat_member_text_per_member() {
         let mut w = Reply::new();
         encode_catalog(&mut w, &["gpt-5", "claude-opus", ""]).expect("fits");
         let records = recs(w.as_bytes());
         assert_eq!(
-            texts(&records, tag::CAT_MODEL),
+            texts(&records, tag::CAT_MEMBER),
             ["gpt-5", "claude-opus", ""]
         );
+        // `texts` holds every record to CAT_MEMBER: core states no CAT_MODEL beside it.
     }
 
     #[test]
@@ -1463,6 +1480,29 @@ mod tests {
             .expect("ChanAttach");
         assert_eq!(head.greet, 0);
         assert!(tail.is_empty());
+    }
+
+    #[test]
+    fn an_issued_credential_reads_back_and_a_refusal_carries_no_text_and_no_expiry() {
+        let mut w = Reply::new();
+        encode_issued(&mut w, &[(1, 0, 99, "bbt1.x"), (2, 4, 99, "never sent")]).expect("fits");
+        let records = recs(w.as_bytes());
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|rec| rec.tag == tag::I_ISSUED));
+        let (ok, text) = records[0]
+            .pod_tail::<plane::IssuedRec>()
+            .expect("IssuedRec");
+        assert_eq!(
+            (ok.check, ok.status, ok.expires_at_s, text),
+            (1, 0, 99, &b"bbt1.x"[..])
+        );
+        let (no, text) = records[1]
+            .pod_tail::<plane::IssuedRec>()
+            .expect("IssuedRec");
+        assert_eq!(
+            (no.check, no.status, no.expires_at_s, text.len()),
+            (2, 4, 0, 0)
+        );
     }
 
     #[test]

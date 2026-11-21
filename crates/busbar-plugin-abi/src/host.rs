@@ -478,7 +478,14 @@ pub trait HostExt {
     /// Returns the status and the bytes written. A host without the entry, or an unknown id, is FAULT.
     fn service(&self, id: u64, call: &crate::types::Call<'_>, answer: &mut [u8])
     -> (Status, usize);
+    /// DESIGN-REFINE section 23: the one child request this instance's configuration grants, `payload` its
+    /// body (`need::op::CHILD`). A Need step like any: await it inside a chain poll; it resolves to
+    /// `Result<ChildAnswer, NeedErr>`. The plugin names nothing else; core picks the plane, route, member and
+    /// credential from the grant, bills the caller and runs it at most once per parent unit.
+    fn child<'a>(&self, payload: &'a [u8]) -> crate::need::need::NeedFut<'a, ChildAnswer>;
 }
+
+pub use crate::need::need::ChildAnswer;
 
 /// The id of host service `n` of kind `kind` (interface revision C.5): the kind code in the high half, so
 /// a kind gains a service without touching the host table or another kind's numbers.
@@ -790,6 +797,9 @@ impl HostExt for Host {
         let mut out = busbar_ffi::RawOut::over(answer);
         let status = self.scoped(|ctx| service(ctx, id, call, &mut out));
         (status, out.len())
+    }
+    fn child<'a>(&self, payload: &'a [u8]) -> crate::need::need::NeedFut<'a, ChildAnswer> {
+        crate::need::need::child(payload)
     }
 }
 /// Constant-time compare, pure code (not a crypto primitive), for token and signature checks.
@@ -1430,7 +1440,7 @@ mod tests {
         for token in ["core_service", "HMAC_PARTS", "HMAC_PARTS_MAX"] {
             assert!(MECHANISM_BLOCK.contains(token), "{token}");
         }
-        assert!(4 + 64 <= busbar_ffi::RawOut::MIN);
+        const { assert!(4 + 64 <= busbar_ffi::RawOut::MIN) };
     }
 
     #[test]

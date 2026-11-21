@@ -5,9 +5,42 @@
 
 use serde::Deserialize as _;
 
-/// Reserved host configuration keys at every plane section's top level.
-pub const RESERVED_SECTION_KEYS: &[&str] =
-    &["hooks", UPSTREAM_CREDENTIALS_KEY, USAGE_OBSERVATIONS_KEY];
+/// THE ONE LIST of words core owns inside every plane's root block (ARCH-PLAN D1): the two tables of
+/// `docs/configuration.md` ("Reserved at the top of every plane section", "Reserved settings Busbar
+/// owns") in their order. Every other key of the block is the plane's, handed to it unchanged and in
+/// order; core reads none of them. A registration may not take one of these names (`BUSBAR-3101`).
+pub const PLANE_RESERVED_WORDS: &[&str] = &[
+    REGISTRATION_HOOKS_KEY,
+    UPSTREAM_CREDENTIALS_KEY,
+    USAGE_OBSERVATIONS_KEY,
+    PLANE_ROUTES_KEY,
+    PLANE_INSECURE_TRANSPORT_KEY,
+    RESERVED_POOLS_KEY,
+    "breaker",
+    "on_exhausted",
+    "affinity",
+    "gates",
+    POOL_MEMBER_TIER_KEY,
+    "repeatable",
+    RESERVED_WORK_KEY,
+    ENTRY_TIMEOUT_KEY,
+    "rate_card",
+    "fees",
+];
+
+/// Reserved host configuration keys at every plane section's top level: the head of
+/// [`PLANE_RESERVED_WORDS`] a section split takes off before its registrations.
+pub const RESERVED_SECTION_KEYS: &[&str] = PLANE_RESERVED_WORDS.split_at(3).0;
+
+/// The `hooks:` word: at a block's top level the all-section attach list; inside one registration
+/// (at each `D_UPSTREAM_PATH` member) that registration's own attach list. Core consumes both.
+pub const REGISTRATION_HOOKS_KEY: &str = "hooks";
+
+/// Core's per-route settings inside a plane block (`<term>.routes.<id>.auth_instances`, D6).
+pub const PLANE_ROUTES_KEY: &str = "routes";
+
+/// A plane block's transport acceptance (TRANSPORT-SECURITY-POLICY §4): core's, never the plane's.
+pub const PLANE_INSECURE_TRANSPORT_KEY: &str = "insecure_transport";
 
 /// Host-only durable accounting policy, keyed by configured upstream member.
 pub const USAGE_OBSERVATIONS_KEY: &str = "usage_observations";

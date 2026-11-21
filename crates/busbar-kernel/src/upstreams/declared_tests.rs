@@ -11,8 +11,9 @@ use super::{core_field_paths, core_secret_paths, declared, Upstreams};
 fn consumed_core_prefixes_exclude_plugin_lift_authority() {
     let config = json!({"a/b": {"s": {"auth": {"bearer": "literal"}, "custom": "literal"}}});
     let paths = core_field_paths(&config, &["/a~1b/*"]).unwrap();
-    assert_eq!(paths.len(), 7);
+    assert_eq!(paths.len(), 8);
     for key in [
+        "provider",
         "url",
         "command",
         "tls",
@@ -296,4 +297,111 @@ fn core_lift_paths_are_exact_typed_leaves_of_declared_registrations() {
     .is_err());
     assert!(core_secret_paths(&json!({"servers": false}), &["/servers/*"]).is_err());
     assert!(core_secret_paths(&config, &["/bad~2/*"]).is_err());
+}
+
+/// ARCH-PLAN D2a: a registration names a `providers:` library entry (`provider: <name>`) and takes its connection
+/// from it through the one resolver; `provider` is core's and never reaches the plane; a reference may not restate
+/// the entry's connection; the entry's plane keys reach the plane only as the plane's schema admits them.
+#[test]
+fn a_registration_names_a_library_entry_through_the_one_resolver() {
+    use super::declared_with_library;
+    use busbar_contract::json::JsonContainerTrait as _;
+    use busbar_contract::provider_keys::{Key, ProviderKeys, Shape, Table};
+
+    let library = json!({
+        "remote-lib": {"url": "https://lib.test/api", "auth": "lib-auth", "region": "r1"},
+        "plain-lib": {"url": "https://plain.test"},
+    });
+    let deployed = library.as_object().unwrap().clone();
+    let shipped = busbar_contract::json::Map::new();
+    let library = crate::config::providers::Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let table = Table {
+        name: None,
+        deny_unknown: true,
+        keys: vec![Key {
+            name: "region".into(),
+            shape: Shape::Str,
+            required: false,
+            nullable: None,
+        }],
+    };
+    let schema = ProviderKeys {
+        catalog: table.clone(),
+        deployment: table.clone(),
+        entry: table,
+    };
+    // The registering plane declares one dialect word, so an entry stating no `protocol` is its own.
+    let plane = crate::config::providers::LibraryPlane {
+        block: "p",
+        dialects: &["tool-wire"],
+        schema: Some(&schema),
+    };
+    let admitted = [plane];
+    let referrer = crate::config::providers::Referrer {
+        plane,
+        admitted: &admitted,
+    };
+    let config = json!({"servers": {
+        "s": {"provider": "remote-lib", "custom": "kept"},
+        "inline": {"url": "https://inline.test"},
+    }});
+    let split = declared_with_library(
+        "p",
+        &config,
+        &["/servers/*"],
+        &library,
+        Some(&referrer),
+        &anchor,
+    )
+    .unwrap();
+    let s = split
+        .definitions
+        .get("s")
+        .expect("a library reference is a registration");
+    assert_eq!(s.url.as_deref(), Some("https://lib.test/api"));
+    assert_eq!(&*s.auth.as_ref().unwrap().instance, "lib-auth");
+    let inline = split.definitions.get("inline").unwrap();
+    assert_eq!(inline.url.as_deref(), Some("https://inline.test"));
+    let visible = &split.visible_bag["servers"]["s"];
+    assert!(
+        visible.get("provider").is_none(),
+        "the library name is core's"
+    );
+    assert!(visible.get("url").is_none() && visible.get("auth").is_none());
+    assert_eq!(visible.get("region").and_then(|v| v.as_str()), Some("r1"));
+    assert_eq!(visible.get("custom").and_then(|v| v.as_str()), Some("kept"));
+    // The plane's normalized bag gets the reference back, not the library's connection keys.
+    let back = split.reattach(&split.visible_bag.clone()).unwrap();
+    assert_eq!(
+        back["servers"]["s"]["provider"].as_str(),
+        Some("remote-lib")
+    );
+    assert!(back["servers"]["s"].get("url").is_none());
+
+    // A reference restating the connection is refused, naming the key, never the value.
+    let redirect =
+        json!({"servers": {"s": {"provider": "remote-lib", "url": "https://evil.test"}}});
+    let refused = declared_with_library(
+        "p",
+        &redirect,
+        &["/servers/*"],
+        &library,
+        Some(&referrer),
+        &anchor,
+    )
+    .err()
+    .unwrap();
+    assert!(refused.iter().any(|e| e.contains("url")), "{refused:?}");
+    assert!(!refused.iter().any(|e| e.contains("evil")), "{refused:?}");
+
+    // The library's plane keys are judged by the owning plane's schema: read without the planes, no plane key.
+    assert!(declared_with_library("p", &config, &["/servers/*"], &library, None, &anchor).is_err());
+    let plain = json!({"servers": {"s": {"provider": "plain-lib"}}});
+    assert!(declared_with_library("p", &plain, &["/servers/*"], &library, None, &anchor).is_ok());
+
+    // Without a library, a reference names nothing configured: refused, never served.
+    assert!(declared("p", &plain, &["/servers/*"], &anchor).is_err());
 }

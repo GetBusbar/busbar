@@ -71,6 +71,22 @@ fn a_stream_listener_hands_up_the_socket_as_it_arrived_under_the_cap() {
     });
 }
 
+/// An admitted socket is handed up with TCP_NODELAY set, as 1.5.5 set it on every accepted connection,
+/// plain and TLS (`tls.rs`, "TCP_NODELAY parity with axum::serve"): an answer that leaves in more than
+/// one segment is never held behind the peer's delayed ACK (40 ms on Linux).
+#[test]
+fn an_admitted_stream_has_nodelay_set() {
+    worker().block_on(async {
+        let mut l = stream(AcceptLimits::default());
+        let _client = Client::connect(l.local_addr()).await.unwrap();
+        let a = l.admit().await;
+        assert!(
+            a.stream.nodelay().expect("TCP_NODELAY reads"),
+            "the admitted socket is handed up with TCP_NODELAY set"
+        );
+    });
+}
+
 /// A dropped listener stops accepting at once.
 #[test]
 fn a_dropped_listener_stops_accepting_at_once() {

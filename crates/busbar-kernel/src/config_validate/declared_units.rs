@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! What the admitted plane images declared they bill, as a present rate card is judged against it
+//! (ARCH-DECISIONS 2: core asks the plane what it bills). Core names no plane here: each row is an
+//! instance name, the classes its image described (`D_USAGE_CLASS`) and whether it declared legacy
+//! names (`D_LEGACY_CLASS`), which makes it the plane an unqualified card lane belongs to. The rows
+//! come from the composition root, read from the images the configuration read admitted, never
+//! from a built-in table.
+
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
+
+use busbar_kernel_ledger::cost::{flat_card_present, split_plane_lane};
+
+use crate::config::{RateEntryCfg, RootCfg};
+use crate::diagnostics::coded;
+
+/// One admitted plane instance's declared billable classes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaneUnits {
+    /// The instance's name: the `<plane>` of a plane-qualified card key.
+    pub instance: String,
+    /// The top-level section its block (and so its own `rate_card:`) is written under: its root
+    /// term, else its instance name.
+    pub section: String,
+    /// Every billable class its image declared at describe, in declared order.
+    pub classes: Vec<String>,
+    /// Whether its image declared legacy names (`D_LEGACY_CLASS`): an unqualified card lane (a
+    /// 1.5.5 lane) belongs to it.
+    pub legacy: bool,
+}
+
+impl PlaneUnits {
+    /// The classes a card entry prices under its `units:`: every declared class except core's fee
+    /// units (priced by `fees`) and the reserved token classes (priced by the entry's `*_utok`
+    /// fields, which every entry carries).
+    pub fn open_classes(&self) -> impl Iterator<Item = &str> + '_ {
+        self.classes.iter().map(String::as_str).filter(|class| {
+            !matches!(
+                *class,
+                busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
+            ) && !busbar_contract::records::RESERVED_UNITS.contains(class)
+        })
+    }
+}
+
+/// The composition root's answer for one configuration read: the declared units of the plane
+/// images that read admitted. `context` is the read's root context
+/// (`GrammarField::read_context`), `None` for a read prepared without one. `Err` is why the images
+/// could not be read.
+pub type DeclaredUnits =
+    fn(context: Option<&(dyn Any + Send + Sync)>) -> Result<Vec<PlaneUnits>, String>;
+
+static DECLARED_UNITS: std::sync::OnceLock<DeclaredUnits> = std::sync::OnceLock::new();
+
+/// Install the composition root's [`DeclaredUnits`]. Installed once per process; the first
+/// installation stands.
+pub fn install_declared_units(declared: DeclaredUnits) {
+    let _ = DECLARED_UNITS.set(declared);
+}
+
+/// Fail closed (#42): a PRESENT card is the whole card, so every lane of a plane whose card is
+/// present must price each open class that plane's image declared. A lane the card is silent on,
+/// or an entry silent on a declared class, refuses the configuration (validate, apply and boot),
+/// naming the plane, the classes and the card entry: a session whose usage cannot be priced is
+/// never served. A plane whose card is absent is not judged (usage pricing off, as in 1.5.5; its
+/// usage is the accepted-usage rule's, never priced at 0). `lanes` are the configured lanes.
+pub(super) fn judge_declared_units(
+    cfg: &RootCfg,
+    card: &BTreeMap<String, RateEntryCfg>,
+    lanes: &[String],
+    errors: &mut Vec<String>,
+) {
+    let Some(declared) = DECLARED_UNITS.get() else {
+        return;
+    };
+    let planes = match declared(cfg.grammar.read_context().as_deref()) {
+        Ok(planes) => planes,
+        Err(why) => {
+            errors.push(
+                coded::config_rate_card_invalid(format!(
+                    "rate_card cannot be judged against the billable classes the admitted planes \
+                     declare: {why}"
+                ))
+                .into(),
+            );
+            return;
+        }
+    };
+    for plane in &planes {
+        // A plane's own card is keyed by its instance (`<instance><SEP><lane>`, written under its
+        // section); the legacy plane also owns the unqualified lanes of a root (1.5.5) card.
+        let owners = std::iter::once(plane.instance.as_str()).chain(plane.legacy.then_some(""));
+        for own in owners {
+            judge_owner(plane, own, card, lanes, errors);
+        }
+    }
+}
+
+/// [`judge_declared_units`] for the lanes `plane` owns under the card key `own` (its instance, or
+/// `""` for the unqualified lanes of the legacy plane).
+fn judge_owner(
+    plane: &PlaneUnits,
+    own: &str,
+    card: &BTreeMap<String, RateEntryCfg>,
+    lanes: &[String],
+    errors: &mut Vec<String>,
+) {
+    let present = if own.is_empty() {
+        flat_card_present(card.keys().map(|key| split_plane_lane(key).0))
+    } else {
+        card.keys().any(|key| split_plane_lane(key).0 == own)
+    };
+    if !present {
+        return;
+    }
+    let keys: BTreeSet<&str> = lanes
+        .iter()
+        .chain(card.keys())
+        .map(String::as_str)
+        .filter(|key| {
+            let (plane, lane) = split_plane_lane(key);
+            plane == own && !lane.is_empty()
+        })
+        .collect();
+    for key in keys {
+        let lane = split_plane_lane(key).1;
+        let entry = card.get(key);
+        let missing: Vec<&str> = plane
+            .open_classes()
+            .filter(|class| !entry.is_some_and(|entry| entry.units.contains_key(*class)))
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let path = if own.is_empty() {
+            format!("rate_card['{lane}']")
+        } else {
+            format!("{}.rate_card['{lane}']", plane.section)
+        };
+        let classes = missing.join(", ");
+        let said = match entry {
+            Some(_) => format!("{path} prices none of class(es) {classes}"),
+            None => format!("{path} is missing, so it prices none of class(es) {classes}"),
+        };
+        errors.push(
+            coded::config_rate_card_invalid(format!(
+                "{said}, which plane `{instance}` declares for this lane: a present rate card \
+                 is AUTHORITATIVE and COMPLETE, and usage it cannot price is never served. \
+                 Price each under {path}.units (0 explicitly makes a class free), or remove \
+                 the card to turn usage pricing off",
+                instance = plane.instance
+            ))
+            .into(),
+        );
+    }
+}

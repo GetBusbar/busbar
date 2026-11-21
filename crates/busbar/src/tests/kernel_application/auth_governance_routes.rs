@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::root::test_plugins as plugins;
 use crate::test_common as common;
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::json::JsonValueTrait as _;
 
 fn in_isolated_root() -> bool {
     const CHILD: &str = "BUSBAR_AUTH_GOVERNANCE_ROOT_CHILD";
@@ -59,52 +59,6 @@ fn in_isolated_root() -> bool {
     }
 }
 
-async fn stats(
-    router: axum::Router,
-    credential: Option<(&str, &str)>,
-) -> (u16, String, json::Value) {
-    let mut request = axum::http::Request::builder().uri("/stats");
-    if let Some((name, value)) = credential {
-        request = request.header(name, value);
-    }
-    let response = tokio::time::timeout(
-        Duration::from_secs(10),
-        tower::ServiceExt::oneshot(router, request.body(axum::body::Body::empty()).unwrap()),
-    )
-    .await
-    .expect("the real /stats request is bounded")
-    .unwrap();
-    let status = response.status().as_u16();
-    let ct = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_owned();
-    let body = tokio::time::timeout(
-        Duration::from_secs(10),
-        axum::body::to_bytes(response.into_body(), 1 << 20),
-    )
-    .await
-    .expect("the real /stats response is bounded")
-    .unwrap();
-    (
-        status,
-        ct,
-        json::parse_value(&body).expect("the native root response is JSON"),
-    )
-}
-
-fn native_refusal(response: (u16, String, json::Value)) {
-    assert_eq!(response.0, 401, "{}", response.2);
-    assert_eq!(response.1, "application/json");
-    assert!(
-        response.2.get("error").is_some_and(|v| v.is_object()),
-        "{}",
-        response.2
-    );
-}
-
 async fn session(
     app: Arc<busbar_kernel::state::App>,
     token: Option<&str>,
@@ -119,8 +73,9 @@ async fn session(
         Duration::from_secs(10),
         busbar_kernel::auth::admit::admit_session(
             app,
+            super::auth_admit_tests::lease(),
             token.map(busbar_contract::secure::SecureString::from),
-            String::new(),
+            None,
         ),
     )
     .await
@@ -172,7 +127,7 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -180,11 +135,10 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
 
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": serde_json::json!({(operator): {"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
         "auth": { "chain": ["keys"], "admin_auth": [operator], "signing_key": {"file": signing},
             "role_bindings": {} },
-        "per_request_fee": 1,
+        "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }), &crate::root::boot::axis_test_grammar())
@@ -224,7 +178,8 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
-    let app = Arc::new(app);
+    // A line session is judged by the deployment's data chain (BA-F-9), as root installs it.
+    let app = super::auth_admit_tests::with_data_chain(app, &["keys"]).await;
 
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (enabled_id, enabled) = mint(gov, "enabled").await;
@@ -232,28 +187,10 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
     gov.update_key_outcome_async(&disabled_id, Some(false), None)
         .await
         .unwrap();
-    let router = busbar_kernel::build_router(app.clone());
     for token in [&disabled, "sk-vk-nope"] {
-        native_refusal(
-            stats(
-                router.clone(),
-                Some(("authorization", &format!("Bearer {token}"))),
-            )
-            .await,
-        );
         assert!(session(app.clone(), Some(token)).await.is_err());
     }
-    for carrier in ["authorization", "x-api-key", "x-goog-api-key"] {
-        let value = if carrier == "authorization" {
-            format!("Bearer {enabled}")
-        } else {
-            enabled.clone()
-        };
-        let response = stats(router.clone(), Some((carrier, &value))).await;
-        assert_eq!(response.0, 200, "valid key via {carrier}: {}", response.2);
-    }
-    native_refusal(stats(router.clone(), Some(("x-goog-api-key", "sk-vk-nope"))).await);
-    native_refusal(stats(router.clone(), None).await);
+    assert!(session(app.clone(), None).await.is_err());
     let (principal, context) = session(app.clone(), Some(&enabled)).await.unwrap();
     assert_eq!(principal.actor_id(), enabled_id);
     assert_eq!(
@@ -286,13 +223,6 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
         .await
         .unwrap();
     assert!(gov.is_revoked(&enabled_id));
-    native_refusal(
-        stats(
-            router,
-            Some(("authorization", &format!("Bearer {enabled}"))),
-        )
-        .await,
-    );
     assert!(session(app, Some(&enabled)).await.is_err());
     println!(
         "GOVERNANCE_ROOT_COMPLETED:{}",
@@ -323,7 +253,7 @@ async fn open_chain_with_operator_is_anonymous_keyless_and_unmetered() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
@@ -331,11 +261,10 @@ async fn open_chain_with_operator_is_anonymous_keyless_and_unmetered() {
 
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": serde_json::json!({(operator): {"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing},
             "role_bindings": {} },
-        "per_request_fee": 1,
+        "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }), &crate::root::boot::axis_test_grammar())
@@ -379,20 +308,14 @@ async fn open_chain_with_operator_is_anonymous_keyless_and_unmetered() {
 
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (key_id, secret) = mint(gov, "ignored-in-open-chain").await;
-    let router = busbar_kernel::build_router(app.clone());
     for token in [None, Some(secret.as_str()), Some("unknown")] {
-        let (principal, context) = session(app.clone(), token).await.expect("open front door");
-        assert_eq!(principal.actor_id(), "anonymous");
-        assert!(
-            !context.is_governed(),
-            "open chain must not resolve a presented key"
-        );
-        let credential = token.map(|t| ("x-api-key", t));
-        let response = stats(router.clone(), credential).await;
+        // BA-F-9: an empty chain is no data chain (`EMPTY_CHAIN_REFUSED`): a line session is
+        // admitted by nobody, never as an ungoverned anonymous caller. The open relay is named
+        // (`chain: [anonymous]`, `auth_admit_tests`).
         assert_eq!(
-            response.0, 200,
-            "open chain inserts GovCtx and serves /stats: {}",
-            response.2
+            session(app.clone(), token).await.err(),
+            Some(busbar_kernel::auth::IdentityRefusal::Denied),
+            "an empty chain admits no line session"
         );
     }
     let spend = gov
@@ -437,11 +360,10 @@ async fn open_chain_without_operator_still_inserts_default_context() {
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": serde_json::json!({}),
             "auth": { "chain": [], "signing_key": {"file": signing},
                 "role_bindings": {} },
-            "per_request_fee": 1,
+            "pools": { "fees": { "per_request": 1 } },
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
@@ -487,20 +409,14 @@ async fn open_chain_without_operator_still_inserts_default_context() {
 
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (key_id, secret) = mint(gov, "ignored-in-open-chain").await;
-    let router = busbar_kernel::build_router(app.clone());
     for token in [None, Some(secret.as_str()), Some("unknown")] {
-        let (principal, context) = session(app.clone(), token).await.expect("open front door");
-        assert_eq!(principal.actor_id(), "anonymous");
-        assert!(
-            !context.is_governed(),
-            "open chain must not resolve a presented key"
-        );
-        let credential = token.map(|t| ("x-api-key", t));
-        let response = stats(router.clone(), credential).await;
+        // BA-F-9: an empty chain is no data chain (`EMPTY_CHAIN_REFUSED`): a line session is
+        // admitted by nobody, never as an ungoverned anonymous caller. The open relay is named
+        // (`chain: [anonymous]`, `auth_admit_tests`).
         assert_eq!(
-            response.0, 200,
-            "open chain inserts GovCtx and serves /stats: {}",
-            response.2
+            session(app.clone(), token).await.err(),
+            Some(busbar_kernel::auth::IdentityRefusal::Denied),
+            "an empty chain admits no line session"
         );
     }
     let spend = gov
@@ -540,21 +456,23 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::root::test_plugins::bind_operator();
     let operator_secret = directory.join("operator-token");
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("normal configured signing key");
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "ordinary-oidc", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
+        // The battery's identity provider is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
         "auth": { "chain": ["ordinary-oidc"], "admin_auth": [operator], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
-        "per_request_fee": 1,
+        "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }), &crate::root::boot::axis_test_grammar())
@@ -594,25 +512,38 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // A line session is judged by the deployment's data chain (BA-F-9): its OIDC instance opened
+    // as serving opens it (`ServingFixture::auth`), held as root installs `App::native_data`.
+    let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let (_auth_store, serving) = crate::root::min3_boot::fixture::open(
+        &auth_cfg,
+        &crate::root::test_plugins::trusted_config(&directory),
+        Arc::new(crate::root::door_steps::Rules::default())
+            as Arc<dyn busbar_kernel::appbuild::RootRules>,
+    )
+    .await
+    .expect("the actual root admits the signed OIDC product")
+    .admit_serving()
+    .await;
+    let mut app = app;
+    let auth = serving
+        .auth(&auth_cfg, &app)
+        .await
+        .expect("the configured OIDC provider opens as serving opens it");
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    app.native_data = Some(Arc::new(
+        auth.set
+            .data_chain(epoch, &[Box::from("ordinary-oidc")])
+            .expect("the configured data chain builds"),
+    ));
     let app = Arc::new(app);
 
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
     let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
-    let router = busbar_kernel::build_router(app.clone());
-    for carrier in ["authorization", "x-api-key", "x-goog-api-key"] {
-        let value = if carrier == "authorization" {
-            format!("Bearer {token}")
-        } else {
-            token.clone()
-        };
-        let response = stats(router.clone(), Some((carrier, &value))).await;
-        assert_eq!(
-            response.0, 200,
-            "the actual OIDC chain accepts {carrier}: {}",
-            response.2
-        );
-    }
     let (principal, context) = session(app.clone(), Some(&token)).await.unwrap();
     assert_eq!(
         principal.actor_id(),
@@ -627,10 +558,9 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     );
     let unbound = common::credentials::token_for("unbound", &["unbound"], AUDIENCE);
     for token in ["not-the-token", persisted.as_str(), unbound.as_str()] {
-        native_refusal(stats(router.clone(), Some(("x-api-key", token))).await);
         assert!(session(app.clone(), Some(token)).await.is_err());
     }
-    native_refusal(stats(router, None).await);
+    assert!(session(app.clone(), None).await.is_err());
     println!(
         "GOVERNANCE_ROOT_COMPLETED:{}",
         std::thread::current().name().unwrap()
@@ -665,14 +595,16 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("normal configured signing key");
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "ordinary-oidc", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
+        // The battery's identity provider is a loopback JWKS (docs/configuration.md
+        // `outbound.block_private_addresses`).
+        "outbound": { "block_private_addresses": false },
         "identity-providers": serde_json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}}),
         "auth": { "chain": ["ordinary-oidc"], "signing_key": {"file": signing},
             "role_bindings": {"ordinary-oidc":{"bound":{}}} },
-        "per_request_fee": 1,
+        "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     }), &crate::root::boot::axis_test_grammar())
@@ -712,25 +644,38 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    // A line session is judged by the deployment's data chain (BA-F-9): its OIDC instance opened
+    // as serving opens it (`ServingFixture::auth`), held as root installs `App::native_data`.
+    let auth_cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let (_auth_store, serving) = crate::root::min3_boot::fixture::open(
+        &auth_cfg,
+        &crate::root::test_plugins::trusted_config(&directory),
+        Arc::new(crate::root::door_steps::Rules::default())
+            as Arc<dyn busbar_kernel::appbuild::RootRules>,
+    )
+    .await
+    .expect("the actual root admits the signed OIDC product")
+    .admit_serving()
+    .await;
+    let mut app = app;
+    let auth = serving
+        .auth(&auth_cfg, &app)
+        .await
+        .expect("the configured OIDC provider opens as serving opens it");
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    app.native_data = Some(Arc::new(
+        auth.set
+            .data_chain(epoch, &[Box::from("ordinary-oidc")])
+            .expect("the configured data chain builds"),
+    ));
     let app = Arc::new(app);
 
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
     let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
-    let router = busbar_kernel::build_router(app.clone());
-    for carrier in ["authorization", "x-api-key", "x-goog-api-key"] {
-        let value = if carrier == "authorization" {
-            format!("Bearer {token}")
-        } else {
-            token.clone()
-        };
-        let response = stats(router.clone(), Some((carrier, &value))).await;
-        assert_eq!(
-            response.0, 200,
-            "the actual OIDC chain accepts {carrier}: {}",
-            response.2
-        );
-    }
     let (principal, context) = session(app.clone(), Some(&token)).await.unwrap();
     assert_eq!(
         principal.actor_id(),
@@ -745,10 +690,9 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     );
     let unbound = common::credentials::token_for("unbound", &["unbound"], AUDIENCE);
     for token in ["not-the-token", persisted.as_str(), unbound.as_str()] {
-        native_refusal(stats(router.clone(), Some(("x-api-key", token))).await);
         assert!(session(app.clone(), Some(token)).await.is_err());
     }
-    native_refusal(stats(router, None).await);
+    assert!(session(app.clone(), None).await.is_err());
     println!(
         "GOVERNANCE_ROOT_COMPLETED:{}",
         std::thread::current().name().unwrap()

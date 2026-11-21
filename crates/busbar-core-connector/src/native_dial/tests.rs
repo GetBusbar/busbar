@@ -161,6 +161,27 @@ fn core_reads_an_answer_status_by_the_table_the_old_transport_stated() {
     assert_eq!(fault_of(599), Some(WireFault::Transient));
 }
 
+/// C31 (docs/security.md:288-290): a far end's redirect is a failure of that far end, so the walk never
+/// relays it to the caller as the answer and never dials its target. Read as the caller's (no fault
+/// stated), the answer and its `location` went to the plane as they came.
+#[test]
+fn a_redirect_is_the_far_ends_failure_never_the_callers() {
+    for status in [300, 301, 302, 303, 304, 307, 308, 399] {
+        assert_eq!(
+            fault_of(status),
+            Some(WireFault::Transient),
+            "{status} is the far end's failure"
+        );
+        assert_eq!(
+            class_of(status),
+            WireStatusClass::Other,
+            "{status} is no success, so it is never billed as one"
+        );
+    }
+    assert_eq!(fault_of(200), None, "the bands around it are unchanged");
+    assert_eq!(fault_of(400), Some(WireFault::Caller));
+}
+
 /// One stream's reader: every waiting piece taken into a buffer of `room` bytes, each with the kind the
 /// stream states for it once it is taken.
 fn taken(one: &mut Stream, room: usize) -> Vec<(Vec<u8>, bool, Option<bool>)> {
@@ -273,4 +294,1063 @@ fn the_code_a_stream_was_reset_with_is_kept_for_its_reader() {
         .expect("a piece");
     assert_eq!(piece.kind, PieceKind::Completion);
     assert_eq!(one.close_code, None);
+}
+
+/// THE NATIVE EXCHANGE (P095-32): what a message upstream's stream hands its reader. (The rest of the batch is in
+/// `tests/native_conns_tests.rs` and, through the linked http image, `dist/default/tests/native_dial_answers.rs`.)
+mod native_exchange {
+    use super::*;
+
+    /// A message upstream's EMPTY messages, binary and text, each the whole of its message, reach the reader as body
+    /// pieces of their kind that end their message; none of them ends the exchange: it completes only on the
+    /// stream's end, after every message before it.
+    #[test]
+    fn a_dialled_exchange_relays_empty_messages_and_completes_only_on_the_end_flag() {
+        let mut one = Stream::new(1);
+        one.push_body(true, wire::MSG_BINARY | wire::MSG_FIN, b"");
+        one.push_body(true, wire::MSG_TEXT | wire::MSG_FIN, b"");
+        one.push_body(true, wire::MSG_BINARY | wire::MSG_FIN, b"x");
+        let mut buf = [0_u8; 64];
+        let mut seen = Vec::new();
+        while let Some(piece) = take_from(&mut one, &mut buf) {
+            let piece = piece.expect("a piece");
+            seen.push((
+                piece.kind,
+                buf[..piece.len].to_vec(),
+                piece.end,
+                one.last_text,
+            ));
+        }
+        assert_eq!(
+            seen,
+            [
+                (PieceKind::Body, Vec::new(), true, Some(false)),
+                (PieceKind::Body, Vec::new(), true, Some(true)),
+                (PieceKind::Body, b"x".to_vec(), true, Some(false)),
+            ],
+            "two empty messages and one byte, each a whole message of its kind"
+        );
+        assert!(!one.over, "no message, empty or not, ends the exchange");
+        one.inbox.push_back(Inbound::End);
+        let end = take_from(&mut one, &mut buf)
+            .expect("the end")
+            .expect("a piece");
+        assert_eq!(
+            (end.kind, end.len),
+            (PieceKind::Completion, 0),
+            "the exchange completes on the stream's end"
+        );
+        assert!(one.over);
+        assert!(take_from(&mut one, &mut buf).is_none(), "nothing after it");
+    }
+}
+
+/// THE DIAL DRIVEN (P095-34): a real socket to a far end in a thread of the test, the connection's own
+/// deadlines, its TLS end, and its clock, with a framer whose answers the test states (`TransportConn::lean`)
+/// put in place of the session `begin` makes.
+mod driven {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+    use std::task::Waker;
+
+    use busbar_contract::crypto::testing::rcgen;
+    use busbar_ports::transport::{EmitParts, TransportEvent, TransportOut, TransportSession};
+    use busbar_ports::PortError;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    use super::*;
+    use crate::clock::reads;
+    use crate::framed_stream::session::Call;
+    use crate::outbound::records::{END_FLUSH, END_NO_BODY};
+
+    /// How long any one step of these tests may take before it is a hang.
+    const HANG: Duration = Duration::from_secs(10);
+
+    /// The request head the framer writes.
+    const REQUEST: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
+
+    /// A transport port whose session the test puts in place itself: it offers no protocol and adds no
+    /// field, and is never asked to begin.
+    struct Stated;
+
+    fn refused() -> PortError {
+        PortError::Refused {
+            code: 0,
+            text: Box::from("the test states the session itself"),
+            error: None,
+        }
+    }
+
+    impl TransportPort for Stated {
+        fn alpn(&self, _: u32) -> &[Box<str>] {
+            &[]
+        }
+        fn defaults(&self, _: u32) -> &[(Box<str>, Box<str>)] {
+            &[]
+        }
+        fn protocols(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn listener_slots(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn facts(&self) -> u64 {
+            wire::FB_CLIENT
+        }
+        fn begin(
+            &self,
+            _: &ConnIn<'_>,
+            _: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<TransportSession, PortError> {
+            Err(refused())
+        }
+        fn ingest(
+            &self,
+            _: &mut TransportSession,
+            _: &[u8],
+            _: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn emit(
+            &self,
+            _: &mut TransportSession,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: u64,
+            _: EmitParts<'_>,
+            _: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn timer(
+            &self,
+            _: &mut TransportSession,
+            _: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn datagram(
+            &self,
+            _: &mut TransportSession,
+            _: u32,
+            _: bool,
+            _: &[u8],
+            _: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+        fn event(
+            &self,
+            _: &mut TransportSession,
+            _: TransportEvent<'_>,
+            _: &mut dyn FnMut(TransportOut<'_>),
+        ) -> Result<(), PortError> {
+            Err(refused())
+        }
+    }
+
+    fn storage() -> StorageSource {
+        use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+        ProcessAdmission::new(1).connection_storage(AdmissionClass::Data)
+    }
+
+    /// The dial of `target` at `addr` (the proxy's, with a tunnel).
+    fn dial(
+        target: &str,
+        addr: SocketAddr,
+        tls: Option<Arc<rustls::ClientConfig>>,
+        open_timeout: Duration,
+        tunnel: Option<Tunnel>,
+    ) -> NativeConnection {
+        NativeConnection::dial(
+            NativeCarrier {
+                instance: Arc::from("stated"),
+                port: Arc::new(Stated),
+                carrier: busbar_plugin_abi::plane::CARRIER_HTTP,
+                stall_ms: None,
+                messages: false,
+                owned_head: Arc::from([]),
+            },
+            NativeDial {
+                located: locate(target).expect("a dialled scheme"),
+                addr,
+                also: Vec::new(),
+                tls,
+                anchors: None,
+                open_timeout,
+                storage: storage(),
+                tunnel,
+            },
+        )
+        .expect("the connect begins")
+    }
+
+    /// The test's framer in place of the session `begin` makes, its statement acted on as `begin_session`
+    /// acts on `begin`'s.
+    fn framed(conn: &mut NativeConnection, answer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) {
+        conn.session = Some(TransportConn::lean(answer, false, Instant::now()));
+        conn.apply_last().expect("the session's statement");
+    }
+
+    fn head() -> NativeHead {
+        NativeHead {
+            method: b"GET".to_vec(),
+            target: b"/".to_vec(),
+            fields: Vec::new(),
+            body_len: None,
+            budget: None,
+            sealed_in_clear: false,
+        }
+    }
+
+    /// A one-stream framer: a head opens stream 1 and is written as [`REQUEST`], the request's end is
+    /// flushed, every byte the far end sends is the answer's body, and the far end's end of stream ends the
+    /// answer (as a close-delimited HTTP/1.1 body ends: the framer cannot tell a cut from an end).
+    fn answer_by_close(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Emit {
+                stream: 0, piece, ..
+            } if piece & wire::E_HEAD != 0 => {
+                sink(TransportOut::StreamOpened(1));
+                sink(TransportOut::WirePart {
+                    stream: 1,
+                    payload: false,
+                    bytes: REQUEST,
+                });
+            }
+            Call::Emit { stream, piece, .. } if piece & wire::E_END != 0 => {
+                sink(TransportOut::WireEnd {
+                    stream,
+                    how: END_FLUSH,
+                    arg: END_NO_BODY,
+                });
+            }
+            Call::Ingest(bytes) if bytes.is_empty() => sink(TransportOut::StreamEnd(1)),
+            Call::Ingest(bytes) => sink(TransportOut::StreamBody {
+                stream: 1,
+                flags: 0,
+                bytes,
+            }),
+            Call::Emit { .. } | Call::Timer => {}
+        }
+    }
+
+    /// Every call [`counting`] answered.
+    static CROSSINGS: AtomicU64 = AtomicU64::new(0);
+
+    /// [`answer_by_close`], each call counted in [`CROSSINGS`].
+    fn counting(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        CROSSINGS.fetch_add(1, Ordering::SeqCst);
+        answer_by_close(call, sink);
+    }
+
+    /// How long after the head [`waking`] asks to be woken.
+    const WAKE_AFTER: Duration = Duration::from_millis(300);
+
+    /// Every `timer` [`waking`] was called with.
+    static TIMERS: AtomicU64 = AtomicU64::new(0);
+
+    /// [`answer_by_close`], except that the head also arms the framer's timer [`WAKE_AFTER`] on (WAKE_AT,
+    /// stated on the host's `mono` as a framer reads it), and the timer resets stream 1.
+    fn waking(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Emit {
+                stream: 0, piece, ..
+            } if piece & wire::E_HEAD != 0 => {
+                answer_by_close(call, sink);
+                let after = u64::try_from(WAKE_AFTER.as_nanos()).expect("nanoseconds");
+                sink(TransportOut::WakeAt(
+                    busbar_plugin_abi::host_side::host_vt::vt::mono() + after,
+                ));
+            }
+            Call::Timer => {
+                TIMERS.fetch_add(1, Ordering::SeqCst);
+                sink(TransportOut::StreamReset {
+                    stream: 1,
+                    code: 1,
+                    not_processed: false,
+                });
+            }
+            other => answer_by_close(other, sink),
+        }
+    }
+
+    /// `drive` polled until it is ready, within [`HANG`].
+    async fn until<T>(drive: impl FnMut(&mut Context<'_>) -> Poll<T>) -> T {
+        tokio::time::timeout(HANG, std::future::poll_fn(drive))
+            .await
+            .expect("the connection answers, never waited on forever")
+    }
+
+    /// Every drive of a connection the test made, and the clock readings they took: in all, and the most
+    /// any one drive took. The drives run on the test's one thread, where the readings are counted.
+    #[derive(Debug, Default)]
+    struct Drives {
+        drives: u64,
+        reads: u64,
+        most: u64,
+    }
+
+    impl Drives {
+        /// One poll of `drive`, its readings counted.
+        fn one<T>(&mut self, drive: impl FnOnce() -> T) -> T {
+            let _ = reads::take();
+            let polled = drive();
+            let read = reads::take();
+            self.drives += 1;
+            self.reads += read;
+            self.most = self.most.max(read);
+            polled
+        }
+
+        /// `drive` polled until it is ready, within [`HANG`], each poll counted.
+        async fn until<T>(&mut self, mut drive: impl FnMut(&mut Context<'_>) -> Poll<T>) -> T {
+            tokio::time::timeout(HANG, std::future::poll_fn(|cx| self.one(|| drive(cx))))
+                .await
+                .expect("the connection answers, never waited on forever")
+        }
+    }
+
+    /// The far end's request head, read to its blank line and no further.
+    fn read_head(from: &mut impl std::io::Read) -> Vec<u8> {
+        let mut head = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            from.read_exact(&mut byte).expect("the request head");
+            head.push(byte[0]);
+        }
+        head
+    }
+
+    /// A plaintext far end: it reads the request, then hands its socket to `then`.
+    fn plain_far_end(
+        then: impl FnOnce(std::net::TcpStream) + Send + 'static,
+    ) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+        let addr = listener.local_addr().expect("its address");
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            assert_eq!(read_head(&mut tcp), REQUEST);
+            then(tcp);
+        });
+        (addr, far)
+    }
+
+    /// Holds `tcp` open, silent, until the engine closes it.
+    fn hold(mut tcp: std::net::TcpStream) {
+        let mut rest = [0_u8; 256];
+        while matches!(tcp.read(&mut rest), Ok(1..)) {}
+    }
+
+    /// A root and a `localhost` leaf it signed: what the far end serves and what the dial trusts.
+    struct Pki {
+        root: Vec<u8>,
+        leaf: Vec<u8>,
+        key: Vec<u8>,
+    }
+
+    fn pki() -> Pki {
+        let root_key = rcgen::KeyPair::generate().expect("a root key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("root params");
+        params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            "native dial test root".to_owned(),
+        );
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let root = params.self_signed(&root_key).expect("the root");
+        let issuer = rcgen::Issuer::from_params(&params, &root_key);
+        let key = rcgen::KeyPair::generate().expect("a leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+            .expect("leaf params")
+            .signed_by(&key, &issuer)
+            .expect("the leaf");
+        Pki {
+            root: root.der().to_vec(),
+            leaf: leaf.der().to_vec(),
+            key: key.serialize_der(),
+        }
+    }
+
+    impl Pki {
+        fn server(&self) -> Arc<rustls::ServerConfig> {
+            let chain = vec![CertificateDer::from(self.leaf.clone())];
+            let key = PrivateKeyDer::try_from(self.key.clone()).expect("the leaf's key");
+            busbar_contract::crypto::tls::server_config(|builder| {
+                builder.with_no_client_auth().with_single_cert(chain, key)
+            })
+            .expect("a server config")
+        }
+
+        fn client(&self) -> Arc<rustls::ClientConfig> {
+            let trust = busbar_contract::transport::trust::EgressTrust {
+                extra_anchors: vec![self.root.clone()],
+                ..Default::default()
+            };
+            Arc::new(crate::tls::client::build_client_config(&trust).expect("a client config"))
+        }
+    }
+
+    /// The TLS far end's last act after the body: its close_notify, or a bare end of the carrier.
+    fn send_close_notify(tls: &mut rustls::ServerConnection, tcp: &mut std::net::TcpStream) {
+        tls.send_close_notify();
+        while tls.wants_write() {
+            tls.write_tls(tcp).expect("the alert is written");
+        }
+        tcp.flush().expect("flushed");
+    }
+
+    /// The next piece of `stream`.
+    async fn piece(
+        conn: &mut NativeConnection,
+        stream: u64,
+        buf: &mut [u8],
+    ) -> Result<Piece, NativeFailure> {
+        until(|cx| conn.poll_read(cx, stream, buf)).await
+    }
+
+    /// The head sent on `conn`, opened and flushed; its stream.
+    async fn sent(conn: &mut NativeConnection) -> u64 {
+        let mut head = Some(head());
+        until(|cx| conn.poll_send_head(cx, &mut head, false))
+            .await
+            .expect("the head goes")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tls_eof_requires_close_notify_and_fresh_retains_the_failure() {
+        for clean in [true, false] {
+            let pki = pki();
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+            let addr = listener.local_addr().expect("its address");
+            let config = pki.server();
+            let far = std::thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().expect("the dial");
+                let mut tls = rustls::ServerConnection::new(config).expect("a session");
+                {
+                    let mut secure = rustls::Stream::new(&mut tls, &mut tcp);
+                    assert_eq!(read_head(&mut secure), REQUEST);
+                    secure.write_all(b"body").expect("the body");
+                    secure.flush().expect("flushed");
+                }
+                if clean {
+                    send_close_notify(&mut tls, &mut tcp);
+                }
+                // The carrier ends here, with or without the far end's close_notify before it.
+            });
+            let mut conn = dial(
+                &format!("https://localhost:{}/", addr.port()),
+                addr,
+                Some(pki.client()),
+                HANG,
+                None,
+            );
+            until(|cx| conn.poll_flushed(cx))
+                .await
+                .expect("the handshake ends");
+            framed(&mut conn, answer_by_close);
+            let stream = sent(&mut conn).await;
+            let mut buf = [0_u8; 64];
+            let body = piece(&mut conn, stream, &mut buf)
+                .await
+                .expect("the body arrives");
+            assert_eq!(
+                (body.kind, &buf[..body.len]),
+                (PieceKind::Body, &b"body"[..])
+            );
+            far.join().expect("the far end");
+            let ended = piece(&mut conn, stream, &mut buf).await;
+            if clean {
+                let ended = ended.expect("an end the far end authenticated is the answer's end");
+                assert_eq!(ended.kind, PieceKind::Completion);
+                assert_eq!(conn.cause(), None);
+            } else {
+                let failure =
+                    ended.expect_err("a carrier's end with no close_notify fails the exchange");
+                assert_eq!(failure.cause.stage, stage::SECURITY, "{failure}");
+                assert!(failure.cause.text.contains("close_notify"), "{failure}");
+                assert!(!failure.cause.outbound, "the far end's, not a local fault");
+                assert_eq!(
+                    conn.cause(),
+                    Some(&failure.cause),
+                    "the connection keeps the failure"
+                );
+                assert_eq!(
+                    piece(&mut conn, stream, &mut buf).await.map(|_| ()),
+                    Err(failure),
+                    "and answers it again"
+                );
+            }
+            assert!(!conn.live(), "{clean}: the far end is gone");
+            assert!(!conn.reusable(), "{clean}: the connection is never lent");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tls_close_notify_ignores_later_carrier_bytes_without_spinning() {
+        let pki = pki();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+        let addr = listener.local_addr().expect("its address");
+        let config = pki.server();
+        let (tail, trailing) = mpsc::channel::<()>();
+        let (wrote, written) = mpsc::channel::<()>();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            let mut tls = rustls::ServerConnection::new(config).expect("a session");
+            {
+                let mut secure = rustls::Stream::new(&mut tls, &mut tcp);
+                assert_eq!(read_head(&mut secure), REQUEST);
+                secure.write_all(b"body").expect("the body");
+                secure.flush().expect("flushed");
+            }
+            send_close_notify(&mut tls, &mut tcp);
+            trailing.recv().expect("the test asks for the tail");
+            tcp.write_all(b"bytes after authenticated TLS close")
+                .expect("the tail");
+            wrote.send(()).expect("the test waits");
+            hold(tcp);
+        });
+        let mut conn = dial(
+            &format!("https://localhost:{}/", addr.port()),
+            addr,
+            Some(pki.client()),
+            HANG,
+            None,
+        );
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the handshake ends");
+        framed(&mut conn, answer_by_close);
+        let stream = sent(&mut conn).await;
+        let mut buf = [0_u8; 64];
+        let body = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the body arrives");
+        assert_eq!(&buf[..body.len], b"body");
+        let ended = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the close_notify is the far end's authenticated end");
+        assert_eq!(ended.kind, PieceKind::Completion);
+        assert!(!conn.live(), "the far end said it is done");
+        tail.send(()).expect("the far end is waiting");
+        written
+            .recv_timeout(HANG)
+            .expect("the tail is on the carrier");
+        // The tail is on the socket: one drive of the connection, on a thread of its own so that a spin is a
+        // timeout here and not a hung test, returns, and reads none of it as data.
+        let (back, driven) = mpsc::channel();
+        std::thread::spawn(move || {
+            let ready = conn.poll_ready(&mut Context::from_waker(Waker::noop()), stream);
+            let _ = back.send((ready, conn));
+        });
+        let (ready, mut conn) = driven
+            .recv_timeout(HANG)
+            .expect("one drive returns: the bytes after close_notify do not spin it");
+        assert!(ready, "the connection's end is ready to be read");
+        assert!(
+            !conn.has_piece(stream),
+            "no byte after the close_notify is data"
+        );
+        assert_eq!(conn.cause(), None, "the tail fails nothing");
+        assert!(!conn.reusable());
+        conn.reset(stream);
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_buffered_tls_finished_cannot_erase_an_expired_overall_bound() {
+        const OPEN: Duration = Duration::from_secs(2);
+        for late in [false, true] {
+            let pki = pki();
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+            let addr = listener.local_addr().expect("its address");
+            let config = pki.server();
+            let (seen, observed) = mpsc::channel::<()>();
+            let (release, released) = mpsc::channel::<()>();
+            let (wrote, written) = mpsc::channel::<()>();
+            let far = std::thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().expect("the dial");
+                let mut tls = rustls::ServerConnection::new(config).expect("a session");
+                let mut bytes = vec![0_u8; 4096];
+                while !tls.wants_write() {
+                    let n = tcp.read(&mut bytes).expect("the client's hello");
+                    assert!(n > 0, "the client closed before its hello");
+                    let mut received = &bytes[..n];
+                    while !received.is_empty() {
+                        tls.read_tls(&mut received).expect("read");
+                        tls.process_new_packets().expect("the hello");
+                    }
+                }
+                assert_eq!(
+                    tls.protocol_version(),
+                    Some(rustls::ProtocolVersion::TLSv1_3),
+                    "the server's first flight carries its Finished"
+                );
+                let mut flight = Vec::new();
+                while tls.wants_write() {
+                    tls.write_tls(&mut flight).expect("the flight");
+                }
+                seen.send(()).expect("the test waits");
+                released.recv().expect("the test releases the flight");
+                tcp.write_all(&flight).expect("the flight is written");
+                wrote.send(()).expect("the test waits");
+                hold(tcp);
+            });
+            let start = Instant::now();
+            let mut conn = dial(
+                &format!("https://localhost:{}/", addr.port()),
+                addr,
+                Some(pki.client()),
+                OPEN,
+                None,
+            );
+            // Driven until the far end holds the hello and its answer is made, but not sent.
+            let noop = &mut Context::from_waker(Waker::noop());
+            loop {
+                assert!(
+                    conn.poll_flushed(noop).is_pending(),
+                    "the server's flight is still held"
+                );
+                if observed.recv_timeout(Duration::from_millis(5)).is_ok() {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < HANG,
+                    "the hello never reached the far end"
+                );
+            }
+            release.send(()).expect("the far end waits");
+            written
+                .recv_timeout(HANG)
+                .expect("the flight is on the socket");
+            if late {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(
+                    start + OPEN + Duration::from_millis(100),
+                ))
+                .await;
+            }
+            let answered = until(|cx| conn.poll_flushed(cx)).await;
+            if late {
+                let failure = answered.expect_err("the flight read after the bound opens nothing");
+                assert_eq!(failure.cause.stage, stage::DEADLINE, "{failure}");
+                assert_eq!(conn.cause().map(|cause| cause.stage), Some(stage::DEADLINE));
+                assert_ne!(
+                    conn.phase,
+                    Phase::Open,
+                    "the handshake's end did not open it"
+                );
+            } else {
+                answered.expect("the flight inside the bound opens the connection");
+                assert_eq!(conn.phase, Phase::Open);
+                assert_eq!(conn.cause(), None);
+                assert!(
+                    conn.open_deadline.is_none(),
+                    "cleared at the finished handshake"
+                );
+            }
+            assert!(
+                conn.session.is_none(),
+                "no framing before the handshake ends"
+            );
+            drop(conn);
+            far.join().expect("the far end");
+        }
+    }
+
+    /// The operator's plaintext proxy on `proxy`: the dial's CONNECT goes there, to `target`.
+    fn tunnel(proxy: SocketAddr, target: SocketAddr) -> Tunnel {
+        Tunnel::to_address(
+            Arc::new(crate::proxy_route::ProxyHop::new(
+                proxy.ip().to_string(),
+                proxy.port(),
+                None,
+            )),
+            target,
+            None,
+        )
+    }
+
+    /// A target nothing may reach: listening, never accepted from.
+    fn untouched() -> (TcpListener, SocketAddr) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a target");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let addr = listener.local_addr().expect("its address");
+        (listener, addr)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tls_after_connect_keeps_the_remaining_long_overall_budget() {
+        const OPEN: Duration = Duration::from_secs(4);
+        const LATE: Duration = Duration::from_secs(1);
+        let pki = pki();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the proxy");
+        let proxy = listener.local_addr().expect("its address");
+        let (_target_listener, target) = untouched();
+        let config = pki.server();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            let connect = read_head(&mut tcp);
+            assert!(
+                connect.starts_with(b"CONNECT "),
+                "the tunnel is asked first"
+            );
+            tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                .expect("the tunnel");
+            // The target's TLS completes late, but well inside the dial's one open bound.
+            std::thread::sleep(LATE);
+            let mut tls = rustls::ServerConnection::new(config).expect("a session");
+            {
+                let mut secure = rustls::Stream::new(&mut tls, &mut tcp);
+                assert_eq!(read_head(&mut secure), REQUEST);
+                secure.write_all(b"after-connect").expect("the body");
+                secure.flush().expect("flushed");
+            }
+            send_close_notify(&mut tls, &mut tcp);
+        });
+        let start = Instant::now();
+        let mut conn = dial(
+            &format!("https://localhost:{}/", target.port()),
+            proxy,
+            Some(pki.client()),
+            OPEN,
+            Some(tunnel(proxy, target)),
+        );
+        assert!(
+            conn.open_deadline.is_some(),
+            "the open deadline is armed at the dial"
+        );
+        let noop = &mut Context::from_waker(Waker::noop());
+        while conn.phase != Phase::Handshaking {
+            assert!(
+                conn.poll_flushed(noop).is_pending(),
+                "nothing opens before the tunnel"
+            );
+            assert!(
+                start.elapsed() < LATE,
+                "the proxy answered the CONNECT at once"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            conn.open_deadline.is_some(),
+            "the open tunnel does not clear the dial's one bound"
+        );
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("TLS finished late keeps the remaining budget");
+        assert!(start.elapsed() >= LATE, "the target's TLS was late");
+        assert!(
+            conn.open_deadline.is_none(),
+            "cleared at the finished handshake"
+        );
+        framed(&mut conn, answer_by_close);
+        let stream = sent(&mut conn).await;
+        let mut buf = [0_u8; 64];
+        let body = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the body arrives");
+        assert_eq!(&buf[..body.len], b"after-connect");
+        let ended = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the answer ends");
+        assert_eq!(ended.kind, PieceKind::Completion);
+        assert_eq!(conn.cause(), None);
+        far.join().expect("the far end");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unanswered_connect_still_has_its_own_bound() {
+        const OPEN: Duration = Duration::from_secs(1);
+        let pki = pki();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the proxy");
+        let proxy = listener.local_addr().expect("its address");
+        let (target_listener, target) = untouched();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            let connect = read_head(&mut tcp);
+            assert!(connect.starts_with(b"CONNECT "), "the tunnel is asked");
+            // Never answered.
+            hold(tcp);
+        });
+        let start = Instant::now();
+        let mut conn = dial(
+            &format!("https://localhost:{}/", target.port()),
+            proxy,
+            Some(pki.client()),
+            OPEN,
+            Some(tunnel(proxy, target)),
+        );
+        let failure = until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect_err("an unanswered CONNECT fails the dial");
+        assert!(start.elapsed() >= OPEN, "not before the open deadline");
+        assert_eq!(failure.cause.stage, stage::PROXY, "{failure}");
+        assert!(failure.cause.text.contains("open deadline"), "{failure}");
+        assert_eq!(conn.cause().map(|cause| cause.stage), Some(stage::PROXY));
+        assert!(conn.session.is_none(), "no framing began");
+        assert!(
+            target_listener.accept().is_err(),
+            "nothing reached the target"
+        );
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_buffered_connect_reply_cannot_erase_an_expired_stage_bound() {
+        const OPEN: Duration = Duration::from_secs(1);
+        let pki = pki();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the proxy");
+        let proxy = listener.local_addr().expect("its address");
+        let (target_listener, target) = untouched();
+        let (seen, observed) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let (wrote, written) = mpsc::channel::<()>();
+        let far = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().expect("the dial");
+            let connect = read_head(&mut tcp);
+            assert!(connect.starts_with(b"CONNECT "), "the tunnel is asked");
+            seen.send(()).expect("the test waits");
+            released.recv().expect("the test releases the answer");
+            tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n")
+                .expect("the tunnel's answer");
+            wrote.send(()).expect("the test waits");
+            hold(tcp);
+        });
+        let start = Instant::now();
+        let mut conn = dial(
+            &format!("https://localhost:{}/", target.port()),
+            proxy,
+            Some(pki.client()),
+            OPEN,
+            Some(tunnel(proxy, target)),
+        );
+        let noop = &mut Context::from_waker(Waker::noop());
+        loop {
+            assert!(
+                conn.poll_flushed(noop).is_pending(),
+                "the proxy's 200 is still held"
+            );
+            if observed.recv_timeout(Duration::from_millis(5)).is_ok() {
+                break;
+            }
+            assert!(
+                start.elapsed() < OPEN,
+                "the CONNECT reached the proxy at once"
+            );
+        }
+        release.send(()).expect("the proxy waits");
+        written
+            .recv_timeout(HANG)
+            .expect("the 200 is on the socket");
+        tokio::time::sleep_until(tokio::time::Instant::from_std(
+            start + OPEN + Duration::from_millis(100),
+        ))
+        .await;
+        let failure = until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect_err("a 200 read after the bound opens no tunnel");
+        assert_eq!(failure.cause.stage, stage::PROXY, "{failure}");
+        assert!(failure.cause.text.contains("open deadline"), "{failure}");
+        assert_ne!(
+            conn.phase,
+            Phase::Handshaking,
+            "the buffered 200 moved nothing"
+        );
+        assert!(conn.session.is_none(), "no framing began");
+        assert!(
+            target_listener.accept().is_err(),
+            "nothing reached the target"
+        );
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn drive_reads_clock_once() {
+        let (addr, far) = plain_far_end(|mut tcp| {
+            tcp.write_all(b"first").expect("the answer");
+            hold(tcp);
+        });
+        let _ = reads::take();
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        assert_eq!(reads::take(), 1, "the dial is one operation: one reading");
+        let mut drives = Drives::default();
+        drives
+            .until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        assert!(
+            drives.reads > 0,
+            "the race was read against the clock: {drives:?}"
+        );
+        framed(&mut conn, answer_by_close);
+        let mut head = Some(head());
+        let stream = drives
+            .until(|cx| conn.poll_send_head(cx, &mut head, false))
+            .await
+            .expect("the head goes");
+        let mut buf = [0_u8; 64];
+        let body = drives
+            .until(|cx| conn.poll_read(cx, stream, &mut buf))
+            .await
+            .expect("the answer arrives");
+        assert_eq!(&buf[..body.len], b"first");
+        assert!(drives.drives > 2, "the exchange was driven: {drives:?}");
+        assert_eq!(
+            drives.most, 1,
+            "every drive of the exchange read the clock at most once: {drives:?}"
+        );
+        let calm = drives.one(|| conn.poll_ready(&mut Context::from_waker(Waker::noop()), stream));
+        assert!(!calm, "nothing more has arrived");
+        conn.reset(stream);
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn every_crossing_of_one_operation_states_one_reading_and_a_later_operation_a_later_one()
+    {
+        let (addr, far) = plain_far_end(|mut tcp| {
+            tcp.write_all(b"answer").expect("the answer");
+            hold(tcp);
+        });
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        framed(&mut conn, counting);
+        let noop = &mut Context::from_waker(Waker::noop());
+        let mut head = Some(head());
+        let crossed = CROSSINGS.load(Ordering::SeqCst);
+        let _ = reads::take();
+        let Poll::Ready(Ok(stream)) = conn.poll_send_head(noop, &mut head, false) else {
+            panic!("an open connection sends its head in one drive");
+        };
+        let read = reads::take();
+        let crossed = CROSSINGS.load(Ordering::SeqCst) - crossed;
+        assert!(
+            crossed >= 2,
+            "the head and its end crossed in the one drive: {crossed}"
+        );
+        assert_eq!(read, 1, "{crossed} crossings of one drive, one reading");
+        let first = conn.session.as_ref().expect("the session").stated_now();
+        std::thread::sleep(Duration::from_millis(2));
+        let mut drives = Drives::default();
+        let mut buf = [0_u8; 64];
+        let body = drives
+            .until(|cx| conn.poll_read(cx, stream, &mut buf))
+            .await
+            .expect("the answer arrives");
+        assert_eq!(&buf[..body.len], b"answer");
+        assert_eq!(drives.most, 1, "each later drive, one reading: {drives:?}");
+        let later = conn.session.as_ref().expect("the session").stated_now();
+        assert!(
+            later > first,
+            "the later operation (the ingest) states a later reading than the first"
+        );
+        conn.reset(stream);
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deadline_armed_mid_drive_still_fires() {
+        let (addr, far) = plain_far_end(hold);
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        framed(&mut conn, waking);
+        let timers = TIMERS.load(Ordering::SeqCst);
+        let start = Instant::now();
+        // The framer's timer is armed inside the drive that sends the head.
+        let stream = sent(&mut conn).await;
+        assert!(conn.wake.is_some(), "the drive armed the framer's timer");
+        let mut buf = [0_u8; 64];
+        let fired = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect_err("the timer fires and the framer resets the stream");
+        let took = start.elapsed();
+        assert!(fired.cause.text.contains("reset"), "{fired}");
+        assert!(took >= WAKE_AFTER, "not before its time: {took:?}");
+        assert!(took < HANG / 2, "at its time, not never: {took:?}");
+        assert!(
+            TIMERS.load(Ordering::SeqCst) > timers,
+            "the timer reached the framer as `timer`"
+        );
+        conn.reset(stream);
+        drop(conn);
+        far.join().expect("the far end");
+    }
+
+    /// The head of a 204 with no field left: H_STATUS only.
+    fn no_content_head() -> &'static [u8] {
+        static HEAD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        HEAD.get_or_init(|| {
+            records(|w| {
+                w.put_pod(tag::H_STATUS, &U32Rec { value: 204, _r: 0 })
+                    .expect("the status record");
+            })
+        })
+    }
+
+    /// [`answer_by_close`], except that the far end's first bytes are a whole answer that also ends the
+    /// session, as the http image answers a `204` that says `connection: close`: STREAM_HEAD under
+    /// SH_END_STREAM, NO_NEW_STREAMS, then CLOSE, in one answer. Nothing may be called on the session after it.
+    fn closing_after_its_answer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Ingest(bytes) if !bytes.is_empty() => {
+                sink(TransportOut::StreamHead {
+                    stream: 1,
+                    end_stream: true,
+                    head: Records::new(no_content_head()),
+                });
+                sink(TransportOut::NoNewStreams);
+                sink(TransportOut::Close { abort: false });
+            }
+            other => answer_by_close(other, sink),
+        }
+    }
+
+    /// P095-32 (A:95, the product fault under it): a session that ends with its answer (CLOSE) is called no
+    /// more, so the far end's end of the connection, read after it, is not handed to it: the answer the CLOSE
+    /// came with is read whole (its one empty Fields piece with the status, then its completion), never failed
+    /// as a call on a session that is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_whose_session_closes_with_it_is_read_whole_past_the_far_ends_close() {
+        let (addr, far) = plain_far_end(|mut tcp| {
+            tcp.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .expect("the answer");
+            tcp.flush().expect("flushed");
+            // The far end closes at once: its end follows the answer on the carrier.
+        });
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        framed(&mut conn, closing_after_its_answer);
+        let stream = sent(&mut conn).await;
+        // The answer and the far end's end are both on the carrier before the first read.
+        far.join().expect("the far end");
+        let mut buf = [0_u8; 64];
+        let head = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the head the session closed with is read");
+        assert_eq!(
+            (head.kind, head.status_code, head.len),
+            (PieceKind::Fields, Some(204), 0),
+            "one empty Fields piece with its status"
+        );
+        let end = piece(&mut conn, stream, &mut buf)
+            .await
+            .expect("the answer completes");
+        assert_eq!(end.kind, PieceKind::Completion);
+        assert_eq!(conn.cause(), None, "nothing failed");
+        assert!(!conn.live(), "a closed session carries no other exchange");
+        assert!(!conn.reusable(), "and is never lent");
+    }
 }

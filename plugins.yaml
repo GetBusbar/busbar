@@ -12,6 +12,10 @@
 #   release_gate / gate: historical release-check metadata.
 #
 # Optional fields:
+#   vocabulary:    the concept words this plugin owns (its root term, resource kinds, units, protocol, vendor
+#                  and dialect words), inline list. Core may not name them (busbar-ci-checks core-scan S2/S3:
+#                  core speaks only the 7 kinds). Every plane entry has one; no word is claimed twice or is
+#                  a kind name or a core word (fleet-manifest).
 #   checkout_dir:  local sibling/checkout directory name when it differs from `repo`
 #                  (no entry needs it today; kept for the next repo rename)
 #   checkout_ref: git ref used by registry consumers [dev].
@@ -169,6 +173,7 @@ plugins:
   - repo: busbar-store-mysql
     kind: store
     alias: mysql
+    vocabulary: [mysql]
     crate: busbar-store-mysql-plugin
     version_line: "1.0"
     service: mysql
@@ -183,6 +188,7 @@ plugins:
   - repo: busbar-store-postgres
     kind: store
     alias: postgres
+    vocabulary: [postgres]
     crate: busbar-store-postgres-plugin
     version_line: "1.0"
     service: postgres
@@ -195,6 +201,7 @@ plugins:
   - repo: busbar-store-sqlite
     kind: store
     alias: sqlite
+    vocabulary: [sqlite]
     crate: busbar-store-sqlite-plugin
     version_line: "1.0"
     service: none
@@ -209,6 +216,7 @@ plugins:
   - repo: busbar-store-valkey
     kind: store
     alias: valkey
+    vocabulary: [valkey]
     crate: busbar-store-valkey-plugin
     version_line: "1.0"
     service: valkey
@@ -224,6 +232,7 @@ plugins:
   - repo: busbar-secret-vault
     kind: secret
     alias: vault
+    vocabulary: [vault]
     crate: busbar-secret-vault-plugin
     version_line: "1.0"
     service: vault
@@ -266,6 +275,7 @@ plugins:
   - repo: busbar-auth-oidc
     kind: auth
     alias: oidc
+    vocabulary: [oidc]
     crate: busbar-auth-oidc-plugin
     version_line: "1.0"
     service: none
@@ -281,6 +291,7 @@ plugins:
   - repo: busbar-auth-github
     kind: auth
     alias: github
+    vocabulary: [github]
     crate: busbar-auth-github-plugin
     version_line: "1.0"
     service: none
@@ -295,6 +306,7 @@ plugins:
   - repo: busbar-auth-ldap
     kind: auth
     alias: ldap
+    vocabulary: [ldap]
     crate: busbar-auth-ldap-plugin
     version_line: "1.0"
     service: none
@@ -310,6 +322,7 @@ plugins:
   - repo: busbar-auth-admin-tokens
     kind: auth
     alias: admin-tokens
+    vocabulary: [admin-token, admin-tokens]
     crate: busbar-auth-admin-tokens-plugin
     version_line: "1.0"
     service: none
@@ -324,6 +337,7 @@ plugins:
   - repo: busbar-hook-webrequest
     kind: hook
     alias: webrequest
+    vocabulary: [webrequest]
     crate: busbar-hook-webrequest-plugin
     version_line: "1.0"
     service: none
@@ -351,6 +365,7 @@ plugins:
   - repo: busbar-export-otlp
     kind: export
     alias: otlp
+    vocabulary: [otlp]
     crate: busbar-export-otlp-plugin
     version_line: "1.0"
     service: none
@@ -364,6 +379,7 @@ plugins:
   - repo: busbar-export-prometheus
     kind: export
     alias: prometheus
+    vocabulary: [prometheus]
     crate: busbar-export-prometheus-plugin
     version_line: "1.0"
     service: none
@@ -397,6 +413,7 @@ plugins:
       constant: "PROVIDER_KEYS"
       sha256: "c92729b4811679bdebaae40e60d02df6adb32247803ae15f85d9652a1bf952f5"
     alias: llm
+    vocabulary: [llm, pool, pools, model, models, dialect, dialects, chat, completions, embedding, embeddings, token_input, token_output, token_cache, anthropic, openai, gemini, bedrock]
     crate: busbar-plane-llm-plugin
     version_line: "1.0"
     service: none
@@ -411,6 +428,7 @@ plugins:
   - repo: busbar-plane-mcp
     kind: plane
     alias: mcp
+    vocabulary: [mcp, tools, tool]
     crate: busbar-plane-mcp-plugin
     version_line: "1.0"
     service: none
@@ -426,6 +444,7 @@ plugins:
   - repo: busbar-plane-a2a
     kind: plane
     alias: a2a
+    vocabulary: [a2a, agents, agent, card]
     crate: busbar-plane-a2a-plugin
     version_line: "1.0"
     service: none
@@ -442,6 +461,7 @@ plugins:
   - repo: busbar-plane-streaming
     kind: plane
     alias: streaming
+    vocabulary: [streaming, streams, realtime, voice, sdp, ice, twilio]
     crate: busbar-plane-streaming-plugin
     version_line: "1.0"
     service: none
@@ -458,6 +478,7 @@ plugins:
   - repo: busbar-plane-decisions
     kind: plane
     alias: decisions
+    vocabulary: [decisions]
     crate: busbar-plane-decisions-plugin
     version_line: "1.0"
     service: none
@@ -485,6 +506,7 @@ plugins:
   - repo: busbar-transport-ws
     kind: transport
     alias: ws
+    vocabulary: [websocket]
     crate: busbar-transport-ws-plugin
     version_line: "1.0"
     service: none
@@ -507,6 +529,7 @@ plugins:
   - repo: busbar-transport-grpc
     kind: transport
     alias: grpc
+    vocabulary: [grpc]
     crate: busbar-transport-grpc-plugin
     version_line: "1.0"
     service: none
@@ -521,6 +544,7 @@ plugins:
   - repo: busbar-transport-webrtc
     kind: transport
     alias: webrtc
+    vocabulary: [webrtc]
     crate: busbar-transport-webrtc-plugin
     version_line: "1.0"
     service: none
@@ -534,6 +558,7 @@ plugins:
   - repo: busbar-hook-complexity
     kind: hook
     alias: complexity
+    vocabulary: [complexity]
     crate: busbar-hook-complexity-plugin
     version_line: "1.6"
     service: none
@@ -546,6 +571,7 @@ plugins:
   - repo: busbar-hook-ranking
     kind: hook
     alias: ranking
+    vocabulary: [ranking]
     crate: busbar-hook-ranking-plugin
     version_line: "1.0"
     service: none
@@ -574,6 +600,7 @@ plugins:
   - repo: busbar-auth-webhook-signature
     kind: auth
     alias: webhook-signature
+    vocabulary: [webhook-signature, standard-webhooks, whsec]
     crate: busbar-auth-webhook-signature-plugin
     version_line: "1.0"
     service: none
@@ -590,6 +617,7 @@ plugins:
   - repo: busbar-auth-header
     kind: auth
     alias: header
+    vocabulary: [x-api-key, x-goog]
     crate: busbar-auth-header-plugin
     version_line: "1.0"
     service: none
@@ -607,6 +635,7 @@ plugins:
   - repo: busbar-auth-sigv4
     kind: auth
     alias: sigv4
+    vocabulary: [sigv4]
     crate: busbar-auth-sigv4-plugin
     version_line: "1.0"
     service: none
@@ -625,6 +654,7 @@ plugins:
   - repo: busbar-auth-oauth
     kind: auth
     alias: oauth
+    vocabulary: [oauth, dpop, cimd]
     crate: busbar-auth-oauth-plugin
     version_line: "1.0"
     service: none

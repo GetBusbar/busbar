@@ -68,7 +68,7 @@ fn a_1_5_token_is_refused_with_the_settings_remedy_by_actual_validate() {
     // ADMIN-TOKEN-MIGRATE: a 1.5 `token:` on a definition that is not the operator credential's
     // is refused, naming the definition; the never-set variable is never read.
     let misplaced = refusal_of(serde_json::json!({
-        "listen": "127.0.0.1:8080", "providers": {}, "models": {},
+        "listen": "127.0.0.1:8080", "providers": {},
         "identity-providers": {
             "oracle-keys": { "module": "keys", "token": { "env": "BUSBAR_TEST_NEVER_SET_ORACLE_UNUSED_TOKEN" } }
         },
@@ -87,7 +87,7 @@ fn a_1_5_token_is_refused_with_the_settings_remedy_by_actual_validate() {
     // ADMIN-TOKEN-MIGRATE: a 1.5 `token:` on the operator credential is refused with its remedy,
     // the 1.6 `settings: {sha256: ..}` form, before any secret is resolved.
     let mut operator = serde_json::json!({
-        "listen": "127.0.0.1:8080", "providers": {}, "models": {},
+        "listen": "127.0.0.1:8080", "providers": {},
         "identity-providers": {},
         "auth": { "chain": [] },
         "store": { "module": module, "settings": settings },
@@ -106,5 +106,40 @@ fn a_1_5_token_is_refused_with_the_settings_remedy_by_actual_validate() {
     assert!(
         !refused.contains("BUSBAR_TEST_NEVER_SET_ADMIN_TOKEN"),
         "the refusal is the token: remedy, not an unresolved secret; got: {refused}"
+    );
+}
+
+/// OP-X2 (moved from the secret-file plugin's tests: it exercises core's config validation, not the plugin): a
+/// provider credential that names the file secret module with an empty `settings.path` is refused by validate,
+/// and the refusal names the field, the module and the non-empty rule.
+#[test]
+fn validate_rejects_an_empty_canonical_file_secret_ref() {
+    use crate::distribution::config_validation_application::{
+        make_provider, make_root_cfg, proto_a, validate,
+    };
+    use std::collections::HashMap;
+    // Bind the linked operator (judged from the claims the root install publishes, so install first): the
+    // fixture's default admin chain resolves, so validate reaches the provider credential instead of
+    // stopping at the missing admin credential (BUSBAR-3115).
+    crate::dist_root_install::install();
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    let empty_file: config::SecretRef =
+        busbar_contract::yaml::from_str("{ module: file, settings: { path: \"\" } }")
+            .expect("canonical empty-path file ref deserializes");
+    let mut providers = HashMap::new();
+    let mut provider = make_provider(proto_a(), "https://api.acme.example.com", "IGNORED");
+    provider.api_key = empty_file;
+    providers.insert("acme".to_string(), provider);
+    let mut cfg = make_root_cfg(providers);
+    // The grammar a real read has: the linked secret images' declared words (core names no module; the
+    // image that answers `file` declares its own required setting).
+    cfg.grammar =
+        busbar_kernel::config::GrammarField::bound(crate::root::boot::axis_test_grammar());
+    let errs = validate(&cfg).expect_err("an empty canonical file path must fail validation");
+    assert!(
+        errs.iter().any(|e| e.contains("providers.acme.api_key")
+            && e.contains("'file'")
+            && e.to_lowercase().contains("non-empty")),
+        "expected a non-empty settings.path error naming providers.acme.api_key; got: {errs:?}"
     );
 }

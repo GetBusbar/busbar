@@ -566,7 +566,7 @@ impl SocketTargets {
         cx: &Caller<'_>,
         id: u64,
         tls: TlsMode<'_>,
-    ) -> Result<(u64, Vec<u8>), NeedErr> {
+    ) -> Result<(u64, Vec<u8>, Box<[u8]>), NeedErr> {
         let deadline = self.deadline(cx, self.limits.connect)?;
         let mut lease = self.take(cx, id)?;
         let conn = lease.conn.take().ok_or(NeedErr::Closed)?;
@@ -600,6 +600,20 @@ impl SocketTargets {
             config.ok_or(NeedErr::Tls)?,
         )
         .await?;
+        let binding = match &wire {
+            Wire::Tls(tls) => tls
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(<[_]>::first)
+                .map(|leaf| {
+                    Box::<[u8]>::from(&*busbar_core_connector::tls::client::end_point_binding(
+                        leaf.as_ref(),
+                    ))
+                })
+                .ok_or(NeedErr::Tls)?,
+            Wire::Plain(_) => return Err(NeedErr::Tls),
+        };
         lease.conn = Some(Connection {
             wire,
             key: conn.key,
@@ -608,7 +622,7 @@ impl SocketTargets {
             flags,
         });
         lease.commit()?;
-        Ok((flags, alpn))
+        Ok((flags, alpn, binding))
     }
     pub(crate) fn close(&self, cx: &Caller<'_>, id: u64, reusable: bool) {
         let mut s = lock(&self.state);

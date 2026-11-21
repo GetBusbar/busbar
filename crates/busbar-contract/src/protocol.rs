@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Shared stateless framing helpers and established error/media vocabulary.
-//! LLM dialect declarations and codecs live in their owning plane.
+//! Wire-dialect declarations and codecs live in their owning plane.
 
 use zeroize::Zeroize;
 

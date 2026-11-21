@@ -598,7 +598,7 @@ pub(crate) async fn get_admin_auth(State(handle): State<Arc<AppHandle>>) -> Resp
 /// The query parameters that select a usage SERIES (range mode). With none of them, `/usage` is the
 /// single-day read.
 const USAGE_SERIES_PARAMS: [&str; 11] = [
-    "from", "to", "group_by", "key", "group", "model", "provider", "kind", "instance", "cursor",
+    "from", "to", "group_by", "key", "group", "member", "provider", "kind", "instance", "cursor",
     "limit",
 ];
 
@@ -664,7 +664,7 @@ async fn get_usage_series(
                 Some(dim) => group_by.push(dim),
                 None => {
                     return bad(format!(
-                        "invalid `group_by`: `{name}` is not one of key, group, model, provider, kind, instance, bucket"
+                        "invalid `group_by`: `{name}` is not one of key, group, member, provider, kind, instance, bucket"
                     ))
                 }
             }
@@ -675,7 +675,7 @@ async fn get_usage_series(
     let filters = [
         ("key", UsageDim::Key),
         ("group", UsageDim::Group),
-        ("model", UsageDim::Model),
+        ("member", UsageDim::Member),
         ("provider", UsageDim::Provider),
         ("kind", UsageDim::Kind),
         ("instance", UsageDim::Instance),
@@ -686,7 +686,7 @@ async fn get_usage_series(
     let digest = cursor::filter_digest(
         q,
         &[
-            "from", "to", "window", "group_by", "key", "group", "model", "provider", "kind",
+            "from", "to", "window", "group_by", "key", "group", "member", "provider", "kind",
             "instance", "as_of",
         ],
     );
@@ -867,8 +867,10 @@ pub(crate) async fn register_hook(
     let cfg = req.config;
 
     let txn_name = name.clone();
+    let origin = format!("hook.register by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
+        refuse_locked_hook_write(current)?;
 
         if current.base_hook_names.contains(&txn_name) {
             return Err(base_owned("hook", &txn_name));
@@ -878,34 +880,32 @@ pub(crate) async fn register_hook(
         }
 
         let existed = current.hook_registry.contains_key(&txn_name);
-
-        let snapshot = current.clone();
-        Ok(txn.read_store(move || {
-            let installed = Arc::new(build_with_hook(&snapshot, &txn_name, cfg)?);
-
-            let p = installed.clone();
-            Ok(Outcome::commit_async(
-                installed.clone(),
-                async move {
-                    busbar_kernel::config::overlay::persist_async(
-                        p.overlay_path.as_deref(),
-                        &p.hook_registry,
-                        &p.global_hooks,
-                        None,
-                        Some(&txn_name),
-                        &p.base_hook_names,
+        let surface = build_with_hook(current, &txn_name, cfg)?;
+        Ok(hook_generation(
+            current.clone(),
+            surface,
+            Some(txn_name.clone()),
+            "hook.register",
+            origin,
+            move |p| async move {
+                busbar_kernel::config::overlay::persist_async(
+                    p.overlay_path.as_deref(),
+                    &p.hook_registry,
+                    &p.global_hooks,
+                    None,
+                    Some(&txn_name),
+                    &p.base_hook_names,
+                )
+                .await
+                .map_err(|e| {
+                    format!(
+                        "hook persistence to the overlay was not confirmed: {e}; \
+                         the running engine is unaffected"
                     )
-                    .await
-                    .map_err(|e| {
-                        format!(
-                            "hook persistence to the overlay was not confirmed: {e}; \
-                             the running engine is unaffected"
-                        )
-                    })
-                },
-                (installed, existed),
-            ))
-        }))
+                })
+            },
+            move |installed| (installed, existed),
+        ))
     })
     .await;
     match out {
@@ -944,8 +944,10 @@ pub(crate) async fn put_hook(
     let resource = format!("hook:{name}");
     let cfg = req.config;
     let txn_name = name.clone();
+    let origin = format!("hook.replace by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
+        refuse_locked_hook_write(current)?;
         if !current.hook_registry.contains_key(&txn_name) {
             return Err(AdminError::not_found(format!("hook `{txn_name}`")));
         }
@@ -956,33 +958,32 @@ pub(crate) async fn put_hook(
             return Err(e);
         }
 
-        let snapshot = current.clone();
-        Ok(txn.store_write_async(async move {
-            let installed = Arc::new(build_with_hook(&snapshot, &txn_name, cfg)?);
-
-            let p = installed.clone();
-            Ok(Outcome::commit_async(
-                installed.clone(),
-                async move {
-                    busbar_kernel::config::overlay::persist_async(
-                        p.overlay_path.as_deref(),
-                        &p.hook_registry,
-                        &p.global_hooks,
-                        None,
-                        Some(&txn_name),
-                        &p.base_hook_names,
+        let surface = build_with_hook(current, &txn_name, cfg)?;
+        Ok(hook_generation(
+            current.clone(),
+            surface,
+            Some(txn_name.clone()),
+            "hook.replace",
+            origin,
+            move |p| async move {
+                busbar_kernel::config::overlay::persist_async(
+                    p.overlay_path.as_deref(),
+                    &p.hook_registry,
+                    &p.global_hooks,
+                    None,
+                    Some(&txn_name),
+                    &p.base_hook_names,
+                )
+                .await
+                .map_err(|e| {
+                    format!(
+                        "hook persistence to the overlay was not confirmed: {e}; \
+                         the running engine is unaffected"
                     )
-                    .await
-                    .map_err(|e| {
-                        format!(
-                            "hook persistence to the overlay was not confirmed: {e}; \
-                             the running engine is unaffected"
-                        )
-                    })
-                },
-                installed,
-            ))
-        }))
+                })
+            },
+            |installed| installed,
+        ))
     })
     .await;
     match out {
@@ -1013,8 +1014,10 @@ pub(crate) async fn delete_hook(
     let expected = ok_or_respond!(if_match_version(&headers));
     let resource = format!("hook:{name}");
     let txn_name = name.clone();
+    let origin = format!("hook.delete by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
+        refuse_locked_hook_write(current)?;
 
         if !current.hook_registry.contains_key(&txn_name) {
             return Err(AdminError::not_found(format!("hook `{txn_name}`")));
@@ -1028,33 +1031,32 @@ pub(crate) async fn delete_hook(
             return Err(e);
         }
 
-        let snapshot = current.clone();
-        Ok(txn.store_write_async(async move {
-            let installed = Arc::new(build_without_hook(&snapshot, &txn_name)?);
-
-            let p = installed.clone();
-            Ok(Outcome::commit_async(
-                installed.clone(),
-                async move {
-                    busbar_kernel::config::overlay::persist_async(
-                        p.overlay_path.as_deref(),
-                        &p.hook_registry,
-                        &p.global_hooks,
-                        Some(&txn_name),
-                        None,
-                        &p.base_hook_names,
+        let surface = build_without_hook(current, &txn_name)?;
+        Ok(hook_generation(
+            current.clone(),
+            surface,
+            None,
+            "hook.delete",
+            origin,
+            move |p| async move {
+                busbar_kernel::config::overlay::persist_async(
+                    p.overlay_path.as_deref(),
+                    &p.hook_registry,
+                    &p.global_hooks,
+                    Some(&txn_name),
+                    None,
+                    &p.base_hook_names,
+                )
+                .await
+                .map_err(|e| {
+                    format!(
+                        "hook deletion persistence to the overlay was not confirmed: {e}; \
+                         the running engine is unaffected"
                     )
-                    .await
-                    .map_err(|e| {
-                        format!(
-                            "hook deletion persistence to the overlay was not confirmed: {e}; \
-                             the running engine is unaffected"
-                        )
-                    })
-                },
-                installed,
-            ))
-        }))
+                })
+            },
+            |installed| installed,
+        ))
     })
     .await;
     match out {
@@ -1071,7 +1073,118 @@ pub(crate) async fn delete_hook(
     }
 }
 
+/// A locked config.yaml (`config.locked: true`) has no writable Store overlay: every hook write
+/// answers the locked refusal before anything is judged, built or persisted, so it changes nothing.
+fn refuse_locked_hook_write(current: &busbar_kernel::state::App) -> Result<(), AdminError> {
+    if current.overlay_path.is_none() {
+        return Err(AdminError::Validation(
+            busbar_kernel::config::overlay::NO_WRITABLE_OVERLAY_MSG.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Publish a hook change: `surface` is the whole hook registry and global wiring the change leaves
+/// (already judged against the serving App), built as a fresh configuration generation over disk
+/// and the Store overlay ([`build_with_registry`]), persisted by `persist`, then published with its
+/// rate card. A busbar started without config files has no disk base: its candidate is
+/// [`crate::v1::service::ephemeral_hook_candidate`]. A refused build or persist answers its coded
+/// error and publishes nothing.
+fn hook_generation<T, P, Fut, V>(
+    snapshot: Arc<busbar_kernel::state::App>,
+    surface: crate::v1::service::HookSurface,
+    edited: Option<String>,
+    operation: &'static str,
+    origin: String,
+    persist: P,
+    value: V,
+) -> Outcome<T, AdminError>
+where
+    T: Send + 'static,
+    P: FnOnce(Arc<busbar_kernel::state::App>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    V: FnOnce(Arc<busbar_kernel::state::App>) -> T + Send + 'static,
+{
+    Outcome::asynchronous(async move {
+        if snapshot.config_path.is_none() || snapshot.providers_path.is_none() {
+            let installed = Arc::new(crate::v1::service::ephemeral_hook_candidate(
+                &snapshot, surface,
+            )?);
+            let persisted = persist(installed.clone());
+            let value = value(installed.clone());
+            return Ok(Outcome::commit_async(installed, persisted, value));
+        }
+        let (registry, global_hooks) = surface;
+        let (next, rotate, limits) = Box::pin(build_with_registry(
+            &snapshot,
+            registry,
+            global_hooks,
+            operation,
+        ))
+        .await
+        .map_err(|refused| {
+            crate::v1::service::hook_candidate_refusal(edited.as_deref(), refused)
+        })?;
+        let installed = Arc::new(next);
+        let persisted = persist(installed.clone());
+        let value = value(installed.clone());
+        Ok(Outcome::commit_rates_async_then(
+            installed,
+            persisted,
+            limits,
+            origin,
+            async move {
+                if let Some(rotate) = rotate {
+                    rotate.await;
+                }
+                Ok(Outcome::Value(value))
+            },
+        ))
+    })
+}
+
 pub(crate) use busbar_kernel::governance::group_provision::plan_mint_group;
+
+/// Publish a group change: `groups` is the whole tree the change leaves (already judged on a copy
+/// of the serving App), built as a fresh configuration generation over disk and the Store overlay
+/// ([`crate::v1::service::build_with_groups`]), persisted by `persist`, then published with its
+/// rate card. A refused build or persist answers its coded error and publishes nothing.
+fn group_generation<T, P, Fut, V>(
+    snapshot: Arc<busbar_kernel::state::App>,
+    groups: std::collections::BTreeMap<String, busbar_kernel::config::GroupCfg>,
+    operation: &'static str,
+    origin: String,
+    persist: P,
+    value: V,
+) -> Outcome<T, AdminError>
+where
+    T: Send + 'static,
+    P: FnOnce(Arc<busbar_kernel::state::App>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    V: FnOnce(Arc<busbar_kernel::state::App>) -> T + Send + 'static,
+{
+    Outcome::asynchronous(async move {
+        let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_groups(
+            &snapshot, groups, operation,
+        ))
+        .await?;
+        let installed = Arc::new(next);
+        let persisted = persist(installed.clone());
+        let value = value(installed.clone());
+        Ok(Outcome::commit_rates_async_then(
+            installed,
+            persisted,
+            limits,
+            origin,
+            async move {
+                if let Some(rotate) = rotate {
+                    rotate.await;
+                }
+                Ok(Outcome::Value(value))
+            },
+        ))
+    })
+}
 
 pub(crate) async fn register_group(
     State(handle): State<Arc<AppHandle>>,
@@ -1086,6 +1199,7 @@ pub(crate) async fn register_group(
     let resource = format!("group:{name}");
     let cfg = req.config;
     let txn_name = name.clone();
+    let origin = format!("group.create by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
 
@@ -1096,13 +1210,14 @@ pub(crate) async fn register_group(
             return Err(e);
         }
         let existed = current.groups_registry.contains_key(&txn_name);
-        let installed = Arc::new(build_with_group(current, &txn_name, cfg)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            (installed, existed),
+        let groups = build_with_group(current, &txn_name, cfg)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.create",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            move |installed| (installed, existed),
         ))
     })
     .await;
@@ -1141,6 +1256,7 @@ pub(crate) async fn put_group(
     let resource = format!("group:{name}");
     let cfg = req.config;
     let txn_name = name.clone();
+    let origin = format!("group.replace by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if !current.groups_registry.contains_key(&txn_name) {
@@ -1152,13 +1268,14 @@ pub(crate) async fn put_group(
         if let Some(e) = stale_if_match(expected, current.config_version) {
             return Err(e);
         }
-        let installed = Arc::new(build_with_group(current, &txn_name, cfg)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            installed,
+        let groups = build_with_group(current, &txn_name, cfg)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.replace",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            |installed| installed,
         ))
     })
     .await;
@@ -1200,6 +1317,7 @@ pub(crate) async fn patch_group(
     };
     let resource = format!("group:{name}");
     let txn_name = name.clone();
+    let origin = format!("group.patch by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         let Some(existing) = current.groups_registry.get(&txn_name) else {
@@ -1213,13 +1331,14 @@ pub(crate) async fn patch_group(
         }
 
         let merged = req.apply(existing.clone())?;
-        let installed = Arc::new(build_with_group(current, &txn_name, merged)?);
-
-        let p = installed.clone();
-        Ok(txn.commit_async(
-            installed.clone(),
-            async move { persist_group(&p, &txn_name).await },
-            installed,
+        let groups = build_with_group(current, &txn_name, merged)?.groups_registry;
+        Ok(group_generation(
+            current.clone(),
+            groups,
+            "group.patch",
+            origin,
+            move |p| async move { persist_group(&p, &txn_name).await },
+            |installed| installed,
         ))
     })
     .await;
@@ -1251,6 +1370,7 @@ pub(crate) async fn delete_group(
     let expected = ok_or_respond!(if_match_version(&headers));
     let resource = format!("group:{name}");
     let txn_name = name.clone();
+    let origin = format!("group.delete by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if !current.groups_registry.contains_key(&txn_name) {
@@ -1267,12 +1387,13 @@ pub(crate) async fn delete_group(
         let snapshot = current.clone();
         Ok(txn.store_write_async(async move {
             let bound = crate::v1::service::count_keys_bound_to(&snapshot, &txn_name).await?;
-            let installed = Arc::new(build_without_group(&snapshot, &txn_name, bound)?);
-
-            let p = installed.clone();
-            Ok(Outcome::commit_async(
-                installed.clone(),
-                async move {
+            let groups = build_without_group(&snapshot, &txn_name, bound)?.groups_registry;
+            Ok(group_generation(
+                snapshot,
+                groups,
+                "group.delete",
+                origin,
+                move |p| async move {
                     busbar_kernel::config::overlay::persist_groups_async(
                         p.overlay_path.as_deref(),
                         &p.groups_registry,
@@ -1288,7 +1409,7 @@ pub(crate) async fn delete_group(
                         )
                     })
                 },
-                installed,
+                |installed| installed,
             ))
         }))
     })
@@ -1638,10 +1759,11 @@ pub(crate) async fn get_audit(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     use busbar_kernel::audit::auditlog::{AuditQuery, AUDIT_LOG};
+    use busbar_kernel::audit_ring::AuditPosition;
     let filter = cursor::filter_digest(
         &q,
         &[
-            "action", "resource", "order", "severity", "kind", "instance",
+            "action", "resource", "order", "severity", "kind", "instance", "chain",
         ],
     );
     let w = ok_or_respond!(boxed cursor::window(
@@ -1669,6 +1791,10 @@ pub(crate) async fn get_audit(
         Some("asc") => false,
         Some(_) => return invalid("order: expected asc|desc"),
     };
+    let chain = match q.get("chain").map(String::as_str) {
+        Some("") => return invalid("chain: expected a node id or `admin`"),
+        chain => chain,
+    };
     let wait = match q.get("wait") {
         None => 0,
         Some(v) => match v.parse::<u64>() {
@@ -1678,9 +1804,9 @@ pub(crate) async fn get_audit(
     };
     let after = match &w.after {
         None => None,
-        Some(key) => match key.parse::<u64>() {
-            Ok(seq) => Some(seq),
-            Err(_) => {
+        Some(key) => match AuditPosition::parse(key) {
+            Some(at) => Some(at),
+            None => {
                 return err_json_cond(
                     &AdminError::Validation("invalid pagination cursor".into()),
                     Cond::MalformedCursor,
@@ -1706,6 +1832,7 @@ pub(crate) async fn get_audit(
         severity,
         kind: q.get("kind").map(String::as_str),
         instance: q.get("instance").map(String::as_str),
+        chain,
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     let page = loop {
@@ -1714,12 +1841,8 @@ pub(crate) async fn get_audit(
         tokio::pin!(notified);
         notified.as_mut().enable();
         match AUDIT_LOG.list_after_store(&read).await {
-            Err(oldest) => {
-                return cursor::expired(cursor::encode(
-                    "audit",
-                    &filter,
-                    &cursor::numeric_key(oldest),
-                ))
+            Err(restart) => {
+                return cursor::expired(cursor::encode("audit", &filter, &restart.key()))
             }
             Ok(page) if !page.items.is_empty() || descending || wait == 0 => break page,
             Ok(page) => {
@@ -1734,23 +1857,20 @@ pub(crate) async fn get_audit(
         }
     };
     // A list ends with a null cursor. A feed always carries one: past the last row served, or, when
-    // nothing matched, past everything scanned, so the next read neither repeats nor misses a row.
+    // nothing matched, past everything scanned, so the next read never repeats a row.
     let next_cursor = if descending {
         page.truncated
-            .then(|| page.items.last())
+            .then_some(page.last_position.as_ref())
             .flatten()
-            .map(|e| cursor::encode("audit", &filter, &cursor::numeric_key(e.seq)))
+            .map(|at| cursor::encode("audit", &filter, &at.key()))
     } else {
-        let past = match page.items.last() {
-            Some(e) => e.seq,
-            None => page
-                .retained_to
-                .as_deref()
-                .and_then(|seq| seq.parse::<u64>().ok())
-                .or(after)
-                .unwrap_or(0),
-        };
-        Some(cursor::encode("audit", &filter, &cursor::numeric_key(past)))
+        let past = page
+            .last_position
+            .clone()
+            .or_else(|| page.scanned_to.clone())
+            .or_else(|| read.after.clone())
+            .unwrap_or_default();
+        Some(cursor::encode("audit", &filter, &past.key()))
     };
     let mut body = json!(page);
     body["next_cursor"] = json!(next_cursor);
@@ -1926,6 +2046,7 @@ pub(crate) async fn rollback_config(
     let req: RollbackReq = ok_or_respond!(boxed json_body(&body, "rollback"));
     let resource = format!("config:v{}", req.version);
     let want = req.version;
+    let card_origin = format!("config/rollback by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if let Some(e) = stale_if_match(expected, current.config_version) {
@@ -1940,14 +2061,17 @@ pub(crate) async fn rollback_config(
         let snapshot = current.clone();
         let registry = decode_hook_registry(&target.hook_registry)?;
         Ok(txn.store_write_async(async move {
-            let installed = Arc::new(build_with_registry(
+            let (next, gov_rotate, limits) = Box::pin(build_with_registry(
                 &snapshot,
                 registry,
                 target.global_hooks,
-            )?);
+                "config.rollback",
+            ))
+            .await?;
+            let installed = Arc::new(next);
 
             let p = installed.clone();
-            Ok(Outcome::commit_async(
+            Ok(Outcome::commit_rates_async_then(
                 installed.clone(),
                 async move {
                     busbar_kernel::config::overlay::persist_async(
@@ -1966,7 +2090,14 @@ pub(crate) async fn rollback_config(
                         )
                     })
                 },
-                installed,
+                limits,
+                card_origin,
+                async move {
+                    if let Some(rotate) = gov_rotate {
+                        rotate.await;
+                    }
+                    Ok(Outcome::Value(installed))
+                },
             ))
         }))
     })
@@ -1994,6 +2125,7 @@ pub(crate) async fn rollback_config(
 pub(crate) async fn put_auth(
     State(handle): State<Arc<AppHandle>>,
     axum::Extension(principal): axum::Extension<busbar_kernel::auth::AuthPrincipal>,
+    execution: Option<axum::Extension<Arc<busbar_kernel::auth::native_admin::ExecutionAdmission>>>,
     headers: busbar_kernel::inbound::http_projection::AdminHeaders,
     body: axum::body::Bytes,
 ) -> Response {
@@ -2008,9 +2140,30 @@ pub(crate) async fn put_auth(
         }
     };
     let chain = req.admin_auth.clone();
+    // THE LOCK-OUT GUARD, judged before the transaction (a native caller's own verifiers are
+    // asked, which a configuration transaction does not wait on): the candidate is the selected
+    // configuration with the new chain, and the transaction below commits only on that same
+    // version, so the guard's verdict is about the configuration it changes.
+    let judged = handle.load();
+    let survives = req.admin_auth.is_empty() || {
+        let mut candidate = busbar_kernel::state::App::clone(&judged);
+        candidate.admin_chain = req.admin_auth.clone();
+        busbar_kernel::auth::dry_run_admin_scope_for(
+            &candidate,
+            &headers,
+            execution.as_ref().map(|e| e.0.as_ref()),
+        )
+        .await
+        .contains(crate::v1::contract::Scope::Full)
+    };
+    let judged = judged.config_version;
+    let origin = format!("auth.admin_chain_put by {}", principal.actor_id());
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if let Some(e) = stale_if_match(expected, current.config_version) {
+            return Err(e);
+        }
+        if let Some(e) = stale_if_match(Some(judged), current.config_version) {
             return Err(e);
         }
 
@@ -2041,17 +2194,6 @@ pub(crate) async fn put_auth(
         }
         // An empty chain is refused by the kernel's one admission policy (409 conflict) at commit:
         // 1.6.0 has no open admin posture (ADMIN-API-1.6-ONE-MODEL §8.1).
-        let empty = req.admin_auth.is_empty();
-
-        let mut next = (**current).clone();
-        next.config_version = current.config_version.wrapping_add(1);
-        next.admin_chain = req.admin_auth;
-
-
-
-        let survives = empty
-            || busbar_kernel::auth::dry_run_admin_scope(&next, &headers)
-                .contains(crate::v1::contract::Scope::Full);
         if !survives {
             return Err(AdminError::Conflict(
                 "the new admin_auth chain would not grant THIS caller full scope — refusing to lock \
@@ -2061,9 +2203,30 @@ pub(crate) async fn put_auth(
             ));
         }
 
-
-        let installed = Arc::new(next);
-        Ok(txn.live_swap(installed.clone(), installed))
+        // A fresh configuration generation, never a clone of the serving App (its native admin
+        // chains are the serving generation's). Live only: nothing is persisted, so the next
+        // reload or restart returns to disk truth.
+        let snapshot = current.clone();
+        let admin_auth = req.admin_auth;
+        Ok(Outcome::asynchronous(async move {
+            let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_admin_auth(
+                &snapshot, admin_auth,
+            ))
+            .await?;
+            let installed = Arc::new(next);
+            Ok(Outcome::commit_rates_async_then(
+                installed.clone(),
+                std::future::ready(Ok(())),
+                limits,
+                origin,
+                async move {
+                    if let Some(rotate) = rotate {
+                        rotate.await;
+                    }
+                    Ok(Outcome::Value(installed))
+                },
+            ))
+        }))
     })
     .await;
     let installed = match out {
@@ -2621,14 +2784,16 @@ fn merge_root_settings(
         admin_listen,
         admin_tls,
         admin_require_mtls,
-        rate_card,
-        per_request_fee,
         store,
         security,
         limits,
         advanced,
         health,
         routing,
+        // Read from a stored overlay only: a wire request naming either is refused before it is
+        // parsed (`put_config_settings`), so a request never carries one to merge.
+        rate_card: _,
+        per_request_fee: _,
     } = req;
 
     if listen.is_some() {
@@ -2645,12 +2810,6 @@ fn merge_root_settings(
     }
     if admin_require_mtls.is_some() {
         base.admin_require_mtls = admin_require_mtls;
-    }
-    if rate_card.is_some() {
-        base.rate_card = rate_card;
-    }
-    if per_request_fee.is_some() {
-        base.per_request_fee = per_request_fee;
     }
     if store.is_some() {
         base.store = store;
@@ -2678,11 +2837,11 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
         admin_require_mtls,
         store,
 
-        rate_card: _,
-        per_request_fee: _,
         security: _,
         health: _,
         routing: _,
+        rate_card: _,
+        per_request_fee: _,
 
         limits,
         advanced,
@@ -2718,8 +2877,6 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
             tls_handshake_timeout_secs: _,
             request_body_read_timeout_secs: _,
             max_honored_retry_after_secs: _,
-            default_max_tokens: _,
-            reasoning_effort_budgets: _,
         } = limits;
         push(
             upstream_request_timeout_secs.is_some(),
@@ -2744,7 +2901,6 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
             response_headers,
 
             rate_sweep_interval: _,
-            worker_threads: _,
             usage_flush_interval_ms: _,
             wait_for_commit: _,
         } = advanced;
@@ -2876,6 +3032,18 @@ pub(crate) async fn put_config_settings(
     let card_origin = format!("config/settings by {actor}");
     let expected = ok_or_respond!(if_match_version(&headers));
     let raw: serde_json::Value = ok_or_respond!(boxed json_body(&body, "config settings"));
+    // ROOT-TERM-CUT: the card and the request fee are the llm plane's own. A stored overlay may
+    // still hold the 1.5.x root keys (read, and applied to that plane), but none is written again.
+    if let Some(key) = ["rate_card", "per_request_fee"]
+        .into_iter()
+        .find(|key| raw.get(key).is_some())
+    {
+        return err_json(&AdminError::Validation(format!(
+            "`{key}` is no root setting: the rate card and the request fee are the llm plane's \
+             own (`pools.rate_card`, `pools.fees.per_request`); edit them through the \
+             configuration document (`document_patch` on `/pools/rate_card` or `/pools/fees`)"
+        )));
+    }
     let req: busbar_kernel::config::overlay::RootSettings = match serde_json::from_value(raw) {
         Ok(r) => r,
         Err(e) => {
@@ -3125,6 +3293,9 @@ pub(crate) async fn patch_hook_settings(
 
     let current = handle.load();
     let resource = format!("hook:{name}");
+    if let Err(locked) = refuse_locked_hook_write(&current) {
+        return reject("hook.settings", &resource, &actor, &locked);
+    }
     let Some(existing) = current.hook_registry.get(&name) else {
         audit::AUDIT.record_by("hook.settings", &resource, audit::OUTCOME_REJECTED, &actor);
         return err_json(&AdminError::not_found(format!("hook `{name}`")));
@@ -3150,41 +3321,42 @@ pub(crate) async fn patch_hook_settings(
     let expected_version = current.config_version;
 
     let txn_name = name.clone();
+    let origin = format!("hook.settings by {actor}");
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
+        refuse_locked_hook_write(current)?;
         if current.config_version != expected_version {
             return Err(AdminError::Conflict(
                 "config changed during the settings change; retry".to_string(),
             ));
         }
 
-        let snapshot = current.clone();
-        Ok(txn.store_write_async(async move {
-            let installed = Arc::new(build_with_hook(&snapshot, &txn_name, updated)?);
-
-            let p = installed.clone();
-            Ok(Outcome::commit_async(
-                installed.clone(),
-                async move {
-                    busbar_kernel::config::overlay::persist_async(
-                        p.overlay_path.as_deref(),
-                        &p.hook_registry,
-                        &p.global_hooks,
-                        None,
-                        Some(&txn_name),
-                        &p.base_hook_names,
+        let surface = build_with_hook(current, &txn_name, updated)?;
+        Ok(hook_generation(
+            current.clone(),
+            surface,
+            Some(txn_name.clone()),
+            "hook.settings",
+            origin,
+            move |p| async move {
+                busbar_kernel::config::overlay::persist_async(
+                    p.overlay_path.as_deref(),
+                    &p.hook_registry,
+                    &p.global_hooks,
+                    None,
+                    Some(&txn_name),
+                    &p.base_hook_names,
+                )
+                .await
+                .map_err(|e| {
+                    format!(
+                        "hook settings persistence to the overlay was not confirmed: {e}; \
+                         the running engine is unaffected"
                     )
-                    .await
-                    .map_err(|e| {
-                        format!(
-                            "hook settings persistence to the overlay was not confirmed: {e}; \
-                             the running engine is unaffected"
-                        )
-                    })
-                },
-                installed,
-            ))
-        }))
+                })
+            },
+            |installed| installed,
+        ))
     })
     .await;
     match out {
@@ -3432,6 +3604,7 @@ pub(crate) async fn hook_status(
     };
     let desired_version = current.config_version;
     let as_of = busbar_kernel::store::now();
+    let metrics = hook_status_metrics(&busbar_kernel::export::hook_families(&current), &name);
     let body = json!({
             "name": name,
             "desired": {
@@ -3442,14 +3615,88 @@ pub(crate) async fn hook_status(
             "drift": serde_json::Value::Null,
             // Invariantly an array: no drift is KNOWN here, so the list is empty rather than absent.
             "drift_keys": [],
-            // `metrics` is INVARIANTLY an array — `[]` here (not `{}`) so a strict consumer decoding
-            // it as an array never has to special-case the no-status branch.
-            "metrics": [],
+            // `metrics` is INVARIANTLY an array: what the hook reported through its declared METRIC
+            // records (D_METRIC), as core's recorder holds them for this instance; `[]` when it
+            // declared or reported none.
+            "metrics": metrics,
             "as_of": as_of,
             "source": "live",
-            "note": "hook status is not read: the native hook bindings report no status",
+            "note": "the native hook echoes no running settings; metrics are core's record of what it reported",
     });
     ok_json(StatusCode::OK, &body)
+}
+
+/// The `metrics` of `GET /hooks/{name}/status`: every sample the hooks scope serves for the instance `name`, as
+/// `{name, type, value, labels}` (labels without core's `kind` and `instance`, which the path already states).
+fn hook_status_metrics(
+    families: &[busbar_contract::export_calls::Family],
+    name: &str,
+) -> Vec<serde_json::Value> {
+    families
+        .iter()
+        .flat_map(|family| family.samples.iter().map(move |sample| (family, sample)))
+        .filter(|(_, sample)| {
+            sample
+                .labels
+                .iter()
+                .any(|(key, value)| key == "instance" && value == name)
+        })
+        .map(|(family, sample)| {
+            let labels: serde_json::Map<String, serde_json::Value> = sample
+                .labels
+                .iter()
+                .filter(|(key, _)| key != "kind" && key != "instance")
+                .map(|(key, value)| (key.clone(), json!(value)))
+                .collect();
+            let value = sample
+                .value
+                .parse::<f64>()
+                .map_or_else(|_| json!(sample.value), |v| json!(v));
+            json!({
+                "name": sample.name,
+                "type": busbar_contract::export_calls::type_word(family.kind),
+                "value": value,
+                "labels": labels,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod hook_status_metrics_tests {
+    use busbar_contract::export_calls::codes::SCRAPE_KIND_COUNTER;
+    use busbar_contract::export_calls::{Family, Sample};
+
+    /// HOOK-NATIVE-STATUS (#456): the status of a hook carries exactly its own reported samples.
+    #[test]
+    fn a_hooks_status_metrics_are_its_own_reported_samples() {
+        let sample = |instance: &str, value: &str| Sample {
+            name: "ranked_total".into(),
+            labels: vec![
+                ("kind".into(), "hook".into()),
+                ("instance".into(), instance.into()),
+                ("tier".into(), "gold".into()),
+            ],
+            value: value.into(),
+        };
+        let families = [Family {
+            name: "ranked_total".into(),
+            help: None,
+            unit: None,
+            kind: SCRAPE_KIND_COUNTER,
+            samples: vec![sample("ranker", "2"), sample("other", "9")],
+        }];
+        assert_eq!(
+            super::hook_status_metrics(&families, "ranker"),
+            vec![serde_json::json!({
+                "name": "ranked_total",
+                "type": "counter",
+                "value": 2.0,
+                "labels": {"tier": "gold"},
+            })]
+        );
+        assert!(super::hook_status_metrics(&families, "absent").is_empty());
+    }
 }
 
 #[cfg(feature = "openapi-schema")]
@@ -3477,7 +3724,7 @@ pub(crate) const V1_GET_PATHS: &[(&str, &str)] = &[
     ),
     (
         "/usage",
-        "Metering: current UTC-day bucket ({window, as_of, currency, total, by_model, by_key}), raw token split + derived spend_micros",
+        "Metering: current UTC-day bucket ({window, as_of, currency, total, by_member, by_key}), raw class counts + derived spend_micros",
     ),
     (
         "/config",
@@ -3884,14 +4131,14 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/config/settings"),
         json!({
             "get": {
-                "summary": "Read the API-set single-value config overlay (root section: listen/tls/rate_card/store/security/limits/…), only the operator's overrides; base config.yaml stands for the rest",
+                "summary": "Read the API-set single-value config overlay (root section: listen/tls/store/security/limits/…), only the operator's overrides; base config.yaml stands for the rest",
                 "security": [{"bearerAuth": []}],
                 RESPONSES_KEY: {
                     "200": {"description": "`{applied:false, config_version, settings}` (settings = the current root overrides)"},
                 }
             },
             "put": {
-                "summary": "SET any single-value config section durably (1.5.0 full-config coverage): partial RootSettings merged onto the overlay, re-resolved + validated, swapped in. rate_card/per_request_fee/security/limits/… go live; listen/tls/admin_listen/admin_tls/admin_require_mtls/store are stored + flagged restart-to-apply (bound once at start / store reused across a hot reload). NEVER writes config.yaml",
+                "summary": "SET any single-value config section durably (1.5.0 full-config coverage): partial RootSettings merged onto the overlay, re-resolved + validated, swapped in. security/limits/… go live; listen/tls/admin_listen/admin_tls/admin_require_mtls/store are stored + flagged restart-to-apply (bound once at start / store reused across a hot reload). NEVER writes config.yaml",
                 "security": [{"bearerAuth": []}],
                 RESPONSES_KEY: {
                     "200": {"description": "`{applied:true, config_version, settings, reload_to_apply, note}`"},
@@ -4211,6 +4458,11 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 (
                     "wait",
                     "Seconds (0..30) to hold an `order=asc` read open for the next row when none is ready",
+                    false,
+                ),
+                (
+                    "chain",
+                    "Read one chain only (a node id, or `admin` for the single chain from before per-node chains), in `seq` order. Without it the read is the fleet view: every node's chain merged by time",
                     false,
                 ),
             ],

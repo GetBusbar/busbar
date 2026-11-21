@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use busbar_kernel_ledger::cost::{
-    self as ledger_cost, Author, CardEntryDraft, EntryKey, History, LaneClass, LedgerEntry,
-    MoneyError, RateCard,
+    self as ledger_cost, Author, EntryKey, History, LaneClass, LedgerEntry, MoneyError,
+    PriceEntryDraft, RateCard,
 };
 
 const LANE: &str = "gpt-4o";
@@ -85,12 +85,13 @@ fn ledger_card(rates: Option<&[(&str, Rates4)]>, fee: i64) -> RateCard {
             rows.iter().map(|(lane, r)| {
                 (
                     *lane,
-                    ledger_cost::TierRates {
+                    busbar_contract::billing::RawTierRates {
                         input: busbar_kernel_ledger::cost::representable_nano_rate(r[0]),
                         output: busbar_kernel_ledger::cost::representable_nano_rate(r[1]),
                         cache_read: busbar_kernel_ledger::cost::representable_nano_rate(r[2]),
                         cache_write: busbar_kernel_ledger::cost::representable_nano_rate(r[3]),
-                    },
+                    }
+                    .units(),
                 )
             })
         }),
@@ -486,7 +487,7 @@ fn d1_a_rate_card_edit_is_one_function_over_two_different_inputs() {
     rule("D1  a rate-card edit: the dated read vs every current-card read");
     let counts: [(&str, u64); 2] = [(INPUT, 1_000), (OUTPUT, 250)];
     let mut history = History::opening(ledger_card(Some(&[(LANE, [3.0, 16.0, 0.0, 0.0])]), 2), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 1_000_000,
         effective_until: None,
         card: ledger_card(Some(&[(LANE, [1.0, 4.0, 0.0, 0.0])]), 1),
@@ -614,7 +615,7 @@ fn d9_a_sub_day_back_dated_correction_is_a_no_op_for_the_admin_read() {
     let bucket_start_secs = DAY;
     let bucket_start_ms = bucket_start_secs * 1_000;
     let mut history = History::opening(ledger_card(Some(&[(LANE, [3.0, 16.0, 0.0, 0.0])]), 0), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: bucket_start_ms + 3 * 3_600_000,
         effective_until: Some(bucket_start_ms + 6 * 3_600_000),
         card: ledger_card(Some(&[(LANE, [30.0, 160.0, 0.0, 0.0])]), 0),

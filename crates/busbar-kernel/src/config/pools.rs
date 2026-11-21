@@ -40,7 +40,7 @@ pub struct PoolCfg {
     /// NEUTRAL ROUTING KNOB (1.6.0): pool-level member weights, `{ member-name: weight }`. When
     /// present, the pool load-balances by these weights; when absent, the pool fails over in member
     /// order (first = primary). This is the uniform-grammar way to weight members without per-member
-    /// rich objects; on the LLM plane a per-member `weight:` still wins for byte-identity, and this
+    /// rich objects; a per-member `weight:` written inline still wins, and this
     /// map refines any member the operator did not weight inline. Empty ⇒ ordered failover.
     pub weights: std::collections::BTreeMap<String, u32>,
     /// NEUTRAL ROUTING KNOB (1.6.0): the pool's routing tier label (`large`/`small`/…), a plane-neutral
@@ -52,8 +52,8 @@ pub struct PoolCfg {
     pub attempt_timeout_ms: Option<u64>,
     /// NEUTRAL ROUTING KNOB: the operations that may be performed TWICE after a dispatch has gone out
     /// (reads/searches/queries). Plane-neutral field; the values name the plugin's verbs. EMPTY BY
-    /// DEFAULT = fail-safe (reroute-before-first-byte only). Read on the tool/agent planes; inert on
-    /// the model plane.
+    /// DEFAULT = fail-safe (reroute-before-first-byte only). Read by a plane whose operations can be
+    /// repeated; inert on a plane that declares none.
     pub repeatable: Vec<String>,
 }
 
@@ -216,11 +216,11 @@ pub const STRATEGY_USAGE: &str = "usage";
 
 #[derive(Debug, Clone)]
 pub struct PoolMember {
-    /// The member's REFERENCED NAME — a `models:` key on the model plane, a `tools:` key on the tool
-    /// plane, an `agents:` key on the agent plane. Named `model` for the byte-identity path that
-    /// reads it; the [`PoolMember::name`] accessor is the plane-neutral reader. 1.6.0: a member may
-    /// be written as a BARE NAME (uniform grammar across every plane) or, on the model plane, as the
-    /// legacy rich object `{ model, weight, context_max, tier, attempt_timeout_ms, reasoning, tags }`.
+    /// The member's REFERENCED NAME: a registration key at the plane's declared upstream path
+    /// (`D_UPSTREAM_PATH`). Named `model` for the byte-identity path that reads it; the
+    /// [`PoolMember::name`] accessor is the plane-neutral reader. 1.6.0: a member may be written as a
+    /// BARE NAME (uniform grammar across every plane) or as the rich object
+    /// `{ model, weight, context_max, tier, attempt_timeout_ms, reasoning, tags }`.
     pub model: String,
     pub weight: u32,
     pub context_max: Option<usize>,
@@ -229,7 +229,7 @@ pub struct PoolMember {
     pub tier: Option<String>,
     /// Per-ATTEMPT time-to-response-headers cap (ms) for THIS member in THIS pool — overrides the
     /// model-level `attempt_timeout_ms`, so one model can be patient in an image pool (10000) and
-    /// ruthless in a realtime pool (50). See `ModelCfg::attempt_timeout_ms` for semantics.
+    /// ruthless in a latency-bound pool (50). See `ModelCfg::attempt_timeout_ms` for semantics.
     pub attempt_timeout_ms: Option<u64>,
     /// Per-pool override of the model-level `reasoning` capability flag (member wins), so the same
     /// lane can allow thinking in a research pool and refuse it in a latency-critical one. See
@@ -257,6 +257,9 @@ impl<'de> Deserialize<'de> for PoolMember {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct RichMember {
+            /// `name` is the one member shape every plane's group is written in (ROOT-TERM-CUT;
+            /// migrate writes a 1.5.5 `{model: x}` as `{name: x}`); `model` is the 1.5.5 spelling.
+            #[serde(alias = "name")]
             model: String,
             #[serde(default = "default_weight")]
             weight: u32,

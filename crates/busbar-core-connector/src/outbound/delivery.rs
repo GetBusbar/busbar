@@ -230,6 +230,9 @@ struct Entry {
     stopped: Option<Reason>,
     /// The verdict, once nothing can change it.
     verdict: Option<Delivery>,
+    /// The engine is done with the stream ([`Ledger::leave`]): the entry goes once its verdict is
+    /// final.
+    left: bool,
 }
 
 impl Entry {
@@ -329,6 +332,7 @@ impl Ledger {
             ended: None,
             stopped: None,
             verdict: None,
+            left: false,
         });
         self.last = self.entries.len() - 1;
         Ok(())
@@ -570,6 +574,7 @@ impl Ledger {
             let state = entry.progress(reach);
             entry.freeze(state, Some(entry.stopped.unwrap_or(reason)));
         }
+        self.drop_left();
     }
 
     /// The transport broke a rule: the session ends, and every message still open is `part` or
@@ -580,6 +585,7 @@ impl Ledger {
             let state = entry.progress(reach);
             entry.freeze(state, Some(Reason::TransportFault));
         }
+        self.drop_left();
     }
 
     /// The verdict of `stream`, once nothing can change it.
@@ -590,6 +596,15 @@ impl Ledger {
             .and_then(|entry| entry.verdict)
     }
 
+    /// IDLE RELEASE (owner's ruling: keep while active, release when idle): with no stream left,
+    /// the emptied entry array goes; the next stream makes one again. Entries still open stay.
+    pub(crate) fn release_idle(&mut self) {
+        if self.entries.is_empty() {
+            self.entries = Vec::new();
+            self.last = 0;
+        }
+    }
+
     /// The message's owner reads its verdict: the entry is released. `None` while it is not final.
     pub(crate) fn take(&mut self, stream: u64) -> Option<Delivery> {
         let at = self.find(stream)?;
@@ -597,6 +612,32 @@ impl Ledger {
         self.entries.swap_remove(at);
         self.last = 0;
         Some(verdict)
+    }
+
+    /// The engine is done with `stream` (its reader finished, or left): nobody reads its verdict
+    /// any more. The entry goes now if the verdict is final, else the moment it is
+    /// ([`Self::settle`], [`Self::gone`], [`Self::faulted`]); until then a late part of the stream
+    /// is still judged against it. A kept connection so holds only the messages in flight.
+    pub(crate) fn leave(&mut self, stream: u64) {
+        let Some(at) = self.find(stream) else {
+            return;
+        };
+        if self.entries[at].verdict.is_some() {
+            self.entries.swap_remove(at);
+            self.last = 0;
+        } else {
+            self.entries[at].left = true;
+        }
+    }
+
+    /// Every entry the engine left whose verdict is now final goes.
+    fn drop_left(&mut self) {
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| !(entry.left && entry.verdict.is_some()));
+        if self.entries.len() != before {
+            self.last = 0;
+        }
     }
 
     /// The state of `stream` as it stands now, final or not: what a redial is decided from. A
@@ -637,11 +678,6 @@ impl Ledger {
             .map(|entry| entry.last_end)
     }
 
-    /// Bytes the socket has taken.
-    pub(crate) const fn taken(&self) -> u64 {
-        self.accepted
-    }
-
     fn find(&mut self, stream: u64) -> Option<usize> {
         if self
             .entries
@@ -661,6 +697,7 @@ impl Ledger {
     /// Freeze every ended message whose bytes are all out.
     fn settle(&mut self) {
         let (accepted, shut, reach) = (self.accepted, self.shut, self.reach());
+        let mut freed = false;
         for entry in &mut self.entries {
             let Some(how) = entry.ended else {
                 continue;
@@ -677,6 +714,10 @@ impl Ledger {
                     entry.freeze(state, Some(entry.stopped.unwrap_or(Reason::Protocol)));
                 }
             }
+            freed |= entry.left && entry.verdict.is_some();
+        }
+        if freed {
+            self.drop_left();
         }
     }
 }

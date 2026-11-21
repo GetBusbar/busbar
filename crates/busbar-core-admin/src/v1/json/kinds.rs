@@ -73,9 +73,7 @@ const CORE_SECTIONS: [(&str, &[&str]); 9] = [
     (
         "routing",
         &[
-            "models",
             "providers",
-            "pools",
             "provider_catalog",
             "routing",
             "health",
@@ -84,7 +82,7 @@ const CORE_SECTIONS: [(&str, &[&str]); 9] = [
     ),
     ("units", &["global_hooks", "records"]),
     ("limits", &["groups", "limits", "export_limits"]),
-    ("ledger", &["per_request_fee", "rate_card"]),
+    ("ledger", &["rate_card"]),
     ("credentials", &["auth", "credentials", "oauth_as"]),
     ("durability", &[]),
     ("connector", &[]),
@@ -756,15 +754,14 @@ pub(crate) fn plane_facts(decl: &busbar_kernel::plane_driver::registry::PlaneDec
     facts.insert("plane", Value::from(decl.key));
     facts.insert("fallback", Value::from(decl.fallback));
     facts.insert("config_section", Value::from(decl.config_section));
+    // The plane's one root config term (D_ROOT_TERM): the section it declares is that term.
+    facts.insert("root_term", Value::from(decl.config_section));
     facts.insert("owned_config_sections", words(decl.owned_config_sections));
     facts.insert("scope_kinds", words(decl.scope_kinds));
     facts.insert("subject_noun", Value::from(decl.subject_noun));
     facts.insert("admin_noun", Value::from(decl.admin_noun));
     facts.insert("audit_kind", Value::from(decl.audit_kind));
-    facts.insert(
-        "card_signing",
-        Value::from(decl.card_signing_domain.is_some()),
-    );
+    facts.insert("signing", Value::from(decl.signing_domain.is_some()));
     facts.insert(
         "billable_classes",
         Value::from(
@@ -838,6 +835,50 @@ fn runtime_of(app: &App, instance: &Instance) -> Value {
             .map_or_else(Value::new_null, |decl| plane_runtime(app, decl)),
     );
     Value::from(runtime)
+}
+
+/// `provider_protocols` (DD-5): for a plane instance, the words a provider entry's `protocol` names
+/// it by, as the plane itself stated them, so a client can group the provider library by plane
+/// with no type field. Core names no word and reads none: it serves the `D_DIALECT` items of the
+/// image the instance's seat runs, in describe order, then any word its door row flags for
+/// providers, each once. A word two planes state is served on both. An image that states none
+/// serves `[]`; an instance that is not a plane carries no member (`None`).
+fn provider_protocols(
+    seats: &[busbar_kernel::plane_driver::port::PortSeat],
+    instance: &Instance,
+) -> Option<Value> {
+    let decl = instance.plane?;
+    let ports: Vec<_> = seats
+        .iter()
+        .map(|seat| (seat.instance.as_str(), seat.driver.port()))
+        .collect();
+    let words = plane_protocols(
+        decl.key,
+        ports.iter().map(|(name, port)| (*name, port.dialects())),
+        (decl.provider_dialects)(decl),
+    );
+    Some(Value::from(
+        words.into_iter().map(Value::from).collect::<Vec<_>>(),
+    ))
+}
+
+/// The words of plane instance `key`: what every seat of `key` states, in its order, then `door`;
+/// each word once.
+fn plane_protocols<'a>(
+    key: &str,
+    seats: impl Iterator<Item = (&'a str, &'a [Box<str>])>,
+    door: &'a [&'a str],
+) -> Vec<&'a str> {
+    let stated = seats
+        .filter(|(instance, _)| *instance == key)
+        .flat_map(|(_, words)| words.iter().map(|word| &**word));
+    let mut out: Vec<&str> = Vec::new();
+    for word in stated.chain(door.iter().copied()) {
+        if !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
 }
 
 fn quoted(revision: &str) -> String {
@@ -979,6 +1020,9 @@ pub(crate) fn describe_of(app: &App, trust: Option<&TrustReadout>, instance: &In
         members.insert("state_schema", Value::new_null());
     }
     members.insert("runtime", runtime_of(app, instance));
+    if let Some(words) = provider_protocols(&app.port_seats, instance) {
+        members.insert("provider_protocols", words);
+    }
     members.insert("health", Value::from(health_of(app, trust, instance)));
     members.insert(
         "views",
@@ -1118,6 +1162,14 @@ fn kind_row(kind: &str, category: &'static str, instances: &[Instance]) -> Value
     let mut row = Map::new();
     row.insert("kind", Value::from(kind));
     row.insert("category", Value::from(category));
+    // A plane kind names the one root config term its image declared (D4): read from the
+    // registered declaration, never from a list core keeps.
+    if let Some(decl) = busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .find(|decl| plane_kind(decl.key) == kind)
+    {
+        row.insert("root_term", Value::from(decl.config_section));
+    }
     row.insert("display", Value::from(display));
     row.insert("instance_count", Value::from(mine.len()));
     row.insert(
@@ -1317,17 +1369,17 @@ pub(crate) mod doc {
         super::CORE_STATE_TRUST,
         "CoreView_trust_subjects",
         "CoreView_trust_items",
-        "CoreView_trust_decisions",
+        "CoreView_trust_rulings",
     ];
 
     /// Register [`TRUST_COMPONENTS`] in `gen`'s definitions: each type's own definition, renamed.
     pub(crate) fn trust_components(gen: &mut schemars::SchemaGenerator) {
-        use super::super::trust_inventory::{DecisionRow, ItemRow, SubjectRow, TrustState};
+        use super::super::trust_inventory::{ItemRow, RulingViewRow, SubjectRow, TrustState};
         let generated = [
             ("TrustState", gen.subschema_for::<TrustState>()),
             ("SubjectRow", gen.subschema_for::<SubjectRow>()),
             ("ItemRow", gen.subschema_for::<ItemRow>()),
-            ("DecisionRow", gen.subschema_for::<DecisionRow>()),
+            ("RulingViewRow", gen.subschema_for::<RulingViewRow>()),
         ];
         for ((type_name, _), component) in generated.into_iter().zip(TRUST_COMPONENTS) {
             let definitions = gen.definitions_mut();
@@ -1444,6 +1496,7 @@ pub(crate) mod doc {
             "state": {"description": "The instance's own state answer; null before it has one"},
             "state_schema": {"type": ["object", "null"]},
             "runtime": {"type": ["object", "null"], "description": "Closed and core-written for a plugin instance: settings, watchdog, crossings, dispatch, open, records, scrub, plane (each null where it does not apply); null for a core instance"},
+            "provider_protocols": {"type": "array", "items": {"type": "string"}, "description": "A plane instance only: the words a provider entry's `protocol` names this plane by, as the plane's image states them (its dialects, in describe order), each once; empty when it states none. A word two planes state is listed on both. Absent on any other instance"},
             "health": {"type": "array", "items": {"type": "object", "required": ["check", "status", "observed_at", "detail", "text", "plugin_diag"]}},
             "links": {"type": "array", "items": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}},
             "views": {"type": "array", "items": {"type": "object"}},

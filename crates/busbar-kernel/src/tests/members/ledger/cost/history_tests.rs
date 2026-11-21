@@ -3,7 +3,7 @@
 
 use super::fixtures::*;
 use busbar_kernel_ledger::cost::{
-    price, price_fail_closed, Author, CardEntryDraft, History, HistorySeq, LaneClass, Posting,
+    price, price_fail_closed, Author, History, HistorySeq, LaneClass, Posting, PriceEntryDraft,
     RateCard, Unpriceable, STANDARD_TIER_BP,
 };
 
@@ -13,14 +13,14 @@ fn card_at(micro: f64) -> RateCard {
 
 fn overlapping_history() -> History {
     let mut history = History::opening(card_at(1.0), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: None,
         card: card_at(2.0),
         appended_at: 100,
         author: Author::Config { policy_epoch: 1 },
     });
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 50,
         effective_until: Some(150),
         card: card_at(3.0),
@@ -48,7 +48,7 @@ fn appending_assigns_the_next_seq_and_rewrites_nothing() {
         })
         .collect();
 
-    let seq = history.append(CardEntryDraft {
+    let seq = history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: None,
         card: card_at(2.0),
@@ -128,7 +128,7 @@ fn a_snapshot_answers_the_same_way_forever() {
 #[test]
 fn an_instant_no_entry_covers_is_a_refusal() {
     let mut history = History::new();
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: Some(200),
         card: card_at(1.0),

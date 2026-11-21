@@ -5,25 +5,50 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::plane_driver::port_probes::tests::{plane, Far, Plane, Quiet};
+use crate::plane_driver::port_probes::{PortProbes, ProbeFar};
+use crate::plane_driver::port_upstream::{Candidate, ProbeOutcome};
 use crate::plane_driver::route_input::HealthModeInput as HealthMode;
 use crate::probe::{
     advance_owned_deadline, due, probe_deadline, spawn_probers, ProbeCfg, ProbeMember,
-    ProbeSchedule, ProbeTarget, NEVER_PROBE_DEADLINE,
+    ProbeSchedule, NEVER_PROBE_DEADLINE,
 };
 
+/// The member walk behind the schedule's target: whether the breaker holds the member off, and how
+/// many probes the schedule started (a probe starts by asking for its member; none is offered, so
+/// nothing past that runs).
 #[derive(Default)]
-struct Double {
+struct Members {
     suppressing: AtomicBool,
     probed: AtomicUsize,
 }
 
-impl ProbeTarget for Double {
+impl ProbeFar for Members {
     fn suppressing(&self, _member: usize) -> bool {
         self.suppressing.load(Ordering::Relaxed)
     }
-    async fn probe(&self, _member: usize, _timeout: Duration) {
+    fn candidate(&self, _member: usize) -> Option<Candidate> {
         self.probed.fetch_add(1, Ordering::Relaxed);
+        None
     }
+    type Sender = Far;
+    fn sender(&self, _member: usize, _timeout: Duration) -> Option<Far> {
+        None
+    }
+    fn reported(&self, _member: usize, _outcome: ProbeOutcome) {}
+}
+
+/// The production probe target over [`Members`], and the members it reads.
+fn target() -> (Arc<PortProbes<Plane, Members>>, Arc<Members>) {
+    let members = Arc::new(Members::default());
+    let target = PortProbes::new(
+        Arc::new(plane(false, true)),
+        Arc::clone(&members),
+        "openai".into(),
+        "probe-model".into(),
+        Arc::new(Quiet),
+    );
+    (Arc::new(target), members)
 }
 
 fn member(mode: HealthMode, interval_secs: u64) -> Vec<ProbeMember> {
@@ -44,7 +69,7 @@ async fn run_for(secs: u64) {
 
 #[tokio::test(start_paused = true)]
 async fn candidate_probe_future_does_not_start_a_schedule_before_publication() {
-    let target = Arc::new(Double::default());
+    let (target, members) = target();
     let schedule = Arc::new(ProbeSchedule::new(1));
     let prepared = crate::probe::run_probers(
         Arc::clone(&target),
@@ -53,11 +78,11 @@ async fn candidate_probe_future_does_not_start_a_schedule_before_publication() {
     );
     run_for(10).await;
     assert_eq!(schedule.generation(), 0);
-    assert_eq!(target.probed.load(Ordering::Relaxed), 0);
+    assert_eq!(members.probed.load(Ordering::Relaxed), 0);
     drop(prepared);
     run_for(10).await;
     assert_eq!(schedule.generation(), 0);
-    assert_eq!(target.probed.load(Ordering::Relaxed), 0);
+    assert_eq!(members.probed.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -91,24 +116,24 @@ fn the_modes_decide_what_a_tick_probes() {
 
 #[tokio::test(start_paused = true)]
 async fn the_first_probe_is_one_interval_after_the_start() {
-    let t = Arc::new(Double::default());
+    let (t, m) = target();
     let s = Arc::new(ProbeSchedule::new(1));
     spawn_probers(&t, &s, &member(HealthMode::Active, 10));
     run_for(9).await;
     assert_eq!(
-        t.probed.load(Ordering::Relaxed),
+        m.probed.load(Ordering::Relaxed),
         0,
         "not before one interval"
     );
     run_for(2).await;
-    assert_eq!(t.probed.load(Ordering::Relaxed), 1, "one interval in");
+    assert_eq!(m.probed.load(Ordering::Relaxed), 1, "one interval in");
     run_for(10).await;
-    assert_eq!(t.probed.load(Ordering::Relaxed), 2, "then every interval");
+    assert_eq!(m.probed.load(Ordering::Relaxed), 2, "then every interval");
 }
 
 #[tokio::test(start_paused = true)]
 async fn dead_mode_probes_only_a_suppressed_member() {
-    let t = Arc::new(Double::default());
+    let (t, m) = target();
     let s = Arc::new(ProbeSchedule::new(2));
     let mut ms = member(HealthMode::Dead, 10);
     ms.push(ProbeMember {
@@ -119,15 +144,15 @@ async fn dead_mode_probes_only_a_suppressed_member() {
     spawn_probers(&t, &s, &ms);
     run_for(35).await;
     assert_eq!(
-        t.probed.load(Ordering::Relaxed),
+        m.probed.load(Ordering::Relaxed),
         0,
         "healthy: nothing to recover"
     );
     assert_eq!(s.deadline(1), None, "a `none` member is never scheduled");
-    t.suppressing.store(true, Ordering::Relaxed);
+    m.suppressing.store(true, Ordering::Relaxed);
     run_for(10).await;
     assert_eq!(
-        t.probed.load(Ordering::Relaxed),
+        m.probed.load(Ordering::Relaxed),
         1,
         "suppressed: probed at the next tick"
     );
@@ -135,7 +160,7 @@ async fn dead_mode_probes_only_a_suppressed_member() {
 
 #[tokio::test(start_paused = true)]
 async fn a_snapshot_swap_never_pushes_the_probe_deadline_out() {
-    let t = Arc::new(Double::default());
+    let (t, m) = target();
     let s = Arc::new(ProbeSchedule::new(1));
     let ms = member(HealthMode::Active, 10);
     spawn_probers(&t, &s, &ms);
@@ -152,7 +177,7 @@ async fn a_snapshot_swap_never_pushes_the_probe_deadline_out() {
     assert_eq!(s.generation(), 6);
     run_for(6).await;
     assert_eq!(
-        t.probed.load(Ordering::Relaxed),
+        m.probed.load(Ordering::Relaxed),
         1,
         "probed once at the inherited deadline, by the live generation only"
     );
@@ -160,7 +185,7 @@ async fn a_snapshot_swap_never_pushes_the_probe_deadline_out() {
 
 #[tokio::test(start_paused = true)]
 async fn a_shortened_interval_takes_effect_on_the_inherited_deadlines() {
-    let t = Arc::new(Double::default());
+    let (t, m) = target();
     let s = Arc::new(ProbeSchedule::new(1));
     spawn_probers(&t, &s, &member(HealthMode::Active, 3600));
     assert!(s.deadline(0).unwrap() >= 3_600_000);
@@ -170,7 +195,7 @@ async fn a_shortened_interval_takes_effect_on_the_inherited_deadlines() {
         "clamped to the new interval"
     );
     run_for(11).await;
-    assert_eq!(t.probed.load(Ordering::Relaxed), 1);
+    assert_eq!(m.probed.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -184,7 +209,7 @@ fn a_late_tick_never_reverts_a_newer_generations_clamp() {
 
 #[tokio::test(start_paused = true)]
 async fn a_dropped_target_ends_its_probers_and_is_never_pinned() {
-    let t = Arc::new(Double::default());
+    let (t, _members) = target();
     let s = Arc::new(ProbeSchedule::new(1));
     spawn_probers(&t, &s, &member(HealthMode::Active, 10));
     assert_eq!(

@@ -303,7 +303,7 @@ fn app(
         SelectedTargetConfig {
             instance: "seat",
             kind: SelectedTargetKind::Registration,
-            pool: "seat",
+            walk: "seat",
             member: "seat\u{1f}up",
             resource: Some("configured"),
             attempt_accounting: true,
@@ -361,9 +361,12 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
         );
         let (_, token) = gov
             .mint_signed_async(
+                // Key access is deny by default (ARCH-DECISIONS 7): the key is granted the one
+                // pool it walks, the seat's registration walk.
                 NewKeySpec {
                     name: "selected-original".into(),
                     group: Some("team".into()),
+                    allowed_pools: Some(vec!["seat".into()]),
                     ..Default::default()
                 },
                 now + 3600,
@@ -424,7 +427,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     let routes = Arc::new(
         RequestRoutes::new(
             "seat",
-            None,
+            Some(Arc::from("pool")),
             None,
             Some(Arc::new(SeatPool::of("seat", &upstreams).unwrap())),
         )
@@ -529,7 +532,8 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     let kernel = crate::teller::Kernel::new();
     let route = Pass::mint(kernel.seal());
     let make = |_: &Wants, _: Option<&RequestPoolReceipt>| NoSend;
-    let walk = EgressWalk::new(&make, &route, &*targets);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &route, &*targets, &verify);
     let (mut task, prepared, _walk) = rt
         .block_on(prepare_fixture(
             &script,
@@ -573,7 +577,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     let prepared = match admission.reserve(prepared) {
         Err(SelectedRateRejected::Policy { reason, prepared }) => {
             assert_eq!(reason, SelectedPolicyRefusal::StalePolicyTarget);
-            prepared
+            *prepared
         }
         _ => panic!("same instance name cannot authorize a changed admitted image"),
     };
@@ -589,7 +593,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
                 reason,
                 SelectedPolicyRefusal::CurrentAuthority(CurrentCredentialRefusal::Revoked)
             );
-            prepared
+            *prepared
         }
         _ => panic!("handoff must preserve the actual current credential refusal"),
     };
@@ -629,16 +633,16 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
 /// A provider-catalog plan for plane `seat`: model `m` (provider `provider`, wire model
 /// `wire-m`) in authored pool `p`.
 fn catalog_plan() -> crate::plane_driver::provider_catalog::CatalogPlan {
-    use crate::config::{self, providers, Grammar};
+    use crate::config::{self, providers};
     use crate::plane_driver::provider_catalog::ProviderPlane;
-    let grammar = Grammar::empty();
+    let grammar = crate::tests::pools_grammar("seat");
     let definitions = providers::catalog_from_str(
         "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
         &grammar,
     )
     .unwrap();
     let deployment = config::deploy_from_yaml_str(
-        "providers:\n  provider: {api_key: none}\nmodels:\n  m:\n    provider: provider\n    upstream_model: wire-m\npools:\n  p: {members: [m]}\n",
+        "providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  p: {members: [m]}\n",
         &grammar,
     )
     .unwrap();
@@ -650,6 +654,8 @@ fn catalog_plan() -> crate::plane_driver::provider_catalog::CatalogPlan {
             image: "image".into(),
             dialects: ["wire".into()].into(),
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
         }],
     )
     .unwrap();
@@ -720,9 +726,12 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         );
         let (_, token) = gov
             .mint_signed_async(
+                // Key access is deny by default (ARCH-DECISIONS 7): the key is granted the one
+                // pool it walks, the catalog's authored pool `p`.
                 NewKeySpec {
                     name: "selected-catalog".into(),
                     group: Some("team".into()),
+                    allowed_pools: Some(vec!["p".into()]),
                     ..Default::default()
                 },
                 now + 3600,
@@ -859,7 +868,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         SelectedTargetConfig {
             instance: "seat",
             kind: SelectedTargetKind::Model,
-            pool: &walk_key,
+            walk: &walk_key,
             member: "seat\u{1f}m",
             resource: Some("configured"),
             attempt_accounting: true,
@@ -921,7 +930,8 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         let walk = walk_key.clone();
         move |_: &Wants, _: Option<&RequestPoolReceipt>| CatalogNoSend { walk: walk.clone() }
     };
-    let walk = EgressWalk::new(&make, &route, &*targets);
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &route, &*targets, &verify);
     let (_task, prepared, _walk) = rt
         .block_on(prepare_fixture(
             &script,

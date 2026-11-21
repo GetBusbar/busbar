@@ -16,14 +16,16 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-pub use declared::{core_field_paths, core_secret_paths, declared, Declared, DeclaredAuth};
+pub use declared::{
+    core_field_paths, core_secret_paths, declared, declared_with_library, Declared, DeclaredAuth,
+};
 pub use entry::{implicit_instance, DEFAULT_IDLE_S, MAX_NAME};
 pub use table::ConfiguredUpstreams;
 
 /// A configured upstream (operator vocabulary: `upstreams.<name>`; `Target::upstream` names it). Holds what a
 /// plane used to keep in its own config: where it is, how its peer is authenticated, which client identity core
-/// presents, and (stdio) the command core runs. Filled at boot from core config; a 1.5.x plane-a2a `agents:` entry (url, `cert_spki`/`mtls` pins, client
-/// identity) or plane-mcp member (url, stdio command) arrives here as a CORE_CFG(UPSTREAM) fragment from that
+/// presents, and (stdio) the command core runs. Filled at boot from core config; a 1.5.x plane member that named its own upstream (url, TLS pins, client
+/// identity, stdio command) arrives here as a CORE_CFG(UPSTREAM) fragment from that
 /// plane's own `migrate` (§12.10), never from a core table that knows the plane.
 #[derive(Clone)]
 pub struct UpstreamDef {
@@ -43,7 +45,7 @@ pub struct UpstreamDef {
 /// Round 21 (K1 parses, K6 resolves at config load, before 2c opens auth instances). `instance` = the auth
 /// instance's configured name: the operator's `upstreams.<name>.auth: <instance>`, or the implicit
 /// `auth.upstream-<name>-outbound` K6 builds from a core-vocabulary form (§12.18). `cache_max_s` caps the
-/// CredKey cache entry for this upstream below the plugin's F_CACHE_S (a2a's `lease_ttl_ms`, rounded up to whole
+/// CredKey cache entry for this upstream below the plugin's F_CACHE_S (a plane-stated credential lifetime, rounded up to whole
 /// seconds); None = the plugin's F_CACHE_S alone. `connect_callback` = the path of the `connection` form's
 /// `redirect_uri`, on which K10 serves the caller-connection callback (§12.12); None for every other form.
 /// Round 22, derived by K6 from the binding's style flags (`Registry::style_flags`, D_STYLE_FLAGS), never from
@@ -51,7 +53,7 @@ pub struct UpstreamDef {
 /// O_CALLER_GRANT; none held = R_CONNECT_REQUIRED); `scoped` = the style declared STYLE_SCOPE (core passes the
 /// plane's UP_SCOPE as O_SCOPE and keys `CredKey.scope` by it; otherwise UP_SCOPE is dropped and the key's scope
 /// is zero). Round 24: `per_request` = the style declared STYLE_PER_REQUEST (its credential is bound to one
-/// request, e.g. a sigv4 signature or a header read per call; §12.2 rule 5), likewise derived, never inferred
+/// request, e.g. a request signature or a header read per call; §12.2 rule 5), likewise derived, never inferred
 /// from an answer's F_CACHE_S.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpstreamAuth {
@@ -63,8 +65,8 @@ pub struct UpstreamAuth {
     pub per_request: bool,
 }
 /// Round 6: `cwd` = the child's working directory (absolute, no NUL; None = inherit busbar's, exactly what 1.5.5
-/// does for a member with no `cwd:`; plane-mcp's `migrate` copies a member's `cwd:` into this field verbatim); `pin` = how the operator authenticated this program
-/// (today's plane-mcp `pin`, moved to core with the command). `ProgramPin::LocalProgram` requires `cwd` to be
+/// does for a member with no `cwd:`; a plane's `migrate` copies a member's `cwd:` into this field verbatim); `pin` = how the operator authenticated this program
+/// (a plane's former `pin`, moved to core with the command). `ProgramPin::LocalProgram` requires `cwd` to be
 /// Some and `key == argv[0]`, both absolute (today's tools_config.rs:1068-1095 rules, enforced by core at config
 /// load); `ProgramPin::Unpinned` = no approval claim.
 #[derive(Clone)]

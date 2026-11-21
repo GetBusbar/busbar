@@ -7,7 +7,6 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
-use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::route::RouteAuth;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::Caller;
@@ -70,9 +69,9 @@ pub enum ArrivalRefusal {
 /// Full native class metadata beside the exact opened plane Caller. A GuestList's
 /// LineAuth projection cannot replace the route's effective class or credential header.
 pub struct NativeTarget {
-    caller: Caller,
-    mounted: Mounted,
-    auth_instances: Box<[Box<str>]>,
+    pub(crate) caller: Caller,
+    pub(crate) mounted: Mounted,
+    pub(crate) auth_instances: Box<[Box<str>]>,
 }
 impl NativeTarget {
     pub fn caller(&self) -> &Caller {
@@ -100,34 +99,10 @@ pub const UNROUTED: &str = "core/unrouted";
 /// Opaque token for one sealed route. Equality of paths or wire route numbers is not
 /// equality of this binding; final completion retains this exact Arc.
 pub struct RouteBinding {
-    line: Line,
-    target: RouteTarget,
+    pub(crate) line: Line,
+    pub(crate) target: RouteTarget,
 }
 impl RouteBinding {
-    pub fn plane(
-        line: Line,
-        caller: Caller,
-        mounted: Mounted,
-        auth_instances: Vec<Box<str>>,
-    ) -> Result<Self, BindError> {
-        if caller.kind() != KindCode::Plane
-            || !matches!(&line.claimant, Claimant::Plane(name) if name.as_str() == caller.namespace().as_ref())
-            || line.route.rung != mounted.route
-            || line.route.path != mounted.pattern.as_ref()
-            || line.route.methods != mounted.methods
-        {
-            return Err(BindError::Routes);
-        }
-        Ok(Self {
-            line,
-            target: RouteTarget::Plane(NativeTarget {
-                caller,
-                mounted,
-                auth_instances: auth_instances.into_boxed_slice(),
-            }),
-        })
-    }
-
     /// Core routes keep their actual route authentication class, including admin. This
     /// constructor grants no native data authority to a core/admin route.
     pub fn core(line: Line, auth: RouteAuth) -> Result<Self, BindError> {
@@ -171,12 +146,12 @@ impl RouteBinding {
 /// Constructed with the candidate's actual immutable route and transport owners. This
 /// contains no App reference: an App may own its PreparedListener without a cycle.
 pub struct PhysicalPlan {
-    slot: Box<str>,
-    transport: Arc<dyn TransportPort>,
-    guests: GuestList,
-    routes: Box<[Arc<RouteBinding>]>,
+    pub(crate) slot: Box<str>,
+    pub(crate) transport: Arc<dyn TransportPort>,
+    pub(crate) guests: GuestList,
+    pub(crate) routes: Box<[Arc<RouteBinding>]>,
     /// Where a head no line matches is bound ([`Self::with_unrouted`]); `None` = refused at arrival.
-    unrouted: Option<Arc<RouteBinding>>,
+    pub(crate) unrouted: Option<Arc<RouteBinding>>,
 }
 impl PhysicalPlan {
     /// Bind a head no sealed line matches (no route, or a route without that method) to one
@@ -191,49 +166,6 @@ impl PhysicalPlan {
     pub fn routes(&self) -> &[Arc<RouteBinding>] {
         &self.routes
     }
-    pub fn new(
-        slot: Box<str>,
-        transport: Arc<dyn TransportPort>,
-        guests: GuestList,
-        routes: Vec<RouteBinding>,
-    ) -> Result<Self, BindError> {
-        if slot.is_empty() {
-            return Err(BindError::Slot);
-        }
-        if routes.len() != guests.lines().len() {
-            return Err(BindError::Routes);
-        }
-        // Match complete sealed lines, including predicates, auth and upgrades. Every
-        // sealed line has exactly one binding; no partial candidate is published.
-        let mut ordered = Vec::with_capacity(routes.len());
-        let mut remaining: Vec<_> = routes.into_iter().map(Some).collect();
-        for line in guests.lines() {
-            let mut matches = remaining.iter().enumerate().filter_map(|(at, route)| {
-                route
-                    .as_ref()
-                    .filter(|route| &route.line == line)
-                    .map(|_| at)
-            });
-            let at = matches.next().ok_or(BindError::Routes)?;
-            if matches.next().is_some() {
-                return Err(BindError::Routes);
-            }
-            ordered.push(Arc::new(
-                remaining
-                    .get_mut(at)
-                    .and_then(Option::take)
-                    .ok_or(BindError::Routes)?,
-            ));
-        }
-        Ok(Self {
-            slot,
-            transport,
-            guests,
-            routes: ordered.into_boxed_slice(),
-            unrouted: None,
-        })
-    }
-
     fn route(&self, head: &Head) -> Result<Arc<RouteBinding>, ArrivalRefusal> {
         // The head's fields as borrowed pairs, on the stack for any ordinary head (as the framed
         // path lends them): the route match reads them and keeps nothing.
@@ -276,12 +208,28 @@ impl PreparedListener {
 /// resolves route ownership only; it does not perform or assert authentication.
 pub type SelectListener = Arc<dyn Fn(&App, &str) -> Option<Arc<PreparedListener>> + Send + Sync>;
 
+/// One prepared generation's router bound to its listener's handle: the stateful router every
+/// core request of that generation on that listener executes against. Built by the first such
+/// request; the identities say whose it is (the `Weak`s keep the allocations, so an address is
+/// never reused while this is held). It lives with the listener, never inside the generation: the
+/// bound router holds the handle, and the handle holds the current generation.
+struct BoundRouter {
+    prepared: Weak<PreparedListener>,
+    handle: Weak<AppHandle>,
+    router: axum::Router,
+}
+
+/// The listener's bound router of the generation its requests last executed against; every
+/// connection of the listener shares it.
+type BoundSlot = arc_swap::ArcSwapOption<BoundRouter>;
+
 pub struct PhysicalListener {
     handle: Arc<AppHandle>,
     slot: Box<str>,
     transport: Arc<dyn TransportPort>,
     class: AdmissionClass,
     select: SelectListener,
+    bound: Arc<BoundSlot>,
 }
 impl PhysicalListener {
     pub fn new(
@@ -297,6 +245,7 @@ impl PhysicalListener {
             transport,
             class,
             select,
+            bound: Arc::default(),
         };
         listener.selected()?;
         Ok(listener)
@@ -325,6 +274,7 @@ impl PhysicalListener {
                 transport: self.transport.clone(),
                 class: self.class,
                 select: self.select.clone(),
+                bound: self.bound.clone(),
             },
             facts: Arc::new(facts),
             streams: Arc::new(Mutex::new(HashMap::default())),
@@ -335,10 +285,10 @@ impl PhysicalListener {
 
 /// Root-owned socket facts, frozen before the framer receives any application bytes.
 pub struct AcceptedConnection {
-    peer: Box<str>,
-    local: Box<str>,
-    alpn: Box<str>,
-    sni: Box<str>,
+    peer: String,
+    local: String,
+    alpn: String,
+    sni: String,
     // Charged to the connection's account by whoever captured it; it holds its own credit.
     peer_certificate: PeerCertificate,
     // Backing fields drop first. The same facts Arc may outlive both socket and connection task.
@@ -432,7 +382,7 @@ fn text_bytes(peer: &str, local: &str, alpn: &str, sni: &str) -> Result<usize, S
         .ok_or(StorageDenied)
 }
 
-fn accepted_text(text: &str) -> Result<Box<str>, StorageDenied> {
+fn accepted_text(text: &str) -> Result<String, StorageDenied> {
     let mut owned = String::new();
     owned
         .try_reserve_exact(text.len())
@@ -441,7 +391,7 @@ fn accepted_text(text: &str) -> Result<Box<str>, StorageDenied> {
         return Err(StorageDenied);
     }
     owned.push_str(text);
-    Ok(owned.into_boxed_str())
+    Ok(owned)
 }
 
 type Streams = Arc<Mutex<HashMap<u64, Weak<StreamState>>>>;
@@ -562,6 +512,7 @@ impl PhysicalConnection {
             stream,
             body: OnceLock::new(),
             snapshot: Mutex::new(None),
+            bound: self.listener.bound.clone(),
         });
         Ok((
             PhysicalRequest {
@@ -702,6 +653,8 @@ pub struct RequestBinding {
     stream: u64,
     body: OnceLock<PhysicalBody>,
     snapshot: Mutex<Option<Arc<ChargedRequestSnapshot>>>,
+    /// The listener's bound router slot ([`RequestBinding::prepared_router`] reads it).
+    bound: Arc<BoundSlot>,
 }
 
 struct PhysicalBody {
@@ -710,11 +663,17 @@ struct PhysicalBody {
     credit: ByteCredit,
 }
 impl RequestBinding {
-    /// Tie this admitted request to the revocation of `subject`, the governed key its credential
-    /// earned or the issuer key of the ticket (grant) that admitted it: while the request is live,
-    /// a revocation of that key, here or on a peer, fires its connection's cut. Called once the
-    /// request is admitted; a request already cancelled is not watched.
-    pub(crate) fn watch_revocation(&self, subject: &str) {
+    /// Tie this admitted request to the standing of `key`, the governed key its credential earned
+    /// or the issuer key of the ticket (grant) that admitted it: while the request is live, a
+    /// revocation of that key, or its row published disabled, rotated or deleted, here or on a
+    /// peer, fires its connection's cut, as does `until` (the admitted standing's expiry, Unix
+    /// seconds) passing. Called once the request is admitted; a request already cancelled is not
+    /// watched.
+    pub(crate) fn watch_revocation(
+        &self,
+        key: &Arc<busbar_contract::records::VirtualKey>,
+        until: Option<u64>,
+    ) {
         let Some(governance) = self.app.governance.as_deref() else {
             return;
         };
@@ -732,7 +691,30 @@ impl RequestBinding {
         {
             return;
         }
-        *held = Some(governance.watch_revocation(subject, &self.revocation));
+        *held = Some(governance.watch_revocation(key, until, &self.revocation));
+    }
+
+    /// This request's own retained prepared generation, bound to its own handle: the one router a
+    /// core execution of it runs. The listener's bound router is taken only when it was built from
+    /// exactly this prepared generation and this handle; otherwise the router is bound here from
+    /// them, and becomes the listener's. Nothing a caller supplies chooses it.
+    pub(crate) fn prepared_router(&self) -> axum::Router {
+        let held = self.bound.load();
+        if let Some(bound) = held.as_deref().filter(|bound| {
+            std::ptr::eq(bound.prepared.as_ptr(), Arc::as_ptr(&self.prepared))
+                && std::ptr::eq(bound.handle.as_ptr(), Arc::as_ptr(&self.handle))
+        }) {
+            return bound.router.clone();
+        }
+        drop(held);
+        let router = (self.prepared.dispatch_layer)(self.prepared.router.clone())
+            .with_state(self.handle.clone());
+        self.bound.store(Some(Arc::new(BoundRouter {
+            prepared: Arc::downgrade(&self.prepared),
+            handle: Arc::downgrade(&self.handle),
+            router: router.clone(),
+        })));
+        router
     }
 
     /// Compare the exact retained physical owner, including after cancellation or retirement.
@@ -838,7 +820,9 @@ impl RequestBinding {
     }
     pub fn check_live(&self) -> Result<(), ArrivalRefusal> {
         self.check_not_cancelled()?;
-        if self.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())
@@ -849,7 +833,7 @@ impl RequestBinding {
     /// never across an await, and never for a check that sits behind a lock or other work.
     pub fn check_live_now(&self) -> Result<Instant, ArrivalRefusal> {
         self.check_not_cancelled()?;
-        let now = Instant::now();
+        let now = busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns());
         if self.deadline.is_some_and(|at| now >= at) {
             return Err(ArrivalRefusal::Deadline);
         }
@@ -865,7 +849,9 @@ impl RequestBinding {
         let Phase::Executing { deadline } = *phase else {
             return Err(ArrivalRefusal::Cancelled);
         };
-        if deadline.is_some_and(|at| Instant::now() >= at) {
+        if deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         Ok(())
@@ -992,7 +978,9 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -1063,7 +1051,7 @@ impl CompletingPhysicalRequest {
             if *phase != Phase::Completing {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if Instant::now() >= deadline {
+            if busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= deadline {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Executing {
@@ -1108,12 +1096,15 @@ impl CompletingPhysicalRequest {
             {
                 return Err(ArrivalRefusal::Cancelled);
             }
-            if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+            if self.binding.deadline.is_some_and(|at| {
+                busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+            }) {
                 return Err(ArrivalRefusal::Deadline);
             }
             *phase = Phase::Admitted;
         }
-        self.binding.watch_revocation(&authorization.key().id);
+        self.binding
+            .watch_revocation(authorization.key(), authorization.standing_until());
         self.cancel_on_drop = false;
         Ok(AuthorizedPhysicalData {
             authorization,
@@ -1330,10 +1321,10 @@ impl PhysicalPublicExecution {
             .map_err(|_| ArrivalRefusal::Capacity)?
             .into_request(axum::body::Body::from(snapshot.body_bytes()));
         request.extensions_mut().insert(self.binding.app.clone());
-        let prepared = &self.binding.prepared;
-        let router = (prepared.dispatch_layer)(prepared.router.clone())
-            .with_state(self.binding.handle.clone());
-        Ok(router
+        request.extensions_mut().insert(snapshot);
+        Ok(self
+            .binding
+            .prepared_router()
             .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {}))
@@ -1397,7 +1388,9 @@ impl PhysicalExecutionOwner {
         if *phase != Phase::Admitted {
             return Err(ArrivalRefusal::Cancelled);
         }
-        if self.binding.deadline.is_some_and(|at| Instant::now() >= at) {
+        if self.binding.deadline.is_some_and(|at| {
+            busbar_contract::mono_instant::instant_at(crate::store::monotonic_ns()) >= at
+        }) {
             return Err(ArrivalRefusal::Deadline);
         }
         *phase = Phase::Executing {

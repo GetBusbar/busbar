@@ -146,20 +146,18 @@ pub struct Candidate<'a> {
     /// Rolling EWMA of recent end-to-end latency for this lane, in milliseconds. `None` until the
     /// lane has served at least one request.
     pub latency_ms: Option<f64>,
-    /// Currently-available concurrency permits on this lane's semaphore (free slots). A `least_busy`
-    /// policy prefers the lane with the most headroom.
+    /// Currently-available concurrency permits on this lane's semaphore (free slots), for a hook
+    /// that ranks by load.
     pub available_concurrency: usize,
-    /// Per-lane lifetime request budget remaining (`None` = unlimited). The `usage` policy prefers
-    /// the lane with the most budget left; cheap (read from the store).
+    /// Per-lane lifetime request budget remaining (`None` = unlimited); cheap (read from the
+    /// store).
     pub budget_remaining: Option<i64>,
     /// Rate-limit HEADROOM as a fraction in `[0.0, 1.0]`: how much of the request's governance
     /// rate budget (the tighter of the caller key's RPM / TPM limit) is still available this window —
     /// `1.0` is fully-unused, `0.0` is at the cap. `None` when no rate limit applies (governance
-    /// disabled, or the key has neither RPM nor TPM set). The `usage` policy prefers the candidate
-    /// with the MOST headroom (furthest from a provider 429). Rate limits are per-KEY in busbar
-    /// today, so this value is currently the same across a request's candidates — `usage` then ranks
-    /// deterministically by `idx` — but the field is per-candidate so a future per-lane rate signal
-    /// drops in without a contract change.
+    /// disabled, or the key has neither RPM nor TPM set). Rate limits are per-KEY in busbar today,
+    /// so this value is currently the same across a request's candidates, but the field is
+    /// per-candidate so a future per-lane rate signal drops in without a contract change.
     pub rate_headroom: Option<f64>,
     /// The declared-signal bag: candidate-phase [`crate::Signal`] entries a
     /// consumer explicitly declared (e.g. `CandidateBreakerState`/`CandidateErrorRate`), computed

@@ -10,7 +10,7 @@
 #[path = "../../busbar-kernel/src/tests/memory_backend.rs"]
 mod memory_backend;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::crypto::LocalSigner;
@@ -90,6 +90,7 @@ pub fn plane() -> Caller<'static> {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
         stack: CallStack::default(),
         out_of_process: false,
+        mono_ns: 0,
         limits: InstanceLimits::default(),
     }
 }
@@ -216,14 +217,6 @@ impl AuthPort for FakeOauth {
     }
 }
 
-struct Logins(BTreeMap<&'static str, Arc<dyn AuthPort>>);
-
-impl ConnectLogins for Logins {
-    fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
-        self.0.get(instance).cloned()
-    }
-}
-
 struct Table(BTreeMap<&'static str, Arc<UpstreamDef>>);
 
 impl Upstreams for Table {
@@ -252,7 +245,7 @@ fn upstream(name: &str, auth: Option<UpstreamAuth>) -> Arc<UpstreamDef> {
 pub struct Deployment {
     pub store: Arc<CoreStore>,
     upstreams: Arc<dyn Upstreams>,
-    logins: Arc<dyn ConnectLogins>,
+    logins: Arc<ConnectLogins>,
     pub seen: Arc<Mutex<Seen>>,
 }
 
@@ -284,15 +277,15 @@ impl Deployment {
         Self {
             store: store().await,
             upstreams: Arc::new(Table(table)),
-            logins: Arc::new(Logins(ports)),
+            logins: Arc::new(ConnectLogins::new(ports)),
             seen,
         }
     }
 
     /// One replica's caller connections (core's at-rest key, shared by every replica).
-    pub fn connections(&self) -> StoreConnections<StoreRecords> {
+    pub fn connections(&self) -> StoreConnections<Arc<StoreRecords>> {
         StoreConnections::new(
-            StoreRecords::new(Arc::clone(&self.store)),
+            Arc::new(StoreRecords::new(Arc::clone(&self.store))),
             &[0x5a; 32],
             Arc::clone(&self.upstreams),
             Arc::clone(&self.logins),
@@ -309,7 +302,7 @@ impl Deployment {
     /// grants `chat`, MINT seals with a host key, SIGN uses an Ed25519 host signer, CONNECT runs `connections`.
     pub fn intents(
         &self,
-        connections: Arc<StoreConnections<StoreRecords>>,
+        connections: Arc<StoreConnections<Arc<StoreRecords>>>,
     ) -> KernelIntents<StoreRecords> {
         let tickets = SealedTickets::new(
             StoreRecords::new(Arc::clone(&self.store)),
@@ -423,13 +416,18 @@ pub fn resolve(
     ];
     let identity = b"identity-records".as_slice();
     let resolver = Resolver::new(host, None).with_principal(SUBJECT, identity);
-    rt.block_on(resolver.resolve(&answer, &lent, &mut HashMap::new(), &mut Default::default()))
-        .into_iter()
-        .map(|p| Piece {
-            flags: p.flags,
-            bytes: p.bytes.as_bytes().to_vec(),
-        })
-        .collect()
+    rt.block_on(resolver.resolve(
+        &answer,
+        &lent,
+        &mut Default::default(),
+        &mut Default::default(),
+    ))
+    .into_iter()
+    .map(|p| Piece {
+        flags: p.flags,
+        bytes: p.bytes.as_bytes().to_vec(),
+    })
+    .collect()
 }
 
 /// The FROM_CORE piece flags in delivery order.
@@ -469,7 +467,7 @@ pub fn records_of<T: busbar_plugin_abi::records::Pod>(bytes: &[u8], tag: u16) ->
 pub fn connect(
     rt: &tokio::runtime::Runtime,
     deployment: &Deployment,
-    connections: &StoreConnections<StoreRecords>,
+    connections: &StoreConnections<Arc<StoreRecords>>,
     query_extra: &str,
 ) -> busbar_kernel::connections::CallbackAnswer {
     let who = plane();

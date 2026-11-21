@@ -119,6 +119,8 @@ fn a_request_dialled_through_the_linked_http_image_reaches_the_upstream_and_its_
         let mut conn = NativeConnection::dial(
             NativeCarrier {
                 instance: Arc::from("busbar-transport-http"),
+                messages: port.messages(),
+                owned_head: Arc::from(port.owned_head()),
                 port,
                 carrier: CARRIER_HTTP,
                 stall_ms: None,

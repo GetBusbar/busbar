@@ -397,9 +397,9 @@ fn card(output: f64) -> busbar_kernel_ledger::cost::RateCard {
 #[test]
 fn records_price_through_amendments_and_voids() {
     use busbar_core_admin::v1::records::UnitRecord;
-    use busbar_kernel_ledger::cost::{Author, CardEntryDraft, History};
+    use busbar_kernel_ledger::cost::{Author, History, PriceEntryDraft};
     let mut history = History::new();
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
         card: card(1.0),
@@ -442,7 +442,7 @@ fn records_price_through_amendments_and_voids() {
     assert_eq!(before.priced_by, Some(original.hex()));
     assert!(spend(&before) > 0.0);
 
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: arrived / 86_400_000 * 86_400_000,
         effective_until: None,
         card: card(2.0),
@@ -499,22 +499,73 @@ fn reason_after(
     project(&record, &no_plane).0.reason
 }
 
-#[test]
-fn a_unit_a_hook_vetoed_names_the_hook_and_the_reason() {
-    use busbar_contract::caps::{Outcome, ReasonCode, StepName};
+/// A hook veto names the hook and the reason, and opened no money (PROOF-085): the node's own
+/// refusal path, sealed on a real book, leaves no native unit open in any money seam and seals no
+/// amount, no fee, no hold and no settlement; `/records` serves the same nothing.
+#[tokio::test]
+async fn a_unit_a_hook_vetoed_names_the_hook_and_the_reason() {
+    use busbar_contract::caps::{ReasonCode, StepName};
     use busbar_kernel_audit::HookHead::{Pass, Veto};
-    let reason = reason_after(
-        Outcome::Refused(StepName::Approve, ReasonCode::HookVeto),
-        vec![
-            hook_row("audit-tap", Pass, false),
-            hook_row("pii-guard", Veto, false),
-        ],
-    )
-    .expect("a refused unit carries a reason");
+    let fixture = NativeFixture::new(NODE).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let node = crate::root::plane_node::Node::new();
+    node.bind_book(Arc::clone(&book));
+    assert_eq!(node.native_open_unit_count(), 0, "nothing open before");
+    node.core_audit()
+        .count_refusal("listen", StepName::Approve, ReasonCode::HookVeto, 403);
+    node.flush_cores()
+        .await
+        .expect("the flush commits the veto's line");
+
+    assert!(
+        node.native_open_units().is_empty(),
+        "the veto opened no unit in any money seam"
+    );
+    assert_eq!(node.native_open_unit_count(), 0, "and none is left open");
+    let mut record = {
+        let held = book.lock().unwrap();
+        let records = held.audit_records();
+        assert_eq!(records.len(), 1, "one line for the veto: {records:?}");
+        records[0].clone()
+    };
+    assert!(
+        record.usage.lines.is_empty(),
+        "the veto sealed no amount: {:?}",
+        record.usage.lines
+    );
+    assert_eq!(record.usage.fee_count, 0, "and no fee");
+    assert_eq!(record.controls.hold_ref, None, "no hold was opened");
+    assert_eq!(record.controls.settle_ref, None, "nothing was settled");
+    assert!(record.unit.billing.is_none(), "no billing facts");
+
+    // The hook rows the refusal's custody holds, as `/records` reads them beside the record.
+    record.controls.hooks_applied = vec![
+        hook_row("audit-tap", Pass, false),
+        hook_row("pii-guard", Veto, false),
+    ];
+    let (served, priceable) = project(&record, &no_plane);
+    let reason = served.reason.expect("a refused unit carries a reason");
     assert_eq!(reason.code, "hook_veto");
     assert_eq!(reason.class, "policy");
     assert_eq!(reason.stage, Some("approve"));
     assert_eq!(reason.hook.as_deref(), Some("pii-guard"));
+    assert_eq!(served.outcome, "refused");
+    assert!(
+        served.usage.classes.is_empty(),
+        "no usage is served: {:?}",
+        served.usage.classes
+    );
+    assert_eq!(served.usage.fee_count, 0, "no fee is served");
+    assert!(served.billing.is_none(), "no billing is served");
+    assert_eq!(served.spend_micros, None, "no spend is served");
+    assert!(!served.priced);
+    assert!(
+        !matches!(
+            priceable,
+            Some(crate::root::units_admin::records::Priceable::Selected(_))
+        ),
+        "no selected billing to price"
+    );
 }
 
 #[test]

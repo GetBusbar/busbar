@@ -27,6 +27,10 @@ pub(crate) struct CommandAdmissionFixture {
     _owner: NativeInvocationAdmission,
 }
 
+/// The scope kind the fixture's seat declares for its commands. Key access is deny by default
+/// (ARCH-DECISIONS 7): a route that declares no kind approves no key, so the seat states one.
+const COMMAND_KIND: &str = "server";
+
 impl CommandAdmissionFixture {
     pub async fn new(definition: Arc<UpstreamDef>) -> Self {
         let core = Arc::new(KernelServices::new());
@@ -39,9 +43,14 @@ impl CommandAdmissionFixture {
             1,
             &caller,
             crate::host_units::UnitRecord {
+                // The key is granted exactly the command it runs, in the seat's declared kind.
                 principal: Some(Arc::new(VirtualKey {
                     id: "command-fixture".into(),
                     enabled: true,
+                    allowed_scopes: Some(vec![busbar_contract::records::ScopeRef {
+                        kind: COMMAND_KIND.into(),
+                        value: definition.name.to_string(),
+                    }]),
                     ..Default::default()
                 })),
                 depth: 0,
@@ -56,10 +65,11 @@ impl CommandAdmissionFixture {
         let table = Arc::new(ConfiguredUpstreams::from_definitions(
             [(definition.name.clone(), definition.clone())].into(),
         ));
-        let routes = RequestRoutes::new("command-fixture", None, None, None)
-            .unwrap()
-            .with_registrations(table)
-            .unwrap();
+        let routes =
+            RequestRoutes::new("command-fixture", Some(Arc::from(COMMAND_KIND)), None, None)
+                .unwrap()
+                .with_registrations(table)
+                .unwrap();
         let receipt = RequestAllocation::new(
             context,
             Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),

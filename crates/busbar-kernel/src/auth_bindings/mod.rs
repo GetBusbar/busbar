@@ -45,6 +45,10 @@ pub struct ImplicitInstance {
     pub style: Box<str>,
     pub credential: CredentialFrom,
     pub settings: Settings,
+    /// The provider whose `providers.<p>.insecure_transport` is this instance's acceptance: the catalog-styled
+    /// `<p>-outbound` binding, which dials the entry's own `token_url`. `None` for every other implicit
+    /// instance (a dialect or upstream binding states no endpoint of a provider entry).
+    pub provider_acceptance: Option<Box<str>>,
 }
 
 impl ImplicitInstance {
@@ -94,7 +98,8 @@ pub struct ProviderView<'a> {
     pub base_url: Option<&'a str>,
     pub auth: ProviderAuth<'a>,
     pub has_api_key: bool,
-    /// The forwarded keys (§8.6 item 2), for a catalog-styled binding.
+    /// The forwarded keys (§8.6 item 2), for a catalog-styled binding: the entry keeps its 1.5.5 format
+    /// (DESIGN-REVIEW E06-C1) and the declaring auth image reads them.
     pub token_url: Option<&'a str>,
     pub scope: Option<&'a str>,
     pub subject: Option<&'a str>,
@@ -207,8 +212,28 @@ fn check_style(op: &OperatorAuth<'_>, styles: &[(&str, Vec<&str>)]) -> Option<St
     (!declared).then(|| style_text(op.name, style))
 }
 
+/// The style word `auth` binds with (docs/configuration.md, the catalog and deployment `auth` rows): a
+/// catalog style, or a deployment `auth` that names no authored auth instance (an authored instance of
+/// that name wins) but a word an admitted auth plugin declares as an outbound style. Else `None`.
+fn style_word<'a>(
+    auth: ProviderAuth<'a>,
+    styles: &[(&str, Vec<&str>)],
+    operator: &[OperatorAuth<'_>],
+) -> Option<&'a str> {
+    match auth {
+        ProviderAuth::Style(word) => Some(word),
+        ProviderAuth::Instance(word)
+            if !operator.iter().any(|op| op.name == word)
+                && styles.iter().any(|(_, words)| words.contains(&word)) =>
+        {
+            Some(word)
+        }
+        _ => None,
+    }
+}
+
 /// The provider half of §12.18: implicit dialect bindings (rows per serving plane, dedup by value, the
-/// `<p>-<d>[-<v>]-outbound` names), catalog-styled bindings (`<p>-outbound` with the forwarded keys), the
+/// `<p>-<d>[-<v>]-outbound` names), catalog-styled bindings (`<p>-outbound`, settings the instance's own), the
 /// explicit-binding fill, the owner and squat refusals and the operator style check. Err = every refusal text.
 pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<String>> {
     let mut refused = Vec::new();
@@ -244,6 +269,15 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                     .insert(m.plane);
             }
             ProviderAuth::Style(_) => {
+                styled.insert(p.name);
+                out.by_attempt
+                    .insert(attempt, format!("{}-outbound", p.name).into());
+            }
+            // A deployment `auth` that names no authored instance but a declared style word is that
+            // style (docs/configuration.md, "Per-provider deployment overrides").
+            ProviderAuth::Instance(_)
+                if style_word(p.auth, plan.styles, plan.operator).is_some() =>
+            {
                 styled.insert(p.name);
                 out.by_attempt
                     .insert(attempt, format!("{}-outbound", p.name).into());
@@ -303,6 +337,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
             style: style.into(),
             credential: CredentialFrom::ProviderApiKey(p.into()),
             settings,
+            provider_acceptance: None,
         });
     }
 
@@ -310,7 +345,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
         let Some(view) = plan.providers.iter().find(|v| v.name == p) else {
             continue;
         };
-        let ProviderAuth::Style(word) = view.auth else {
+        let Some(word) = style_word(view.auth, plan.styles, plan.operator) else {
             continue;
         };
         let name: Box<str> = format!("{p}-outbound").into();
@@ -333,6 +368,7 @@ pub fn bind_providers(plan: &ProviderPlan<'_>) -> Result<ProviderBindings, Vec<S
                     scope: view.scope.map(Box::from),
                     subject: view.subject.map(Box::from),
                 },
+                provider_acceptance: Some(p.into()),
             }),
             Err(why) => refused.push(why.text(&format!("auth.{name}"), word)),
         }

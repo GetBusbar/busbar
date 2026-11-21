@@ -4,7 +4,6 @@
 //! ADMIN-API-1.6 section 6 over the real root: ETags on every GET, `If-Match` against the durable
 //! generation, `Idempotency-Key` replay on any mutation, and `GET /operations/{key}`.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
@@ -15,6 +14,8 @@ const WITNESS: &str = "actual root generation assertions completed";
 struct Served {
     addr: std::net::SocketAddr,
     handle: tokio::task::JoinHandle<()>,
+    /// The served deployment's owners, kept for as long as it serves.
+    _kept: crate::distribution::rig::native_admin::Kept,
     dir: std::path::PathBuf,
     client: reqwest::Client,
     app: Arc<busbar_kernel::state::App>,
@@ -56,9 +57,11 @@ async fn serve_with_effect(
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([5u8; 32])).unwrap();
     std::fs::write(&operator_token, "admintok").unwrap();
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
-        "providers": {}, "models": {},
+        "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key },
                   "require_if_match": require_if_match },
         "store": { "module": module, "settings": settings },
@@ -76,55 +79,34 @@ async fn serve_with_effect(
     let providers_path = directory.join("providers.json");
     std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
-    .unwrap();
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .unwrap()
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone()).unwrap();
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (Some(config_path), Some(providers_path)),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .unwrap();
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module).await.unwrap();
-    limits.keep().await.unwrap();
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = crate::root::real_store::hydrated(Arc::new(app)).await;
-    let router = match effect {
-        Some(router) => busbar_core_admin::test_support::with_idempotency(router, app.clone()),
-        None => busbar_kernel::build_router(app.clone()),
+    .await;
+    let app = served.current();
+    let (admin_addr, admin_handle, kept) = served.into_parts();
+    let (addr, handle) = match effect {
+        // A synthetic effect route under the idempotency layer alone (it is no admin route and
+        // takes no admin credential), over the served App, on its own socket.
+        Some(router) => {
+            let router = busbar_core_admin::test_support::with_idempotency(router, app.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            (
+                addr,
+                tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }),
+            )
+        }
+        None => (admin_addr, admin_handle),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     Served {
         addr,
         handle,
+        _kept: kept,
         dir: directory,
         client: reqwest::Client::new(),
         app,

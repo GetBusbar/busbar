@@ -150,7 +150,51 @@ pub struct ConnIn<'a> {
     pub mono_ns: u64,
 }
 
+/// 1.6 growth (E01, DESIGN-REFINE R9): one URL scheme a transport declared (D_SCHEME).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredScheme {
+    pub scheme: Box<str>,
+    pub default_port: u16,
+    pub tls: bool,
+    pub datagram: bool,
+}
+
+/// 1.6 growth: what one transport image declares about its wire, decoded and judged once at open
+/// (`codec::transport::decode_declares`): its schemes, upgrade words, whether it frames messages, the head
+/// fields it owns on upgrade, and whether it takes the idle notice. Core builds its scheme and carrier tables
+/// from these, never from literals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TransportDeclares {
+    pub schemes: Box<[DeclaredScheme]>,
+    pub upgrade_words: Box<[Box<str>]>,
+    pub messages: bool,
+    pub owned_head: Box<[Box<str>]>,
+    /// The image stated D_IDLE: core may send it `emit(0, E_IDLE)`.
+    pub idle: bool,
+}
+
 pub trait TransportPort: Send + Sync + 'static {
+    /// 1.6 growth: the image's D_SCHEME declarations (empty for an image that states none).
+    fn schemes(&self) -> &[DeclaredScheme] {
+        &[]
+    }
+    /// 1.6 growth: the image's D_UPGRADE_WORD declarations.
+    fn upgrade_words(&self) -> &[Box<str>] {
+        &[]
+    }
+    /// 1.6 growth: the image declared D_MESSAGES (it frames messages, not a byte stream).
+    fn messages(&self) -> bool {
+        false
+    }
+    /// 1.6 growth: the image's D_OWNED_HEAD fields, lowercase.
+    fn owned_head(&self) -> &[Box<str>] {
+        &[]
+    }
+    /// 1.6 growth: the image declared D_IDLE (it takes the idle notice, `emit(0, E_IDLE)`); core sends the
+    /// notice to no other image.
+    fn idle_notice(&self) -> bool {
+        false
+    }
     /// Round 9: the cached `offer` answer for `role` (ROLE_SERVER or ROLE_CLIENT; any other role, or a side the
     /// instance does not declare, is `&[]`). The connector's listener uses ROLE_SERVER for this instance's
     /// listeners, its dial uses ROLE_CLIENT for this instance's upstreams; never one list for both.

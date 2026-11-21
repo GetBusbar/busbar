@@ -16,12 +16,15 @@ mod write_progress;
 #[cfg(test)]
 mod write_progress_tests;
 
+#[cfg(test)]
+mod funding_tests;
+
+use crate::io_compat::IoCompat;
 use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo, SecuredIoFut};
 use busbar_kernel::config::secret::SecretResolver;
 use busbar_kernel::config::sections::TlsCfg;
 use busbar_kernel::config::SecretRef;
 use rustls::ServerConfig;
-use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// BUSBAR'S CLIENT IDENTITY for one destination, from its two secret references: the PEM chain
 /// and the PEM private key, parsed once.
@@ -159,7 +162,7 @@ impl ConnectionSecurity for Tls {
                 .try_reserve(plan.requested_bytes())
                 .map_err(std::io::Error::other)?;
             let storage = io.storage;
-            let tokio_io = FuturesAsyncReadCompatExt::compat(io.io);
+            let tokio_io = IoCompat::new(io.io);
             let acceptor = tokio_rustls::TlsAcceptor::from(self.config.clone());
             let funded = write_progress::handshake(credit, || acceptor.accept(tokio_io)).await?;
             let session = funded.stream().get_ref().1;
@@ -182,7 +185,7 @@ impl ConnectionSecurity for Tls {
             .map_err(std::io::Error::other)?;
             let known_h2 = session.alpn_protocol() == Some(ALPN_H2);
             let (tls_stream, progress) = write_progress::TrackedTls::new(funded, plan)?;
-            let mut io = TokioAsyncReadCompatExt::compat(tls_stream);
+            let mut io = IoCompat::new(tls_stream);
             if !known_h2 {
                 return Ok(SecuredIo {
                     io: Box::new(io),

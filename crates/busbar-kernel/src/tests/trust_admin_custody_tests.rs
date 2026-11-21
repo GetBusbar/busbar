@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use busbar_contract::services::codes::service as svc;
-use busbar_contract::services::{Caller, HostServices, Later, Ran, Stored, TrustKeyRef};
+use busbar_contract::services::{Caller, Later, Ran, Stored, TrustKeyRef};
 
 use super::{InstanceFacts, KernelServices};
 use crate::trust::book::{Reviewed, Ruling, TrustBook};
@@ -80,6 +80,63 @@ fn an_admin_decision_without_bound_custody_is_refused_and_changes_nothing() {
         .find(|r| r.key() == "inst/cp")
         .expect("the key");
     assert_eq!(row.approved, None, "nothing was approved");
+}
+
+/// LEDGER S-C5 (cut/TESTS.tsv:499; the old `serve_tests.rs` case drove the deleted admin serve table): on a
+/// kernel with no bound decision record a trust decision is never applied in memory, on any path that reaches
+/// the book. A native plane is handed no trust book at all ([`KernelServices::plane_trust_book`] is `None`, so
+/// its TRUST_* intents answer unknown); the plugin interface's relayed `trust.decide`, even under a lent grant
+/// for the configured counterparty at its current sighting, fails as unkept for an approve and a revoke; and
+/// the operator's own admin decision is refused. The book's rows are exactly as they were after each.
+#[test]
+fn plane_relayed_decision_without_custody_is_never_applied_in_memory() {
+    let k = recordless();
+    assert!(
+        k.plane_trust_book().is_none(),
+        "no custody: no native plane is handed a book to decide in"
+    );
+    let before = k.trust_rows();
+    let me = caller();
+    let ticket = busbar_contract::abi::mechanism::ticket::Ticket {
+        slot: 1,
+        generation: 1,
+    };
+    let _grant = k
+        .grant_trust_decision(
+            &me,
+            ticket,
+            "cp",
+            crate::host_services::TrustDecisionAuthority::for_test(),
+        )
+        .expect("a grant for the configured counterparty");
+    for approve in [true, false] {
+        let key = TrustKeyRef {
+            counterparty: "cp",
+            item: None,
+        };
+        let decided =
+            immediate(|later| k.trust_decide(&me, ticket, key, Some("h1"), approve, later));
+        assert_eq!(
+            (decided.outcome, decided.error),
+            (
+                busbar_contract::abi::mechanism::call::Outcome::Failed,
+                super::DECISION_UNKEPT
+            ),
+            "approve={approve}: the decision cannot be kept"
+        );
+        assert_eq!(
+            k.trust_rows(),
+            before,
+            "approve={approve}: nothing changed in memory"
+        );
+    }
+    assert!(
+        ready(k.trust_rule_by("inst/cp", Ruling::Approve, Reviewed::Seen("h1"), "op", None))
+            .result
+            .is_err(),
+        "the operator's decision is refused too"
+    );
+    assert_eq!(k.trust_rows(), before, "nothing changed in memory");
 }
 
 #[test]

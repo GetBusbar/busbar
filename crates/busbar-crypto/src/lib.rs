@@ -24,6 +24,8 @@ pub mod conformance;
 mod contract;
 #[cfg(feature = "tls")]
 pub mod dtls;
+/// The power-on self-test beside the start, and the gate every call to the backend passes (#172).
+pub mod power_on;
 mod signer;
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -161,15 +163,15 @@ pub fn module_version() -> &'static str {
 
 /// The closed set of algorithm names [`supports`] answers for.
 pub mod alg {
-    /// MD5 (Postgres md5 authentication).
+    /// MD5 (legacy protocol use: challenge-response password authentication).
     pub const MD5: &str = "MD5";
     /// SHA-1 outside HMAC.
     pub const SHA1: &str = "SHA1";
-    /// HMAC-SHA1 (webhook signatures).
+    /// HMAC-SHA1 (legacy protocol use: SHA-1 message signatures).
     const HMAC_SHA1: &str = "HMAC_SHA1";
-    /// RSA-OAEP with SHA-1 (MySQL RSA password exchange).
+    /// RSA-OAEP with SHA-1 (legacy protocol use: RSA password exchange).
     pub const RSA_OAEP_SHA1: &str = "RSA_OAEP_SHA1";
-    /// DTLS-SRTP (WebRTC).
+    /// DTLS with SRTP keying (RFC 5764): the secure datagram path.
     pub const DTLS_SRTP: &str = "DTLS_SRTP";
     /// HMAC keys shorter than 112 bits.
     pub const HMAC_KEY_SHORT: &str = "HMAC_KEY_SHORT";
@@ -223,6 +225,7 @@ pub fn self_test() -> Result<(), Error> {
 #[inline]
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
+    crate::power_on::gate();
     b::sha256(data)
 }
 
@@ -230,6 +233,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 #[inline]
 #[must_use]
 pub fn sha384(data: &[u8]) -> [u8; 48] {
+    crate::power_on::gate();
     b::sha384(data)
 }
 
@@ -237,12 +241,14 @@ pub fn sha384(data: &[u8]) -> [u8; 48] {
 #[inline]
 #[must_use]
 pub fn sha512(data: &[u8]) -> [u8; 64] {
+    crate::power_on::gate();
     b::sha512(data)
 }
 
 /// SHA-256 of the concatenation of `parts`.
 #[must_use]
 pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
+    crate::power_on::gate();
     let mut h = Sha256::new();
     for p in parts {
         h.update(p);
@@ -258,18 +264,21 @@ impl Sha256 {
     /// An empty SHA-256.
     #[must_use]
     pub fn new() -> Self {
+        crate::power_on::gate();
         Self(b::Sha256State::new())
     }
 
     /// Absorb `data`.
     #[inline]
     pub fn update(&mut self, data: &[u8]) {
+        crate::power_on::gate();
         self.0.update(data);
     }
 
     /// The digest of everything absorbed.
     #[must_use]
     pub fn finish(self) -> [u8; 32] {
+        crate::power_on::gate();
         self.0.finish()
     }
 }
@@ -291,24 +300,28 @@ pub mod link {
         /// A hasher for [`RECIPE`].
         #[must_use]
         pub fn new() -> Self {
+            crate::power_on::gate();
             Self(b::link::Hasher::new())
         }
 
         /// Absorb `data`.
         #[inline]
         pub fn update(&mut self, data: &[u8]) {
+            crate::power_on::gate();
             self.0.update(data);
         }
 
         /// The 32-byte link.
         #[must_use]
         pub fn finish(self) -> [u8; 32] {
+            crate::power_on::gate();
             self.0.finish()
         }
     }
 
     /// A hasher that recomputes links written under `recipe`, or why this backend cannot.
     pub fn verifier(recipe: &str) -> Result<Hasher, Unsupported> {
+        crate::power_on::gate();
         b::link::Hasher::verifier(recipe)
             .map(Hasher)
             .ok_or(Unsupported {
@@ -324,34 +337,39 @@ pub mod link {
 /// HMAC-SHA256 of `msg` under `key`. A backend may refuse short keys.
 #[inline]
 pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> Result<[u8; 32], Error> {
+    crate::power_on::gate();
     b::hmac_sha256(key, msg).map_err(map)
 }
 
 /// HMAC-SHA384 of `msg` under `key`. A backend may refuse short keys.
 #[inline]
 pub fn hmac_sha384(key: &[u8], msg: &[u8]) -> Result<[u8; 48], Error> {
+    crate::power_on::gate();
     b::hmac_sha384(key, msg).map_err(map)
 }
 
 /// HMAC-SHA512 of `msg` under `key`.
 #[inline]
 pub fn hmac_sha512(key: &[u8], msg: &[u8]) -> Result<[u8; 64], Error> {
+    crate::power_on::gate();
     b::hmac_sha512(key, msg).map_err(map)
 }
 
 /// Verify `tag` as HMAC-SHA256 of `msg` under `key`, in constant time: `Err(Mismatch)` if not.
 pub fn hmac_sha256_verify(key: &[u8], msg: &[u8], tag: &[u8]) -> Result<(), Error> {
+    crate::power_on::gate();
     b::hmac_sha256_verify(key, msg, tag).map_err(map)
 }
 
 /// HMAC-SHA256 under `key` of the concatenation of `parts`, in order, fed to the backend's incremental
 /// HMAC one part at a time: no part is copied and nothing is allocated, so a message lent in pieces
-/// (a signed webhook's id, timestamp and body) is MACed where it lies.
+/// (for example a signed message's id, timestamp and body) is MACed where it lies.
 ///
 /// The key goes through [`HmacSha256Key::new`], so the backend's key rule is the one-shot
 /// [`hmac_sha256`]'s (a backend may refuse short keys), and the backend cleanses the keyed context
 /// when it is dropped. No parts, or parts that are all empty, are the empty message.
 pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], Error> {
+    crate::power_on::gate();
     Ok(b::HmacSha256Key::new(key).map_err(map)?.sign_parts(parts))
 }
 
@@ -359,6 +377,7 @@ pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], Error>
 /// `Err(Mismatch)` if not (a tag of another length is a mismatch too). The computed MAC is wiped
 /// before this returns.
 pub fn hmac_sha256_parts_verify(key: &[u8], parts: &[&[u8]], tag: &[u8]) -> Result<(), Error> {
+    crate::power_on::gate();
     use zeroize::Zeroize as _;
     let mut mac = hmac_sha256_parts(key, parts)?;
     let same = b::ct_eq(&mac, tag);
@@ -377,6 +396,7 @@ pub struct HmacSha256Key(b::HmacSha256Key);
 impl HmacSha256Key {
     /// A key from `key`'s bytes.
     pub fn new(key: &[u8]) -> Result<Self, Error> {
+        crate::power_on::gate();
         b::HmacSha256Key::new(key).map(Self).map_err(map)
     }
 
@@ -384,17 +404,20 @@ impl HmacSha256Key {
     #[inline]
     #[must_use]
     pub fn sign(&self, msg: &[u8]) -> [u8; 32] {
+        crate::power_on::gate();
         self.0.sign(msg)
     }
 
     /// HMAC-SHA256 of the concatenation of `parts`.
     #[must_use]
     pub fn sign_parts(&self, parts: &[&[u8]]) -> [u8; 32] {
+        crate::power_on::gate();
         self.0.sign_parts(parts)
     }
 
     /// Verify `tag` over `msg` in constant time: `Err(Mismatch)` if not.
     pub fn verify(&self, msg: &[u8], tag: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         self.0.verify(msg, tag).map_err(map)
     }
 }
@@ -403,6 +426,7 @@ impl HmacSha256Key {
 #[inline]
 #[must_use]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    crate::power_on::gate();
     b::ct_eq(a, b)
 }
 
@@ -410,24 +434,28 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// failed DRBG self-test is told apart from a plain generator failure (IF §5.2 round 21, host_vt).
 #[inline]
 pub fn fill_checked(buf: &mut [u8]) -> Result<(), Error> {
+    crate::power_on::gate();
     b::fill(buf).map_err(map)
 }
 
 /// Fill `buf` with random bytes.
 #[inline]
 pub fn fill(buf: &mut [u8]) -> Result<(), RngError> {
+    crate::power_on::gate();
     fill_checked(buf).map_err(|_| RngError)
 }
 
 /// A random `u64`.
 #[inline]
 pub fn u64() -> Result<u64, RngError> {
+    crate::power_on::gate();
     b::u64().map_err(|_| RngError)
 }
 
 /// `N` random bytes.
 #[inline]
 pub fn random<const N: usize>() -> Result<[u8; N], RngError> {
+    crate::power_on::gate();
     let mut out = [0_u8; N];
     fill(&mut out)?;
     Ok(out)
@@ -435,6 +463,7 @@ pub fn random<const N: usize>() -> Result<[u8; N], RngError> {
 
 /// HKDF-SHA256 (RFC 5869) into `out`.
 pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), Error> {
+    crate::power_on::gate();
     b::hkdf_sha256(salt, ikm, info, out).map_err(map)
 }
 
@@ -445,6 +474,7 @@ pub fn pbkdf2_hmac_sha256(
     iterations: u32,
     out: &mut [u8],
 ) -> Result<(), Error> {
+    crate::power_on::gate();
     b::pbkdf2_hmac_sha256(password, salt, iterations, out).map_err(map)
 }
 
@@ -459,6 +489,7 @@ macro_rules! gcm {
         impl $name {
             /// A key from `key`'s bytes.
             pub fn new(key: &[u8; $n]) -> Result<Self, Error> {
+                crate::power_on::gate();
                 b::$name::new(key).map(Self).map_err(map)
             }
 
@@ -471,6 +502,7 @@ macro_rules! gcm {
                 aad: &[u8],
                 buf: &mut [u8],
             ) -> Result<[u8; 16], Error> {
+                crate::power_on::gate();
                 self.0.seal_in_place(nonce, aad, buf).map_err(map)
             }
 
@@ -483,6 +515,7 @@ macro_rules! gcm {
                 buf: &mut [u8],
                 tag: &[u8; 16],
             ) -> Result<(), Error> {
+                crate::power_on::gate();
                 self.0.open_in_place(nonce, aad, buf, tag).map_err(map)
             }
 
@@ -492,6 +525,7 @@ macro_rules! gcm {
                 aad: &[u8],
                 buf: &mut [u8],
             ) -> Result<([u8; 12], [u8; 16]), Error> {
+                crate::power_on::gate();
                 self.0.seal_random_nonce(aad, buf).map_err(map)
             }
         }
@@ -503,6 +537,7 @@ gcm!(Aes128Gcm, 16, "AES-128-GCM under one key.");
 
 /// One AES-128 block encryption (SRTP only).
 pub fn aes_block_encrypt(key: &[u8; 16], block: &[u8; 16]) -> Result<[u8; 16], Error> {
+    crate::power_on::gate();
     b::aes_block_encrypt(key, block).map_err(map)
 }
 
@@ -516,6 +551,7 @@ pub mod aes_ctr {
     /// `iv`, into `out`, which must be exactly as long as `input`: `Err(Invalid)` otherwise, or for
     /// a key that is not 16 or 32 bytes.
     pub fn apply(key: &[u8], iv: &[u8; 16], input: &[u8], out: &mut [u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::aes_ctr::apply(key, iv, input, out).map_err(map)
     }
 }
@@ -532,6 +568,7 @@ pub mod ed25519 {
     /// and `--validate`), so a mistyped key is refused before its first verify (QE).
     /// [`VerifyingKey::from_bytes`] does not run it, and every verification stays the backend's.
     pub fn validate_public_key(raw: &[u8; 32]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::ed25519::validate_public_key(raw).map_err(map)
     }
 
@@ -542,11 +579,13 @@ pub mod ed25519 {
     impl SigningKey {
         /// A fresh key.
         pub fn generate() -> Result<Self, Error> {
+            crate::power_on::gate();
             b::ed25519::SigningKey::generate().map(Self).map_err(map)
         }
 
         /// The key whose RFC 8032 seed is `seed`.
         pub fn from_seed(seed: &[u8; 32]) -> Result<Self, Error> {
+            crate::power_on::gate();
             b::ed25519::SigningKey::from_seed(seed)
                 .map(Self)
                 .map_err(map)
@@ -554,6 +593,7 @@ pub mod ed25519 {
 
         /// The key in the PKCS#8 (RFC 8410, v1 or v2) DER `pkcs8`.
         pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, Error> {
+            crate::power_on::gate();
             b::ed25519::SigningKey::from_pkcs8(pkcs8)
                 .map(Self)
                 .map_err(map)
@@ -562,18 +602,21 @@ pub mod ed25519 {
         /// The 32-byte seed, borrowed from the key (wiped when the key drops; no copy is made).
         #[must_use]
         pub fn seed(&self) -> &[u8; 32] {
+            crate::power_on::gate();
             self.0.seed()
         }
 
         /// The signature of `msg`.
         #[must_use]
         pub fn sign(&self, msg: &[u8]) -> [u8; 64] {
+            crate::power_on::gate();
             self.0.sign(msg)
         }
 
         /// The public key.
         #[must_use]
         pub fn verifying_key(&self) -> VerifyingKey {
+            crate::power_on::gate();
             VerifyingKey(self.0.verifying_key())
         }
     }
@@ -585,6 +628,7 @@ pub mod ed25519 {
     impl VerifyingKey {
         /// The key encoded as `bytes`.
         pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self, Error> {
+            crate::power_on::gate();
             b::ed25519::VerifyingKey::from_bytes(bytes)
                 .map(Self)
                 .map_err(map)
@@ -593,6 +637,7 @@ pub mod ed25519 {
         /// The key in the DER `SubjectPublicKeyInfo` `spki` (RFC 8410): `Err(Invalid)` for anything
         /// else, the bare 32-byte key included.
         pub fn from_spki(spki: &[u8]) -> Result<Self, Error> {
+            crate::power_on::gate();
             b::ed25519::VerifyingKey::from_spki(spki)
                 .map(Self)
                 .map_err(map)
@@ -601,18 +646,21 @@ pub mod ed25519 {
         /// The encoded key.
         #[must_use]
         pub fn to_bytes(&self) -> [u8; 32] {
+            crate::power_on::gate();
             self.0.to_bytes()
         }
 
         /// Whether the key is a small-order point.
         #[must_use]
         pub fn is_weak(&self) -> bool {
+            crate::power_on::gate();
             self.0.is_weak()
         }
 
         /// Verify `sig` over `msg`: `Err(Mismatch)` for a bad signature, a weak key, a small-order
         /// `R` or a non-canonical `S`.
         pub fn verify_strict(&self, msg: &[u8], sig: &[u8; 64]) -> Result<(), Error> {
+            crate::power_on::gate();
             self.0.verify_strict(msg, sig).map_err(map)
         }
     }
@@ -639,6 +687,7 @@ pub mod ecdsa_p256 {
 
     /// A fresh key, PKCS#8 DER.
     pub fn generate_pkcs8() -> Result<Vec<u8>, Error> {
+        crate::power_on::gate();
         b::ecdsa_p256::generate_pkcs8().map_err(map)
     }
 
@@ -648,51 +697,60 @@ pub mod ecdsa_p256 {
 
     /// The key in PKCS#8 DER `pkcs8`.
     pub fn from_pkcs8(pkcs8: &[u8]) -> Result<KeyPair, Error> {
+        crate::power_on::gate();
         b::ecdsa_p256::from_pkcs8(pkcs8).map(KeyPair).map_err(map)
     }
 
     impl KeyPair {
         /// A fixed `r || s` signature of `msg`.
         pub fn sign_fixed(&self, msg: &[u8]) -> Result<[u8; 64], Error> {
+            crate::power_on::gate();
             self.0.sign_fixed(msg).map_err(map)
         }
 
         /// An ASN.1 DER signature of `msg`.
         pub fn sign_asn1(&self, msg: &[u8]) -> Result<Vec<u8>, Error> {
+            crate::power_on::gate();
             self.0.sign_asn1(msg).map_err(map)
         }
 
         /// The SEC 1 uncompressed public key.
         #[must_use]
         pub fn public_key(&self) -> [u8; 65] {
+            crate::power_on::gate();
             self.0.public_key()
         }
     }
 
     /// Verify a fixed `r || s` signature under the SEC 1 key `pk` (either S form).
     pub fn verify_fixed(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::ecdsa_p256::verify_fixed(pk, msg, sig).map_err(map)
     }
 
     /// Verify an ASN.1 DER signature under the SEC 1 key `pk` (either S form).
     pub fn verify_asn1(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::ecdsa_p256::verify_asn1(pk, msg, sig).map_err(map)
     }
 
     /// Verify a fixed `r || s` signature under the P-256 DER `SubjectPublicKeyInfo` `spki` (either
     /// S form): `Err(Invalid)` for a key that is not one (a bare point, another curve).
     pub fn verify_fixed_spki(spki: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::ecdsa_p256::verify_fixed_spki(spki, msg, sig).map_err(map)
     }
 
     /// Whether the fixed signature's `s` is at most n/2.
     #[must_use]
     pub fn is_low_s(sig: &[u8; 64]) -> bool {
+        crate::power_on::gate();
         sig[32..] <= HALF_N[..]
     }
 
     /// Replace a high `s` (above n/2) by `n - s`, which verifies the same message.
     pub fn normalize_low_s(sig: &mut [u8; 64]) {
+        crate::power_on::gate();
         if is_low_s(sig) {
             return;
         }
@@ -713,12 +771,14 @@ pub mod ecdsa_p384 {
 
     /// Verify a fixed `r || s` signature under the SEC 1 key `pk`.
     pub fn verify_fixed(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::ecdsa_p384::verify_fixed(pk, msg, sig).map_err(map)
     }
 
     /// Verify a fixed `r || s` signature under the P-384 DER `SubjectPublicKeyInfo` `spki`:
     /// `Err(Invalid)` for a key that is not one (a bare point, another curve).
     pub fn verify_fixed_spki(spki: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::ecdsa_p384::verify_fixed_spki(spki, msg, sig).map_err(map)
     }
 }
@@ -732,12 +792,14 @@ pub mod rsa {
 
     /// Verify `sig` over `msg` under the PKCS#1 `RSAPublicKey` DER `pk`.
     pub fn verify(scheme: Scheme, pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::rsa::verify(scheme, pk, msg, sig).map_err(map)
     }
 
     /// Verify `sig` over `msg` under the RSA DER `SubjectPublicKeyInfo` `spki`: `Err(Invalid)` for
     /// a key that is not one (a PKCS#1 `RSAPublicKey` included).
     pub fn verify_spki(scheme: Scheme, spki: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::rsa::verify_spki(scheme, spki, msg, sig).map_err(map)
     }
 
@@ -749,16 +811,19 @@ pub mod rsa {
         msg: &[u8],
         sig: &[u8],
     ) -> Result<(), Error> {
+        crate::power_on::gate();
         b::rsa::verify_components(scheme, n, e, msg, sig).map_err(map)
     }
 
     /// Verify RSASSA-PKCS1-v1_5 SHA-256 under the PKCS#1 DER `pk`.
     pub fn verify_pkcs1_sha256(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::rsa::verify_pkcs1_sha256(pk, msg, sig).map_err(map)
     }
 
     /// Verify RSASSA-PSS SHA-256 under the PKCS#1 DER `pk`.
     pub fn verify_pss_sha256(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::rsa::verify_pss_sha256(pk, msg, sig).map_err(map)
     }
 
@@ -769,34 +834,40 @@ pub mod rsa {
     impl SigningKey {
         /// The key in PKCS#8 DER `pkcs8`.
         pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, Error> {
+            crate::power_on::gate();
             b::rsa::SigningKey::from_pkcs8(pkcs8).map(Self).map_err(map)
         }
 
         /// The modulus length in bytes.
         #[must_use]
         pub fn modulus_len(&self) -> usize {
+            crate::power_on::gate();
             self.0.modulus_len()
         }
 
         /// The PKCS#1 `RSAPublicKey` DER.
         #[must_use]
         pub fn public_key(&self) -> Vec<u8> {
+            crate::power_on::gate();
             self.0.public_key()
         }
 
         /// An RSASSA-PKCS1-v1_5 SHA-256 signature (RS256) of `msg`.
         pub fn sign_pkcs1_sha256(&self, msg: &[u8]) -> Result<Vec<u8>, Error> {
+            crate::power_on::gate();
             self.0.sign_pkcs1_sha256(msg).map_err(map)
         }
 
         /// An RSASSA-PSS SHA-256 signature (PS256) of `msg`.
         pub fn sign_pss_sha256(&self, msg: &[u8]) -> Result<Vec<u8>, Error> {
+            crate::power_on::gate();
             self.0.sign_pss_sha256(msg).map_err(map)
         }
     }
 
     /// An RS256 signature of `msg` under the PKCS#8 DER key `pkcs8`.
     pub fn sign_pkcs1_sha256(pkcs8: &[u8], msg: &[u8]) -> Result<Vec<u8>, Error> {
+        crate::power_on::gate();
         b::rsa::sign_pkcs1_sha256(pkcs8, msg).map_err(map)
     }
 }
@@ -813,6 +884,7 @@ pub mod ecdh_p256 {
     impl EphemeralKey {
         /// A fresh key.
         pub fn generate() -> Result<Self, Error> {
+            crate::power_on::gate();
             b::ecdh_p256::EphemeralKey::generate()
                 .map(Self)
                 .map_err(map)
@@ -821,40 +893,46 @@ pub mod ecdh_p256 {
         /// The SEC 1 uncompressed public point.
         #[must_use]
         pub fn public_key(&self) -> &[u8] {
+            crate::power_on::gate();
             self.0.public_key()
         }
     }
 
     /// The 32-byte shared secret of `mine` and the uncompressed `peer` point.
     pub fn agree(mine: EphemeralKey, peer: &[u8]) -> Result<[u8; 32], Error> {
+        crate::power_on::gate();
         b::ecdh_p256::agree(mine.0, peer).map_err(map)
     }
 }
 
-/// Legacy algorithms, for protocol use only: Postgres md5, MySQL RSA password exchange, webhook
-/// SHA-1. Each may be refused by a backend ([`supports`] says which).
+/// Legacy algorithms, for protocol use only: MD5, RSA-OAEP with SHA-1 password exchange, and
+/// SHA-1 and HMAC-SHA1 signatures. Each may be refused by a backend ([`supports`] says which).
 pub mod legacy {
     use super::{map, Error};
     use busbar_crypto_backend as b;
 
     /// MD5 of `data`.
     pub fn md5(data: &[u8]) -> Result<[u8; 16], Error> {
+        crate::power_on::gate();
         b::legacy::md5(data).map_err(map)
     }
 
     /// SHA-1 of `data`.
     pub fn sha1(data: &[u8]) -> Result<[u8; 20], Error> {
+        crate::power_on::gate();
         b::legacy::sha1(data).map_err(map)
     }
 
     /// HMAC-SHA1 of `msg` under `key`.
     pub fn hmac_sha1(key: &[u8], msg: &[u8]) -> Result<[u8; 20], Error> {
+        crate::power_on::gate();
         b::legacy::hmac_sha1(key, msg).map_err(map)
     }
 
     /// `msg` encrypted with RSAES-OAEP (SHA-1, MGF1-SHA-1) to the RSA key `public_key_der`
     /// (DER `SubjectPublicKeyInfo` or PKCS#1 `RSAPublicKey`).
     pub fn rsa_oaep_sha1_encrypt(public_key_der: &[u8], msg: &[u8]) -> Result<Vec<u8>, Error> {
+        crate::power_on::gate();
         b::legacy::rsa_oaep_sha1_encrypt(public_key_der, msg).map_err(map)
     }
 
@@ -862,6 +940,7 @@ pub mod legacy {
     /// key [`rsa_oaep_sha1_encrypt`] encrypts to: the backend's own parse, so a key passes exactly
     /// when that encryption would accept it.
     pub fn rsa_oaep_public_key_check(public_key_der: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
         b::legacy::rsa_oaep_public_key_check(public_key_der).map_err(map)
     }
 }

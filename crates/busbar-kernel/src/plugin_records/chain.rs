@@ -6,7 +6,7 @@
 //! A chain is named by its key, which is also its digest scope, exactly as 1.5.5 `host_chains.rs` scoped a
 //! chained record: UTF-8, not empty, not ending in `/<20 digits>`. Each entry is framed, linked and sealed by
 //! the kernel's one chain code (`audit::seal` over `StreamRecord`, length-prefixed with the scope in the
-//! digest, the framing plane-mcp's call log and plane-a2a's task events declared) and stored as
+//! digest, the framing a plane declares for its record chains) and stored as
 //! `host_chains::encode`'s bytes, so a stored frame is byte-equal to 1.5.5's for the same entries.
 //!
 //! Rows, under the [`CHAINS`] schema: the head `scope ‖ 'h' ‖ chain` = `1 ‖ len (u64 BE) ‖ tail hash`, and
@@ -27,7 +27,7 @@ use crate::persistence::scoped::{Expected, Mutation, Predicate, Request};
 use super::store::{denied, scoped_key, StoreRecords, CHAINS};
 use super::{ChainRead, RecordsDenied, Scope, MAX_CHAIN_ENTRY, MAX_KEY};
 
-/// plane-mcp's and plane-a2a's declared chain framing (`CHAIN_LENGTH_PREFIXED` with `CHAIN_DIGESTS_SCOPE`).
+/// The chain framing a plane declares (`CHAIN_LENGTH_PREFIXED` with `CHAIN_DIGESTS_SCOPE`).
 const FRAMING: ChainFraming = ChainFraming {
     framing: Framing::LengthPrefixed,
     digests_scope: true,

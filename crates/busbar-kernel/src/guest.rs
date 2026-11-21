@@ -32,7 +32,7 @@ pub enum Claimant {
     Plane(String),
     /// A plugin's inbound need: the instance and the need's index.
     Need(String, u32),
-    /// A cleanliness crate's route, by its capability key (admin, oauth2, the core's own).
+    /// A cleanliness crate's route, by its capability key (the core's own, e.g. `admin`).
     Clean(String),
 }
 
@@ -258,8 +258,13 @@ impl GuestList {
         &self.lines
     }
 
+    /// A path that is not in its normal form ([`normal_path`]) matches no line: it never reaches
+    /// the line another spelling of it would name.
     #[must_use]
     pub fn matched(&self, method: &str, path: &str, fields: &[(&str, &[u8])]) -> Matched<'_> {
+        if !normal_path(path) {
+            return Matched::NoRoute;
+        }
         let mut miss = None;
         for line in &self.lines {
             let route = line.route.view();
@@ -273,6 +278,31 @@ impl GuestList {
         }
         miss.map_or(Matched::NoRoute, Matched::MethodMiss)
     }
+}
+
+/// Whether a request path is in the one spelling a line is matched against (RFC 3986 §6.2.2):
+/// no `.` or `..` segment, a percent-encoded dot counting as a dot (§2.3), and no empty segment
+/// between two slashes. A percent-encoded slash is not a separator and stays inside its segment.
+fn normal_path(path: &str) -> bool {
+    !path.contains("//") && !path.split('/').any(dot_segment)
+}
+
+/// Whether `segment` is `.` or `..`, each dot spelled `.` or `%2e` / `%2E`.
+fn dot_segment(segment: &str) -> bool {
+    let mut rest = segment.as_bytes();
+    let mut dots = 0;
+    while !rest.is_empty() {
+        rest = match rest {
+            [b'.', tail @ ..] => tail,
+            [b'%', b'2', e, tail @ ..] if e.eq_ignore_ascii_case(&b'e') => tail,
+            _ => return false,
+        };
+        dots += 1;
+        if dots > 2 {
+            return false;
+        }
+    }
+    dots > 0
 }
 
 #[cfg(test)]

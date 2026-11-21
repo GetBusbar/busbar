@@ -176,7 +176,7 @@ async fn the_real_surface_bare_and_mounted() -> (axum::Router, axum::Router) {
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {},
@@ -372,7 +372,7 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
         );
         let deploy = busbar_kernel::config::deploy_from_deserializer(
             serde_json::json!({
-                "providers": {}, "models": {},
+                "providers": {},
                 "auth": {"chain": []},
                 "store": {"module": module, "settings": settings},
                 "advanced": {},
@@ -684,7 +684,7 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {},
@@ -824,7 +824,7 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {},
@@ -951,7 +951,7 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {},
@@ -1108,8 +1108,8 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         subject_noun: "example",
         admin_noun: "example",
         audit_kind: "example",
-        card_signing_domain: None,
-        card_kid_prefix: None,
+        signing_domain: None,
+        signing_kid_prefix: None,
         owned_config_sections: &["examples"],
         billable_classes: &[busbar_contract::plane::BillableClass {
             class: "calls",
@@ -1182,7 +1182,7 @@ async fn a_q71_node_replaying(
     );
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         serde_json::json!({
-            "providers": {}, "models": {},
+            "providers": {},
             "auth": {"chain": []},
             "store": {"module": module, "settings": settings},
             "advanced": {},
@@ -1261,7 +1261,7 @@ async fn sight_settled(
     caller: &busbar_contract::services::Caller,
     hash: &str,
 ) {
-    use busbar_contract::services::{HostServices, Ran};
+    use busbar_contract::services::Ran;
     let (sent, settled) = tokio::sync::oneshot::channel();
     if let Ran::Later = kernel.trust_sight(
         caller,
@@ -2063,10 +2063,10 @@ async fn trust_replay_across_restart() {
     assert_eq!(first.0, 200, "{}", String::from_utf8_lossy(&first.1));
     let kept = || async {
         busbar_kernel::trust::TrustReadout::over(Arc::clone(&kernel))
-            .kept_decisions()
+            .kept_rulings()
             .await
             .expect("custody is bound")
-            .decisions
+            .rulings
     };
     let decided = kept().await;
     assert_eq!(decided.len(), 1);

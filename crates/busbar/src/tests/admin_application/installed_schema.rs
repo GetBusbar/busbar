@@ -4,8 +4,6 @@
 use crate::root::test_plugins as plugins;
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait};
-use std::collections::HashSet;
-use std::sync::Arc;
 const TOKEN: &str = "admintok";
 
 struct Scratch(std::path::PathBuf);
@@ -36,7 +34,14 @@ fn isolated() -> bool {
     true
 }
 
-async fn application() -> (Arc<busbar_kernel::state::App>, Scratch) {
+/// The actual root over the actual Store, served on its native listeners: its admin address, its
+/// admin serving task, what it keeps while it serves, and its scratch directory.
+async fn application() -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+    crate::distribution::rig::native_admin::Kept,
+    Scratch,
+) {
     let (module, directory, settings) =
         crate::distribution::rig::actual_store("installed-schema-actual-store");
     assert!(
@@ -47,10 +52,11 @@ async fn application() -> (Arc<busbar_kernel::state::App>, Scratch) {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([7u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -59,53 +65,15 @@ async fn application() -> (Arc<busbar_kernel::state::App>, Scratch) {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let deploy = busbar_kernel::config::deploy_from_deserializer(
-        &document,
-        &crate::root::boot::axis_test_grammar(),
+    let served = crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
     )
-    .expect("the actual admin deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the actual admin deployment resolves");
-    let rules = Arc::new(crate::root::door_steps::Rules::default())
-        as Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = crate::root::min3_boot::fixture::open(&config, &plugin_config, rules.clone())
-        .await
-        .expect("the actual Store opens the configuration authority")
-        .admit()
-        .await;
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional configuration records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        HashSet::new(),
-        HashSet::new(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the real root composes the configured Store and admin application");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the actual limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let app = Arc::new(app);
-    busbar_kernel::boot::hydrate_all(&app)
-        .await
-        .expect("the actual Store hydrates");
-    (app, Scratch(directory))
+    .await;
+    let (addr, server, kept) = served.into_parts();
+    (addr, server, kept, Scratch(directory))
 }
 
 async fn body(response: reqwest::Response, status: u16) -> json::Value {
@@ -205,11 +173,7 @@ async fn installed_schema_urls_bind_actual_archive_before_reload_and_refuse_stal
     if isolated() {
         return;
     }
-    let (app, scratch) = application().await;
-    let router = busbar_core_admin::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (addr, server, _served, scratch) = application().await;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
@@ -378,11 +342,7 @@ async fn plugin_configuration_inactive_signed_archives_report_declarations_witho
     use busbar_contract::plugin_settings::sugar_words::{
         SECTION_CONSUMED, SECTION_DECLARING, SECTION_SELECTS,
     };
-    let (app, scratch) = application().await;
-    let router = busbar_core_admin::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (addr, server, _served, scratch) = application().await;
     let client = reqwest::Client::new();
     let base = format!("http://{addr}/api/v1/admin");
     let stores = body(
@@ -557,11 +517,7 @@ async fn catalog_reads_answer_while_a_mutation_holds_the_effect_lock() {
     if isolated() {
         return;
     }
-    let (app, scratch) = application().await;
-    let router = busbar_core_admin::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (addr, server, _served, scratch) = application().await;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()
@@ -644,11 +600,7 @@ async fn concurrent_schema_reads_are_bounded_by_the_scan_gate() {
     if isolated() {
         return;
     }
-    let (app, _scratch) = application().await;
-    let router = busbar_core_admin::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (addr, server, _served, _scratch) = application().await;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()
@@ -700,11 +652,7 @@ async fn a_byte_change_during_a_schema_read_answers_conflict() {
     if isolated() {
         return;
     }
-    let (app, scratch) = application().await;
-    let router = busbar_core_admin::build_router(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (addr, server, _served, scratch) = application().await;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()

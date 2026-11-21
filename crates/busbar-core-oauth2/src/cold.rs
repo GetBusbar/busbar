@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The crate's one cold module: refusal and failure text the request path (`routes`, `shared`,
-//! `plane::serve`) needs only when something went wrong. Out of line and rare.
+//! `issuer::serve`) needs only when something went wrong. Out of line and rare.
 
 use busbar_contract::json::{self, JsonValueTrait as _};
 use oauth_as::store::StorageError;
@@ -21,11 +21,41 @@ pub(crate) fn store_decode_failed(what: &str, e: &dyn std::fmt::Display) -> Stor
     StorageError::new(format!("oauth_as store: {what} did not decode: {e}"))
 }
 
-/// A form component whose percent-escapes decoded to bytes that are not UTF-8: replaced.
+/// `shared::kind` and `shared::atomic_schema`: the stored name of a kind outside the issuer's
+/// fixed set (the store names none today), composed and leaked once per name on its first sight,
+/// then shared from the table it is kept in.
 #[cold]
 #[inline(never)]
-pub(crate) fn lossy_form_component(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+pub(crate) fn stored_name_first(name: &str, atomic: bool) -> &'static str {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError};
+    static KINDS: Mutex<BTreeMap<Box<str>, &'static str>> = Mutex::new(BTreeMap::new());
+    static ATOMIC: Mutex<BTreeMap<Box<str>, &'static str>> = Mutex::new(BTreeMap::new());
+    let table = if atomic { &ATOMIC } else { &KINDS };
+    let mut names = table.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&stored) = names.get(name) {
+        return stored;
+    }
+    let label = super::shared::LABEL;
+    let stored: &'static str = if atomic {
+        format!("{label}{name}.atomic.v1")
+    } else {
+        format!("{label}{name}")
+    }
+    .leak();
+    names.insert(name.into(), stored);
+    stored
+}
+
+/// `shared`: a name keyed into one of the store's maps (a claim's gate, a subject's client) on its
+/// first sight. A name already keyed is updated where it lies, by its caller.
+#[cold]
+#[inline(never)]
+pub(crate) fn first_keyed<K, V>(map: &mut std::collections::BTreeMap<K, V>, key: &str, value: V)
+where
+    K: Ord + for<'k> From<&'k str>,
+{
+    map.insert(K::from(key), value);
 }
 
 /// The page that shows an authorization refusal the server answered as JSON: its error code (or
@@ -63,3 +93,30 @@ pub(crate) fn no_version_won(kind_name: &str, attempts: u32) -> StorageError {
 pub(crate) fn signing_key_not_kept() -> String {
     "the store did not keep the signing key".to_string()
 }
+
+/// A kept signing key row that is neither an envelope core opens nor a base64 PKCS#8 document.
+#[cold]
+#[inline(never)]
+pub(crate) fn signing_key_undecodable() -> String {
+    "oauth_as store: the kept signing key did not decode".to_string()
+}
+
+/// A kept signing key sealed under an at-rest key core no longer holds.
+#[cold]
+#[inline(never)]
+pub(crate) fn signing_key_sealed_elsewhere() -> String {
+    "oauth_as store: the kept signing key is sealed under an at-rest key core no longer holds \
+     (auth.signing_key was rotated). Set oauth_as.signing_key, or restore the previous \
+     auth.signing_key."
+        .to_string()
+}
+
+/// Why the authorization endpoint refuses every request while busbar cannot know the admin
+/// listener's address: RFC 6749 section 4.1.2.1 `access_denied`, the server denying the request.
+/// Answered directly, never to the request's `redirect_uri`, which nothing has validated.
+pub(crate) const NO_APPROVAL_PAGE_AUTHORIZE: &[u8] = br#"{"error":"access_denied","error_description":"this server has no operator approval page a browser can reach (admin_listen is not a loopback address)"}"#;
+
+/// The device authorization endpoint's refusal for the same reason: RFC 8628 section 3.2 answers
+/// with an RFC 6749 section 5.2 error, and `unauthorized_client` is the one that says this grant
+/// is not available to the client here.
+pub(crate) const NO_APPROVAL_PAGE_DEVICE: &str = r#"{"error":"unauthorized_client","error_description":"this server has no operator approval page a browser can reach (admin_listen is not a loopback address)"}"#;

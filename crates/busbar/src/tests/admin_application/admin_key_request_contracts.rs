@@ -22,10 +22,11 @@ async fn test_create_list_usage_roundtrip_through_spawn_blocking() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -108,10 +109,11 @@ async fn test_create_key_rejects_removed_budget_period_field() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -181,10 +183,11 @@ async fn test_create_key_rejects_unsafe_labels() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -299,10 +302,11 @@ async fn test_create_key_name_length_boundary_is_exact() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -377,10 +381,11 @@ async fn test_create_key_rejects_removed_max_budget_cents_field() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -450,10 +455,11 @@ async fn test_patch_key_enables_disables_and_validates_at_create_parity() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -548,14 +554,31 @@ async fn test_patch_key_enables_disables_and_validates_at_create_parity() {
         "a revoked key is never re-enabled"
     );
     let body = json::parse_value(&reenable.bytes().await.unwrap()).unwrap();
+    // The documented admin error envelope (docs/admin-api.md, "The error contract"): the
+    // diagnostic `code` beside `error` with `reason`, `request_id`, `retryable` and `details`.
+    assert_eq!(body["code"].as_str(), Some("BUSBAR-8107"), "{body}");
+    let error = &body["error"];
+    assert_eq!(error["code"].as_str(), Some("conflict"), "{body}");
+    assert_eq!(error["reason"].as_str(), Some("key_revoked"), "{body}");
     assert_eq!(
-        body,
-        json::json!({"error": {"code": "conflict", "message": format!(
-            "BUSBAR-4044: key '{id}' is revoked, and a revoked key is never re-enabled; delete it \
-             instead, and a self-serve subject's next sign-in issues a new key. See \
-             https://getbusbar.com/docs/1.6/errors/BUSBAR-4044"
-        )}}),
+        error["message"].as_str(),
+        Some(
+            format!(
+                "BUSBAR-4044: key '{id}' is revoked, and a revoked key is never re-enabled; \
+                 delete it instead, and a self-serve subject's next sign-in issues a new key. \
+                 See https://getbusbar.com/docs/1.6/errors/BUSBAR-4044"
+            )
+            .as_str()
+        ),
+        "{body}"
     );
+    assert!(
+        error["request_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("r_")),
+        "{body}"
+    );
+    assert_eq!(error["retryable"].as_bool(), Some(false), "{body}");
     let after = json::parse_value(
         &client
             .get(&key_url)
@@ -593,10 +616,11 @@ async fn test_create_key_rejects_removed_rate_limit_fields() {
     let operator_token = directory.join("operator-token");
     std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
     std::fs::write(&operator_token, "admintok").expect("write the test operator input");
-    let operator = busbar_kernel::config::operator_provider();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
     let mut document = json::json!({
         "providers": {},
-        "models": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },

@@ -12,7 +12,7 @@ pub(crate) fn hook(kind: HookKind, global: bool) -> HookCfg {
         kind,
         plugin: "test-hook".to_string(),
         timeout_ms: 5,
-        on_error: "weighted".to_string(),
+        on_error: Some("weighted".to_string()),
         prompt: PromptAccess::No,
         user: UserAccess::No,
         priority: 0,
@@ -23,6 +23,7 @@ pub(crate) fn hook(kind: HookKind, global: bool) -> HookCfg {
         signals: Vec::new(),
         groups: Vec::new(),
         phase: Vec::new(),
+        child_dispatch: None,
     }
 }
 
@@ -350,7 +351,7 @@ fn catalog_cache_future_inserted_at_is_treated_as_stale() {
 }
 
 #[test]
-fn admin_usage_breakdown_json_is_byte_identical_flat_token_aliases() {
+fn admin_usage_breakdown_json_serves_no_token_fields() {
     use crate::v1::contract::UsageBreakdown;
     let b = UsageBreakdown {
         tokens_input: 100.into(),
@@ -363,9 +364,8 @@ fn admin_usage_breakdown_json_is_byte_identical_flat_token_aliases() {
     };
     let json = serde_json::to_string(&b).unwrap();
     assert_eq!(
-        json,
-        r#"{"tokens_input":100,"tokens_output":40,"tokens_cache_read":7,"tokens_cache_creation":3,"requests":5,"spend_micros":12345}"#,
-        "the admin usage JSON must keep the flat token aliases, byte-identical to pre-M1b"
+        json, r#"{"requests":5,"spend_micros":12345}"#,
+        "core serves no token field: counted classes ride in `classes` (D3, D4b)"
     );
 }
 
@@ -570,7 +570,7 @@ fn build_with_registry_rejects_a_dangling_global_hook_reference() {
 #[cfg(test)]
 mod dated_rate_card_history {
     use super::*;
-    use busbar_kernel::cost::{Author, CardEntryDraft, History, RateCard, TierRates};
+    use busbar_kernel::cost::{Author, History, PriceEntryDraft, RateCard};
 
     const LANE: &str = "m-priced-chat";
     const PROVIDER: &str = "priced-chat";
@@ -583,10 +583,11 @@ mod dated_rate_card_history {
         RateCard::from_config(
             Some([(
                 LANE,
-                TierRates {
+                busbar_contract::billing::RawTierRates {
                     input: Some((micro_per_token * 1000.0).round() as u64),
                     ..Default::default()
-                },
+                }
+                .units(),
             )]),
             0,
         )
@@ -717,14 +718,14 @@ mod dated_rate_card_history {
 
     fn payg_then_monthly_then_prepaid(monthly: u64, prepaid: u64) -> History {
         let mut history = History::opening(card(10.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: None,
             card: card(5.0),
             appended_at: monthly * 1_000,
             author: Author::Config { policy_epoch: 1 },
         });
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: prepaid * 1_000,
             effective_until: None,
             card: card(1.0),
@@ -766,7 +767,7 @@ mod dated_rate_card_history {
     async fn old_served_counts_keep_their_config_era_across_a_later_bucket_and_activation() {
         let (old, activated, later) = windows();
         let mut history = History::opening(card(20.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: old * 1_000,
             effective_until: None,
             card: card(10.0),
@@ -774,7 +775,7 @@ mod dated_rate_card_history {
             author: Author::Config { policy_epoch: 1 },
         });
         let old_seq = history.head_key().expect("the appended entry has a key");
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
             card: card(1.0),
@@ -807,7 +808,7 @@ mod dated_rate_card_history {
     async fn amendments_reach_old_served_eras_without_enabling_later_config_repricing() {
         let (old, activated, corrected_day) = windows();
         let mut history = History::opening(card(20.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: old * 1_000,
             effective_until: None,
             card: card(10.0),
@@ -815,7 +816,7 @@ mod dated_rate_card_history {
             author: Author::Config { policy_epoch: 1 },
         });
         let old_seq = history.head_key().expect("the appended entry has a key");
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
             card: card(1.0),
@@ -823,7 +824,7 @@ mod dated_rate_card_history {
             author: Author::Config { policy_epoch: 2 },
         });
         let activated_seq = history.head_key().expect("the appended entry has a key");
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: corrected_day * 1_000,
             effective_until: Some((corrected_day + DAY) * 1_000),
             card: card(5.0),
@@ -855,7 +856,7 @@ mod dated_rate_card_history {
         let (_old, activated, later) = windows();
         let mut history = History::opening(card(10.0), 0);
         let opening_version = history.entries()[0].id().metering_version();
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: activated * 1_000,
             effective_until: None,
             card: card(1.0),
@@ -944,7 +945,7 @@ mod dated_rate_card_history {
     async fn a_hole_in_the_dated_history_refuses_rather_than_pricing_at_the_current_card() {
         let (payg, monthly, _prepaid) = windows();
         let mut history = History::new();
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: None,
             card: card(5.0),
@@ -977,7 +978,7 @@ mod dated_rate_card_history {
 
         let mut published = History::opening(card(10.0), 0);
         let now_ms = busbar_kernel::store::now().saturating_mul(1_000);
-        published.append(CardEntryDraft {
+        published.append(PriceEntryDraft {
             effective_from: now_ms,
             effective_until: None,
             card: card(1.0),
@@ -1019,7 +1020,7 @@ mod dated_rate_card_history {
         }
 
         let mut corrected = History::opening(card(10.0), 0);
-        corrected.append(CardEntryDraft {
+        corrected.append(PriceEntryDraft {
             effective_from: monthly * 1_000,
             effective_until: Some(prepaid * 1_000),
             card: card(5.0),
@@ -1052,7 +1053,7 @@ mod dated_rate_card_history {
         let (_, _, today) = windows();
         let noon = (today + DAY / 2) * 1_000;
         let mut history = History::opening(card(10.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: noon,
             effective_until: None,
             card: card(1.0),
@@ -1075,7 +1076,7 @@ mod dated_rate_card_history {
             "and the quantities still roll up whole: splitting the price never splits the counts"
         );
         assert_eq!(
-            view.by_model.len(),
+            view.by_member.len(),
             1,
             "the split is a PRICING fact, not an attribution one: one model, one provider, one row \
              in the report"
@@ -1089,7 +1090,7 @@ mod usage_as_of {
         card, metering_rows, priced_metering_rows, read_as_of, source, windows,
     };
     use super::validated_snapshot;
-    use busbar_kernel::cost::{Author, CardEntryDraft, History};
+    use busbar_kernel::cost::{Author, History, PriceEntryDraft};
 
     #[tokio::test]
     async fn an_older_snapshot_is_re_derivable_and_the_publish_moves_neither() {
@@ -1097,7 +1098,7 @@ mod usage_as_of {
         let gov = metering_rows(&[(payg, 0)]);
         let mut history = History::opening(card(10.0), 0);
         let now_ms = busbar_kernel::store::now().saturating_mul(1_000);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: now_ms,
             effective_until: None,
             card: card(1.0),
@@ -1131,7 +1132,7 @@ mod usage_as_of {
         let (payg, _, _) = windows();
         let gov = metering_rows(&[(payg, 0)]);
         let mut history = History::opening(card(10.0), 0);
-        history.append(CardEntryDraft {
+        history.append(PriceEntryDraft {
             effective_from: payg.saturating_mul(1_000),
             effective_until: Some(payg.saturating_add(86_400).saturating_mul(1_000)),
             card: card(5.0),
@@ -1178,7 +1179,7 @@ mod usage_as_of {
         for at in [100, 300] {
             history.insert(
                 EntryKey::new(at, [1; 8], 0),
-                CardEntryDraft {
+                PriceEntryDraft {
                     effective_from: at,
                     effective_until: None,
                     card: card(10.0),
@@ -1220,7 +1221,7 @@ mod usage_as_of {
         use busbar_kernel::cost::EntryKey;
         let (payg, _, _) = windows();
         let wall = payg * 1_000;
-        let draft = |at, rate| CardEntryDraft {
+        let draft = |at, rate| PriceEntryDraft {
             effective_from: at,
             effective_until: None,
             card: card(rate),
@@ -1408,7 +1409,7 @@ fn fractional_metering_row_matches_canonical_tally_and_keeps_numeric_json() {
     assert_eq!(view.total.tokens_input, quantity);
     assert_eq!(view.total.spend_micros, expected);
     assert_eq!(view.by_key[0].usage.tokens_input, quantity);
-    assert_eq!(view.by_model[0].usage.spend_micros, expected);
+    assert_eq!(view.by_member[0].usage.spend_micros, expected);
     assert_eq!(
         serde_json::to_string(&view.total.tokens_input).unwrap(),
         "27.5"
@@ -1480,7 +1481,7 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
             )
             .unwrap();
             assert_eq!(view.total.spend_micros, expected);
-            assert_eq!(view.by_model[0].usage.spend_micros, expected);
+            assert_eq!(view.by_member[0].usage.spend_micros, expected);
             assert_eq!(view.by_key[0].usage.spend_micros, expected);
         }
         let mut rows: Vec<_> = (0..1000)
@@ -1501,7 +1502,7 @@ fn submicro_metering_rows_project_once_per_final_usage_view() {
         .unwrap();
         assert!(view.by_key_truncated);
         assert_eq!(view.total.spend_micros, 16_001);
-        assert_eq!(view.by_model[0].usage.spend_micros, 16_001);
+        assert_eq!(view.by_member[0].usage.spend_micros, 16_001);
         assert_eq!(view.others.unwrap().spend_micros, 1);
     }
 }
@@ -1642,17 +1643,27 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
             .unwrap()
         };
         let view = project(vec![adjustment(quantity)]);
-        for usage in [&view.total, &view.by_model[0].usage, &view.by_key[0].usage] {
+        for usage in [&view.total, &view.by_member[0].usage, &view.by_key[0].usage] {
             assert_eq!(usage.tokens_input, quantity);
             assert_eq!(
                 usage.classes.len(),
-                1,
-                "reserved token classes stay in their fields"
+                2,
+                "the legacy input column is served as the class `input` beside `seconds`"
             );
+            assert_eq!(usage.classes["input"].count, quantity);
+            assert_eq!(usage.classes["input"].cost, 0);
             assert_eq!(usage.classes["seconds"].count, quantity);
             assert_eq!(usage.classes["seconds"].cost, 0);
             assert_eq!(usage.spend_micros, 0);
-            assert_eq!(serde_json::to_string(&usage.tokens_input).unwrap(), decimal);
+            let wire = serde_json::to_value(usage).unwrap();
+            assert!(
+                wire.get("tokens_input").is_none(),
+                "no token field on the wire: {wire}"
+            );
+            assert_eq!(
+                serde_json::to_string(&usage.classes["input"].count).unwrap(),
+                decimal
+            );
             assert_eq!(
                 serde_json::to_string(&usage.classes["seconds"].count).unwrap(),
                 decimal
@@ -1664,7 +1675,7 @@ fn full_range_free_usage_projects_all_classes_and_exact_inverse() {
         ]);
         for usage in [
             &restored.total,
-            &restored.by_model[0].usage,
+            &restored.by_member[0].usage,
             &restored.by_key[0].usage,
         ] {
             assert_eq!(usage.tokens_input, Count::ZERO);
@@ -1688,8 +1699,8 @@ static CLASS_PARENT_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
             subject_noun: "stream",
             admin_noun: "stream",
             audit_kind: "stream",
-            card_signing_domain: None,
-            card_kid_prefix: None,
+            signing_domain: None,
+            signing_kid_prefix: None,
             owned_config_sections: &[],
             billable_classes: &[
                 busbar_kernel::plane_driver::registry::BillableClass {
@@ -1753,7 +1764,6 @@ static CLASS_PARENT_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
         viewer: None,
         retain_verify_gates: None,
         default_section: None,
-        resolve_provider: None,
         door: None,
     };
 
@@ -1838,10 +1848,13 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         view.total.spend_micros, 26,
         "parent's high price never charges derived children"
     );
-    assert_eq!(view.by_model[0].usage.tokens_input, view.total.tokens_input);
+    assert_eq!(
+        view.by_member[0].usage.tokens_input,
+        view.total.tokens_input
+    );
     assert_eq!(view.by_key[0].usage.spend_micros, 26);
     // Original and later raw rows keep their own dated rates while parent counts add once.
-    use busbar_kernel::cost::{Author, CardEntryDraft, History};
+    use busbar_kernel::cost::{Author, History, PriceEntryDraft};
     let mut history = History::opening(cost.card().clone(), 0);
     let mut first = row.clone();
     first.pricing_version = history.entries()[0].id().metering_version();
@@ -1866,7 +1879,7 @@ fn class_parent_export_projects_counts_after_disjoint_pricing() {
         0,
         &BTreeMap::new(),
     );
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 1000,
         effective_until: None,
         card: newer.card().clone(),
@@ -2109,4 +2122,54 @@ fn a_stable_catalog_scans_once() {
     let (_, unproven) =
         consistent_scan(7, || Err(std::io::Error::other("unreadable")), || ()).unwrap();
     assert_eq!(unproven, None);
+}
+
+/// DES-NATIVE-HOOKS-PARITY r3 B.2(2), B.4(3-4): a hook write's refused candidate answers the edited
+/// hook's own refused open as `hook_no_ack` with the hook's words, another instance's refused open
+/// as `config_candidate_refused` naming that instance (never the edited hook), and any other
+/// refusal of the candidate as `config_candidate_refused`, cause `candidate_invalid`.
+#[test]
+fn a_hook_writes_refused_candidate_names_whose_open_refused_it() {
+    use busbar_kernel::config::open_refusal::line;
+    let refused = |text: String| AdminError::Validation(text);
+    let own = refused(line("hook", "cell", "serving hook 3: config 5: bad url"));
+    match hook_candidate_refusal(Some("cell"), own) {
+        AdminError::PluginText { cond, text, .. } => {
+            assert_eq!(cond, crate::v1::contract::taxonomy::Cond::HookNoAck);
+            assert_eq!(text.as_deref(), Some("serving hook 3: config 5: bad url"));
+        }
+        other => panic!("the edited hook's refused open is hook_no_ack: {other:?}"),
+    }
+
+    let other = refused(line("hook", "ranker", "serving hook 4: failed 9: down"));
+    match hook_candidate_refusal(Some("cell"), other) {
+        AdminError::CandidateRefused { cause, detail } => {
+            assert_eq!(cause, "instance_open_failed");
+            assert_eq!(detail, "hook `ranker`: serving hook 4: failed 9: down");
+        }
+        other => panic!("another hook's refused open is config_candidate_refused: {other:?}"),
+    }
+    let deleted = refused(line("hook", "cell", "serving hook 3: failed 1: x"));
+    assert!(
+        matches!(
+            hook_candidate_refusal(None, deleted),
+            AdminError::CandidateRefused {
+                cause: "instance_open_failed",
+                ..
+            }
+        ),
+        "a delete opens nothing of its own: any open refused is another instance's"
+    );
+
+    match hook_candidate_refusal(Some("cell"), refused("config errors:\n  - x".into())) {
+        AdminError::CandidateRefused { cause, detail } => {
+            assert_eq!(cause, "candidate_invalid");
+            assert_eq!(detail, "config errors:\n  - x");
+        }
+        other => panic!("a refused build is candidate_invalid: {other:?}"),
+    }
+    assert!(matches!(
+        hook_candidate_refusal(Some("cell"), AdminError::Internal),
+        AdminError::Internal
+    ));
 }

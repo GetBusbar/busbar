@@ -7,8 +7,8 @@ use busbar_contract::plugin::Kind;
 /// One 1.5.3 named-DEFINITION map section. The variant set is the ONLY thing a new section adds.
 ///
 /// The two 1.5.3-native sections are in-core NAMES ([`NamedMapSection::IdentityProviders`],
-/// [`NamedMapSection::Export`]). Every PLANE-owned named-map section — e.g. `tools:` or `agents:`
-/// (1.6.0), and any registered plane's own named-definition map — is a single [`NamedMapSection::Plane`]
+/// [`NamedMapSection::Export`]). Every PLANE-owned named-map section — i.e. any registered
+/// plane's own named-definition map — is a single [`NamedMapSection::Plane`]
 /// carrying its plane-declared config-section key: core's generic named-map machinery names NO plane
 /// noun, and a section joins by its plane registering a decl whose `named_def_list` is set, not by a
 /// new variant here. See [`NamedMapSection::sections`].

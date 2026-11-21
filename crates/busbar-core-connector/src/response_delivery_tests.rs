@@ -69,7 +69,7 @@ fn answer(ledger: &mut DeliveryLedger, items: &[Item]) -> Result<Checked, Fault>
 fn given(ledger: &mut DeliveryLedger, items: &[Item]) -> Vec<u8> {
     let checked = answer(ledger, items).unwrap();
     ledger
-        .give(&checked, |index| items[index].1)
+        .give_runs(&[&checked], |_, index| items[index].1)
         .pieces
         .concat()
 }
@@ -592,7 +592,7 @@ fn the_ledger_holds_no_answer_byte_and_gives_the_callers_own() {
     assert_eq!(calls, 0, "placing a run makes nothing");
     assert_eq!(checked.bytes(), 6);
     let block = held.as_ptr_range();
-    let giving = ledger.give(&checked, |index| items[index].1);
+    let giving = ledger.give_runs(&[&checked], |_, index| items[index].1);
     assert!(giving.pieces.iter().all(|piece| {
         let range = piece.as_ptr_range();
         block.start <= range.start && range.end <= block.end
@@ -818,5 +818,82 @@ fn a_failed_write_s_last_reading_never_makes_an_ended_answer_whole() {
             reason: Some("caller_gone"),
             body_bytes: 4
         })
+    );
+}
+
+/// `answer_next` for `items`, the next answer of the turn.
+fn answer_next(ledger: &mut DeliveryLedger, items: &[Item]) -> Result<Checked, Fault> {
+    let outs: Vec<Out> = items.iter().map(|item| item.0).collect();
+    ledger.answer_next(&outs, |index| items[index].1)
+}
+
+/// ONE TURN, ONE WRITE: the answers of one turn are each checked on their own as they come, placed
+/// one after the other, and given in one write, in order; the answer is whole once that write is
+/// flushed.
+#[test]
+fn the_answers_of_one_turn_are_checked_one_by_one_and_given_in_one_write() {
+    let mut ledger = ledger();
+    let handles = ledger.admit(key(1)).unwrap();
+    let head = [part(1, WIRE_CONTROL, b"head")];
+    let first = answer(&mut ledger, &head).unwrap();
+    ledger.emitting(1, E_BODY, 4);
+    let body = [part(1, WIRE_PAYLOAD, b"body")];
+    let second = answer_next(&mut ledger, &body).unwrap();
+    ledger.emitting(1, E_END, 0);
+    let ending = [end(1, END_FLUSH, 0)];
+    let third = answer_next(&mut ledger, &ending).unwrap();
+    let runs: [&[Item]; 3] = [&head, &body, &ending];
+    let given = ledger
+        .give_runs(&[&first, &second, &third], |run, index| runs[run][index].1)
+        .pieces
+        .concat();
+    assert_eq!(given, b"headbody");
+    assert_eq!(handles.watch.record(), None, "placed is not delivered");
+    flush(&mut ledger);
+    assert_eq!(
+        handles.watch.record(),
+        Some(DeliveryRecord {
+            state: "whole",
+            reason: None,
+            body_bytes: 4
+        })
+    );
+}
+
+/// Each answer of a turn is judged against what the engine had asked when it came: an end the
+/// engine has not asked for yet is L5, however soon the engine would have asked for it.
+#[test]
+fn an_answer_of_a_turn_is_judged_against_what_the_engine_had_asked_then() {
+    let mut ledger = ledger();
+    let _handles = ledger.admit(key(1)).unwrap();
+    answer(&mut ledger, &[part(1, WIRE_CONTROL, b"head")]).unwrap();
+    assert_eq!(
+        answer_next(&mut ledger, &[end(1, END_FLUSH, 0)]).err(),
+        Some(Fault::Output(Breach::L5))
+    );
+}
+
+/// No answer is placed after a turn's runs once the connection has taken a byte of them (they
+/// could no longer go in one write, in order), nor without a turn begun.
+#[test]
+fn the_next_answer_of_a_turn_is_refused_once_the_connection_took_a_byte() {
+    let mut fresh = DeliveryLedger::default();
+    assert_eq!(
+        answer_next(
+            &mut fresh,
+            &[(Out::Session(Session::stated(true, 1 << 20, 4 << 20)), &[])]
+        )
+        .err(),
+        Some(Fault::Queue),
+        "no turn was begun"
+    );
+    let mut ledger = ledger();
+    let _handles = ledger.admit(key(1)).unwrap();
+    answer(&mut ledger, &[part(1, WIRE_CONTROL, b"head")]).unwrap();
+    took(&mut ledger, 1);
+    ledger.emitting(1, E_BODY, 4);
+    assert_eq!(
+        answer_next(&mut ledger, &[part(1, WIRE_PAYLOAD, b"body")]).err(),
+        Some(Fault::Queue)
     );
 }

@@ -208,6 +208,39 @@ pub(crate) fn in_check<R>(f: impl FnOnce() -> R) -> R {
 /// core shows at most `scrub::FAIL_TEXT_SHOWN` (512) bytes, cut after the scrub (§12.16).
 pub const FAIL_TEXT_WIRE_MAX: usize = 3_072;
 
+/// The parser's words for a settings refusal (#448): `text` without its trailing ` at line {line} column
+/// {column}` and whatever the parser appended after it (sonic-rs's input fragment, `\n\n\t…`). `line == 0`
+/// means the error has no position, and `text` is returned whole. The cut is at the first such position that
+/// ends the text or is followed by `\n\n\t`; with none, `text` is returned unchanged. Never echoes the bag, and
+/// allocates nothing: the result is a prefix of `text`. The ABI has no JSON parser, so the caller passes the
+/// parser's own text and position:
+/// `format!("settings: {}", fail::settings_words(&e.to_string(), e.line(), e.column()))`.
+#[must_use]
+pub fn settings_words(text: &str, line: usize, column: usize) -> &str {
+    const AT_LINE: &str = " at line ";
+    const COLUMN: &str = " column ";
+    const FRAGMENT: &str = "\n\n\t";
+    /// `text` after the decimal spelling of `n` (as `{n}` formats it), or `None` when it does not start so.
+    fn after_number(text: &str, n: usize) -> Option<&str> {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, rest) = text.split_at(digits);
+        let canonical = number == "0" || !number.starts_with('0');
+        (canonical && number.parse::<usize>().ok() == Some(n)).then_some(rest)
+    }
+    if line == 0 {
+        return text;
+    }
+    for (at, _) in text.match_indices(AT_LINE) {
+        let tail = after_number(&text[at + AT_LINE.len()..], line)
+            .and_then(|rest| rest.strip_prefix(COLUMN))
+            .and_then(|rest| after_number(rest, column));
+        if tail.is_some_and(|rest| rest.is_empty() || rest.starts_with(FRAGMENT)) {
+            return &text[..at];
+        }
+    }
+    text
+}
+
 /// REFUSED codes 1..=0xFF are generic; 0x100.. are kind codes (declared in the kind's `consts {}`).
 pub mod refused {
     pub const R_UNSUPPORTED: u32 = 1; // method or feature not offered by this plugin
@@ -255,6 +288,10 @@ pub mod fact {
     pub const FACT_TLS_PIN: u32 = 3;
     /// Core-written into an upstream P_HEAD: 1 = core offered the configured client identity (mTLS) to the peer.
     pub const FACT_TLS_CLIENT_ID: u32 = 4;
+    /// Core-written into a P_EXHAUSTED piece after its REFUSAL (§12.3): no attempt of the walk sent a request,
+    /// and this is why the last did not, one of [`super::unsent`]. Absent = an attempt left. A plane tells a
+    /// hop that never left from one that left and failed over; it never states this fact itself.
+    pub const FACT_UNSENT: u32 = 5;
     /// Request projection (plane `request` answer when RQ_PROJECT is set; copied by core, unchanged, into the
     /// hook view). Text keys are FACT_TEXT, the rest FACT. Replaces plane-llm `HookView` (exchange/project.rs).
     pub const PJ_MODEL: u32 = 0x10; // text: the model the client asked for
@@ -266,6 +303,28 @@ pub mod fact {
     pub const PJ_MAX_TOKENS: u32 = 0x16; // client output cap, saturated
     pub const PJ_END_USER: u32 = 0x17; // text: end user as the dialect spells it
     pub const PJ_TEXT_COMPLETE: u32 = 0x18; // 1 = every prompt item was plain text (CONVERSATION is lossless)
+}
+
+/// The values of [`fact::FACT_UNSENT`]: the pre-byte class that kept the last attempt of a walk that sent
+/// nothing from sending its request. The numbers are the wire refusal codes of the same classes
+/// (append-only, never reused).
+pub mod unsent {
+    /// The attempt had no member in hand when its request was to go out.
+    pub const UN_NO_ATTEMPT: u32 = 46;
+    /// The member has no route on this node.
+    pub const UN_NO_ROUTE: u32 = 47;
+    /// The request named a need its member has no binding for.
+    pub const UN_NEED_UNBOUND: u32 = 48;
+    /// The request's target is not a path.
+    pub const UN_TARGET_NOT_PATH: u32 = 49;
+    /// A field of the request is named by no RFC 9110 token.
+    pub const UN_FIELD_NAME: u32 = 50;
+    /// The dispatch could not be recorded before the dial.
+    pub const UN_UNRECORDED: u32 = 51;
+    /// The member's credential could not be presented.
+    pub const UN_AUTH_FAILED: u32 = 52;
+    /// The connection table refused to open the attempt.
+    pub const UN_OPEN_REFUSED: u32 = 53;
 }
 
 /// What a proxy call returns instead of an answer. REFUSED and FAILED are answers, not CallErrors.
@@ -305,3 +364,7 @@ pub enum FaultReason {
     /// USAGE it may not keep; §8.6): charged by the host, not found by the adapter's decode.
     OnceRule,
 }
+
+#[cfg(test)]
+#[path = "settings_words_tests.rs"]
+mod settings_words_tests;

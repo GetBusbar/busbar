@@ -100,7 +100,7 @@ fn operator_deployment(operator: &str, token: Option<&str>) -> busbar_kernel::co
     crate::root::linked::register_stores();
     // Written as the operator writes it: config.yaml text.
     let mut document = format!(
-        "providers: {{}}\nmodels: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  \
+        "providers: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  \
          admin_auth: [\"{operator}\"]\n"
     );
     if let Some(token) = token {
@@ -121,13 +121,13 @@ fn operator_deployment(operator: &str, token: Option<&str>) -> busbar_kernel::co
     )
 }
 
-/// The generation an operator-credential reload test starts with, built as a boot builds it.
+/// The generation an operator-credential reload test starts with, built as a boot builds it: over
+/// the actual native Store admission and the boot's opened secret plan.
 async fn booted_with(
     cfg: busbar_kernel::config::RootCfg,
     rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
 ) -> App {
-    let store = crate::root::real_store::core().await;
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+    let (app, rotate, limits) = crate::root::real_store::build_app(
         cfg,
         Default::default(),
         None,
@@ -136,26 +136,28 @@ async fn booted_with(
         (None, None),
         None,
         rules,
-        Some(store),
-        false,
     )
     .await
     .expect("the boot builds");
-    limits.stage_boot();
-    crate::root::kernel::ROOT_CARD
-        .keep_in_store(
-            app.governance
-                .as_ref()
-                .expect("the deployment configures governance")
-                .core_store_handle()
-                .expect("the configured Store exposes its rate-history slots"),
-            123,
-        )
-        .expect("native rate history attaches");
-    crate::root::kernel::ROOT_CARD
-        .boot_in_store(None)
-        .await
-        .expect("the configured Store boots its rate history");
+    // The rate-card history is the process's: it binds to the first boot's Store once. A second
+    // boot in the same test process (a simulated restart) keeps it, as units_admin's boots do.
+    if !crate::root::kernel::ROOT_CARD.keeps_store() {
+        limits.stage_boot();
+        crate::root::kernel::ROOT_CARD
+            .keep_in_store(
+                app.governance
+                    .as_ref()
+                    .expect("the deployment configures governance")
+                    .core_store_handle()
+                    .expect("the configured Store exposes its rate-history slots"),
+                123,
+            )
+            .expect("native rate history attaches");
+        crate::root::kernel::ROOT_CARD
+            .boot_in_store(None)
+            .await
+            .expect("the configured Store boots its rate history");
+    }
     limits.keep().await.expect("the boot commits its limits");
     if let Some(rotate) = rotate {
         rotate.await;
@@ -164,13 +166,14 @@ async fn booted_with(
 }
 
 /// A reload candidate built over the running generation `running`, as every rebuild (`POST
-/// /config/reload`, `PUT /config/settings`, the plugin reload and rollback) builds it.
+/// /config/reload`, `PUT /config/settings`, the plugin reload and rollback) builds it: over the
+/// running generation's admitted Store and its carried secret plan.
 async fn reloaded(
     cfg: busbar_kernel::config::RootCfg,
     running: &App,
     rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
 ) -> Result<(), String> {
-    busbar_kernel::appbuild::build_app_from_config_with_store(
+    crate::root::real_store::build_app(
         cfg,
         Default::default(),
         None,
@@ -179,11 +182,52 @@ async fn reloaded(
         (None, None),
         Some(running),
         rules,
-        Some(crate::root::real_store::core().await),
-        false,
     )
     .await
     .map(drop)
+}
+
+/// A booted generation serving admin requests, and the owners of its opened auth instances (held
+/// for as long as its admin chain verifies).
+struct Serving {
+    app: Arc<App>,
+    _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
+    _serving: crate::root::min3_boot::fixture::ServingFixture,
+}
+
+/// The generation a boot under `cfg` serves admin requests with: [`booted_with`], then, as `main`
+/// completes the boot, every configured `identity-providers` instance (the operator credential's
+/// among them) opened as serving opens it, and the native admin chain installed over them
+/// (`min3_admin_auth::install`). `deployment` builds the same configuration twice: once for the
+/// boot and once for the opened instances.
+async fn serving_with(
+    deployment: impl Fn() -> busbar_kernel::config::RootCfg,
+    rules: &Arc<dyn busbar_kernel::appbuild::RootRules>,
+) -> Serving {
+    let mut app = booted_with(deployment(), rules).await;
+    let cfg = deployment();
+    let (_admitted, serving) = crate::root::min3_boot::fixture::open(
+        &cfg,
+        &busbar_kernel::config::PluginsCfg::default(),
+        Arc::clone(rules),
+    )
+    .await
+    .expect("the deployment's images admit")
+    .admit_serving()
+    .await;
+    let auth = serving
+        .auth(&cfg, &app)
+        .await
+        .expect("every configured identity provider opens as serving opens it");
+    let epoch = app
+        .config_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    install(&mut app, Arc::clone(&auth.set), epoch).expect("the native admin chain installs");
+    Serving {
+        app: Arc::new(app),
+        _auth: auth,
+        _serving: serving,
+    }
 }
 
 /// THE OPERATOR CREDENTIAL IS BOUND AT START (owner's ruling, 18 Nov 2026), the fixture of its two
@@ -210,8 +254,16 @@ impl OperatorReload {
         crate::dist_root_install::install();
         let operator = crate::root::test_plugins::bind_operator();
         assert!(!operator.is_empty(), "the linked operator credential binds");
-        crate::root::native_operator::NATIVE
-            .publish_auth_names(std::iter::once(operator.to_owned()).collect());
+        // The start stage publishes every name an admitted auth image answers to: its key and
+        // its canonical plugin name (`native_operator::auth_names_of`).
+        let canonical = busbar_kernel_identity::operator::words().canonical;
+        crate::root::native_operator::NATIVE.publish_auth_names(
+            [operator, canonical]
+                .into_iter()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        );
         Self {
             operator,
             rules: Arc::new(crate::root::door_steps::Rules::default()),
@@ -363,7 +415,9 @@ fn an_unregistered_auth_module_is_refused_with_the_1_5_5_words_on_the_native_bin
         env!("BUSBAR_CORE_DIR"),
         "/../../testing/shadow-oracle/golden/1.5.5/cells/boot.refusal__BOOT-133__boot.json"
     ));
-    let cell: serde_json::Value = serde_json::from_str(GOLDEN).expect("the golden cell parses");
+    use busbar_contract::json::JsonValueTrait as _;
+    let cell: busbar_contract::json::Value =
+        busbar_contract::json::parse_str(GOLDEN).expect("the golden cell parses");
     let golden = cell["effects"]["stderr"]
         .as_str()
         .expect("the cell records stderr")
@@ -460,14 +514,16 @@ fn operator_admitted(door: &busbar_kernel::auth::AdminDoor) -> bool {
 async fn admin_token_secret_ref_re_resolves_on_apply() {
     let test = OperatorReload::new();
     let rules = &test.rules;
-    let before = Arc::new(booted_with(test.deployment(Some(TOKEN_A)), rules).await);
+    let before = serving_with(|| test.deployment(Some(TOKEN_A)), rules).await;
+    let before = &before.app;
+    let admitted = admin_door(Arc::clone(before), Some(TOKEN_A)).await;
     assert!(
-        operator_admitted(&admin_door(Arc::clone(&before), Some(TOKEN_A)).await),
-        "credential A's token is the operator before the restart"
+        operator_admitted(&admitted),
+        "credential A's token is the operator before the restart: {admitted:?}"
     );
     assert!(
         !busbar_kernel::auth::admin_door_admits(
-            &admin_door(Arc::clone(&before), Some(TOKEN_B)).await,
+            &admin_door(Arc::clone(before), Some(TOKEN_B)).await,
             "GET",
             INFO
         ),
@@ -475,15 +531,16 @@ async fn admin_token_secret_ref_re_resolves_on_apply() {
     );
 
     // The restart: a fresh boot under the changed credential, no running generation carried over.
-    let after = Arc::new(booted_with(test.deployment(Some(TOKEN_B)), rules).await);
-    let refused = admin_door(Arc::clone(&after), Some(TOKEN_A)).await;
+    let after = serving_with(|| test.deployment(Some(TOKEN_B)), rules).await;
+    let refused = admin_door(Arc::clone(&after.app), Some(TOKEN_A)).await;
     assert!(
         !busbar_kernel::auth::admin_door_admits(&refused, "GET", INFO),
         "the pre-restart token is refused after the restart: {refused:?}"
     );
+    let admitted = admin_door(Arc::clone(&after.app), Some(TOKEN_B)).await;
     assert!(
-        operator_admitted(&admin_door(after, Some(TOKEN_B)).await),
-        "the restart's credential admits its own token"
+        operator_admitted(&admitted),
+        "the restart's credential admits its own token: {admitted:?}"
     );
 }
 
@@ -493,7 +550,7 @@ fn renamed_operator_deployment(provider: &str, module: &str) -> busbar_kernel::c
     crate::root::linked::register_stores();
     let digest = crate::root::test_plugins::sha256(TOKEN_A.as_bytes());
     let document = format!(
-        "providers: {{}}\nmodels: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  \
+        "providers: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  \
          admin_auth: [\"{provider}\"]\nidentity-providers:\n  \"{provider}\":\n    module: \
          \"{module}\"\n    settings:\n      sha256: \"{digest}\"\n"
     );
@@ -515,19 +572,19 @@ fn renamed_operator_deployment(provider: &str, module: &str) -> busbar_kernel::c
 /// scope through it, and a wrong token is refused.
 async fn renamed_provider_is_the_operator_credential(module: &str) {
     let test = OperatorReload::new();
-    let app = booted_with(renamed_operator_deployment("ops", module), &test.rules).await;
+    let serving = serving_with(|| renamed_operator_deployment("ops", module), &test.rules).await;
+    let app = &serving.app;
     assert!(
         app.admin_modules.operator.is("ops"),
         "{module}: the renamed provider is the operator credential"
     );
-    let app = Arc::new(app);
-    let door = admin_door(Arc::clone(&app), Some(TOKEN_A)).await;
+    let door = admin_door(Arc::clone(app), Some(TOKEN_A)).await;
     assert!(
         operator_admitted(&door),
         "{module}: the operator token earns full scope through the renamed provider: {door:?}"
     );
     for wrong in [Some(TOKEN_B), None] {
-        let door = admin_door(Arc::clone(&app), wrong).await;
+        let door = admin_door(Arc::clone(app), wrong).await;
         assert!(
             !busbar_kernel::auth::admin_door_admits(&door, "GET", INFO),
             "{module}: {wrong:?} is refused: {door:?}"
@@ -575,7 +632,7 @@ impl busbar_ports::auth::AuthPort for Module {
         req: &busbar_ports::auth::AuthIn<'_>,
         _: Option<&[u8]>,
     ) -> busbar_ports::auth::Verify<'a> {
-        use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec};
+        use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
         use busbar_ports::auth::{decode_verify_ok, Verify, VerifyAnswer, VerifyOk};
         let mine = format!("Bearer cred-{}", self.0);
         let presented = req.headers.iter().any(|pair| {

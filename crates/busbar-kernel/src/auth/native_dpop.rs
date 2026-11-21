@@ -12,17 +12,17 @@
 //!    is refused (s7.2).
 //! 3. **A DPoP presentation** (`Authorization: DPoP <token>`) must be the head's ONE credential
 //!    and carry exactly ONE `DPoP` proof header. The proof is judged by this deployment's own
-//!    authorization server through its seam (`oauth_as::seam::AsPlaneSeam::prove_dpop`), the one
+//!    issuer of core credentials through its seam (`issuer::seam::judge`), the one
 //!    implementation the door has always used: the JWT's signature under its embedded public
 //!    key, `typ` `dpop+jwt`, an asymmetric algorithm, `htm` the request's method, `htu` the URL
 //!    the request was received at ([`received_at`]), `iat` inside the window, `ath` the hash of
 //!    the presented token, the proof key's thumbprint equal to the token's `cnf.jkt`, the token
 //!    held by its issuer, and the `jti` claimed once. No server nonce is issued or expected:
 //!    this deployment has never issued one.
-//! 4. **Proven**, the token goes on to the route's chain exactly as a bearer would
-//!    ([`Sender::Proven`], [`as_bearer`]): the chain still verifies its signature, issuer and
-//!    expiry, and the route still judges its audience and its standing. A proof admits nothing
-//!    by itself.
+//! 4. **Proven**, the token is the issuer's live grant ([`Sender::Proven`], its head restated by
+//!    [`as_bearer`]): core alone admits it, through the chain's built-in member `keys`, and only
+//!    on a route bound to exactly the audience the grant names (`native_keys::admit_issued`). No
+//!    chain instance is ever handed it. A proof admits nothing by itself.
 //!
 //! Every refusal is the route's one 401 (`DataRefused::Credential`), with the route's own
 //! challenge; the reason is recorded as BUSBAR-4032 (never the token, never the proof) and is not
@@ -40,12 +40,13 @@ use super::native_chain::NativeChain;
 use super::native_data::DataRefused;
 use crate::diagnostics::{diag_warn, AUTH_SENDER_CONSTRAINT_REFUSED};
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
-use crate::oauth_as::seam::{DpopAtResource, DpopVerdict};
+use crate::issuer::seam::{Issued, IssuerVerdict};
 use crate::state::App;
 
 const AUTHORIZATION: &str = "authorization";
 const DPOP: &str = "dpop";
 const BEARER: &str = "Bearer";
+const DPOP_SCHEME: &str = "DPoP";
 
 /// Why a head's sender-constrained presentation was refused before any proof was judged. For the
 /// log only.
@@ -192,16 +193,25 @@ pub(crate) fn received_at(public: &str, path: &str) -> Option<String> {
     Some(url)
 }
 
-/// What the authorization server's verdict means to admission: only `Proven` goes on; a refused
-/// proof is the one 401 (its reason recorded here); a store that cannot answer is 503.
-pub(crate) fn verdict(verdict: DpopVerdict) -> Result<(), DataRefused> {
+/// What the issuer's verdict on a DPoP presentation means to admission: only a live grant whose
+/// bound key this proof possessed goes on, as the facts the issuer asserts about it; anything else
+/// is the one 401 (the issuer logged why); an issuer that cannot answer is 503.
+pub(crate) fn verdict(verdict: IssuerVerdict) -> Result<Issued, DataRefused> {
     match verdict {
-        DpopVerdict::Proven => Ok(()),
-        DpopVerdict::Refused(reason) => {
-            refused(reason.as_str());
+        IssuerVerdict::Live(issued) if issued.bound => Ok(issued),
+        IssuerVerdict::Unavailable => Err(DataRefused::Unavailable),
+        IssuerVerdict::Live(_) => {
+            refused("proof_not_bound");
             Err(DataRefused::Credential)
         }
-        DpopVerdict::Unavailable => Err(DataRefused::Unavailable),
+        IssuerVerdict::NotMine => {
+            refused("token_not_issued_here");
+            Err(DataRefused::Credential)
+        }
+        IssuerVerdict::Dead => {
+            refused("proof_refused");
+            Err(DataRefused::Credential)
+        }
     }
 }
 
@@ -257,9 +267,10 @@ pub(crate) enum Sender {
     /// and its chain.
     Unconstrained(Arc<ChargedRequestSnapshot>),
     /// A bound token whose proof of possession was proven for this request: the head restated
-    /// for the chain ([`as_bearer`]). Its one credential is that token, so the route's refusal
-    /// of bound and core-signed carriers has nothing left to read on it.
-    Proven(Arc<ChargedRequestSnapshot>),
+    /// with its proof spent ([`as_bearer`]), and what the issuer asserts about the grant. Its one
+    /// credential is that token, judged by core alone (`native_keys::admit_issued`): no chain
+    /// instance is handed it.
+    Proven(Arc<ChargedRequestSnapshot>, Issued),
 }
 
 /// Judge the sender constraint of one request on a native DATA route, before any verifier.
@@ -285,21 +296,26 @@ pub(crate) async fn judge(
         Presentation::Refused(reason) => return Err(refuse(reason)),
         Presentation::Dpop { token, proof } => (token, proof),
     };
-    let (Some(plane), Some(seam)) = (app.oauth_as.as_ref(), crate::oauth_as::seam::seam()) else {
+    let Some(issuer) = app.issuer.as_ref() else {
         return Err(refuse(Reason::Unverifiable));
     };
     let Some(htu) = public_url.and_then(|public| received_at(public, snapshot.path())) else {
         return Err(refuse(Reason::NoPublicUrl));
     };
-    let presentation = DpopAtResource {
+    // The one new copy of the presentation's scheme line, wiped when the judgement is in.
+    let mut authorization = SecureString::with_capacity(DPOP_SCHEME.len() + 1 + token.len());
+    authorization.push_str(DPOP_SCHEME);
+    authorization.push(' ');
+    authorization.push_str(token);
+    let fields = [(AUTHORIZATION, authorization.as_str()), (DPOP, proof)];
+    let presentation = crate::issuer::seam::Presentation {
         method: snapshot.method(),
-        htu: &htu,
-        token,
-        proof,
+        url: &htu,
+        fields: &fields,
     };
-    verdict((seam.prove_dpop)(plane, presentation).await)?;
+    let issued = verdict(crate::issuer::seam::judge(issuer, presentation).await)?;
     let view = as_bearer(&snapshot, token)?;
-    Ok(Sender::Proven(view))
+    Ok(Sender::Proven(view, issued))
 }
 
 fn refuse(reason: Reason) -> DataRefused {

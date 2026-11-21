@@ -10,7 +10,7 @@ use busbar_kernel::governance::{budget_window, GovState, LimitBlocked, WINDOW_TO
 use busbar_kernel::persistence;
 use busbar_kernel::rate_apply::RateEpoch;
 use busbar_kernel_ledger::cost::{
-    price_in_view, Author, CardEntryDraft, History, LaneClass, LedgerEntry, RateCard,
+    price_in_view, Author, History, LaneClass, LedgerEntry, PriceEntryDraft, RateCard,
 };
 
 #[path = "../src/tests/real_store.rs"]
@@ -132,7 +132,7 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
     {
         let mut history = holder.0.lock().unwrap();
         let mut next = History::clone(&history);
-        next.append(CardEntryDraft {
+        next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
             card: history_card(10.0),
@@ -227,7 +227,7 @@ fn edit_card(holder: &Holder, card: RateCard) {
     let at = busbar_kernel::store::now_ms();
     let mut history = holder.0.lock().unwrap();
     let mut next = History::clone(&history);
-    next.append(CardEntryDraft {
+    next.append(PriceEntryDraft {
         effective_from: at,
         effective_until: None,
         card,
@@ -338,7 +338,7 @@ async fn a_durable_row_prices_as_the_cell_hydrated_from_it_after_a_card_edit() {
     {
         let mut history = holder.0.lock().unwrap();
         let mut next = History::clone(&history);
-        next.append(CardEntryDraft {
+        next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
             card: history_card(10.0),
@@ -432,7 +432,7 @@ async fn a_fee_refund_returns_the_fee_of_the_era_its_request_was_charged_in() {
     {
         let mut history = holder.0.lock().unwrap();
         let mut next = History::clone(&history);
-        next.append(CardEntryDraft {
+        next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
             card: fee_card(10),
@@ -521,7 +521,7 @@ async fn a_plane_fee_edit_prices_each_admission_at_the_plane_fee_in_force() {
     {
         let mut history = holder.0.lock().unwrap();
         let mut next = History::clone(&history);
-        next.append(CardEntryDraft {
+        next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
             card: card(7),
@@ -607,7 +607,7 @@ async fn a_correction_lands_in_its_units_own_window_and_card_entry() {
     {
         let mut history = holder.0.lock().unwrap();
         let mut next = History::clone(&history);
-        next.append(CardEntryDraft {
+        next.append(PriceEntryDraft {
             effective_from: edit_ms,
             effective_until: None,
             card: history_card(10.0),

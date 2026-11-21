@@ -15,11 +15,14 @@ async fn serve() -> (String, Arc<busbar_kernel::state::App>) {
         .expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("address"));
     let config = OauthAsCfg {
-        issuer: origin.clone(),
         default_grant: vec![SCOPE.into()],
         ..Default::default()
     };
-    let app = application(Some(&config), None).await;
+    let deployment = super::AsDeployment {
+        public_url: &origin,
+        block: &config,
+    };
+    let app = application(Some(deployment), None).await;
     let router = busbar_kernel::build_router(Arc::clone(&app));
     tokio::spawn(async move {
         axum::serve(listener, router).await.expect("serve");

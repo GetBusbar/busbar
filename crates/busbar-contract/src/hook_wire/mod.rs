@@ -9,6 +9,9 @@ use serde::Serialize;
 /// The REPLY side: what the host reads back of a hook's 1.5.5 JSON.
 pub mod reply;
 
+/// The words admitted hook images declare, judged generically (core reserves none).
+pub mod words;
+
 /// The stable request schema sent to a hook: the request projection, every candidate, and context.
 /// The request-side wire structs deliberately do NOT derive `Debug`: behind the opt-ins they
 /// borrow prompt text and end-user identity, and a derived Debug would bypass the redacting
@@ -126,10 +129,9 @@ pub struct HookUser<'a> {
 }
 
 /// One candidate as seen by the hook. `idx` is the stable handle the hook echoes back in `order`;
-/// the rest are the live signals + operator metadata a policy ranks on. The contract projects
-/// EVERYTHING a built-in ranking strategy reads, so an external hook can implement any of them
-/// identically ("no hook is different"): `weight` (SWRR), `provider` (provider-preference),
-/// `context_max` (context-fit), plus the cost/latency/concurrency/headroom live signals.
+/// the rest are the live signals + operator metadata a policy ranks on. Every ranking is a hook's
+/// (core ranks nothing itself), so the contract projects everything a ranking reads: `weight`
+/// (SWRR), `provider`, `context_max`, plus the cost/latency/concurrency/headroom live signals.
 #[derive(Serialize)]
 pub struct HookCandidate<'a> {
     pub idx: usize,

@@ -252,12 +252,99 @@ pub(crate) fn assignment(
 /// assignment holds against these admitted images' described facts. An installed carrier's image, when admitted,
 /// holds to the carrier's role as a linked one does.
 pub(crate) fn validate(images: &busbar_plugin_loader::instance::Images) -> Result<(), String> {
-    assignment(
+    let carriers = assignment(
         crate::LINKED_CARRIERS,
         crate::INSTALLED_CARRIERS,
         |identity| images.described(identity).is_some(),
-    )?
-    .check(|identity| images.described(identity).map(|one| (one.kind, one.facts)))
+    )?;
+    carriers.check(|identity| images.described(identity).map(|one| (one.kind, one.facts)))?;
+    install_schemes(&carriers, |identity| {
+        images.described(identity).map(|one| {
+            let invalid = || format!("transport image `{identity}`: its declarations are invalid");
+            let items = || one.items.iter().map(|(tag, body)| (*tag, body.as_slice()));
+            let declares =
+                busbar_ports::codec::transport::decode_declares(items()).map_err(|_| invalid())?;
+            Ok((declares, declared_protocols(items()).ok_or_else(invalid)?))
+        })
+    })
+}
+
+/// The protocol words a transport image's describe states (`D_PROTOCOL`, TEXT): the words a plane's `T_PROTOCOL`
+/// names it by. `None` = one is not UTF-8.
+fn declared_protocols<'a>(items: impl Iterator<Item = (u16, &'a [u8])>) -> Option<Box<[Box<str>]>> {
+    items
+        .filter(|(tag, _)| *tag == busbar_plugin_abi::transport::tag::D_PROTOCOL)
+        .map(|(_, body)| std::str::from_utf8(body).ok().map(Box::from))
+        .collect()
+}
+
+/// THE SCHEME TABLE FROM DECLARATIONS (BOUNDARY KA-F20, CC-50): each assigned carrier's transport states the
+/// schemes it dials (`D_SCHEME`); the process table is built from those alone and installed once
+/// (`busbar_kernel::config_validate::schemes::install`; a later read whose declarations differ is refused). A
+/// carrier whose transport states no scheme and frames a byte stream rides another's stream scheme; a datagram
+/// scheme is never a dial row. While no assigned transport states a scheme (images built before transport 2.1)
+/// nothing is installed and the kernel's phase-1 bridge stays in force.
+fn install_schemes(
+    carriers: &Carriers<Arc<str>>,
+    declares: impl Fn(&str) -> Option<Result<Declared, String>>,
+) -> Result<(), String> {
+    match declared_table(carriers, declares)? {
+        Some(table) => busbar_kernel::config_validate::schemes::install(table),
+        None => Ok(()),
+    }
+}
+
+/// What one assigned transport declares of its wire, and the protocol words it is named by (`D_PROTOCOL`).
+type Declared = (busbar_ports::transport::TransportDeclares, Box<[Box<str>]>);
+
+/// The table [`install_schemes`] installs, built from the assigned carriers' declarations alone: their schemes,
+/// and the protocol word each carrier's transport declares, so a plane's `T_PROTOCOL` picks the transport that
+/// declares it (E01 phase 2: the word replaces the protocol carrier numbers). `None` = no assigned transport
+/// states a scheme.
+fn declared_table(
+    carriers: &Carriers<Arc<str>>,
+    declares: impl Fn(&str) -> Option<Result<Declared, String>>,
+) -> Result<Option<busbar_kernel::config_validate::schemes::SchemeTable>, String> {
+    use busbar_kernel::config_validate::schemes::{DeclaredCarrier, DeclaredScheme, SchemeTable};
+    let mut stated: Vec<(u32, Vec<DeclaredScheme>, bool, Box<[Box<str>]>)> = Vec::new();
+    for (carrier, _) in CARRIERS {
+        let Ok(identity) = carriers.get(carrier) else {
+            continue;
+        };
+        let Some((declared, protocols)) = declares(identity).transpose()? else {
+            continue;
+        };
+        let rows = declared
+            .schemes
+            .iter()
+            .filter(|one| !one.datagram)
+            .map(|one| DeclaredScheme {
+                scheme: one.scheme.clone(),
+                secured: one.tls,
+                default_port: one.default_port,
+            })
+            .collect();
+        stated.push((carrier, rows, declared.messages, protocols));
+    }
+    if stated.iter().all(|(_, rows, _, _)| rows.is_empty()) {
+        return Ok(None);
+    }
+    let declared: Vec<DeclaredCarrier<'_>> = stated
+        .iter()
+        .map(|(carrier, rows, messages, _)| DeclaredCarrier {
+            carrier: *carrier,
+            schemes: rows,
+            rides_streams: rows.is_empty() && !*messages && *carrier != CARRIER_RTC,
+            messages: *messages,
+        })
+        .collect();
+    SchemeTable::from_declared(&declared)?
+        .with_protocols(
+            stated
+                .iter()
+                .map(|(carrier, _, _, protocols)| (*carrier, &**protocols)),
+        )
+        .map(Some)
 }
 
 /// `busbar --list-plugins`: each carrier and the image the build assigns it, the separately installed image that
@@ -277,6 +364,35 @@ pub(crate) fn listing() -> Result<Vec<String>, String> {
             },
         })
         .collect())
+}
+
+/// What the connector needs to know of a carrier's framing: whether it frames messages, and the head lines it
+/// writes itself on its opening, AS THE TRANSPORT DECLARES THEM (transport 2.1 `D_MESSAGES`, `D_OWNED_HEAD`).
+/// PHASE-1 BRIDGE (ARCH-E12): an image built before 2.1 declares neither; for it alone the facts its carrier
+/// number stood for are used. The bridge goes with `CARRIER_WEBSOCKET` in phase 2, once every transport repins.
+fn declared_framing(
+    carrier: u32,
+    port: &dyn busbar_ports::transport::TransportPort,
+) -> (bool, Arc<[Box<str>]>) {
+    if port.messages() || !port.owned_head().is_empty() {
+        return (port.messages(), Arc::from(port.owned_head()));
+    }
+    if carrier == CARRIER_WEBSOCKET {
+        (
+            true,
+            Arc::from(
+                [
+                    "upgrade",
+                    "connection",
+                    "sec-websocket-key",
+                    "sec-websocket-version",
+                ]
+                .map(Box::from),
+            ),
+        )
+    } else {
+        (false, Arc::from([]))
+    }
 }
 
 /// The already admitted/opened transport table. Connections retain this immutable generation through
@@ -349,11 +465,14 @@ impl NativeFramers {
             .iter()
             .filter_map(|(carrier, _)| {
                 self.for_carrier(*carrier).ok().map(|one| {
+                    let (messages, owned_head) = declared_framing(*carrier, &*one.port);
                     busbar_core_connector::native_dial::NativeCarrier {
                         instance: Arc::clone(&one.instance),
                         port: Arc::clone(&one.port),
                         carrier: *carrier,
                         stall_ms: None,
+                        messages,
+                        owned_head,
                     }
                 })
             })

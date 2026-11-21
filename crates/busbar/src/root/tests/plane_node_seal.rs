@@ -9,7 +9,7 @@ fn pinned(
     let mut history = busbar_kernel_ledger::cost::History::new();
     let mut head = busbar_kernel_ledger::cost::HistorySeq::OPENING;
     for (effective_from, author) in entries {
-        head = history.append(busbar_kernel_ledger::cost::CardEntryDraft {
+        head = history.append(busbar_kernel_ledger::cost::PriceEntryDraft {
             effective_from,
             effective_until: None,
             card: crate::root::kernel::card_from_config(
@@ -30,13 +30,13 @@ fn configured(policy_epoch: u64) -> busbar_kernel_ledger::cost::Author {
 
 #[test]
 fn audit_rate_card_provenance_keeps_the_actual_key_across_peer_insertion() {
-    use busbar_kernel_ledger::cost::{Author, CardEntryDraft, EntryKey, History};
+    use busbar_kernel_ledger::cost::{Author, EntryKey, History, PriceEntryDraft};
     let card = crate::root::kernel::card_from_config(
         std::iter::empty::<(&str, busbar_contract::billing::RawTierRates)>(),
         0,
         false,
     );
-    let draft = |at| CardEntryDraft {
+    let draft = |at| PriceEntryDraft {
         effective_from: 0,
         effective_until: None,
         card: card.clone(),

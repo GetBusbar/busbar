@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Every refusal the native listener answers, written in one place. Core decides the row
-//! (`busbar_kernel::auth::admission_table`), core writes the body before a caller is verified,
+//! (`busbar_kernel::auth::admission_table`), core writes the body before a caller is verified
+//! (in the route's dialect where its plane declares D_REFUSAL_ENVELOPE, [`before_verification`]),
 //! and a plane renders the same record in its dialect after. Nothing here closes a connection:
 //! each function returns a response.
 
@@ -19,7 +20,8 @@ use busbar_kernel::plane_driver::port_session::ToClient;
 use super::{data, InputError};
 
 /// Whether a credential carrier of the route is on the request's head. It changes what core
-/// records for an unverified request, never a byte of the answer.
+/// records for an unverified request and, on a Bearer challenge, adds RFC 6750's
+/// `error="invalid_token"` to the 401's `WWW-Authenticate`; never its status or body.
 pub(super) fn presented(binding: &RequestBinding, carriers: &[Box<str>]) -> bool {
     binding.head().fields.iter().any(|(name, _)| {
         carriers
@@ -70,6 +72,40 @@ pub(super) fn unverified(
     )
 }
 
+/// Core's answer to `refusal`, decided before its caller was verified, on the plane route
+/// `route` of `seat`. Where the route's plane declared it renders every refusal there
+/// (D_REFUSAL_ENVELOPE), the body is the plane's rendering of the row in its dialect, the plane
+/// lent the route's method and path alone; the status, the challenge and the headers the row fixes
+/// stay core's, and a rejected credential is rendered as an absent one, so every unverified caller
+/// of the route is given the same bytes. A route with no envelope, or a plane that cannot render,
+/// gets core's own answer.
+pub(super) fn before_verification(
+    binding: &RequestBinding,
+    refusal: Refusal,
+    challenge: Option<&str>,
+    seat: &PortSeat,
+    route: u32,
+) -> Result<Response, InputError> {
+    let row = refusal.row(false);
+    tracing::debug!(
+        row = row.row,
+        status = row.status,
+        code = row.code,
+        "native request refused"
+    );
+    let core = core_answer::answer(refusal, &row, "", challenge);
+    let head = binding.head();
+    let record = core_answer::record_before_verification(refusal);
+    let answer = match seat
+        .driver
+        .render_unverified(route, &head.method, &head.target, &record)
+    {
+        Some(rendered) => core_answer::in_dialect(core, rendered),
+        None => core,
+    };
+    data::refusal_response(answer.into_items(), &binding.request().storage())
+}
+
 /// What a refusal after verification is rendered with: the route's plane, on the head it was
 /// lent, with the route's credential carriers withheld.
 pub(super) struct Renderer<'a> {
@@ -80,8 +116,8 @@ pub(super) struct Renderer<'a> {
     pub(super) request_id: u64,
 }
 
-/// The answer to `refusal` on a route. Before verification core writes it and no plugin code
-/// runs. After, the plane renders core's record in its dialect where the table says the plane
+/// The answer to `refusal` on a route. Before verification core writes it (the data path's
+/// [`before_verification`] lends a D_REFUSAL_ENVELOPE route's plane the body). After, the plane renders core's record in its dialect where the table says the plane
 /// writes the body; core's shape is used when the plane cannot, and core adds the headers the
 /// row fixes (`Retry-After`, `Allow`) whoever wrote the body.
 pub(super) fn route(

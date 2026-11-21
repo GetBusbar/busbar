@@ -48,6 +48,7 @@ use busbar_kernel_egress::ports::{
     Admit, Breaker, Classified, Outcome, Unavailable, UpstreamStatus,
 };
 use foldhash::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The per-pool breaker configuration the adapter closes over.
 ///
@@ -90,14 +91,195 @@ impl BreakerPolicy {
 }
 
 pub struct BreakerAdapter {
-    unit: BreakerUnit,
+    unit: Arc<BreakerUnit>,
     policy: BreakerPolicy,
+    /// `Some` for one generation over a plane instance's [`RetainedBreaker`]: each of the
+    /// generation's destinations to the retained destination of the same route. A destination it
+    /// does not hold is no route of this generation: it is refused, and nothing is recorded for it.
+    retained: Option<foldhash::HashMap<DestinationId, DestinationId>>,
+    /// `Some` for a generation over a retained unit: its `limits.hard_down_cooldown_secs` and
+    /// `limits.max_honored_retry_after_secs`, held on the unit for every record this generation
+    /// makes, so a candidate that never goes live never changes them.
+    limits: Option<(u64, u64)>,
 }
 
 impl BreakerAdapter {
+    /// An adapter over `unit`, whose destinations are the adapter's own (tests only: production
+    /// composes every adapter over the instance's retained unit).
+    #[cfg(test)]
     #[must_use]
-    pub fn new(unit: BreakerUnit, policy: BreakerPolicy) -> Self {
-        BreakerAdapter { unit, policy }
+    pub fn new(unit: impl Into<Arc<BreakerUnit>>, policy: BreakerPolicy) -> Self {
+        BreakerAdapter {
+            unit: unit.into(),
+            policy,
+            retained: None,
+            limits: None,
+        }
+    }
+
+    /// The unit's destination for one of this adapter's: itself on a unit of the adapter's own; on
+    /// a retained unit, the retained destination of the same route, or `None`.
+    fn at(&self, destination: DestinationId) -> Option<DestinationId> {
+        match &self.retained {
+            None => Some(destination),
+            Some(routes) => routes.get(&destination).copied(),
+        }
+    }
+
+    /// Declare `budget` as `destination`'s lifetime request budget on the unit.
+    ///
+    /// # Errors
+    /// `destination` is no route of this generation.
+    pub(crate) fn share_budget(
+        &self,
+        destination: DestinationId,
+        budget: Arc<busbar_kernel_breaker::budget::LifetimeBudget>,
+    ) -> Result<(), String> {
+        let at = self.at(destination).ok_or_else(|| {
+            format!("a lifetime budget names {destination:?}, no route of this generation")
+        })?;
+        self.unit.share_budget(at, budget);
+        Ok(())
+    }
+
+    /// The unit, holding this generation's limits for the record about to be made.
+    fn recording(&self) -> &BreakerUnit {
+        if let Some((hard_down, max_honored)) = self.limits {
+            if self.unit.hard_down_cooldown_secs() != hard_down
+                || self.unit.max_honored_retry_after_secs() != max_honored
+            {
+                self.unit.set_limits(hard_down, max_honored);
+            }
+        }
+        &self.unit
+    }
+}
+
+/// What one destination is across configuration generations, so its learned health follows it
+/// whatever destination an apply gives it (docs/admin-api.md: "surviving lanes keep their learned
+/// health (breakers, latency) by identity"). Where it dials is part of it: a route an apply
+/// re-points at another endpoint starts with no history. No `Debug`: the endpoint is a URL, and a
+/// URL is never printed.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum RouteIdentity {
+    /// A registration, by its upstream's configured name.
+    Registration { upstream: String, base_url: String },
+    /// A model route, by its walk pool and fully qualified member, and its provider.
+    Model {
+        pool: String,
+        member: String,
+        provider: String,
+        base_url: String,
+    },
+}
+
+/// The retained destinations of one plane instance's routes. A destination is never reused for
+/// another route.
+#[derive(Default)]
+struct RetainedRoutes {
+    by_identity: std::collections::BTreeMap<RouteIdentity, DestinationId>,
+    next: u64,
+}
+
+/// One plane instance's breaker unit, held by the root across serving generations as the
+/// instance's channel account is: every generation's egress records into it and reads it, each
+/// through its own [`BreakerAdapter`] that maps its positional destinations onto the retained
+/// destination of the same [`RouteIdentity`]. A walk that spans an apply records where the live
+/// generation reads the route, and a route an apply removes is read by no later generation.
+pub(crate) struct RetainedBreaker {
+    unit: Arc<BreakerUnit>,
+    routes: Mutex<RetainedRoutes>,
+    /// Each capped model's lifetime request budget, by model name, carried across applies: an
+    /// apply never refills a cap (1.5.5 carried `min(old remaining, new cap)`).
+    budgets: Mutex<
+        std::collections::BTreeMap<String, Arc<busbar_kernel_breaker::budget::LifetimeBudget>>,
+    >,
+}
+
+impl RetainedBreaker {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        RetainedBreaker {
+            unit: Arc::new(BreakerUnit::new()),
+            routes: Mutex::default(),
+            budgets: Mutex::default(),
+        }
+    }
+
+    /// The lifetime budget of `model` under a cap of `max_requests`: the budget the model already
+    /// holds, its remaining count lowered to `min(remaining, max_requests)`, or a fresh one for a
+    /// model not capped before. Never refilled.
+    pub(crate) fn carried_budget(
+        &self,
+        model: &str,
+        max_requests: i64,
+    ) -> Arc<busbar_kernel_breaker::budget::LifetimeBudget> {
+        let mut budgets = self.budgets.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(held) = budgets.get(model) {
+            if let Some(remaining) = held.remaining() {
+                held.restore(remaining.min(max_requests));
+                return Arc::clone(held);
+            }
+        }
+        let fresh = Arc::new(busbar_kernel_breaker::budget::LifetimeBudget::limited(
+            max_requests,
+        ));
+        budgets.insert(model.to_owned(), Arc::clone(&fresh));
+        fresh
+    }
+
+    /// A model no longer capped holds no budget: capped again later, it starts fresh.
+    pub(crate) fn keep_budgets_of(&self, models: &std::collections::BTreeSet<&str>) {
+        self.budgets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|model, _| models.contains(model.as_str()));
+    }
+
+    /// One generation's breaker over the retained unit: `routes` is each of the generation's
+    /// destinations with its route, `policy` the generation's cells, `limits` its
+    /// `(hard_down_cooldown_secs, max_honored_retry_after_secs)`.
+    ///
+    /// # Errors
+    /// One destination stated twice, two destinations of one route (their health would merge),
+    /// or the retained destinations exhausted.
+    pub(crate) fn generation(
+        &self,
+        routes: impl IntoIterator<Item = (DestinationId, RouteIdentity)>,
+        policy: BreakerPolicy,
+        limits: (u64, u64),
+    ) -> Result<BreakerAdapter, String> {
+        let mut retained = self.routes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut mapped = foldhash::HashMap::default();
+        let mut held = foldhash::HashSet::default();
+        for (destination, identity) in routes {
+            let at = match retained.by_identity.get(&identity) {
+                Some(at) => *at,
+                None => {
+                    let at = DestinationId::new(retained.next);
+                    retained.next = retained
+                        .next
+                        .checked_add(1)
+                        .ok_or("retained breaker destinations exhausted")?;
+                    retained.by_identity.insert(identity, at);
+                    at
+                }
+            };
+            if !held.insert(at) {
+                return Err(format!(
+                    "two destinations of one route ({destination:?}): their breaker health would merge"
+                ));
+            }
+            if mapped.insert(destination, at).is_some() {
+                return Err(format!("destination {destination:?} names two routes"));
+            }
+        }
+        Ok(BreakerAdapter {
+            unit: Arc::clone(&self.unit),
+            policy,
+            retained: Some(mapped),
+            limits: Some(limits),
+        })
     }
 }
 
@@ -182,7 +364,8 @@ impl Breaker for BreakerAdapter {
         destination: DestinationId,
         now: u64,
     ) -> Result<Admit, Unavailable> {
-        try_admit(&self.unit, pool, destination, now)
+        let at = self.at(destination).ok_or(Unavailable::Dead)?;
+        try_admit(&self.unit, pool, at, now)
     }
 
     fn unavailable(
@@ -192,15 +375,20 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> Option<Unavailable> {
-        unavailable(&self.unit, pool, destination, now, token)
+        match self.at(destination) {
+            Some(at) => unavailable(&self.unit, pool, at, now, token),
+            None => Some(Unavailable::Dead),
+        }
     }
 
     fn ready(&self, pool: &str, destination: DestinationId, now: u64, token: &Pass<Route>) -> bool {
-        ready(&self.unit, pool, destination, now, token)
+        self.at(destination)
+            .is_some_and(|at| ready(&self.unit, pool, at, now, token))
     }
 
     fn admissible(&self, destination: DestinationId) -> bool {
-        admissible(&self.unit, destination)
+        self.at(destination)
+            .is_some_and(|at| admissible(&self.unit, at))
     }
 
     fn cooldown_remaining(
@@ -210,7 +398,8 @@ impl Breaker for BreakerAdapter {
         now: u64,
         token: &Pass<Route>,
     ) -> u64 {
-        cooldown_remaining(&self.unit, pool, destination, now, token)
+        self.at(destination)
+            .map_or(0, |at| cooldown_remaining(&self.unit, pool, at, now, token))
     }
 
     fn classify(&self, _destination: DestinationId, status: UpstreamStatus) -> Classified {
@@ -228,34 +417,44 @@ impl Breaker for BreakerAdapter {
         let Some(cfg) = self.policy.for_pool(pool) else {
             return false;
         };
-        self.unit
-            .observe(pool, destination, outcome, cfg, now, token)
+        let Some(at) = self.at(destination) else {
+            return false;
+        };
+        self.recording().observe(pool, at, outcome, cfg, now, token)
     }
 
     fn suppressing(&self, destination: DestinationId, now: u64) -> bool {
-        self.unit.suppressing(destination, now)
+        self.at(destination)
+            .is_some_and(|at| self.unit.suppressing(at, now))
     }
 
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>) {
-        self.unit.probed(
-            destination,
-            outcome,
-            &|pool| self.policy.for_pool(pool).cloned(),
-            now,
-            token,
-        );
+        if let Some(at) = self.at(destination) {
+            self.recording().probed(
+                at,
+                outcome,
+                &|pool| self.policy.for_pool(pool).cloned(),
+                now,
+                token,
+            );
+        }
     }
 
     fn release_probe(&self, pool: &str, destination: DestinationId, epoch: u64, _now: u64) {
-        self.unit.release_probe(pool, destination, epoch);
+        if let Some(at) = self.at(destination) {
+            self.unit.release_probe(pool, at, epoch);
+        }
     }
 
     fn spend_budget(&self, destination: DestinationId) -> bool {
-        self.unit.spend_budget(destination)
+        self.at(destination)
+            .is_some_and(|at| self.unit.spend_budget(at))
     }
 
     fn refund_budget(&self, destination: DestinationId) {
-        self.unit.refund_budget(destination);
+        if let Some(at) = self.at(destination) {
+            self.unit.refund_budget(at);
+        }
     }
 }
 

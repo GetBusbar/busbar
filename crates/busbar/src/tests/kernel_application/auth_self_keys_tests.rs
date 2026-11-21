@@ -107,13 +107,12 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "corp", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -300,13 +299,12 @@ async fn existing_self_leaf_refuses_a_changed_team_before_issue_or_refresh() {
         let oidc_path = common::plugins::token_verifier_cdylib_path()
             .expect("the freshly built actual OIDC product is required");
         let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-        common::credentials::install_auth_plugin(&directory, &oidc_module, "corp", true);
+        common::credentials::install_auth_plugin(&directory, &oidc_module, true);
         let signing = directory.join("signing-key");
         std::fs::write(&signing, hex::encode([9u8; 32]))
             .expect("write the actual configured signing key");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {
                 "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
             },
@@ -457,13 +455,12 @@ async fn existing_self_leaf_with_matching_team_reuses_the_snapshot_without_persi
     let oidc_path = common::plugins::token_verifier_cdylib_path()
         .expect("the freshly built actual OIDC product is required");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "corp", true);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
     let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
         "providers": {},
-        "models": {},
         "identity-providers": {
             "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
         },
@@ -602,13 +599,13 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         let oidc_path = common::plugins::token_verifier_cdylib_path()
             .expect("the freshly built actual OIDC product is required");
         let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-        common::credentials::install_auth_plugin(&directory, &oidc_module, "corp", true);
+        common::credentials::install_auth_plugin(&directory, &oidc_module, true);
         let signing = directory.join("signing-key");
         std::fs::write(&signing, hex::encode([9u8; 32]))
             .expect("write the actual configured signing key");
         let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
             "providers": {},
-            "models": {},
+            "outbound": { "block_private_addresses": false },
             "identity-providers": {
                 "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
             },
@@ -674,7 +671,14 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         if let Some(rotate) = rotate {
             rotate.await;
         }
-        let app = Arc::new(app);
+        let (app, _native) = super::auth_admit_tests::with_native_data(
+            app,
+            &busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the product deployment resolves"),
+            &directory,
+            &["corp"],
+        )
+        .await;
         let gov = app
             .governance
             .as_ref()
@@ -692,12 +696,14 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
             .load(std::sync::atomic::Ordering::SeqCst);
         let token = common::credentials::token_for("subject", &["eng"], "api://auth-self-groups");
         let router = busbar_kernel::build_router(app);
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri("/auth/token")
-            .header("authorization", format!("Bearer {token}"))
-            .body(axum::body::Body::empty())
-            .unwrap();
+        let request = super::auth_admit_tests::charged(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/auth/token")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        );
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tower::ServiceExt::oneshot(router, request),
@@ -832,13 +838,13 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             let oidc_path = common::plugins::token_verifier_cdylib_path()
                 .expect("the freshly built actual OIDC product is required");
             let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-            common::credentials::install_auth_plugin(&directory, &oidc_module, "corp", true);
+            common::credentials::install_auth_plugin(&directory, &oidc_module, true);
             let signing = directory.join("signing-key");
             std::fs::write(&signing, hex::encode([9u8; 32]))
                 .expect("write the actual configured signing key");
             let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
                 "providers": {},
-                "models": {},
+            "outbound": { "block_private_addresses": false },
                 "identity-providers": {
                     "corp": { "module": oidc_module, "settings": common::credentials::settings("api://auth-self-groups") }
                 },
@@ -904,7 +910,14 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             if let Some(rotate) = rotate {
                 rotate.await;
             }
-            let app = Arc::new(app);
+            let (app, _native) = super::auth_admit_tests::with_native_data(
+                app,
+                &busbar_kernel::config::resolve(&deploy, &Default::default())
+                    .expect("the product deployment resolves"),
+                &directory,
+                &["corp"],
+            )
+            .await;
             let gov = app
                 .governance
                 .as_ref()
@@ -928,11 +941,13 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     std::time::Duration::from_secs(10),
                     tower::ServiceExt::oneshot(
                         router.clone(),
-                        axum::http::Request::builder()
-                            .method("POST")
-                            .uri("/auth/token")
-                            .body(axum::body::Body::empty())
-                            .unwrap(),
+                        super::auth_admit_tests::charged(
+                            axum::http::Request::builder()
+                                .method("POST")
+                                .uri("/auth/token")
+                                .body(axum::body::Body::empty())
+                                .unwrap(),
+                        ),
                     ),
                 )
                 .await
@@ -960,12 +975,14 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
                     std::time::Duration::from_secs(10),
                     tower::ServiceExt::oneshot(
                         router,
-                        axum::http::Request::builder()
-                            .method("POST")
-                            .uri("/auth/token")
-                            .header("authorization", format!("Bearer {credential}"))
-                            .body(axum::body::Body::empty())
-                            .unwrap(),
+                        super::auth_admit_tests::charged(
+                            axum::http::Request::builder()
+                                .method("POST")
+                                .uri("/auth/token")
+                                .header("authorization", format!("Bearer {credential}"))
+                                .body(axum::body::Body::empty())
+                                .unwrap(),
+                        ),
                     ),
                 )
                 .await

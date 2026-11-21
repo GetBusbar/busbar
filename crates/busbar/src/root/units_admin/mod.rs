@@ -925,7 +925,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                 )
                 .await;
             }
-            KernelVerb::AgentApprove => {
+            KernelVerb::MemberApprove => {
                 let Some(actor) = self.resolved_principal.as_deref() else {
                     return Ok(bound::trust_actor_unresolved(verb));
                 };
@@ -947,7 +947,7 @@ impl busbar_core_admin::Governance for CoreGovernance {
                             Ok(guard) => guard,
                             Err(answer) => return Ok(bound::EffectAnswer::unapplied(answer)),
                         };
-                        crate::root::agents_approve::approve(
+                        crate::root::member_approve::approve(
                             self.trust.as_deref(),
                             self.request.path(),
                             request,
@@ -1176,7 +1176,12 @@ fn already_applied(
         ) && entry.author() == &correction.author
             && entry.effective_from() == correction.effective_from
             && entry.effective_until() == correction.effective_until
-            && correction.fee.is_none_or(|fee| entry.card().fee() == fee)
+            && correction
+                .fee
+                .is_none_or(|fee| match &correction.fee_plane {
+                    None => entry.card().fee() == fee,
+                    Some(plane) => entry.card().plane_fee_card(plane).fee() == fee,
+                })
             && correction.cells.iter().all(|(cell, nanos)| {
                 entry
                     .card()
@@ -1249,6 +1254,30 @@ async fn amend_rate_history_effect(
             Some(fee)
         }
     };
+    // ROOT-TERM-CUT: a plane's request fee is its own (its block's `fees.per_request`); `plane`
+    // names the plane registry key whose fee `per_request_fee` corrects. Absent, the fee is the flat
+    // card's, which only a card with a flat fee holds.
+    let fee_plane = match obj.get(&"plane") {
+        None => None,
+        Some(v) if v.is_null() => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|plane| {
+                    !plane.is_empty()
+                        && !plane.contains(busbar_kernel_ledger::cost::PLANE_LANE_SEP)
+                        && !plane.starts_with(busbar_kernel_ledger::cost::MEASUREMENT_LANE_PREFIX)
+                })
+                .ok_or(GovernanceError::Validation)?
+                .to_owned(),
+        ),
+    };
+    if fee_plane.is_some() && per_request_fee.is_none() {
+        tracing::warn!(
+            "amend_rate_history refused: `plane` names whose request fee `per_request_fee` \
+             corrects, and the correction names no `per_request_fee`"
+        );
+        return Err(GovernanceError::Validation);
+    }
     let mut entries: Vec<(busbar_kernel_ledger::cost::LaneClass, u64)> = Vec::new();
     if let Some(rates) = obj.get(&"rates") {
         for row in rates.as_array().ok_or(GovernanceError::Validation)? {
@@ -1307,6 +1336,7 @@ async fn amend_rate_history_effect(
         author: busbar_kernel_ledger::cost::Author::Amend { reason_hash },
         cells: entries,
         fee: per_request_fee,
+        fee_plane,
     };
     let seq = history
         .amend_by(&correction, &attribution.principal, |card, base| {
@@ -1357,7 +1387,26 @@ async fn amend_rate_history_effect(
         .await
         .map_err(|refused| match refused {
             crate::root::kernel::AmendRefused::NoHistory => GovernanceError::NotFound,
-            crate::root::kernel::AmendRefused::NoSoleCard => GovernanceError::Validation,
+            crate::root::kernel::AmendRefused::NoSolePriceTable => GovernanceError::Validation,
+            crate::root::kernel::AmendRefused::Fee(
+                busbar_kernel_ledger::cost::FeeRefused::NoFlatFee,
+            ) => {
+                tracing::warn!(
+                    "amend_rate_history refused: the card over the window has no flat fee; its \
+                     request fees are its planes' own, so name the plane whose fee \
+                     `per_request_fee` corrects in `plane`"
+                );
+                GovernanceError::Validation
+            }
+            crate::root::kernel::AmendRefused::Fee(
+                busbar_kernel_ledger::cost::FeeRefused::NoPlane,
+            ) => {
+                tracing::warn!(
+                    "amend_rate_history refused: the card over the window holds no card or fees \
+                     for the `plane` named"
+                );
+                GovernanceError::Validation
+            }
             crate::root::kernel::AmendRefused::CutsRow(boundary) => {
                 tracing::warn!(
                     boundary,
@@ -1783,6 +1832,11 @@ fn canonical_amend_payload(obj: &busbar_contract::json::Map) -> Vec<u8> {
         json::Value::from(hex::encode(busbar_contract::digest::sha256(reason.as_bytes())).as_str());
     push_payload_field(&mut payload, "reason_sha256", Some(&reason_sha256));
     push_payload_field(&mut payload, "rates", obj.get(&"rates"));
+    // The plane whose request fee is corrected is signed with it; a correction naming none keeps
+    // the payload every earlier correction was sealed with, byte for byte.
+    if let Some(plane) = obj.get(&"plane").filter(|plane| !plane.is_null()) {
+        push_payload_field(&mut payload, "plane", Some(plane));
+    }
     payload.into_bytes()
 }
 
@@ -2293,6 +2347,17 @@ pub(crate) async fn claim(walk: &mut AdminWalk) -> Result<(), ReasonCode> {
 }
 
 fn complete_physical(walk: &mut AdminWalk) -> Result<(), ReasonCode> {
+    if walk.physical_pending.is_some() && walk.execution.is_none() {
+        // A native request whose credential earned no native execution to join it to: refused
+        // as an unverified credential is. The pending owner stays with the unit, so the refusal
+        // is recorded and becomes the answer's output authority: the caller is answered the 401,
+        // never a closed connection.
+        walk.expected_refusal = Some(Outcome::Refused(
+            busbar_contract::caps::StepName::Authenticate,
+            ReasonCode::Unauthenticated,
+        ));
+        return Err(ReasonCode::Unauthenticated);
+    }
     match walk.physical_pending.take() {
         Some(pending) => {
             let execution = walk.execution.as_ref().ok_or(ReasonCode::Unauthenticated)?;
@@ -2593,7 +2658,7 @@ fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
     // (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.2). Refusals before the kernel leave the flag unset.
     let trust_typed = matches!(
         kernel_verb(resolved),
-        Some(KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::AgentApprove)
+        Some(KernelVerb::TrustApprove | KernelVerb::TrustRevoke | KernelVerb::MemberApprove)
     ) && walk.trust_audited.load(std::sync::atomic::Ordering::SeqCst);
     if trust_typed {
         return;
@@ -2692,8 +2757,8 @@ mod records_tests;
 mod ledger_recovery_actual;
 
 #[cfg(test)]
-#[path = "tests/agent_approve.rs"]
-mod agent_approve_tests;
+#[path = "tests/member_approve.rs"]
+mod member_approve_tests;
 
 /// Test transport boundary: use actual process admission and gathering, never a fabricated lease.
 /// These service fixtures exercise the Admin consumer, not native socket/physical admission.

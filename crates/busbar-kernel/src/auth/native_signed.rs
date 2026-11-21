@@ -4,12 +4,11 @@
 //! The signed-ingress verifier of the native path: steps 4 and 2 of a route whose admission is
 //! [`Admission::SignedIngress`] (`VerifyBy::Signature`, `BodyAt::BoundedBeforeVerify`).
 //!
-//! A provider's webhook presents no caller credential. Its sender signs the request, body
-//! included, and the route's verifier is the auth instance that reads the signature's header
-//! (`busbar-auth-webhook-signature`: HMAC-SHA256 over `id.timestamp.body`, MACed in its parts
-//! where the bytes lie, compared in constant time, the timestamp held inside its tolerance, the
-//! secret a reference resolved by the secret kind at `open`). This module is what core adds around
-//! that verifier, and what makes the class safe to mount:
+//! A signed sender presents no caller credential. It signs the request, body included, and the
+//! route's verifier is the auth instance that reads the route's signature (how it MACs, compares
+//! and bounds the timestamp, and which secret it resolves through the secret kind at `open`, are
+//! the instance's own). This module is what core adds around that verifier, and what makes the
+//! class safe to mount:
 //!
 //! 1. **Bounded before verified.** The route's verifier states the most body bytes its signature
 //!    covers; a verifier that states none, or that does not cover the body at all, verifies no
@@ -30,7 +29,6 @@
 use std::sync::Arc;
 
 use busbar_plugin_abi::auth::FB_NEEDS_BODY;
-use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::CallCx;
 
 use super::admission_table::{Admission, BodyRead, Facts, Verified, VerifyBy};
@@ -108,16 +106,9 @@ pub fn coverage(
     }
 }
 
-/// A request as it was received: the one source of the bytes that are verified and, after that,
-/// parsed.
-pub trait Received {
-    /// The body, byte for byte as it arrived.
-    fn raw_body(&self) -> &[u8];
-}
-
 /// How a replay claim ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Claim {
+enum Claim {
     /// The first sighting.
     Won,
     /// Seen before, on this replica or another.
@@ -126,19 +117,10 @@ pub enum Claim {
     Unknown,
 }
 
-/// A signature its verifier accepted, before its replay claim.
-pub trait Signed: Send + Sync {
-    /// Who the sender is recorded as.
-    fn subject(&self) -> &str;
-    /// The verifier bound this signature to a replay claim.
-    fn replay_bound(&self) -> bool;
-    /// Claim it. Called once.
-    fn claim(&self) -> BoxFut<'_, Claim>;
-}
-
-/// What a verifier made of a request.
-pub enum Judged<'a> {
-    Verified(Box<dyn Signed + 'a>),
+/// What the route's verifier made of a request.
+enum Judged {
+    /// A signature the verifier accepted, before its replay claim.
+    Verified(ChainSigned),
     /// No signature this verifier reads is on the head.
     NotSigned,
     /// A signature was presented and refused. The verifier logs why; nothing of it is carried.
@@ -147,12 +129,7 @@ pub enum Judged<'a> {
 
 /// The verifier could not answer (its instance is down, the call timed out). Not a denial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VerifierDown;
-
-/// A signature verifier over requests of type `R`.
-pub trait SignatureVerifier<R: ?Sized>: Send + Sync {
-    fn verify<'a>(&'a self, request: &'a R) -> BoxFut<'a, Result<Judged<'a>, VerifierDown>>;
-}
+struct VerifierDown;
 
 /// Why a signed request was not admitted. The caller is told none of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,15 +220,15 @@ impl std::fmt::Debug for SignedIngressVerified<'_> {
 }
 
 /// The signed-ingress verifier of one route: its signature verifier and the bound it reads under.
-pub struct NativeSignedIngress<V> {
-    verifier: V,
+pub struct NativeSignedIngress {
+    verifier: ChainSignature,
     /// The most body bytes read before verifying ([`coverage`]).
     bound: u64,
 }
 
-impl<V> NativeSignedIngress<V> {
+impl NativeSignedIngress {
     /// `bound`: what [`coverage`] answered for the instances behind `verifier`.
-    pub fn new(verifier: V, bound: u64) -> Self {
+    pub fn new(verifier: ChainSignature, bound: u64) -> Self {
         Self { verifier, bound }
     }
 
@@ -267,14 +244,10 @@ impl<V> NativeSignedIngress<V> {
     }
 
     /// Verify `request` and claim its replay key. `Ok` is the only way to its body.
-    pub async fn admit<'a, R>(
+    pub async fn admit<'a>(
         &'a self,
-        request: &'a R,
-    ) -> Result<SignedIngressVerified<'a>, SignedRefused>
-    where
-        R: Received + ?Sized,
-        V: SignatureVerifier<R>,
-    {
+        request: &'a ChainRequest,
+    ) -> Result<SignedIngressVerified<'a>, SignedRefused> {
         let body = request.raw_body();
         let result = self.judge(request, body).await;
         match &result {
@@ -288,15 +261,11 @@ impl<V> NativeSignedIngress<V> {
         result
     }
 
-    async fn judge<'a, R>(
+    async fn judge<'a>(
         &'a self,
-        request: &'a R,
+        request: &'a ChainRequest,
         body: &'a [u8],
-    ) -> Result<SignedIngressVerified<'a>, SignedRefused>
-    where
-        R: Received + ?Sized,
-        V: SignatureVerifier<R>,
-    {
+    ) -> Result<SignedIngressVerified<'a>, SignedRefused> {
         // Step 4, bounded: no verifier is handed more than it said its signature covers.
         if u64::try_from(body.len()).map_or(true, |len| len > self.bound) {
             return Err(SignedRefused::TooLarge);
@@ -333,8 +302,10 @@ pub struct ChainRequest {
     pub snapshot: Arc<ChargedRequestSnapshot>,
 }
 
-impl Received for ChainRequest {
-    fn raw_body(&self) -> &[u8] {
+impl ChainRequest {
+    /// The body, byte for byte as it arrived: the one source of the bytes that are verified and,
+    /// after that, parsed.
+    pub fn raw_body(&self) -> &[u8] {
         self.snapshot.body()
     }
 }
@@ -371,57 +342,52 @@ impl ChainSignature {
     }
 }
 
-/// A chain's verified identity, as a signature.
+/// A chain's verified identity, as a signature its verifier accepted, before its replay claim.
 struct ChainSigned(Arc<PreparedNativeIdentity>);
 
-impl Signed for ChainSigned {
+impl ChainSigned {
+    /// Who the sender is recorded as.
     fn subject(&self) -> &str {
         self.0.identity().subject()
     }
 
+    /// The verifier bound this signature to a replay claim.
     fn replay_bound(&self) -> bool {
         self.0.identity().replay().is_some()
     }
 
-    fn claim(&self) -> BoxFut<'_, Claim> {
-        Box::pin(async move {
-            match self.0.claim_classified().await {
-                NativeReplayClaim::Claimed => Claim::Won,
-                NativeReplayClaim::Duplicate => Claim::Replay,
-                NativeReplayClaim::Unknown(_) => Claim::Unknown,
-                // An answer whose claim and cutoff disagree is not a verified signature.
-                NativeReplayClaim::Inconsistent => Claim::Replay,
-            }
-        })
+    /// Claim it. Called once.
+    async fn claim(&self) -> Claim {
+        match self.0.claim_classified().await {
+            NativeReplayClaim::Claimed => Claim::Won,
+            NativeReplayClaim::Duplicate => Claim::Replay,
+            NativeReplayClaim::Unknown(_) => Claim::Unknown,
+            // An answer whose claim and cutoff disagree is not a verified signature.
+            NativeReplayClaim::Inconsistent => Claim::Replay,
+        }
     }
 }
 
-impl SignatureVerifier<ChainRequest> for ChainSignature {
-    fn verify<'a>(
-        &'a self,
-        request: &'a ChainRequest,
-    ) -> BoxFut<'a, Result<Judged<'a>, VerifierDown>> {
-        Box::pin(async move {
-            match self
-                .chain
-                .prepare_snapshot(request.cx, Arc::clone(&request.snapshot))
-                .await
-            {
-                Err(_) => Err(VerifierDown),
-                Ok(NativePreparedAnswer::NotMine) => Ok(Judged::NotSigned),
-                Ok(NativePreparedAnswer::Rejected | NativePreparedAnswer::Held) => {
-                    Ok(Judged::Rejected)
+impl ChainSignature {
+    /// What the chain makes of `request`'s signature.
+    async fn verify(&self, request: &ChainRequest) -> Result<Judged, VerifierDown> {
+        match self
+            .chain
+            .prepare_snapshot(request.cx, Arc::clone(&request.snapshot))
+            .await
+        {
+            Err(_) => Err(VerifierDown),
+            Ok(NativePreparedAnswer::NotMine) => Ok(Judged::NotSigned),
+            Ok(NativePreparedAnswer::Rejected | NativePreparedAnswer::Held) => Ok(Judged::Rejected),
+            Ok(NativePreparedAnswer::Identity(prepared)) => {
+                // `bind` refused a chain that admits anonymous; an identity no instance
+                // verified is still never a signature.
+                if prepared.is_anonymous() {
+                    return Ok(Judged::Rejected);
                 }
-                Ok(NativePreparedAnswer::Identity(prepared)) => {
-                    // `bind` refused a chain that admits anonymous; an identity no instance
-                    // verified is still never a signature.
-                    if prepared.is_anonymous() {
-                        return Ok(Judged::Rejected);
-                    }
-                    Ok(Judged::Verified(Box::new(ChainSigned(prepared))))
-                }
+                Ok(Judged::Verified(ChainSigned(prepared)))
             }
-        })
+        }
     }
 }
 

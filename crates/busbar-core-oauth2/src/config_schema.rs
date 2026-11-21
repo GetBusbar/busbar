@@ -37,53 +37,55 @@ pub(super) fn schema() -> Value {
     );
     let mut schema = object(
         json!({
-            "issuer":{"type":"string","description":"Canonical absolute HTTP(S) issuer; owner trims surrounding whitespace and refuses query, fragment or trailing slash."},
+            "issuer":nullable(json!({"type":"string","description":"1.6-dev spelling of the issuer identity, kept so such a block loads unchanged. The identity is public_url; a value naming anything else leaves the issuer serving nothing until the two agree."})),
             "signing_key":nullable(secret),"key_id":nullable(json!({"type":"string"})),
             "default_grant":strings(),"access_token_ttl_secs":ttl(super::MAX_ACCESS_TOKEN_TTL_SECS,super::DEFAULT_ACCESS_TOKEN_TTL.as_secs()),
             "refresh_token_ttl_secs":ttl(super::MAX_REFRESH_TOKEN_TTL_SECS,super::DEFAULT_REFRESH_TOKEN_TTL.as_secs()),
             "fapi2":{"type":"boolean","default":false},"clients":{"type":"array","items":client,"default":[]}
         }),
-        &["issuer"],
+        &[],
     );
     schema["x-busbar-settings-profile"] = json!("integer-token-v1");
     schema["x-busbar-input-owner"] = json!("busbar-core-oauth2::config::OauthAsCfg/AsIdentity");
     schema["x-busbar-runtime-validation"] = json!([
-        "issuer URL identity and legal RFC6749 scope tokens",
+        "issuer identity is public_url (an origin with no path); a written issuer must equal it",
+        "legal RFC6749 scope tokens",
         "unique nonempty client IDs, redirect URI semantics and device-grant exception",
         "public key encoding, algorithm and minimum RSA strength",
         "SecretRef resolution and ES256 signing-key decoding",
         "canonical configuration validation/current semantic security policy"
     ]);
     schema["x-busbar-edit"] = json!({"operation":"PUT /api/v1/admin/config/settings document_patch","root":"/oauth_as","source_fence":"configuration.source_revision and config ETag","private_values":"signing_key is explicit keep/set/remove/reset; sanitized configured readback is never a full replacement","activation":"follow actual mutation restart/activation receipt; configured presence alone is not live AS proof"});
-    schema["description"]=json!("Actual raw OAuthAS host input. Absent/null disables the server. Omitted signing_key deliberately generates an ephemeral boot key, invalidating issued tokens after restart. This is independent of identity-provider module settings and is not an admin credential issuer promise.");
+    schema["description"]=json!("Optional settings of core's issuer of OAuth grants; every key has a safe default and an absent block is every default. The issuer's identity is public_url. Omitted signing_key: one key is generated for the deployment and kept in the core store sealed under core's at-rest key; with no at-rest key none is generated and nothing is issued. This is independent of identity-provider module settings and is not an admin credential issuer promise.");
     schema
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const PUBLIC_URL: &str = "https://gateway.example";
     #[test]
     fn oauth_authoring_schema_matches_owned_structs_and_identity_constraints() {
         let schema = schema();
         let validator = jsonschema::validator_for(&schema).unwrap();
         for value in [
-            json!({"issuer":"https://gateway.example"}),
-            json!({"issuer":"https://gateway.example","signing_key":{"env":"KEY"},"default_grant":["read"],"fapi2":true}),
-            json!({"issuer":"https://gateway.example","access_token_ttl_secs":null,"refresh_token_ttl_secs":1}),
-            json!({"issuer":"https://gateway.example","access_token_ttl_secs":0}),
-            json!({"issuer":"https://gateway.example","refresh_token_ttl_secs":31536001_u64}),
-            json!({"issuer":"https://gateway.example","clients":null}),
-            json!({"issuer":"https://gateway.example","signing_key":"literal"}),
-            json!({"issuer":"https://gateway.example","unknown":true}),
             json!({}),
+            json!({"issuer":PUBLIC_URL}),
+            json!({"issuer":null}),
+            json!({"signing_key":{"env":"KEY"},"default_grant":["read"],"fapi2":true}),
+            json!({"access_token_ttl_secs":null,"refresh_token_ttl_secs":1}),
+            json!({"access_token_ttl_secs":0}),
+            json!({"refresh_token_ttl_secs":31536001_u64}),
+            json!({"clients":null}),
+            json!({"signing_key":"literal"}),
+            json!({"unknown":true}),
         ] {
             let accepted = serde_json::from_value::<super::super::OauthAsCfg>(value.clone())
-                .is_ok_and(|cfg| super::super::AsIdentity::from_cfg(&cfg).is_ok());
+                .is_ok_and(|cfg| super::super::AsIdentity::from_cfg(&cfg, PUBLIC_URL).is_ok());
             assert_eq!(validator.is_valid(&value), accepted, "{value}");
         }
-        let parsed: super::super::OauthAsCfg =
-            serde_json::from_value(json!({"issuer":"https://gateway.example"})).unwrap();
-        let identity = super::super::AsIdentity::from_cfg(&parsed).unwrap();
+        let parsed: super::super::OauthAsCfg = serde_json::from_value(json!({})).unwrap();
+        let identity = super::super::AsIdentity::from_cfg(&parsed, PUBLIC_URL).unwrap();
         assert_eq!(
             schema["properties"]["access_token_ttl_secs"]["x-busbar-effective-default"],
             identity.access_token_ttl.as_secs()

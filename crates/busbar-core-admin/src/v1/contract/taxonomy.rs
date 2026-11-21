@@ -136,6 +136,10 @@ pub enum Cond {
     PluginRejected,
     /// `telemetry.enabled: false` was set explicitly, so the metric registry is off.
     TelemetryDisabled,
+    /// The configuration candidate a write builds was refused by something other than the edited
+    /// instance's own open (another instance did not open, or the candidate is invalid); nothing
+    /// committed. Its `cause` and core's scrubbed words are in `details`.
+    ConfigCandidateRefused,
 }
 
 impl Cond {
@@ -189,6 +193,7 @@ impl Cond {
             Cond::RestartUnreachable => "restart_unreachable",
             Cond::PluginRejected => "plugin_rejected",
             Cond::TelemetryDisabled => "telemetry_disabled",
+            Cond::ConfigCandidateRefused => "config_candidate_refused",
         }
     }
 
@@ -285,6 +290,10 @@ impl Cond {
             Cond::TelemetryDisabled => {
                 "the operator set telemetry.enabled: false, so the metric registry is off"
             }
+            Cond::ConfigCandidateRefused => {
+                "the configuration candidate was refused (another instance did not open, or the \
+                 candidate is invalid); nothing committed"
+            }
         }
     }
 }
@@ -345,6 +354,8 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
         (Post, "/hooks") => de![
             Validation / MalformedBody,
             Validation / MalformedIfMatch,
+            Validation / HookNoAck,
+            Validation / ConfigCandidateRefused,
             Conflict / BaseDefined,
             Conflict / GrantChange,
             VersionConflict / StaleIfMatch,
@@ -352,6 +363,8 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
         (Put, "/hooks/{name}") => de![
             Validation / MalformedBody,
             Validation / MalformedIfMatch,
+            Validation / HookNoAck,
+            Validation / ConfigCandidateRefused,
             NotFound / UnknownResource,
             Conflict / BaseDefined,
             Conflict / GrantChange,
@@ -359,6 +372,7 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
         ],
         (Delete, "/hooks/{name}") => de![
             Validation / MalformedIfMatch,
+            Validation / ConfigCandidateRefused,
             NotFound / UnknownResource,
             Conflict / BaseDefined,
             VersionConflict / StaleIfMatch,
@@ -383,6 +397,7 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
             Validation / MalformedBody,
             Validation / MalformedIfMatch,
             Validation / HookNoAck,
+            Validation / ConfigCandidateRefused,
             NotFound / UnknownResource,
             Conflict / BaseDefined,
             Conflict / SettingsPush,
@@ -400,7 +415,7 @@ pub fn declared_errors(method: MethodTag, rel: &str) -> &'static [DocErr] {
         (Post, "/agents/{name}/connect") => {
             de![Validation / PluginRejected, NotFound / UnknownResource,]
         }
-        (Post, "/agents/{name}/approve") => de![
+        (Post, "/{term}/{name}/approve") => de![
             Validation / MalformedBody,
             Validation / InvalidConfig,
             Validation / PluginRejected,

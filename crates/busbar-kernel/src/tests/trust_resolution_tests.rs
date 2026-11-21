@@ -8,7 +8,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use busbar_contract::services::{Caller, HostServices, Later, Ran};
+use busbar_contract::services::{Caller, Later, Ran};
 
 use super::{InstanceFacts, KernelServices, Resolution, TrustRefused};
 use crate::persistence::test_backend::{attach, Backend};
@@ -134,7 +134,7 @@ async fn a_write_proven_never_applied_resolves_to_not_applied() {
     );
     assert_eq!(approved(&k), None);
     assert!(
-        record.kept().await.expect("readable").decisions.is_empty(),
+        record.kept().await.expect("readable").rulings.is_empty(),
         "nothing was kept"
     );
     // The proof is remembered: a second ask answers the same without a new crossing.

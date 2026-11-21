@@ -285,6 +285,17 @@ fn fixture_of(
     limits: Vec<crate::config::groups::LimitCfg>,
     open: bool,
 ) -> Fixture {
+    fixture_editing(allowed, selects, limits, open, |_| {})
+}
+
+/// [`fixture_of`] whose deployment `edit` changes before it serves.
+fn fixture_editing(
+    allowed: bool,
+    selects: bool,
+    limits: Vec<crate::config::groups::LimitCfg>,
+    open: bool,
+    edit: impl FnOnce(&mut crate::state::App),
+) -> Fixture {
     let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
     let core = Arc::new(KernelServices::new());
     let native = core.admit_native_invocation(&caller).unwrap();
@@ -331,6 +342,7 @@ fn fixture_of(
             },
         )]),
     ));
+    edit(&mut app);
     let app = Arc::new(app);
     // The fixture's route as its plane states it: a principal data route that opens a unit, and
     // selects `pool` when the fixture has an inventory. The mounted route and the bound route
@@ -1266,7 +1278,7 @@ fn begin_task<'a>(
 fn assert_generic_effects_refused(f: &Fixture, context: &InvocationContext) {
     use busbar_contract::abi::mechanism::call::Outcome;
     use busbar_contract::services::codes::{OUTBOUND_BIND, OUTBOUND_PUBLISH, OUTBOUND_REVOKE};
-    use busbar_contract::services::{HostServices, OutboundAuthorization, Ran};
+    use busbar_contract::services::{OutboundAuthorization, Ran};
     assert!(context
         .nest(
             &f.route.caller,
@@ -1806,10 +1818,17 @@ fn a_key_without_a_grant_of_the_named_pool_or_model_is_answered_v155s_403() {
         refusal.text,
         "Your API key does not have permission to access this resource."
     );
-    assert!(matches!(
-        forward_refused(AdmissionError::Route),
-        SessionError::NotDriven
-    ));
+    // A name no route serves is v1.5.5's 404 not found (reason no_destination), never a 502.
+    let SessionError::AdmissionRefused(refusal) = forward_refused(AdmissionError::Route) else {
+        panic!("an unknown route is answered")
+    };
+    assert_eq!(refusal.status, 404);
+    assert_eq!(refusal.code, busbar_plugin_abi::fail::refused::R_NOT_FOUND);
+    assert_eq!(refusal.text, crate::auth::admission_table::TEXT_NO_ROUTE);
+    // A request that is genuinely not driven (stale, out of phase) stays NotDriven.
+    for error in [AdmissionError::Stale, AdmissionError::Phase] {
+        assert!(matches!(forward_refused(error), SessionError::NotDriven));
+    }
 }
 
 #[tokio::test]
@@ -1853,6 +1872,46 @@ fn chain_owners() -> Arc<AuthOwners> {
 
 fn names(names: &[&str]) -> Vec<Box<str>> {
     names.iter().map(|name| Box::<str>::from(*name)).collect()
+}
+
+/// KR-B9 (E02): the `keys` member reads a key from the carriers the operator configured on its
+/// chain entry, and every scan of the head reads them too; the fields are withheld from the plane.
+/// Core keeps no vendor key field of its own: with no carriers configured only `authorization` is
+/// read, and a chain without `keys` reads no key field whatever is configured.
+#[test]
+fn the_keys_member_reads_the_configured_carriers_and_withholds_them() {
+    use crate::auth::native_chain::BuiltIn;
+    use crate::issued::KeyCarriers;
+    let keys = BuiltIn {
+        anonymous: false,
+        keys: true,
+    };
+    let default = NativeChain::data_with(7, Vec::new(), chain_owners(), keys).unwrap();
+    assert!(!default.reads_header("x-api-key"));
+    assert_eq!(
+        default.key_carriers().collect::<Vec<_>>(),
+        ["authorization"]
+    );
+
+    let configured = NativeChain::data_with(7, Vec::new(), chain_owners(), keys)
+        .unwrap()
+        .reading_keys_from(KeyCarriers::configured(&["authorization", "x-api-key"]).unwrap());
+    assert!(configured.reads_header("x-api-key"));
+    assert!(configured.reads_header("X-Api-Key"));
+    assert!(!configured.reads_header("x-goog-api-key"));
+    let withheld = super::withheld_carriers(&configured, None);
+    assert!(withheld.iter().any(|name| &**name == "x-api-key"));
+
+    let port = Arc::new(Port {
+        calls: AtomicUsize::new(0),
+        not_mine: false,
+        native: true,
+    });
+    let without_keys = NativeChain::data(7, vec![instance(42, port)], chain_owners())
+        .unwrap()
+        .reading_keys_from(KeyCarriers::configured(&["x-api-key"]).unwrap());
+    assert!(!without_keys.reads_header("x-api-key"));
+    assert_eq!(without_keys.key_carriers().count(), 0);
 }
 
 /// The built-in member `keys` (core's own token verifier) is a member only of a data chain that
@@ -2128,6 +2187,173 @@ async fn native_data_record_writes_must_be_caller_scoped() {
     }
 }
 
+/// The fixture plane, answering its request as a governed tool call does before it may be served:
+/// its grants (ENTITLE), the operator's approval of its destination (TRUST of the item and of the
+/// party, TRUST_VERIFY) and the caller's record (LOOKUP).
+struct VerifyingCalls(PlaneCalls);
+impl crate::plane_driver::port_session::Calls for VerifyingCalls {
+    type Session = ();
+    fn resource_scoped(&self, route: u32) -> bool {
+        self.0.resource_scoped(route)
+    }
+    fn request(
+        &self,
+        request: &busbar_ports::plane::PlaneIn<'_>,
+        body: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        use busbar_plugin_abi::plane::{LK_CALLER, TRUST_SERVES, TRUST_STATE};
+        use busbar_ports::plane::PlaneOut;
+        self.0.request(request, body, sink)?;
+        sink(PlaneOut::Entitle {
+            check: 0,
+            grant: "server:probe",
+        });
+        sink(PlaneOut::Trust {
+            check: 0,
+            op: TRUST_SERVES,
+            party: "probe",
+            item: Some(("ping", None)),
+        });
+        sink(PlaneOut::Trust {
+            check: 1,
+            op: TRUST_STATE,
+            party: "probe",
+            item: None,
+        });
+        sink(PlaneOut::TrustVerify {
+            check: 2,
+            party: "probe",
+            payload: b"card",
+            signatures: b"[]",
+        });
+        sink(PlaneOut::Lookup {
+            flags: LK_CALLER,
+            limit: 1,
+            key: b"kept",
+        });
+        Ok(())
+    }
+    fn piece(
+        &self,
+        session: &mut (),
+        exchange: u32,
+        flags: u32,
+        from: u32,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.piece(session, exchange, flags, from, bytes, sink)
+    }
+    fn rewrite(
+        &self,
+        session: &mut (),
+        conversation: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.rewrite(session, conversation, sink)
+    }
+    fn end(
+        &self,
+        session: (),
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.end(session, sink)
+    }
+    fn probe(
+        &self,
+        target: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.probe(target, sink)
+    }
+    fn render(
+        &self,
+        request: &busbar_ports::plane::PlaneIn<'_>,
+        code: u32,
+        text: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.render(request, code, text, sink)
+    }
+    fn upstream(
+        &self,
+        session: &mut (),
+        target: &busbar_ports::plane::TargetIn<'_>,
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.0.upstream(session, target, sink)
+    }
+}
+
+/// The one path on a DATA unit: Verify precedes Admit. A request answer that asks the operator's
+/// approval of its destination (TRUST, TRUST_VERIFY) beside its grant is a pending admission's
+/// read, taken before any unit opens; it was refused `NotDriven`, so every admitted call of a plane
+/// that verifies its destination failed before the plane was answered.
+#[tokio::test]
+async fn native_data_request_verifies_its_destination_before_admission() {
+    let f = fixture_with(true, false, Vec::new());
+    let (request, wire, cx, _owner) = arrival(&f, 1);
+    let authorized = f
+        .route
+        .prepare_test(request, wire, cx)
+        .await
+        .unwrap()
+        .complete()
+        .await
+        .unwrap();
+    let mut allocation = NativeDataAllocation::register(authorized).unwrap();
+    let audit = audit_custody(&mut allocation);
+    let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
+    let calls = VerifyingCalls(PlaneCalls(AtomicUsize::new(0), false));
+    let effects = DataEffects(&pending);
+    let withheld = pending.withheld();
+    let begun = pending
+        .snapshot()
+        .with_auth_input(|request| {
+            let lent: Vec<_> = request
+                .headers
+                .iter()
+                .filter(|field| {
+                    !withheld
+                        .iter()
+                        .any(|carrier| carrier.eq_ignore_ascii_case(field.name.get()))
+                })
+                .copied()
+                .collect();
+            crate::plane_driver::port_session::Task::begin(
+                &calls,
+                &busbar_ports::plane::PlaneIn {
+                    route: pending.route(),
+                    flags: 0,
+                    auth: AUTH_PRINCIPAL,
+                    method: request.method,
+                    path: request.path,
+                    query: request.query,
+                    headers: &lent,
+                    identity: pending.identity().identity_records(),
+                    request_id: pending.binding().invocation().request_id().get(),
+                    carrier: 0,
+                    work: "",
+                    ticket_record: &[],
+                },
+                request.body,
+                &effects,
+            )
+            .map(|(_, first)| first.intents.len())
+        })
+        .unwrap();
+    assert!(
+        matches!(begun, Ok(5)),
+        "a destination's verification is taken with the grant: {begun:?}"
+    );
+    assert!(
+        pending.execution().is_none(),
+        "nothing ran before admission"
+    );
+    drop(audit);
+}
+
 /// A ticket route at its own preparation, end to end.
 #[path = "native_data_ticket_tests.rs"]
 mod ticket;
@@ -2139,3 +2365,48 @@ mod client_credentials_never_forwarded;
 /// An audience-bound plane on the native data path: its own token admitted, every other refused.
 #[path = "native_data_audience_bound_tests.rs"]
 mod audience_bound;
+
+/// OAUTH-CORE section 3 (OAC-3): a credential core's issuer issued is judged by core alone.
+#[path = "issued_by_core.rs"]
+mod issued_by_core;
+
+/// KA-F9/F45 (E02): the challenge an auth instance states (`D_CHALLENGE`) is written for the route:
+/// `{public_url}` is core's public base URL, `{mount}` the route's plane mount below it. A text that
+/// needs a URL nobody configured, or one that would break the header, is not written (the route keeps
+/// its plane's own challenge).
+#[test]
+fn an_instance_challenge_is_written_for_its_route() {
+    const TEXT: &str =
+        "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource{mount}\"";
+    assert_eq!(
+        super::instance_challenge(
+            TEXT,
+            Some("https://gw.example.com/"),
+            Some("https://gw.example.com/mcp")
+        )
+        .as_deref(),
+        Some("Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/mcp\"")
+    );
+    assert_eq!(
+        super::instance_challenge(TEXT, Some("https://gw.example.com"), None).as_deref(),
+        Some("Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource\"")
+    );
+    assert_eq!(
+        super::instance_challenge("Bearer realm=\"busbar\"", None, None).as_deref(),
+        Some("Bearer realm=\"busbar\"")
+    );
+    assert_eq!(super::instance_challenge(TEXT, None, None), None);
+    assert_eq!(
+        super::instance_challenge(
+            TEXT,
+            Some("https://gw.example.com"),
+            Some("https://other.example.com/mcp")
+        ),
+        None,
+        "a seat outside core's base names no mount"
+    );
+    assert_eq!(
+        super::instance_challenge(TEXT, Some("https://gw.example.com/\"x"), None),
+        None
+    );
+}

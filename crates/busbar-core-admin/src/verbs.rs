@@ -13,7 +13,8 @@
 //!    surface is a read, everything else in that group is a mutation the calling context must
 //!    already be authorized for by the time it reaches this crate — the admin plane's own auth
 //!    middleware, which this crate does not run).
-//! 2. **Rate limit.** The verb's class (a `ReadOnly` verb is `Forbidden`, anything else `Crud`),
+//! 2. **Rate limit.** The verb's class (a `ReadOnly` verb is `Forbidden`, anything else the class
+//!    it declares, [`crate::verb::declared_class`], else `Crud`),
 //!    then [`busbar_kernel::ratelimit::MutationLimiter::check`] — refused `RateLimited` otherwise. Reads never reach
 //!    the limiter at all (their class is `Forbidden`, i.e. never checked). The limiter is the one
 //!    the composition root built for the life of the node and handed to [`Verbs::new`], so the
@@ -56,7 +57,7 @@ fn class_of(verb: KernelVerb) -> MutationClass {
     if crate::verb::row_of(verb).is_some_and(|row| row.scope == VerbScope::ReadOnly) {
         MutationClass::Forbidden
     } else {
-        MutationClass::Crud
+        crate::verb::declared_class(verb).unwrap_or(MutationClass::Crud)
     }
 }
 

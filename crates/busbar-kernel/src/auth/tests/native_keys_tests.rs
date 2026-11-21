@@ -9,7 +9,7 @@ use crate::auth::native_data::DataRefused;
 use crate::auth::route_record::{Money, RouteClass, RouteRecord, Scope, Who};
 use crate::governance::signing::{TokenSigner, TOKEN_PREFIX};
 use crate::governance::{GovState, NewKeySpec, VirtualKey};
-use crate::oauth_as::seam::AccessStanding;
+use crate::issuer::seam::Issued;
 use busbar_contract::records::ScopeRef;
 
 const PLANE_A: &str = "https://gw.example.com/mcp";
@@ -353,18 +353,35 @@ fn a_restricted_key_must_hold_a_grant_of_a_kind_the_routes_record_names() {
     );
 }
 
+/// Only `keys` admits a credential core's issuer answered live for, and only on a route bound to
+/// exactly the audience its grant names; anywhere else it is the one 401 (OAC-3).
 #[test]
-fn the_authorization_servers_standing_only_ever_refuses() {
-    assert_eq!(as_standing_of(AccessStanding::NotMine), Ok(false));
-    assert_eq!(as_standing_of(AccessStanding::Live), Ok(true));
+fn an_issued_grant_is_admitted_by_keys_for_its_own_audience_only() {
+    let issued = |audience: &str| Issued {
+        subject: "user-1".to_owned(),
+        client: "client-1".to_owned(),
+        scopes: vec!["read".to_owned()],
+        audience: audience.to_owned(),
+        bound: false,
+        live_until_s: EXPIRES,
+    };
     assert_eq!(
-        as_standing_of(AccessStanding::Dead),
-        Err(DataRefused::Credential),
-        "revoked, expired, unknown to its own issuer, or minted for another resource"
+        admit_issued(issued(PLANE_A), true, Some(PLANE_A)),
+        Ok(issued(PLANE_A))
     );
     assert_eq!(
-        as_standing_of(AccessStanding::Unavailable),
-        Err(DataRefused::Unavailable),
-        "a store that cannot answer is 503, never an admission and never a 401"
+        admit_issued(issued(PLANE_B), true, Some(PLANE_A)),
+        Err(DataRefused::Credential),
+        "live, but granted for another resource"
+    );
+    assert_eq!(
+        admit_issued(issued(PLANE_A), true, None),
+        Err(DataRefused::Credential),
+        "a route bound to no audience admits no grant: every grant names one"
+    );
+    assert_eq!(
+        admit_issued(issued(PLANE_A), false, Some(PLANE_A)),
+        Err(DataRefused::Credential),
+        "a chain that does not name `keys` admits none"
     );
 }

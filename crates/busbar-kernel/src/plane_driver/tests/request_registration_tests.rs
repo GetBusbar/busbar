@@ -80,6 +80,7 @@ async fn command_uses_original_pool_chain_and_one_request_count() {
         id: "payer".into(),
         enabled: true,
         group: Some("leaf".into()),
+        allowed_scopes: Some(vec![server_every()]),
         ..Default::default()
     });
     let plan = cost.plan_chain(&key).unwrap();
@@ -206,9 +207,10 @@ async fn native_ordinary_startup_rollback_retains_the_original_open() {
     let key = Arc::new(VirtualKey {
         id: "ordinary-rollback".into(),
         enabled: true,
+        allowed_scopes: Some(vec![server_every()]),
         ..Default::default()
     });
-    let routes = RequestRoutes::new("seat", None, None, None)
+    let routes = RequestRoutes::new("seat", Some(Arc::from("server")), None, None)
         .unwrap()
         .with_registrations(table(&[definition("command", true)]))
         .unwrap();
@@ -358,9 +360,10 @@ async fn ordinary_rig_owned(
     let key = Arc::new(VirtualKey {
         id: "ordinary-terminal".into(),
         enabled: true,
+        allowed_scopes: Some(vec![server_every()]),
         ..Default::default()
     });
-    let routes = RequestRoutes::new("seat", None, None, None)
+    let routes = RequestRoutes::new("seat", Some(Arc::from("server")), None, None)
         .unwrap()
         .with_registrations(table(&[definition("command", true)]))
         .unwrap();
@@ -630,10 +633,19 @@ fn undeclared_scope_kind_never_widens_a_scoped_key_walk() {
             "scope_kind None let a pool:p key walk {selector} with grants {widened:?}"
         );
     }
-    // Guard: an unrestricted key keeps every configured walk.
+    // Guard: with no kind declared even a key granted `pool: ["*"]` reaches no walk, and a seat
+    // that declares the kind admits that same key.
     let (ctx, _lease) = context(44);
     let walk = RequestWalk::new(&ctx).unwrap();
-    assert!(allocation(ctx).forward(&routes, &walk, Some("q")).is_ok());
+    assert_eq!(
+        allocation(ctx).forward(&routes, &walk, Some("q")).err(),
+        Some(AdmissionError::Scope)
+    );
+    let (ctx, _lease) = context(44);
+    let walk = RequestWalk::new(&ctx).unwrap();
+    assert!(allocation(ctx)
+        .forward(&catalog_routes(), &walk, Some("q"))
+        .is_ok());
 }
 
 /// Test 3, registration half: W_UPSTREAM is not admitted for a scoped key under `None`.
@@ -649,7 +661,17 @@ fn undeclared_scope_kind_never_admits_a_scoped_key_registration() {
         Some(AdmissionError::Scope),
         "scope_kind None admitted upstream `command` for a pool:a key"
     );
-    // Guard: an unrestricted key still reaches its configured command.
+    // Guard: with no kind declared even a key granted every kind reaches no command, and a seat
+    // that declares `server` admits that same key.
+    let (ctx, _lease) = context(46);
+    assert_eq!(
+        allocation(ctx).registration(&routes, None, "command").err(),
+        Some(AdmissionError::Scope)
+    );
+    let routes = RequestRoutes::new("seat", Some(Arc::from("server")), None, None)
+        .unwrap()
+        .with_registrations(table(&[definition("command", true)]))
+        .unwrap();
     let (ctx, _lease) = context(46);
     assert!(allocation(ctx)
         .registration(&routes, None, "command")
@@ -773,6 +795,14 @@ fn a_selection_narrows_the_keyed_walk_to_the_selected_tuples() {
     );
 }
 
+/// The `server: ["*"]` grant: every command registration of a seat that declares kind `server`.
+fn server_every() -> busbar_contract::records::ScopeRef {
+    busbar_contract::records::ScopeRef {
+        kind: "server".into(),
+        value: crate::plane_grants::grant::ALL_ITEMS.into(),
+    }
+}
+
 fn server_scoped(id: &str, servers: &[&str]) -> Arc<VirtualKey> {
     Arc::new(VirtualKey {
         id: id.into(),
@@ -795,16 +825,15 @@ fn server_scoped(id: &str, servers: &[&str]) -> Arc<VirtualKey> {
 /// key granted that command passes, a key scoped without it is refused.
 #[test]
 fn a_command_registration_is_judged_by_its_own_kind_not_the_pool_selection() {
-    let (routes, selected) = selected_rig("a");
+    let (routes, selected) = selected_rig_kind("a", Some(Arc::from("server")));
     let (ctx, _lease) = context(49);
     assert!(
         allocation(ctx)
             .with_selection(Arc::clone(&selected))
             .registration(&routes, None, "command")
             .is_ok(),
-        "an unrestricted key reaches its configured command beside a pool selection"
+        "a key granted every server reaches its configured command beside a pool selection"
     );
-    let (routes, selected) = selected_rig_kind("a", Some(Arc::from("server")));
     for (unit, key, admitted) in [
         (51, server_scoped("granted", &["command"]), true),
         (52, server_scoped("other", &["elsewhere"]), false),
@@ -986,7 +1015,8 @@ fn a_narrowed_member_grant_loses_the_member_on_the_current_check() {
 #[test]
 fn a_scope_local_unit_resolves_the_one_entry_the_grant_reaches_and_routes_nowhere() {
     let routes = section_routes("pool");
-    let reaches: [(&[&str], Result<&[&str], AdmissionError>); 3] = [
+    type Reach<'a> = (&'a [&'a str], Result<&'a [&'a str], AdmissionError>);
+    let reaches: [Reach<'_>; 3] = [
         (&["m1"][..], Ok(&["m1"][..])),
         (&["m1", "m2"][..], Ok(&["m1", "m2"][..])),
         (&[][..], Err(AdmissionError::Scope)),
@@ -1046,7 +1076,7 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
         .unwrap();
     let granted = |kind: &str| {
         Arc::new(VirtualKey {
-            id: format!("granted-{kind}-m").into(),
+            id: format!("granted-{kind}-m"),
             enabled: true,
             allowed_scopes: Some(vec![busbar_contract::records::ScopeRef {
                 kind: kind.into(),
@@ -1070,7 +1100,7 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
     };
     assert_eq!(
         model(80, granted("pool")),
-        Ok(RequestDomain::DirectModel("m".into())),
+        Ok(RequestDomain::Named("m".into())),
         "the catalog model's own grant reaches it"
     );
     assert_eq!(
@@ -1080,7 +1110,7 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
     );
     assert_eq!(
         command(82, granted("server")),
-        Ok(RequestDomain::Registration("m".into())),
+        Ok(RequestDomain::Named("m".into())),
         "the command's own grant reaches it"
     );
     assert_eq!(
@@ -1089,3 +1119,7 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
         "the command's grant is no grant of the same-named catalog model"
     );
 }
+
+/// ONE-PATH Route: one walk over registered members (ARCH-PLAN E10).
+#[path = "one_walk.rs"]
+mod one_walk;

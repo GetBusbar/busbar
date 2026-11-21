@@ -200,9 +200,11 @@ fn write_unit_facts(w: &mut Writer, unit: &crate::record::UnitFacts, billing: bo
     }
     w.num(u64::from(unit.attempts_total));
     // The records tail (§3.5), in the recipe's order and only when the record keeps one: a body
-    // without it ends here, as every `v7` body written before the tail existed does.
+    // without it ends here, as every `v7` body written before the tail existed does. A body that
+    // goes on to a delivery tail frames the records tail first, empty or not, so the delivery
+    // tail always stands at one place.
     let records = &unit.records;
-    if billing || !records.is_empty() {
+    if billing || !records.is_empty() || unit.delivery.is_some() {
         if billing {
             w.num(u64::from(records.user.is_some()));
             w.text(records.user.as_deref().unwrap_or(""));
@@ -219,6 +221,12 @@ fn write_unit_facts(w: &mut Writer, unit: &crate::record::UnitFacts, billing: bo
         if let Some(billing) = &unit.billing {
             billing.visit(w);
         }
+    }
+    // The delivery tail, last: its state, its reason (empty when `whole`) and its body bytes.
+    if let Some(delivery) = &unit.delivery {
+        w.text(delivery.state());
+        w.text(delivery.reason().unwrap_or(""));
+        w.num(delivery.body_bytes());
     }
 }
 

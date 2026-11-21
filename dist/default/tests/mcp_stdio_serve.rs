@@ -50,33 +50,70 @@ fn token_for(aud: &str) -> String {
     common::credentials::token_for("e2e", &["tester"], aud)
 }
 
+/// The token-verifying `kind: auth` image the battery's identity provider runs: a native MIN-3
+/// image, so its stamp names it and its header's `former_names` complete its signed manifest (the
+/// loader refuses a manifest that disagrees with the stamp).
+fn idp_image() -> PathBuf {
+    common::plugins::token_verifier_cdylib_path().unwrap_or_else(|| {
+        common::plugins::missing(
+            "pinned token-verifying `kind: auth` plugin's",
+            common::plugins::BUILD_PINNED,
+        )
+    })
+}
+
+/// The module word `identity-providers.idp.module` names: the image's stamped identity.
+fn idp_module() -> String {
+    common::plugins::native_image(&idp_image()).name
+}
+
 fn install_auth_plugin(dir: &Path) {
-    common::credentials::install_auth_plugin(
-        &dir.join("plugins"),
-        "e2e-idp-module",
-        "e2e-idp",
-        true,
+    let library = idp_image();
+    let manifest =
+        common::plugins::native_manifest("auth", &library, common::plugins::FIXTURE_PUBLISHER);
+    let name = manifest.name.clone();
+    let image = std::fs::read(&library).expect("the token-verifying image reads");
+    let archive = common::plugins::signed(
+        &common::credentials::harness_release_key(),
+        manifest,
+        &image,
     );
+    std::fs::write(dir.join("plugins").join(format!("{name}.tar.gz")), archive)
+        .expect("stage the signed token-verifying archive");
     common::fresh_namespace::stage(dir);
 }
 
-fn plane_section() -> String {
-    include_str!("fixtures/stdio_plane_section.yaml").replace("{canonical}", canonical())
+/// The MCP plane's own section: its resource facts, then `servers` (the upstream registrations,
+/// entries indented under the section). In 1.6.0 the registrations live in the plane's section; the
+/// 1.5.5 top-level `tools:` is not a core section.
+fn plane_section(servers: &str) -> String {
+    include_str!("fixtures/stdio_plane_section.yaml").replace("{canonical}", canonical()) + servers
 }
 
+/// The budget battery's one registration (`ws`, its operator prompt asking the caller first).
+const BUDGET_SERVERS: &str = include_str!("fixtures/stdio_budget_servers.yaml");
+
 fn write_configs(dir: &Path, extra: &str) {
+    write_configs_serving(dir, extra, "");
+}
+
+fn write_configs_serving(dir: &Path, extra: &str, servers: &str) {
     let provider_lanes = cfg!(linked_section_pools);
     std::fs::write(
         dir.join("providers.yaml"),
+        // `error_map` is required on a written catalog entry (the llm plane's provider schema).
         if provider_lanes {
-            "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n"
+            "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n"
         } else {
             "{}\n"
         },
     )
     .unwrap();
+    // The provider is only the catalog a linked llm plane requires; no stdio case dials it, so it
+    // holds no credential (none could go to its cleartext origin).
     let providers = if provider_lanes {
-        "providers:\n  mock:\n    api_key: { env: MOCK_KEY }\nmodels:\n  test-model:\n    provider: mock\n"
+        "providers:\n  mock:\n    api_key: none\npools:\n  models:\n    test-model:\n      \
+         provider: mock\n"
     } else {
         ""
     };
@@ -87,11 +124,17 @@ fn write_configs(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:0"
-admin_listen: "127.0.0.1:0"
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listener" }}
+admin_listen: "127.0.0.1:{admin}"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test admin listener" }}
 store: {store}
 {providers}{section}{extra}"#,
-            section = plane_section(),
+            section = plane_section(servers),
+            // Two distinct loopback ports: the listener plan is judged even on a line launch.
+            data = common::boot::free_port(),
+            admin = common::boot::free_port(),
         ),
     )
     .unwrap();
@@ -103,17 +146,23 @@ store: {store}
 
 fn governed_config(dir: &Path, bindings_and_more: &str) -> String {
     let settings = common::credentials::issuer_settings_yaml(canonical(), 6);
+    // The battery's identity provider is a loopback JWKS: the one allowance 1.6.0 has for a
+    // private identity provider is the private-address refusal off (docs/configuration.md
+    // `outbound.block_private_addresses`).
     format!(
         r#"plugins: {plugins}
+outbound:
+  block_private_addresses: false
 identity-providers:
   idp:
-    module: e2e-idp-module
+    module: {module}
     settings:
 {settings}auth:
   chain: [idp]
   signing_key: {{ env: BUSBAR_SIGNING_KEY }}
 {bindings_and_more}"#,
         plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
+        module = idp_module(),
     )
 }
 
@@ -155,9 +204,10 @@ fn a_broken_stdout_ends_the_line_session_without_waiting_for_stdin_eof() {
     use std::process::Stdio;
     let dir = fixture_dir("broken-output");
     install_auth_plugin(&dir);
-    write_configs(
+    write_configs_serving(
         &dir,
         &governed_config(&dir, include_str!("fixtures/stdio_budget_bindings.yaml")),
+        BUDGET_SERVERS,
     );
     let token = token_for(canonical());
     let mut child = common::boot::Reap(
@@ -191,9 +241,10 @@ fn a_stdin_read_error_is_not_a_successful_eof() {
     use std::process::Stdio;
     let dir = fixture_dir("broken-input");
     install_auth_plugin(&dir);
-    write_configs(
+    write_configs_serving(
         &dir,
         &governed_config(&dir, include_str!("fixtures/stdio_budget_bindings.yaml")),
+        BUDGET_SERVERS,
     );
     let token = token_for(canonical());
     let mut child = common::boot::Reap(
@@ -234,9 +285,11 @@ fn the_catalog_sections_are_required_only_when_a_linked_plane_requires_them() {
     const STAMP: &str = "BUSBAR-3015: ";
     let dir = fixture_dir("catalog");
     std::fs::write(dir.join("providers.yaml"), "").unwrap();
+    // Everything else the 1.6.0 boot requires is stated (a deliberate plaintext loopback listener,
+    // an explicit open chain), so the one thing judged is whether the catalog sections are required.
     std::fs::write(
         dir.join("config.yaml"),
-        "listen: \"127.0.0.1:0\"\nstore: {module: memory}\n",
+        "listen: \"127.0.0.1:0\"\nlisten_insecure_transport: { accept: [plaintext], reason: \"loopback test listener\" }\nadmin_listen_insecure_transport: { accept: [plaintext], reason: \"loopback test admin listener\" }\nstore: {module: memory}\nauth:\n  chain: []\n",
     )
     .unwrap();
     let out = Command::new(common::boot::exe())
@@ -268,7 +321,9 @@ fn the_catalog_sections_are_required_only_when_a_linked_plane_requires_them() {
 #[test]
 fn a_door_deployment_with_an_empty_chain_refuses_to_boot() {
     let dir = fixture_dir("open-refused");
-    write_configs(&dir, "");
+    // The operator names the open relay explicitly (1.6.0 refuses a config with no `auth:` block
+    // before any plane is judged, BUSBAR-8014); the MCP plane must still refuse to serve behind it.
+    write_configs(&dir, "auth:\n  chain: []\n");
     let mut child = spawn(&dir, None);
     let code = wait_bounded(&mut child.child, Duration::from_secs(80));
     assert_ne!(
@@ -327,9 +382,10 @@ fn a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it() {
     let dir = fixture_dir("budget");
     install_auth_plugin(&dir);
     let token = token_for(canonical());
-    write_configs(
+    write_configs_serving(
         &dir,
         &governed_config(&dir, include_str!("fixtures/stdio_budget_bindings.yaml")),
+        BUDGET_SERVERS,
     );
     let mut child = spawn(&dir, Some(&token));
 
@@ -491,21 +547,21 @@ fn an_ungranted_tool_is_refused_per_call_on_the_line() {
     let dir = fixture_dir("ungranted");
     install_auth_plugin(&dir);
     let token = token_for(canonical());
-    write_configs(
+    write_configs_serving(
         &dir,
         &governed_config(
             &dir,
             r#"  role_bindings:
     idp:
       tester: { allowed_pools: [elsewhere] }
-tools:
-  ws:
+"#,
+        ),
+        r#"  ws:
     url: "http://127.0.0.1:9/rpc"
     pin: { mechanism: cert_spki, key: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
     tools_allow:
       read: { schema_hash: "sha256:0000" }
 "#,
-        ),
     );
     let mut child = spawn(&dir, Some(&token));
     for i in 0..2 {
@@ -536,9 +592,10 @@ tools:
 #[test]
 fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() {
     let dir = fixture_dir("unclaimed");
-    write_configs(&dir, "");
+    // 1.6.0 names an open deployment `[anonymous]` (an empty chain refuses to boot).
+    write_configs(&dir, "auth:\n  chain: [anonymous]\n");
 
-    let section = plane_section();
+    let section = plane_section("");
     let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
     assert!(
         config.contains(&section),
@@ -553,8 +610,14 @@ fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() 
         panic!("a line-carrier launch no plane claims must refuse, not serve: {e}\n{stderr}")
     });
     assert_ne!(code, 0, "the refusal exits nonzero: {stderr}");
+    // A linked plane is an instance with or without its section (this file runs only where the
+    // MCP plane is linked), so the MCP plane still claims the carrier; with no `mcp:` block it has
+    // no audience to bind a session to, and the start is refused naming that.
     assert!(
-        stderr.contains("nothing to serve on stdin"),
+        stderr.contains(
+            "busbar: mcp stdio serve refused to start: this deployment's `mcp:` block states no \
+             canonical resource, so a stdio session has no audience to be bound to."
+        ),
         "the line carrier's refusal names why: {stderr}"
     );
     assert!(

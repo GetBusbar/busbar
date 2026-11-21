@@ -34,8 +34,8 @@ fn none(_: u32) -> Option<u32> {
     None
 }
 
-/// The admission the test port states for `r`: a catalog walks core's pools, a route that names
-/// resource kinds selects them, every other route states scope none; no money, shared callers.
+/// The admission the test port states for `r`: a catalog walks the plane's kind `pool`, a route
+/// that names resource kinds selects them, every other route states scope none; no money, shared callers.
 /// (The rows below test where a route mounts; the record's own rules are in `auth::inbound_table`.)
 fn stated(r: &RouteInfo) -> (u32, u32, u32, &'static str) {
     use busbar_plugin_abi::plane::{
@@ -118,7 +118,8 @@ fn a_mounted_route_carries_the_record_its_plane_stated() {
 /// COMPLIANCE X4: a restricted key of a plane's own kind (MCP `mcp_tool`, A2A `agent`) can be
 /// granted only once a kind is declared, and a MIN-3 plane declares its kinds in its route
 /// records, nowhere else. A kind a mounted route states is a declared kind, added for the process;
-/// a plane refused at mount declares nothing, and core's `pool` is never a plane's.
+/// a plane refused at mount declares nothing. No kind is core's: `pool` is declared by the plane
+/// whose route walks it, like any other kind.
 #[test]
 fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     use crate::governance::plane_declares_kind;
@@ -149,14 +150,17 @@ fn restricted_key_kinds_are_the_kinds_mounted_route_records_state() {
     );
     assert!(!plane_declares_kind("x4_refused_agent"));
 
-    // A catalog walks core's `pool`: mounting it never makes `pool` a plane's kind.
+    // A catalog walking `pool` declares `pool` as it declares any kind: no kind is privileged.
     plan(
         &[route(2, ROUTE_CATALOG, AUTH_PRINCIPAL, "/v1/models")],
         None,
         &none,
     )
     .unwrap();
-    assert!(!plane_declares_kind("pool"));
+    assert!(
+        super::kind_stated("pool"),
+        "a walk kind `pool` is stated by the plane that walks it, like any other kind"
+    );
 }
 
 /// MCP-TOOLKIND: the kinds a plane checks grants under that no route states (`D_CHECKED_KIND`)
@@ -301,6 +305,145 @@ fn flags_that_do_not_combine_refuse_the_plane() {
             plan(&routes, Some("{}"), &none).unwrap_err(),
             RouteRefused::Flags { route: 9 },
             "flags {flags:#x}"
+        );
+    }
+}
+
+/// A route set the core router cannot mount (it would panic at mount: matchit refuses a parameter
+/// beside a catch-all, two patterns that are one route but for a parameter's name, or one path and
+/// method twice) is
+/// refused when the describe is admitted, naming both patterns. Routes that only differ by a
+/// static segment, or share a path on disjoint methods, mount and are admitted.
+#[test]
+fn a_conflicting_route_set_refuses_the_plane_naming_both_patterns() {
+    let conflicting: [(&str, &str); 5] = [
+        ("/model/{model}/converse", "/model/{*rest}"),
+        ("/foo/{name}", "/foo/{names}"),
+        ("/src/{file}", "/src/{*filepath}"),
+        ("/src/{*a}", "/src/{*b}"),
+        ("/same/path", "/same/path"),
+    ];
+    for (first, second) in conflicting {
+        let routes = [
+            route(1, 0, AUTH_PRINCIPAL, first),
+            route(2, 0, AUTH_PRINCIPAL, second),
+        ];
+        let error = plan(&routes, None, &none)
+            .expect_err(&format!("{first} beside {second} must be refused"))
+            .to_string();
+        assert!(
+            error.contains(first) && error.contains(second),
+            "the refusal names both patterns: {error}"
+        );
+    }
+
+    let mut post = route(2, 0, AUTH_PRINCIPAL, "/same/path");
+    post.methods = 2;
+    for routes in [
+        vec![
+            route(1, 0, AUTH_PRINCIPAL, "/model/{model}/converse"),
+            route(2, 0, AUTH_PRINCIPAL, "/model/list"),
+            route(3, 0, AUTH_PRINCIPAL, "/model/{model}/invoke"),
+        ],
+        vec![route(1, 0, AUTH_PRINCIPAL, "/same/path"), post],
+        vec![
+            route(1, 0, AUTH_PRINCIPAL, "/src/{*filepath}"),
+            route(2, 0, AUTH_PRINCIPAL, "/src/static"),
+        ],
+    ] {
+        plan(&routes, None, &none).expect("a mountable route set is admitted");
+    }
+}
+
+/// OAUTH-CORE S12 (ISSUER-PATH-RESERVE): a data or upgrade route on a path core reserves for its
+/// issuer is refused whatever its method, naming the route and the path; a parameter or catch-all
+/// beside a reserved literal, or a longer path under it, is not a claim on it (the router prefers
+/// the literal).
+#[test]
+fn a_route_on_a_reserved_issuer_path_refuses_the_plane_naming_route_and_path() {
+    let reserved = ["/authorize".to_owned(), "/token".to_owned()];
+    let mut get = route(2, 0, AUTH_PRINCIPAL, "/authorize");
+    get.methods = 1;
+    let mut post = route(1, 0, AUTH_PRINCIPAL, "/token");
+    post.methods = 2;
+    for (claim, id, path) in [(post, 1, "/token"), (get, 2, "/authorize")] {
+        let table =
+            plan(&[claim], None, &none).expect("the route mounts where nothing is reserved");
+        let error = super::refuse_reserved(table.data.iter().chain(&table.upgrade), &reserved)
+            .expect_err("a route on a reserved path is refused");
+        assert_eq!(
+            error,
+            RouteRefused::Reserved {
+                route: id,
+                pattern: path.into()
+            }
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("route {id}")) && text.contains(path),
+            "the refusal names the route and the path: {text}"
+        );
+    }
+    let upgrade = plan(
+        &[route(3, ROUTE_UPGRADE, AUTH_PRINCIPAL, "/token")],
+        None,
+        &none,
+    )
+    .expect("the upgrade route mounts where nothing is reserved");
+    assert!(
+        super::refuse_reserved(upgrade.data.iter().chain(&upgrade.upgrade), &reserved).is_err(),
+        "an upgrade route on a reserved path is refused too"
+    );
+    let beside = plan(
+        &[
+            route(1, 0, AUTH_PRINCIPAL, "/{name}"),
+            route(2, 0, AUTH_PRINCIPAL, "/token/{id}"),
+            route(3, 0, AUTH_PRINCIPAL, "/v1/token"),
+        ],
+        None,
+        &none,
+    )
+    .expect("the routes mount");
+    assert_eq!(
+        super::refuse_reserved(beside.data.iter().chain(&beside.upgrade), &reserved),
+        Ok(()),
+        "only an equal pattern claims a reserved path"
+    );
+}
+
+/// The router (matchit 0.8) normalises parameter names: two parameters at one position conflict
+/// only when the patterns are otherwise one route. plane-llm's named and ad hoc paths
+/// (`/{pool}/v1/messages`, `/{provider}/{model}/v1/messages`) mount side by side, as matchit's own
+/// insert tests mount `/cmd/{tool}/{sub}` beside `/cmd/{xxx}/names`; patterns that normalise to one
+/// route (a parameter inside a segment included) are refused, naming both.
+#[test]
+fn parameters_named_differently_at_one_position_conflict_only_when_the_routes_are_otherwise_one() {
+    for (first, second) in [
+        ("/{pool}/v1/messages", "/{provider}/{model}/v1/messages"),
+        ("/cmd/{tool}/{sub}", "/cmd/{xxx}/names"),
+        ("/cmd/{tool}", "/cmd/{xxx}/{sub}"),
+    ] {
+        let routes = [
+            route(1, 0, AUTH_PRINCIPAL, first),
+            route(2, 0, AUTH_PRINCIPAL, second),
+        ];
+        plan(&routes, None, &none)
+            .unwrap_or_else(|e| panic!("{first} beside {second} mounts: {e}"));
+    }
+    for (first, second) in [
+        ("/x/{foo}/bar", "/x/{bar}/bar"),
+        ("/user_{name}", "/user_{bar}"),
+    ] {
+        let routes = [
+            route(1, 0, AUTH_PRINCIPAL, first),
+            route(2, 0, AUTH_PRINCIPAL, second),
+        ];
+        let error = plan(&routes, None, &none)
+            .expect_err(&format!("{first} beside {second} must be refused"))
+            .to_string();
+        assert!(
+            error.contains(first) && error.contains(second),
+            "the refusal names both patterns: {error}"
         );
     }
 }
@@ -499,4 +642,69 @@ async fn hydrate_is_an_admin_op_and_its_answer_goes_to_core_as_it_is() {
         answer: Err(()),
     };
     assert!(admin_hydrate(&failing, b"stored").await.is_err());
+}
+
+/// APPROVE-RATE: a plane declares the mutation budget class of an admin route it adds, as data in
+/// its D_ADMIN_OPENAPI fragment (`x-busbar-rate-class: config` on the operation); the mount table
+/// carries it and the admin gate's classifier applies it to that route's method alone, naming no
+/// plane. A declaration core cannot apply (a class other than config, on a read, or on an
+/// operation none of the plane's admin routes serves) refuses the plane rather than leave a trust
+/// verb on the looser CRUD budget without a word.
+#[test]
+fn a_plane_declares_the_config_budget_for_its_own_admin_route() {
+    use crate::ratelimit::MutationClass;
+    use busbar_contract::route::method_bit;
+    let admin = |id: u32, methods: u32, pattern: &str| RouteInfo {
+        methods,
+        ..route(id, ROUTE_ADMIN, AUTH_OPERATOR, pattern)
+    };
+    let (get, post) = (method_bit("GET"), method_bit("POST"));
+    let routes = [
+        admin(8, get, "/health"),
+        admin(9, post, "/registrations/{name}/connect"),
+    ];
+    let declared = r#"{"/registrations/{name}/connect":{"post":{"x-busbar-rate-class":"config"}},
+        "/health":{"get":{"summary":"reads"}},"components":{"schemas":{}}}"#;
+    let table = plan(&routes, Some(declared), &none).unwrap();
+    assert_eq!(
+        table.admin_rates,
+        vec![super::AdminRate {
+            route: 9,
+            methods: post,
+            class: MutationClass::Config,
+        }]
+    );
+    assert!(
+        plan(&routes, Some("{}"), &none)
+            .unwrap()
+            .admin_rates
+            .is_empty(),
+        "a fragment that declares nothing declares no class"
+    );
+
+    let refused = |fragment: &str, pattern: &str| {
+        assert_eq!(
+            plan(&routes, Some(fragment), &none).unwrap_err(),
+            RouteRefused::AdminRate {
+                pattern: pattern.into()
+            },
+            "{fragment}"
+        );
+    };
+    refused(
+        r#"{"/registrations/{name}/connect":{"post":{"x-busbar-rate-class":"crud"}}}"#,
+        "/registrations/{name}/connect",
+    );
+    refused(
+        r#"{"/health":{"get":{"x-busbar-rate-class":"config"}}}"#,
+        "/health",
+    );
+    refused(
+        r#"{"/registrations/{name}/approve":{"post":{"x-busbar-rate-class":"config"}}}"#,
+        "/registrations/{name}/approve",
+    );
+    refused(
+        r#"{"/registrations/{name}/connect":{"delete":{"x-busbar-rate-class":"config"}}}"#,
+        "/registrations/{name}/connect",
+    );
 }

@@ -811,8 +811,7 @@ fn a_plane_config_does_not_use_is_never_opened() {
     #[cfg(target_os = "linux")]
     {
         let refused = crate::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
-            .err()
-            .expect("bytes that are not an image are never admitted");
+            .expect_err("bytes that are not an image are never admitted");
         assert_eq!(
             refused.code,
             crate::refusal::RefusalCode::StampMissing,
@@ -957,7 +956,10 @@ fn a_claim_conflict_names_both_files() {
                 .admit_described("claimant", &[0; 64], &words, dropped(), described())
                 .expect_err("a second image answering an admitted word is refused");
             assert_eq!(refused.code, RefusalCode::NameConflict);
-            let line = refused.to_string();
+            // What the native boot prints for it (`root::boot::images::prepare`).
+            let line = claim_conflict(&refused, &dropped(), &images, &|identity| {
+                Some(format!("{identity}.tar.gz"))
+            });
             assert!(
                 line.contains("claimant.tar.gz") && line.contains(owner_file),
                 "{owner} {words:?}: the conflict names both claimants' origins: {line}"

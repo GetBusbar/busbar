@@ -4,7 +4,7 @@
 //! The dated history and the lookup over it: appending never rewrites, the resolution rule takes
 
 use super::*;
-use crate::cost::{Author, CardEntry, CardEntryDraft, EntryKey, History, LaneClass, RateCard};
+use crate::cost::{Author, EntryKey, History, LaneClass, PriceEntry, PriceEntryDraft, RateCard};
 
 /// A card pricing one class on one lane at a named rate.
 fn card_at(micro: f64) -> RateCard {
@@ -14,14 +14,14 @@ fn card_at(micro: f64) -> RateCard {
 /// A history with three entries: the opening one, an ordinary edit, and a back-dated amendment that
 fn overlapping_history() -> History {
     let mut history = History::opening(card_at(1.0), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: None,
         card: card_at(2.0),
         appended_at: 100,
         author: Author::Config { policy_epoch: 1 },
     });
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 50,
         effective_until: Some(150),
         card: card_at(3.0),
@@ -152,14 +152,14 @@ fn the_current_view_of_an_empty_history_names_no_snapshot() {
 #[test]
 fn sole_entry_over_names_the_one_entry_pricing_a_whole_window() {
     let mut history = History::opening(card_at(2.0), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 6_000,
         effective_until: None,
         card: card_at(3.0),
         appended_at: 6_000,
         author: Author::Config { policy_epoch: 1 },
     });
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 10_000,
         effective_until: Some(12_000),
         card: card_at(4.0),
@@ -202,14 +202,14 @@ fn sole_entry_over_names_the_one_entry_pricing_a_whole_window() {
 #[test]
 fn correction_cut_names_a_boundary_inside_a_row() {
     let mut history = History::opening(card_at(2.0), 0);
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 2_500,
         effective_until: None,
         card: card_at(3.0),
         appended_at: 2_500,
         author: Author::Config { policy_epoch: 1 },
     });
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 3_200,
         effective_until: Some(3_600),
         card: card_at(4.0),
@@ -348,7 +348,7 @@ fn timestamp_eras_refuse_missing_or_ambiguous_original_entries() {
         .current()
         .card_for_entry_era(EntryKey::new(42, [1; 8], 0).id(), 1_000)
         .is_none());
-    history.append(CardEntryDraft {
+    history.append(PriceEntryDraft {
         effective_from: 100,
         effective_until: None,
         card: card_at(4.0),
@@ -401,7 +401,7 @@ fn metering_identity_codec_preserves_legacy_names_and_refuses_malformed_new_name
 #[test]
 fn a_late_peer_entry_does_not_change_a_saved_history_snapshot_identity() {
     let key = |at| EntryKey::new(at, if at == 200 { [2; 8] } else { [1; 8] }, 0);
-    let draft = |at, rate| CardEntryDraft {
+    let draft = |at, rate| PriceEntryDraft {
         effective_from: at,
         effective_until: None,
         card: card_at(rate),
@@ -505,7 +505,7 @@ fn random_history(rng: &mut Rng) -> (History, Vec<EntryKey>) {
                 policy_epoch: rng.below(4),
             },
         };
-        let draft = CardEntryDraft {
+        let draft = PriceEntryDraft {
             effective_from,
             effective_until,
             card: card_at(rng.below(9) as f64 + 1.0),
@@ -539,7 +539,7 @@ fn random_history(rng: &mut Rng) -> (History, Vec<EntryKey>) {
 }
 
 /// TODAY'S WALK, kept here as the reference: the highest-keyed live entry of `entries` covering `t`.
-fn walk_at<'e>(entries: &'e [CardEntry], voided: &[EntryKey], t: u64) -> Option<&'e CardEntry> {
+fn walk_at<'e>(entries: &'e [PriceEntry], voided: &[EntryKey], t: u64) -> Option<&'e PriceEntry> {
     entries
         .iter()
         .rev()
@@ -549,11 +549,11 @@ fn walk_at<'e>(entries: &'e [CardEntry], voided: &[EntryKey], t: u64) -> Option<
 /// Today's walk for amendments: the highest-keyed live amendment written after `original` that
 /// covers `t`, else `original`.
 fn walk_after<'e>(
-    entries: &'e [CardEntry],
+    entries: &'e [PriceEntry],
     voided: &[EntryKey],
-    original: &'e CardEntry,
+    original: &'e PriceEntry,
     t: u64,
-) -> &'e CardEntry {
+) -> &'e PriceEntry {
     entries
         .iter()
         .rev()
@@ -586,19 +586,19 @@ fn every_instant_of_random_histories_resolves_as_the_walk_does() {
             let want = walk_at(entries, &voided, t);
             assert_eq!(
                 history.entry_at(t).map(|(id, _)| id),
-                want.map(CardEntry::id),
+                want.map(PriceEntry::id),
                 "History::entry_at({t}) of {history:?}"
             );
             for (view, seen) in &views {
                 let want = walk_at(seen, &voided, t);
                 assert_eq!(
                     view.card_at(t).map(|(key, _)| key),
-                    want.map(CardEntry::key),
+                    want.map(PriceEntry::key),
                     "card_at({t}) of {view:?}"
                 );
                 assert_eq!(
-                    view.entry_at(t).map(CardEntry::key),
-                    want.map(CardEntry::key),
+                    view.entry_at(t).map(PriceEntry::key),
+                    want.map(PriceEntry::key),
                     "entry_at({t}) of {view:?}"
                 );
                 for original in seen.iter() {

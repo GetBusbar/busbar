@@ -118,6 +118,10 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
     })
 }
 
+/// The grant kind of core's own pool table (`allowed_pools`, `governance::pool_allowed`): the kind
+/// a catalog judges with where no seat declares a walk kind.
+pub const CORE_TABLE_KIND: &str = "pool";
+
 /// `qualifier` is the door's card qualifier (`DoorFacts.plane`), not a plane key: the catalogue is
 /// the plane it names ([`LaneQualifier::plane_key`](crate::plane_driver::dispatch::LaneQualifier::plane_key)).
 #[must_use]
@@ -138,14 +142,16 @@ pub fn catalog_names(
         .map(str::to_string)
         .collect();
     }
-    let restricted = gov.key.as_ref().is_some_and(|k| k.allowed_scopes.is_some());
-
     let view = app.engine_tables_view();
     let pools = view.pools();
 
-    let visible_pool = |name: &str| -> bool {
-        match gov.key.as_ref() {
-            Some(key) => pool_allowed(key, name),
+    // A name is listed exactly when admission would approve the key's call of it (Approve, ONE
+    // PATH step 3: `plane_grants::grant::approves`, deny by default, `["*"]` = every item), so
+    // the catalog never shows a name its caller cannot call. No seat declares a walk kind for
+    // core's own table, so core's pool kind judges it (`CORE_TABLE_KIND`).
+    let visible = |name: &str| -> bool {
+        match gov.key.as_deref() {
+            Some(key) => crate::plane_grants::grant::approves(key, Some(CORE_TABLE_KIND), name),
             None => true,
         }
     };
@@ -153,24 +159,17 @@ pub fn catalog_names(
     let mut names: Vec<&str> = pools
         .iter()
         .map(|(n, _)| *n)
-        .filter(|n| visible_pool(n))
+        .filter(|n| visible(n))
         .collect();
     names.sort();
 
+    // A model is listed only when the grant reaches it by its own name: a pool grant does not
+    // make the members it routes callable by name.
     let mut models: Vec<&str> = view
         .model_indices()
         .into_iter()
-        .filter_map(|(m, idx)| {
-            if !restricted {
-                return Some(m);
-            }
-
-            let routed = pools
-                .iter()
-                .filter(|(n, _)| visible_pool(n))
-                .any(|(_, member_idxs)| member_idxs.contains(&idx));
-            routed.then_some(m)
-        })
+        .map(|(m, _)| m)
+        .filter(|m| visible(m))
         .collect();
     models.sort();
     names.extend(models);
@@ -230,24 +229,28 @@ pub async fn livez() -> Response {
     (StatusCode::OK, "ok").into_response()
 }
 
-/// A side-effect-free snapshot of this process's current admission eligibility.
+/// `/readyz` as every listener serves it: the process's probes come from the handle the root
+/// bound them to, so a data listener's per-generation router answers from the same inputs as the
+/// admin listener (an `Extension` a router carries still takes precedence).
+pub async fn readyz_route(
+    axum::extract::State(handle): axum::extract::State<std::sync::Arc<crate::state::AppHandle>>,
+    current: crate::state::CurrentApp,
+    probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
+) -> Response {
+    let probes = probes.or_else(|| handle.probes().cloned().map(axum::Extension));
+    readyz(current, probes).await
+}
+
+/// A side-effect-free snapshot of this process's current admission eligibility. Its plane part is
+/// `/healthz`'s: a configured plane is unready only when its door slot did not open; a plane served
+/// through its port seats alone has no door slot and is judged by its seats (NEEDS 893).
 pub async fn readyz(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     probes: Option<axum::Extension<std::sync::Arc<ProbeState>>>,
 ) -> Response {
     let ready = probes.is_some_and(|axum::Extension(probes)| probes.permits(&app))
-        && crate::plane_driver::registry::plane_decls()
-            .iter()
-            .filter(|decl| !decl.fallback && app.plane_configured(decl))
-            .all(|decl| {
-                app.plane_slot(decl.key)
-                    .is_some_and(|slot| crate::plane_driver::door::opened(slot.as_ref()))
-            })
-        && {
-            let lanes = app.engine_tables_view().lane_count();
-            let at = now();
-            lanes == 0 || (0..lanes).any(|i| app.store.is_ready_any_cell(i, at))
-        };
+        && first_unopened_plane(&app).is_none()
+        && seats_usable(&app, now()) != Some(false);
     if ready {
         (StatusCode::OK, "ok").into_response()
     } else {
@@ -255,31 +258,41 @@ pub async fn readyz(
     }
 }
 
+/// `/healthz` (docs/operations.md "Listeners and health checks"): judged from the live seats this
+/// generation published, every plane alike. Where a seat walks a member, 200 while one member of
+/// any seat is one its breaker does not suppress, else 503 "no usable lanes" (an upstream outage
+/// the probes or traffic recorded). Where no seat walks a member, every configured plane must be
+/// open. One clock reading per answer.
 pub async fn healthz(crate::state::CurrentApp(app): crate::state::CurrentApp) -> Response {
-    let t = now();
-
-    let view = app.engine_tables_view();
-    let lanes = view.lane_count();
-    let ready = if lanes > 0 {
-        (0..lanes).any(|i| app.store.is_ready_any_cell(i, t))
-    } else if view.llm_configured() {
-        a_plane_opened(&app)
-    } else {
-        // No LLM plane: lanes do not count against health. Every other configured plane must be up.
-        if let Some(key) = first_unopened_plane(&app) {
-            return (
+    match seats_usable(&app, now()) {
+        Some(true) => (StatusCode::OK, "ok").into_response(),
+        Some(false) => (StatusCode::SERVICE_UNAVAILABLE, "no usable lanes").into_response(),
+        None => match first_unopened_plane(&app) {
+            Some(key) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("plane '{key}' configured but not open"),
             )
-                .into_response();
-        }
-        true
-    };
-    if ready {
-        (StatusCode::OK, "ok").into_response()
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "no usable lanes").into_response()
+                .into_response(),
+            None => (StatusCode::OK, "ok").into_response(),
+        },
     }
+}
+
+/// The lane health of every seat of `app` at `at`: `None` = no seat walks a member; else whether a
+/// member of some seat is usable ([`crate::plane_driver::port_egress::PortUpstream::usable`]).
+fn seats_usable(app: &App, at: u64) -> Option<bool> {
+    let mut walked = false;
+    for usable in app
+        .port_seats
+        .iter()
+        .filter_map(|seat| seat.upstream.as_ref()?.usable(at))
+    {
+        if usable {
+            return Some(true);
+        }
+        walked = true;
+    }
+    walked.then_some(false)
 }
 
 fn first_unopened_plane(app: &crate::state::App) -> Option<String> {
@@ -291,14 +304,6 @@ fn first_unopened_plane(app: &crate::state::App) -> Option<String> {
                 .is_some_and(|slot| !crate::plane_driver::door::opened(slot.as_ref()))
         })
         .map(|d| d.key.to_string())
-}
-
-fn a_plane_opened(app: &crate::state::App) -> bool {
-    crate::plane_driver::registry::plane_decls()
-        .iter()
-        .filter(|d| !d.fallback && app.plane_configured(d))
-        .filter_map(|d| app.plane_slot(d.key))
-        .any(|slot| crate::plane_driver::door::opened(slot.as_ref()))
 }
 
 #[cfg(test)]

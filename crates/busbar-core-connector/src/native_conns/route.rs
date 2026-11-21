@@ -221,7 +221,7 @@ pub(crate) fn dial_through(
     }
     let (proxy_at, proxy_also) = match proxy {
         (Ok(addr), also) => (addr, also),
-        (Err(_), _) => {
+        (Err(verdict), _) => {
             crate::conns::egress_audit::dial_refused(
                 &dial.located.authority,
                 Some(dial.egress_class),
@@ -229,10 +229,11 @@ pub(crate) fn dial_through(
                 None,
                 &mut None,
             );
-            *why = Some(NeedRefusal::ProxyUnreached(
-                text::PROXY_UNREACHED.to_owned(),
-            ));
-            return Err(ConnError::Fault);
+            // The proxy's judgement keeps its kind: a guard refusal of the proxy's own host is the
+            // proxy's refusal (`ProxyPolicy`, `Refused`); a name that did not resolve is the hop
+            // that failed (`ProxyUnreached`, `Fault`).
+            *why = Some(crate::cold::conns::verdict_reason(verdict, true));
+            return Err(crate::conns::pended_verdict(verdict));
         }
     };
     if via.hop.secure() && via.trust.is_none() {

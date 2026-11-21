@@ -30,6 +30,17 @@ use busbar_plugin_abi::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, OpenNeed, RecordNeed, TlsMode,
 };
 
+/// How `prepare` binds an image's D_SECRET_PATH positions.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Secrets {
+    /// Each becomes a `{"$secret": n}` handle: every open and every check.
+    Handles,
+    /// Each is bound as a D_REF_PATH node, its resolved value written as a JSON string (registered in the
+    /// instance's scrub set): only the DRY_RUN credential judgement of an auth image that states
+    /// `auth::tag::D_JUDGE_CREDENTIAL` for the binding's style (1.6 growth).
+    Resolved,
+}
+
 /// DRY_RUN never receives a serving capability or performs I/O.
 pub(crate) struct DeniedNeeds;
 pub(crate) struct DeniedRefs;
@@ -117,6 +128,7 @@ impl Needs for DeniedNeeds {
 }
 
 use busbar_plugin_abi::host_side::pool::Pool;
+use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::host_side::watch::ENTRY_OPEN;
 use busbar_plugin_abi::records::{
     tag, CoreCfgRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer,
@@ -154,6 +166,21 @@ fn kind_masks(kind: KindCode) -> (u64, u64) {
             k::transport::transport::ALL,
             k::transport::transport::REQUIRED,
         ),
+    }
+}
+
+/// The tags `kind` once used and never will again (busbar-plugin-abi `RETIRED_TAGS`, D9): one stated in a
+/// describe is refused for ever, for every kind alike.
+fn retired_tags(kind: KindCode) -> &'static [u16] {
+    use busbar_plugin_abi as a;
+    match kind {
+        KindCode::Store => a::store::RETIRED_TAGS,
+        KindCode::Secret => a::secret::RETIRED_TAGS,
+        KindCode::Auth => a::auth::RETIRED_TAGS,
+        KindCode::Hook => a::hook::RETIRED_TAGS,
+        KindCode::Export => a::export::RETIRED_TAGS,
+        KindCode::Plane => a::plane::RETIRED_TAGS,
+        KindCode::Transport => a::transport::RETIRED_TAGS,
     }
 }
 
@@ -223,12 +250,20 @@ pub(crate) fn decode_described(
     describe: Records<'_>,
 ) -> Result<Described, Refusal> {
     let (all, required) = kind_masks(kind);
+    let retired = retired_tags(kind);
     let (mut methods, mut facts, mut schema) = (None, None, None);
     let mut metrics: Vec<MetricInfo> = Vec::new();
     let mut items = Vec::new();
     for rec in describe {
         let rec =
             rec.map_err(|_| invalid("describe", "a malformed record", "a well-formed frame"))?;
+        if retired.contains(&rec.tag) {
+            return Err(invalid(
+                "describe.retired",
+                format!("{:#06x}", rec.tag),
+                "no tag the kind has retired",
+            ));
+        }
         match rec.tag {
             tag::D_METHODS | tag::D_FACTS => {
                 let mask = rec
@@ -289,6 +324,10 @@ pub(crate) fn decode_described(
         ));
     }
     crate::upstream_paths::validate(kind, &items)?;
+    if kind == KindCode::Auth {
+        style_schemas(&items)?;
+        judge_credentials(&items)?;
+    }
     if kind == KindCode::Transport {
         busbar_ports::codec::transport::decode_listener_slots(
             facts.unwrap_or(0),
@@ -310,6 +349,64 @@ pub(crate) fn decode_described(
         schema,
         metrics,
     })
+}
+
+/// One D_STYLE_SCHEMA item (1.6 growth, E01): nested TEXT style word, then TEXT JSON Schema of that style's binding
+/// settings. `None` when the body is not exactly those two texts.
+pub(crate) fn style_schema_of(body: &[u8]) -> Option<(&str, &str)> {
+    let mut nested = Records::new(body);
+    let mut text = || match nested.next() {
+        Some(Ok(rec)) if rec.tag == tag::TEXT => rec.text().ok(),
+        _ => None,
+    };
+    let (style, schema) = (text()?, text()?);
+    nested.next().is_none().then_some((style, schema))
+}
+
+/// The auth image's D_STYLE_SCHEMA items: each names one of the image's own D_OUTBOUND_STYLE words, at most one per
+/// style, and its schema is held to core's settings-schema rules (as D_SCHEMA is). Anything else is DescribeInvalid.
+fn style_schemas(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
+    use busbar_plugin_abi::auth::tag as at;
+    let styles: Vec<&[u8]> = items
+        .iter()
+        .filter(|(t, _)| *t == at::D_OUTBOUND_STYLE)
+        .map(|(_, b)| b.as_slice())
+        .collect();
+    let mut seen: Vec<&str> = Vec::new();
+    for (_, body) in items.iter().filter(|(t, _)| *t == at::D_STYLE_SCHEMA) {
+        let want = "a D_OUTBOUND_STYLE word of this image and a JSON Schema, at most one per style";
+        let (style, schema) = style_schema_of(body)
+            .ok_or_else(|| invalid("describe.style_schema", "a malformed item", want))?;
+        if !styles.contains(&style.as_bytes()) || seen.contains(&style) {
+            return Err(invalid("describe.style_schema", style, want));
+        }
+        crate::settings_schema::authoritative_schema(schema.as_bytes(), "D_STYLE_SCHEMA")
+            .map_err(|why| invalid("describe.style_schema", why, want))?;
+        seen.push(style);
+    }
+    Ok(())
+}
+
+/// The auth image's D_JUDGE_CREDENTIAL items (1.6 growth): each names one of the image's own D_OUTBOUND_STYLE
+/// words, at most once. Anything else is DescribeInvalid.
+fn judge_credentials(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
+    use busbar_plugin_abi::auth::tag as at;
+    let want = "a D_OUTBOUND_STYLE word of this image, at most once";
+    let mut seen: Vec<&[u8]> = Vec::new();
+    for (_, style) in items.iter().filter(|(t, _)| *t == at::D_JUDGE_CREDENTIAL) {
+        let declared = items
+            .iter()
+            .any(|(t, b)| *t == at::D_OUTBOUND_STYLE && b == style);
+        if !declared || seen.contains(&style.as_slice()) {
+            return Err(invalid(
+                "describe.judge_credential",
+                String::from_utf8_lossy(style).into_owned(),
+                want,
+            ));
+        }
+        seen.push(style.as_slice());
+    }
+    Ok(())
 }
 
 /// A describe frame rebuilt from `items` (answer order), for the kind decoders that read a `Records`.
@@ -365,6 +462,69 @@ fn plan_error(text: String) -> OpenError {
         text,
         error: None,
     }
+}
+
+/// #430: the first pointer under `at` of a settled answer whose string holds a value resolved for its
+/// instance (`scrub`), outside the image's D_SECRET_PATH `secret_paths` and other than the string the
+/// operator wrote at that pointer (`operator`, the bag as written).
+fn resolved_secret_at(
+    node: &json::Value,
+    at: &mut String,
+    operator: Option<&json::Value>,
+    secret_paths: &[&str],
+    scrub: &Scrub,
+) -> Option<String> {
+    if secret_paths
+        .iter()
+        .any(|pattern| under_pattern(pattern, at))
+    {
+        return None;
+    }
+    let mark = at.len();
+    if let Some(text) = node.as_str() {
+        let written = operator
+            .and_then(|bag| json::pointer(bag, at.as_str()))
+            .and_then(|value| value.as_str());
+        return (written != Some(text) && scrub.holds(text)).then(|| at.clone());
+    }
+    if let Some(object) = node.as_object() {
+        for (key, child) in object.iter() {
+            at.push('/');
+            at.push_str(&key.replace('~', "~0").replace('/', "~1"));
+            // A key is written back too: it may hold no resolved value either.
+            let found = if scrub.holds(key)
+                && !operator.is_some_and(|bag| json::pointer(bag, at.as_str()).is_some())
+            {
+                Some(at.clone())
+            } else {
+                resolved_secret_at(child, at, operator, secret_paths, scrub)
+            };
+            at.truncate(mark);
+            if found.is_some() {
+                return found;
+            }
+        }
+    } else if let Some(items) = node.as_array() {
+        for (index, child) in items.iter().enumerate() {
+            at.push('/');
+            at.push_str(&index.to_string());
+            let found = resolved_secret_at(child, at, operator, secret_paths, scrub);
+            at.truncate(mark);
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    None
+}
+
+/// Whether `pointer` is at or under a D_SECRET_PATH `pattern` (`*` stands for any one step).
+fn under_pattern(pattern: &str, pointer: &str) -> bool {
+    let mut steps = pointer.split('/').skip(1);
+    pattern
+        .split('/')
+        .skip(1)
+        .all(|want| steps.next().is_some_and(|step| want == "*" || want == step))
 }
 
 fn visit(
@@ -552,8 +712,10 @@ fn bind_error(name: &str, e: BindError) -> OpenError {
     plan_error(text)
 }
 
-/// RFC 6901 `pointer` into `v`: the parent object and the last token.
-fn set_at(
+/// RFC 6901 `pointer` into `v`: the parent object and the last token. A position already holding
+/// the identical value (a reload of a document that carries what core wrote) is left as it is;
+/// any other held value is refused, whatever the value is.
+pub(crate) fn set_at(
     v: &mut json::Value,
     pointer: &str,
     value: json::Value,
@@ -568,8 +730,12 @@ fn set_at(
     let object = parent
         .as_object_mut()
         .ok_or_else(|| refuse("the parent is not an object"))?;
-    if object.get(&key).is_some_and(|held| !held.is_null()) {
-        return Err(refuse("the operator's config already holds that position"));
+    match object.get(&key) {
+        Some(held) if *held == value => return Ok(()),
+        Some(held) if !held.is_null() => {
+            return Err(refuse("the operator's config already holds that position"));
+        }
+        _ => {}
     }
     object.insert(&key, value);
     Ok(())
@@ -750,6 +916,7 @@ impl Registry {
         slot: u32,
         refs: &dyn RefSource,
         marks: Vec<Box<str>>,
+        secrets: Secrets,
     ) -> Result<Prepared, OpenError> {
         let entry = self.entry_of(s.identity).ok_or_else(|| {
             OpenError::Unknown(format!(
@@ -793,17 +960,27 @@ impl Registry {
             OpenPurpose::Canonical => ConfigBinder::bind,
             OpenPurpose::ConvertUnstamped => ConfigBinder::bind_any,
         };
+        let (secret_paths, ref_paths) = match secrets {
+            Secrets::Handles => (paths(tag::D_SECRET_PATH), paths(tag::D_REF_PATH)),
+            Secrets::Resolved => (
+                Vec::new(),
+                paths(tag::D_REF_PATH)
+                    .into_iter()
+                    .chain(paths(tag::D_SECRET_PATH))
+                    .collect(),
+            ),
+        };
         let bound = bind(
             &*self.binder,
             id,
             s.config_json,
-            &paths(tag::D_SECRET_PATH),
+            &secret_paths,
             &paths(tag::D_TRUST_PATH),
             &kind_paths(
                 KindCode::Export,
                 busbar_plugin_abi::export::tag::D_DEST_PATH,
             ),
-            &paths(tag::D_REF_PATH),
+            &ref_paths,
         )
         .map_err(|e| bind_error(s.name, e))?;
         let unbind = Unbind {
@@ -829,30 +1006,25 @@ impl Registry {
             KindCode::Export,
             busbar_plugin_abi::export::tag::D_DEST_PATH,
         );
+        let scope_paths = kind_paths(
+            KindCode::Export,
+            busbar_plugin_abi::export::tag::D_SCOPES_PATH,
+        );
         let write_urls = s.public_url.is_some() && !urls.is_empty();
         let marked = !marks.is_empty();
-        let (bound, dests) = if write_urls || !ups.is_empty() || !dest_paths.is_empty() || marked {
+        let rewrite = write_urls || !ups.is_empty() || !scope_paths.is_empty() || marked;
+        let (bound, dests) = if rewrite || !dest_paths.is_empty() {
             let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
                 plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
             })?;
             if marked {
                 insert_marker(&mut v, &marks, s.name)?;
             }
-            if let Some(url) = s.public_url {
-                for p in &urls {
-                    set_at(&mut v, p, json::Value::from(url), s.name)?;
-                }
-            }
-            for p in &ups {
-                let names = s
-                    .caller_upstreams
-                    .iter()
-                    .map(|n| json::Value::from(n.to_string().as_str()))
-                    .collect::<Vec<json::Value>>();
-                set_at(&mut v, p, json::Value::from(names), s.name)?;
-            }
+            entry
+                .described
+                .write_core_values(&mut v, s.public_url, s.caller_upstreams, s.name)?;
             let dests = count_dests(&v);
-            if write_urls || !ups.is_empty() || marked {
+            if rewrite {
                 (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)
             } else {
                 (resolved, dests)
@@ -911,6 +1083,7 @@ impl Registry {
             deadline: Instant::now() + OPEN_DEADLINE,
             stack: CallStack::default(),
             out_of_process: false,
+            mono_ns: 0,
             limits: s.limits,
         };
         let mut drv = Driver::new(needs, caller)
@@ -995,7 +1168,15 @@ impl Registry {
             ));
         }
         let p = self
-            .prepare_with_id(s, kind, id, lease.slot(), refs, self.take_legacy(s.name))
+            .prepare_with_id(
+                s,
+                kind,
+                id,
+                lease.slot(),
+                refs,
+                self.take_legacy(s.name),
+                Secrets::Handles,
+            )
             .await?;
         let retirement = RetireNeeds {
             needs: Arc::clone(needs),
@@ -1099,7 +1280,7 @@ impl Registry {
         if quarantined {
             return Err(OpenError::Call(CallError::Quarantined));
         }
-        self.settle(s, id, &answer.answer())?;
+        self.settle(s, id, &answer.answer(), &described, &scrub)?;
         Ok(Opened {
             instance,
             answer,
@@ -1111,7 +1292,18 @@ impl Registry {
 
     /// Round 31: CONFIG and CORE_CFG* of an OK open answer mapped back through the binder's reference map and
     /// kept for `take_settled`. A refused inverse mapping is CONFIG and the instance never serves.
-    fn settle(&self, s: &InstanceSpec<'_>, id: u64, answer: &Answer<'_>) -> Result<(), OpenError> {
+    /// #430: the answer is written back to config.yaml, so it may hold no value resolved for this instance
+    /// (every one custody or a D_REF_PATH binding handed it is in its scrub set) outside the image's declared
+    /// D_SECRET_PATH positions, unless the operator wrote that same string there. Refused CONFIG naming the
+    /// instance and the pointer, never the value; nothing is kept.
+    fn settle(
+        &self,
+        s: &InstanceSpec<'_>,
+        id: u64,
+        answer: &Answer<'_>,
+        described: &Described,
+        scrub: &Scrub,
+    ) -> Result<(), OpenError> {
         let fault = |e: RecErr| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e)));
         let Some(out) = for_purpose(answer.records(), s.purpose == OpenPurpose::ConvertUnstamped)
             .map_err(|_| {
@@ -1140,8 +1332,23 @@ impl Registry {
                 .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
                 .map_err(|e| bind_error(s.name, e))?,
         );
-        json::parse_value(config_json.as_slice())
+        let settled = json::parse_value(config_json.as_slice())
             .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
+        let leaked = |at: &str| {
+            plan_error(format!(
+                "{}: the settled configuration holds a secret value resolved for this instance at \
+                 {at}, a position the image does not declare secret; nothing is written back",
+                s.name
+            ))
+        };
+        let operator = json::parse_value(s.config_json).ok();
+        let secret_paths: Vec<&str> = described.paths(tag::D_SECRET_PATH).collect();
+        let mut at = String::new();
+        if let Some(pointer) =
+            resolved_secret_at(&settled, &mut at, operator.as_ref(), &secret_paths, scrub)
+        {
+            return Err(leaked(&pointer));
+        }
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;
@@ -1151,11 +1358,31 @@ impl Registry {
                 .split_at_checked(name_len)
                 .ok_or_else(|| fault(RecErr::Size))?;
             match self.binder.unbind_refs(id, value) {
-                Ok(value_json) => core_cfg.push(CoreCfg {
-                    section: head.section,
-                    name: String::from_utf8_lossy(name).into(),
-                    value_json: SecureVec::from(value_json),
-                }),
+                Ok(value_json) => {
+                    let section = head.section;
+                    let held = match json::parse_value(&value_json) {
+                        Ok(value) => {
+                            let mut at = String::new();
+                            resolved_secret_at(&value, &mut at, None, &[], scrub)
+                        }
+                        Err(_) => scrub
+                            .holds(&String::from_utf8_lossy(&value_json))
+                            .then(String::new),
+                    }
+                    .or_else(|| {
+                        scrub
+                            .holds(&String::from_utf8_lossy(name))
+                            .then(String::new)
+                    });
+                    if let Some(pointer) = held {
+                        return Err(leaked(&format!("CORE_CFG section {section}{pointer}")));
+                    }
+                    core_cfg.push(CoreCfg {
+                        section,
+                        name: String::from_utf8_lossy(name).into(),
+                        value_json: SecureVec::from(value_json),
+                    });
+                }
                 Err(e) => {
                     return Err(bind_error(s.name, e));
                 }
@@ -1179,11 +1406,29 @@ impl Registry {
         s: &InstanceSpec<'_>,
         refs: &dyn RefSource,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
+        self.dry_run_with::<K>(s, refs, Secrets::Handles).await
+    }
+
+    /// [`Self::dry_run`] with the D_SECRET_PATH positions bound as `secrets` says.
+    pub(crate) async fn dry_run_with<K: Kind>(
+        &self,
+        s: &InstanceSpec<'_>,
+        refs: &dyn RefSource,
+        secrets: Secrets,
+    ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
         let kind = K::CODE;
         let reserved = self.reserve(s)?;
         let lease = reserved.lease;
         let p = self
-            .prepare_with_id(s, kind, reserved.id, lease.slot(), refs, Vec::new())
+            .prepare_with_id(
+                s,
+                kind,
+                reserved.id,
+                lease.slot(),
+                refs,
+                Vec::new(),
+                secrets,
+            )
             .await?;
         let finished = self
             .run_open::<K, DeniedNeeds>(
@@ -1352,6 +1597,83 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    fn auth_styles(styles: &[&str], schemas: &[(&str, &str)]) -> Reply {
+        use busbar_plugin_abi::auth::tag as at;
+        let mut out = Reply::new();
+        mask(&mut out, tag::D_METHODS, busbar_plugin_abi::auth::REQUIRED);
+        for style in styles {
+            out.put_text(at::D_OUTBOUND_STYLE, style).unwrap();
+        }
+        for (style, schema) in schemas {
+            let mut inner = Reply::new();
+            inner.put_text(tag::TEXT, style).unwrap();
+            inner.put_text(tag::TEXT, schema).unwrap();
+            out.put(at::D_STYLE_SCHEMA, inner.as_bytes()).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn a_style_schema_names_a_declared_style_once_and_is_a_schema() {
+        // NEEDS ARCH-E06 375 (E01 slice): D_STYLE_SCHEMA is checked at add and read back per style.
+        const S: &str = r#"{"type":"object","properties":{"token_url":{"type":"string"}}}"#;
+        let ok = auth_styles(&["bearer", "token-exchange"], &[("token-exchange", S)]);
+        let d = decode_described(KindCode::Auth, Records::new(ok.as_bytes())).expect("admits");
+        let found: Vec<_> = d
+            .items
+            .iter()
+            .filter(|(t, _)| *t == busbar_plugin_abi::auth::tag::D_STYLE_SCHEMA)
+            .filter_map(|(_, b)| style_schema_of(b))
+            .collect();
+        assert_eq!(found, [("token-exchange", S)]);
+        for bad in [
+            auth_styles(&["bearer"], &[("sigv4", S)]),
+            auth_styles(&["bearer"], &[("bearer", S), ("bearer", S)]),
+            auth_styles(&["bearer"], &[("bearer", "not json")]),
+        ] {
+            let e = decode_described(KindCode::Auth, Records::new(bad.as_bytes()))
+                .err()
+                .expect("refused");
+            assert_eq!(
+                (e.code, e.field),
+                (RefusalCode::DescribeInvalid, "describe.style_schema")
+            );
+        }
+    }
+
+    #[test]
+    fn a_retired_tag_is_refused_in_every_kind_describe() {
+        // NEEDS ARCH-E01 385 (c), D9: a retired number is a fault for ever, whichever kind states it.
+        use busbar_plugin_abi as a;
+        let kinds: [(KindCode, u64, &[u16]); 4] = [
+            (
+                KindCode::Transport,
+                a::transport::REQUIRED,
+                a::transport::RETIRED_TAGS,
+            ),
+            (KindCode::Auth, a::auth::REQUIRED, a::auth::RETIRED_TAGS),
+            (KindCode::Plane, a::plane::REQUIRED, a::plane::RETIRED_TAGS),
+            (KindCode::Store, st::REQUIRED, a::store::RETIRED_TAGS),
+        ];
+        for (kind, required, retired) in kinds {
+            for &stated in retired {
+                let mut out = Reply::new();
+                mask(&mut out, tag::D_METHODS, required);
+                out.put(stated, b"").unwrap();
+                let e = decode_described(kind, Records::new(out.as_bytes()))
+                    .err()
+                    .unwrap_or_else(|| panic!("{kind:?} {stated:#06x} is refused"));
+                assert_eq!(
+                    (e.code, e.field),
+                    (RefusalCode::DescribeInvalid, "describe.retired"),
+                    "{kind:?} {stated:#06x}"
+                );
+            }
+        }
+        // The transport's retired describe number 0x0180 in particular (it lies in the describe range).
+        assert!(a::transport::RETIRED_TAGS.contains(&0x0180));
     }
 
     #[test]

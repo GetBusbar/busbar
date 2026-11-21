@@ -21,6 +21,11 @@ fn key(allowed_scopes: Option<Vec<ScopeRef>>) -> VirtualKey {
 /// Built in-module: `select` refuses zero tuples, so only a private construction reaches
 /// `scope_allowed` with nothing selected.
 fn empty_selection() -> SelectedResources {
+    selection(&[])
+}
+
+/// A selection of exactly `selected` (`(kind, item)` tuples), built in-module as above.
+fn selection(selected: &[(&str, &str)]) -> SelectedResources {
     let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
     let inventory = Arc::new(ResourceInventory {
         instance: caller.incarnation().clone(),
@@ -40,7 +45,10 @@ fn empty_selection() -> SelectedResources {
             vec![],
             b"request".to_vec(),
         )),
-        scopes: BTreeSet::new(),
+        scopes: selected
+            .iter()
+            .map(|(kind, item)| ((*kind).to_owned(), (*item).to_owned()))
+            .collect(),
     }
 }
 
@@ -53,4 +61,88 @@ fn an_empty_selection_admits_no_key() {
             "an empty selection admitted a key with allowed_scopes {allowed:?}"
         );
     }
+}
+
+/// The grant a key states when it is minted with `allowed_<term>: list`: one stated scope per kind
+/// the plane whose root term is `term` declares, per listed item (the admin mint's lift).
+fn minted(
+    planes: &[(&'static str, &'static [&'static str])],
+    field: &str,
+    list: &[&str],
+) -> VirtualKey {
+    let kinds = crate::plane_grants::grant::grant_kinds_in(planes.iter().copied(), field)
+        .expect("the field names a declared plane");
+    let plane = kinds
+        .iter()
+        .flat_map(|kind| {
+            list.iter().map(move |item| ScopeRef {
+                kind: (*kind).to_owned(),
+                value: (*item).to_owned(),
+            })
+        })
+        .collect();
+    key(crate::governance::grant_scopes(None, Some(plane)))
+}
+
+/// CF8-MCP-WILDCARD: a selection is judged by the one Approve rule (`plane_grants::grant`), as the
+/// walk and ENTITLE are. `allowed_<term>: ["*"]` admits every selected item of every kind that term
+/// owns, and nothing of any other kind; a key that states no grant list admits nothing (deny by
+/// default); `*` beside a name grants nothing of that kind.
+#[test]
+fn a_wildcard_plane_grant_admits_every_selected_item_of_its_terms_kinds_and_nothing_else() {
+    let planes: &[(&str, &[&str])] = &[
+        ("grid", &["grid_server", "grid_tool"]),
+        ("feeds", &["feed"]),
+    ];
+    let every = minted(planes, "allowed_grid", &["*"]);
+    for owned in [
+        &[("grid_server", "fs")][..],
+        &[("grid_tool", "fs_read_file")],
+        &[("grid_server", "fs"), ("grid_tool", "fs_read_file")],
+        &[
+            ("grid_server", "db"),
+            ("grid_tool", "db_query"),
+            ("grid_tool", "db_write"),
+        ],
+    ] {
+        assert!(
+            selection(owned).scope_allowed(&every),
+            "allowed_grid [\"*\"] refused a selection of its own kinds: {owned:?}"
+        );
+    }
+    for outside in [
+        &[("feed", "fs")][..],
+        &[("pool", "fs")],
+        &[("grid_server", "fs"), ("feed", "fs")],
+    ] {
+        assert!(
+            !selection(outside).scope_allowed(&every),
+            "allowed_grid [\"*\"] admitted a kind its term does not own: {outside:?}"
+        );
+    }
+
+    let named = minted(planes, "allowed_grid", &["fs", "fs_read_file"]);
+    assert!(
+        selection(&[("grid_server", "fs"), ("grid_tool", "fs_read_file")]).scope_allowed(&named)
+    );
+    assert!(!selection(&[("grid_tool", "fs_write_file")]).scope_allowed(&named));
+
+    let mixed = minted(planes, "allowed_grid", &["*", "fs"]);
+    assert!(
+        !selection(&[("grid_server", "fs")]).scope_allowed(&mixed),
+        "`*` beside a name grants nothing of the kind"
+    );
+    assert!(
+        !selection(&[("grid_server", "fs")]).scope_allowed(&key(None)),
+        "a key that states no grant list reaches nothing"
+    );
+    let mut admin = every.clone();
+    admin.admin = Some(busbar_contract::records::AdminGrant {
+        scope: "full".into(),
+        verbs: vec![],
+    });
+    assert!(
+        !selection(&[("grid_server", "fs")]).scope_allowed(&admin),
+        "an admin credential holds no data-plane grant"
+    );
 }

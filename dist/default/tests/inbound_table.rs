@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+
 const ROUTES: &str = include_str!("inbound_table/routes.tsv");
 const PLANE_SECTIONS: &str = include_str!("fixtures/law7_plane_sections.yaml");
 const ADMIN_TOKEN: &str = "inbound-table-admin";
@@ -123,8 +125,11 @@ fn rows() -> Vec<Row> {
 }
 
 /// The request a row's `body` word stands for: its content type and bytes (and, for the
-/// trailers word, that the request ends in a trailer section). Every model body names
-/// `test-model`, the one model the fixture configures.
+/// trailers word, that the request ends in a trailer section). A chat body names `test-model`
+/// (an Anthropic member, which speaks chat and count_tokens only); a one-shot body names the
+/// model whose member speaks that operation, as a v1.5.5 operator configured it: `oai-model`
+/// (OpenAI: embeddings, moderation, images, audio), `co-model` (Cohere: embed, rerank) and
+/// `gem-model` (Gemini).
 fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
     const JSON: Option<&str> = Some("application/json");
     let text = |s: &str| s.as_bytes().to_vec();
@@ -143,30 +148,30 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
             ),
             false,
         ),
-        "openai-chat" | "cohere-chat" => (
+        // Anthropic's count_tokens takes the Messages body without `max_tokens`.
+        "openai-chat" | "cohere-chat" | "anthropic-count" => (
             JSON,
             text(r#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#),
             false,
         ),
-        "openai-responses" | "gemini-interaction" => {
-            (JSON, text(r#"{"model":"test-model","input":"hi"}"#), false)
-        }
-        "openai-embeddings" => (JSON, text(r#"{"model":"test-model","input":"hi"}"#), false),
-        "openai-moderation" => (JSON, text(r#"{"model":"test-model","input":"hi"}"#), false),
+        "openai-responses" => (JSON, text(r#"{"model":"test-model","input":"hi"}"#), false),
+        "gemini-interaction" => (JSON, text(r#"{"model":"gem-model","input":"hi"}"#), false),
+        "openai-embeddings" => (JSON, text(r#"{"model":"oai-model","input":"hi"}"#), false),
+        "openai-moderation" => (JSON, text(r#"{"model":"oai-model","input":"hi"}"#), false),
         "openai-image" => (
             JSON,
-            text(r#"{"model":"test-model","prompt":"a dot"}"#),
+            text(r#"{"model":"oai-model","prompt":"a dot"}"#),
             false,
         ),
         "openai-speech" => (
             JSON,
-            text(r#"{"model":"test-model","input":"hi","voice":"alloy"}"#),
+            text(r#"{"model":"oai-model","input":"hi","voice":"alloy"}"#),
             false,
         ),
         "multipart-audio" => (
             Some("multipart/form-data; boundary=inb"),
             text(
-                "--inb\r\ncontent-disposition: form-data; name=\"model\"\r\n\r\ntest-model\r\n\
+                "--inb\r\ncontent-disposition: form-data; name=\"model\"\r\n\r\noai-model\r\n\
                  --inb\r\ncontent-disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\
                  content-type: audio/wav\r\n\r\nRIFF\r\n--inb--\r\n",
             ),
@@ -174,12 +179,12 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
         ),
         "cohere-embed" => (
             JSON,
-            text(r#"{"model":"test-model","texts":["hi"],"input_type":"search_document"}"#),
+            text(r#"{"model":"co-model","texts":["hi"],"input_type":"search_document"}"#),
             false,
         ),
         "cohere-rerank" => (
             JSON,
-            text(r#"{"model":"test-model","query":"hi","documents":["a","b"]}"#),
+            text(r#"{"model":"co-model","query":"hi","documents":["a","b"]}"#),
             false,
         ),
         "gemini-chat" | "gemini-image" => (
@@ -190,6 +195,19 @@ fn body_of(word: &str, cap: usize) -> (Option<&'static str>, Vec<u8>, bool) {
         "gemini-embed" => (
             JSON,
             text(r#"{"content":{"parts":[{"text":"hi"}]}}"#),
+            false,
+        ),
+        "gemini-batch-embed" => (
+            JSON,
+            text(
+                r#"{"requests":[{"model":"models/gem-model","content":{"parts":[{"text":"hi"}]}}]}"#,
+            ),
+            false,
+        ),
+        "gemini-predict" => (JSON, text(r#"{"instances":[{"prompt":"a dot"}]}"#), false),
+        "bedrock-converse" => (
+            JSON,
+            text(r#"{"messages":[{"role":"user","content":[{"text":"hi"}]}]}"#),
             false,
         ),
         "mcp-initialize" => (
@@ -265,16 +283,27 @@ fn boot(upstream: &str, with_planes: bool) -> Booted {
     let planes = if with_planes { PLANE_SECTIONS } else { "" }
         .replace("{data_port}", &data_port.to_string())
         .replace("{admin_port}", &admin_port.to_string());
-    // A resolved provider entry needs `error_map` (the llm plane's provider schema).
+    let plugins = stage_prometheus(&dir);
+    // A resolved provider entry needs `error_map` (the llm plane's provider schema). One provider
+    // per dialect whose one-shot operations a v1.5.5 route reaches (an Anthropic member speaks
+    // chat and count_tokens only). The decisions plane speaks only decisions dialects, so its
+    // models name a jev provider (`decide`) at the same mock upstream.
     std::fs::write(
         dir.join("providers.yaml"),
-        format!("mock:\n  protocol: anthropic\n  base_url: \"{upstream}\"\n  error_map: {{}}\n"),
+        format!(
+            "mock:\n  protocol: anthropic\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
+             oai:\n  protocol: openai\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
+             co:\n  protocol: cohere\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
+             gem:\n  protocol: gemini\n  base_url: \"{upstream}\"\n  error_map: {{}}\n\
+             decide:\n  protocol: jev\n  base_url: \"{upstream}\"\n"
+        ),
     )
     .unwrap();
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
 admin_listen: "127.0.0.1:{admin_port}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
@@ -283,31 +312,45 @@ store: {{module: memory}}
 public_url: "http://127.0.0.1:{data_port}"
 limits:
   request_body_max_bytes: {BODY_CAP}
-# The data listener's `/metrics` is the Prometheus exporter's route, mounted only when one is
-# configured (operations.md, "Health & readiness"; so in v1.5.5 too).
-export:
-  metrics: {{ module: prometheus, settings: {{ buffer_seconds: 60 }} }}
 identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{admin_sha}" }}
+  # The Bedrock routes state `authorization` as their credential header; a route is mounted only
+  # when an opened instance reads it (admission_table.rs `NoVerifierReadsItsHeader`). `keys`
+  # before it reads a Busbar key there as a Bearer (bedrock_bearer_keys_chain.rs).
+  aws: {{ module: sigv4, issued_kinds: [sigv4] }}
 auth:
-  chain: [keys]
+  chain: [keys, aws]
   signing_key: {{ file: "{signing}" }}
   admin_auth: [admin-tokens]
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models:
-  test-model:
-    provider: mock
+  oai:
+    api_key: {{ env: MOCK_KEY }}
+  co:
+    api_key: {{ env: MOCK_KEY }}
+  gem:
+    api_key: {{ env: MOCK_KEY }}
+  decide:
+    api_key: {{ env: MOCK_KEY }}
+    auth: bearer
 pools:
+  models:
+    test-model:
+      provider: mock
+    oai-model:
+      provider: oai
+    co-model:
+      provider: co
+    gem-model:
+      provider: gem
   pool-a:
     members:
       - {{ model: test-model }}
-llm:
-  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
-{planes}"#,
+  insecure_transport: {{ accept: plaintext, reason: "loopback mock upstream" }}
+{plugins}{planes}"#,
             signing = dir.join("signing.key").display(),
             admin_sha = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes())
         ),
@@ -315,15 +358,21 @@ llm:
     .unwrap();
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
-    let child = Command::new(common::boot::exe())
+    let mut command = Command::new(common::boot::exe());
+    command
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
         .env_remove("BUSBAR_PROVIDERS")
         .env("MOCK_KEY", "x")
         .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
         .stdout(log.try_clone().unwrap())
-        .stderr(log)
-        .spawn()
-        .expect("spawn busbar");
+        .stderr(log);
+    if !plugins.is_empty() {
+        command.env(
+            common::credentials::HARNESS_FIRST_PARTY_KEY_ENV,
+            common::credentials::harness_release_key_hex(),
+        );
+    }
+    let child = command.spawn().expect("spawn busbar");
     let mut booted = Booted {
         child,
         dir,
@@ -352,6 +401,44 @@ fn read_to_string(path: &Path) -> String {
         let _ = f.read_to_string(&mut s);
     }
     s
+}
+
+/// The variable a runner names the Prometheus export image by (as `metrics_scrape.rs` reads it).
+/// 1.6.0 links no Prometheus exporter: it is the separately installed `busbar-export-prometheus`
+/// plugin, and the data listener's `/metrics` exists only when one is configured (operations.md,
+/// "Health & readiness"; in v1.5.5 too). Unset, no exporter is configured here.
+const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
+
+/// Stage the Prometheus export image under `dir/plugins` as a harness-signed archive, as
+/// `e2e_support::Deployment::staged_image` does, and return the `plugins:` line that admits it
+/// and the `export:` section that configures it (empty when the runner names no image).
+fn stage_prometheus(dir: &Path) -> String {
+    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
+        return String::new();
+    };
+    let library = PathBuf::from(path);
+    assert!(
+        library.is_absolute() && library.is_file(),
+        "{PROMETHEUS_IMAGE} names an existing absolute image: {}",
+        library.display()
+    );
+    let plugins = dir.join("plugins");
+    std::fs::create_dir_all(&plugins).expect("the plugins directory");
+    let manifest =
+        common::plugins::native_manifest("export", &library, common::plugins::FIXTURE_PUBLISHER);
+    let name = manifest.name.clone();
+    let image = std::fs::read(&library).expect("the image reads");
+    let archive = common::plugins::signed(
+        &common::credentials::harness_release_key(),
+        manifest,
+        &image,
+    );
+    std::fs::write(plugins.join(format!("{name}.tar.gz")), archive)
+        .expect("stage the signed archive");
+    format!(
+        "plugins: {}\nexport:\n  metrics: {{ module: prometheus, settings: {{ buffer_seconds: 60 }} }}\n",
+        common::plugins::trusted_config_document(&plugins)
+    )
 }
 
 /// What one request was answered with.
@@ -418,8 +505,40 @@ fn try_send(
     })
 }
 
-/// Mint a key through the admin API: unrestricted, or restricted to one pool that no route of
-/// the table reaches (so the grant it holds names nothing a row asks for). A plane that binds an
+/// The root term each linked plane declares, read from the running node (the admin API's `/kinds`
+/// rows of the plane category): the grant of a plane is `allowed_<root term>`, so the table writes
+/// no term of its own.
+fn root_terms(rt: &tokio::runtime::Runtime, booted: &Booted) -> Vec<String> {
+    let kinds = send(
+        rt,
+        &booted.admin,
+        "GET",
+        "/api/v1/admin/kinds?category=plane",
+        Some(ADMIN_TOKEN),
+        (None, Vec::new(), false),
+    );
+    let text = String::from_utf8_lossy(&kinds.body).into_owned();
+    assert_eq!(kinds.status, 200, "the kinds: {text}");
+    let page = busbar_contract::json::parse_value(text.as_bytes()).expect("the kinds are JSON");
+    let terms: Vec<String> = page["items"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row["root_term"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        terms.len() >= 5,
+        "every linked plane declares a root term: {text}"
+    );
+    terms
+}
+
+/// Mint a key through the admin API: granted every item of every plane's one grant
+/// (`allowed_<root term>: ["*"]`, the terms read from the node), or restricted to one pool that no
+/// route of the table reaches (so the grant it holds names nothing a row asks for, and it holds no
+/// other plane's grant at all: deny by default). A plane that binds an
 /// audience (MCP, its `canonical_uri`) admits only a key minted for exactly that audience, so a
 /// key meant for its rows names it.
 fn mint(
@@ -430,9 +549,12 @@ fn mint(
     audience: Option<&str>,
 ) -> String {
     let pools = if restricted {
-        r#","allowed_pools":["a-pool-no-row-names"]"#
+        r#","allowed_pools":["a-pool-no-row-names"]"#.to_owned()
     } else {
-        ""
+        root_terms(rt, booted)
+            .iter()
+            .map(|term| format!(r#","allowed_{term}":["*"]"#))
+            .collect()
     };
     let audience = audience
         .map(|uri| format!(r#","audience":"{uri}""#))
@@ -515,8 +637,10 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
         Some(&mcp_audience),
     );
     let mut failures: Vec<String> = Vec::new();
-    // The one unverified answer: every 401 with no declared challenge has these exact bytes.
-    let mut unverified: Option<(Vec<u8>, Option<String>, Option<String>)> = None;
+    // The one unverified answer: every 401 with no declared challenge has these exact bytes, one
+    // set for a caller that presented no credential and one for a caller whose presented
+    // credential was rejected (RFC 6750 §3.1: only the challenge's `error` tells them apart).
+    let mut unverified: [Option<(Vec<u8>, Option<String>, Option<String>)>; 2] = [None, None];
     let rows = rows();
     assert!(rows.len() >= 40, "routes.tsv lost rows: {}", rows.len());
     for row in &rows {
@@ -553,8 +677,9 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
                     got.challenge.clone(),
                     got.content_type.clone(),
                 );
-                match &unverified {
-                    None => unverified = Some(this),
+                let presented = usize::from(token.is_some());
+                match &unverified[presented] {
+                    None => unverified[presented] = Some(this),
                     Some(first) if *first == this => {}
                     Some(_) => failures.push(format!(
                         "{} {} {} [{}]: its 401 is not the one unverified answer",
@@ -564,13 +689,20 @@ fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
             }
         }
     }
-    let (body, challenge, content_type) = unverified.expect("the table has unverified cells");
-    assert_eq!(content_type.as_deref(), Some("application/json"));
-    assert_eq!(challenge.as_deref(), Some("Bearer"));
-    assert_eq!(
-        body,
-        br#"{"error":{"code":"authentication_required","message":"authentication required"}}"#
-    );
+    let [Some(absent), Some(rejected)] = unverified else {
+        panic!("the table has unverified cells with and without a presented credential")
+    };
+    for ((body, challenge, content_type), expected) in [
+        (absent, "Bearer"),
+        (rejected, "Bearer error=\"invalid_token\""),
+    ] {
+        assert_eq!(content_type.as_deref(), Some("application/json"));
+        assert_eq!(challenge.as_deref(), Some(expected));
+        assert_eq!(
+            body,
+            br#"{"error":{"code":"authentication_required","message":"authentication required"}}"#
+        );
+    }
     // No route is left unserved for a reason that is the engine's: the only lines permitted
     // name the operator's configuration (a ticket or signature verifier this fixture has none of).
     let log = read_to_string(&booted.log);
@@ -647,6 +779,130 @@ fn v155_rows() -> Vec<V155> {
         .collect()
 }
 
+/// The far end of every member the v1.5.5 rows reach: it answers each provider's own path with that
+/// provider's own success shape (JSON, or its event stream when the request asks to stream), so a
+/// served route is answered by its handler with what the member said, as v1.5.5 answered it. Any
+/// other POST (the decisions plane's jev member) is a JSON-RPC error, as `common::upstream` answers.
+fn dialect_upstream() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the dialect upstream");
+    let port = listener.local_addr().expect("its address").port();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut conn = conn;
+                let Some((head, body)) = common::upstream::read_request(&mut conn) else {
+                    return;
+                };
+                let line = head.lines().next().unwrap_or("");
+                let path = line.split(' ').nth(1).unwrap_or("");
+                let streams = path.contains(":streamGenerateContent")
+                    || String::from_utf8_lossy(&body).contains(r#""stream":true"#);
+                let (content_type, answer) = dialect_answer(path, streams);
+                use std::io::Write as _;
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\
+                     connection: close\r\n\r\n",
+                    answer.len()
+                );
+                let _ = conn.write_all(&answer);
+                let _ = conn.flush();
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// What the far end answers on `path`: its content type and bytes.
+fn dialect_answer(path: &str, streams: bool) -> (&'static str, Vec<u8>) {
+    const JSON: &str = "application/json";
+    const SSE: &str = "text/event-stream";
+    let path = path.split('?').next().unwrap_or(path);
+    let json = |s: &str| (JSON, s.as_bytes().to_vec());
+    if path.ends_with("/v1/messages/count_tokens") {
+        json(r#"{"input_tokens":1}"#)
+    } else if path.ends_with("/v1/messages") && streams {
+        let events = [
+            (
+                "message_start",
+                r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"test-model","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}"#,
+            ),
+            (
+                "content_block_start",
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            ),
+            (
+                "content_block_delta",
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}"#,
+            ),
+            (
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":0}"#,
+            ),
+            (
+                "message_delta",
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}"#,
+            ),
+            ("message_stop", r#"{"type":"message_stop"}"#),
+        ];
+        let stream: String = events
+            .iter()
+            .map(|(event, data)| format!("event: {event}\ndata: {data}\n\n"))
+            .collect();
+        (SSE, stream.into_bytes())
+    } else if path.ends_with("/v1/messages") {
+        json(
+            r#"{"id":"msg_1","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        )
+    } else if path.ends_with("/v1/chat/completions") {
+        json(
+            r#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"oai-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
+        )
+    } else if path.ends_with("/v1/embeddings") {
+        json(
+            r#"{"object":"list","model":"oai-model","data":[{"object":"embedding","index":0,"embedding":[0.25,-0.5]}],"usage":{"prompt_tokens":1,"total_tokens":1}}"#,
+        )
+    } else if path.ends_with("/v1/moderations") {
+        json(
+            r#"{"id":"modr-1","model":"oai-model","results":[{"flagged":false,"categories":{"violence":false},"category_scores":{"violence":0.01}}]}"#,
+        )
+    } else if path.ends_with("/v1/images/generations") {
+        json(r#"{"created":1,"data":[{"b64_json":"aGk="}]}"#)
+    } else if path.ends_with("/v1/audio/transcriptions") || path.ends_with("/v1/audio/translations")
+    {
+        json(r#"{"text":"hi"}"#)
+    } else if path.ends_with("/v1/audio/speech") {
+        ("audio/mpeg", b"ID3\x03\x00\x00\x00\x00\x00\x00".to_vec())
+    } else if path.ends_with("/v2/chat") {
+        json(
+            r#"{"id":"c1","finish_reason":"COMPLETE","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"usage":{"billed_units":{"input_tokens":1,"output_tokens":1},"tokens":{"input_tokens":1,"output_tokens":1}}}"#,
+        )
+    } else if path.ends_with("/v2/embed") {
+        json(
+            r#"{"id":"e1","response_type":"embeddings_by_type","texts":["hi"],"embeddings":{"float":[[0.5,0.25]]},"meta":{"billed_units":{"input_tokens":1}}}"#,
+        )
+    } else if path.ends_with("/v2/rerank") {
+        json(
+            r#"{"id":"r1","results":[{"index":0,"relevance_score":0.9},{"index":1,"relevance_score":0.1}],"meta":{"billed_units":{"search_units":1}}}"#,
+        )
+    } else if path.ends_with(":streamGenerateContent") {
+        let chunk = r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}"#;
+        (SSE, format!("data: {chunk}\r\n\r\n").into_bytes())
+    } else if path.ends_with(":generateContent") {
+        json(
+            r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}"#,
+        )
+    } else if path.ends_with(":embedContent") {
+        json(r#"{"embedding":{"values":[0.5,0.25]}}"#)
+    } else if path.ends_with(":batchEmbedContents") {
+        json(r#"{"embeddings":[{"values":[0.5,0.25]}]}"#)
+    } else if path.ends_with(":predict") {
+        json(r#"{"predictions":[{"bytesBase64Encoded":"aGk=","mimeType":"image/png"}]}"#)
+    } else {
+        json(r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"not scripted"}}"#)
+    }
+}
+
 /// The migration guide that states which admin paths 1.6.0 removed on purpose and why.
 const MIGRATION_DOC: &str = include_str!("../../../docs/migration-1.6.md");
 
@@ -655,8 +911,7 @@ const MIGRATION_DOC: &str = include_str!("../../../docs/migration-1.6.md");
 /// router's not-found, and not a 5xx. A refused route is the router's not-found, byte for byte.
 #[test]
 fn inbound_table_every_v155_route_is_served_or_refused_with_a_stated_reason() {
-    let upstream = common::upstream::Responder::start(BTreeMap::new());
-    let booted = boot(&upstream.url(), false);
+    let booted = boot(&dialect_upstream(), false);
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let good = mint(&rt, &booted, "v155-good", false, None);
     let not_found = send(
@@ -669,7 +924,7 @@ fn inbound_table_every_v155_route_is_served_or_refused_with_a_stated_reason() {
     );
     assert_eq!(not_found.status, 404, "the admin router's not-found");
     let mut rows = v155_rows();
-    assert_eq!(rows.len(), 78, "routes.tsv lost a v1.5.5 route");
+    assert_eq!(rows.len(), 98, "routes.tsv lost a v1.5.5 route");
     // The restart route ends the process it is asked of; it goes last.
     rows.sort_by_key(|row| row.path.ends_with("/restart"));
     let (mut answered, mut refused) = (0, 0);

@@ -58,6 +58,10 @@ pub(crate) enum Out {
     Full(u64),
     Writable(u64),
     SendTo(u32),
+    /// WAKE_AT this long after the call, on the host's monotonic clock (the clock WAKE_AT is in).
+    WakeIn(Duration),
+    /// The call itself fails (FAILED with this text) after the answer's other records.
+    Fails(&'static str),
 }
 
 type Respond = Box<dyn FnMut(&Seen) -> Vec<Out> + Send>;
@@ -65,6 +69,8 @@ type Respond = Box<dyn FnMut(&Seen) -> Vec<Out> + Send>;
 /// A framer whose answers a test writes: every call is recorded, every charge kept.
 pub(crate) struct Script {
     pub(crate) quarantined: bool,
+    /// The framer's image stated D_IDLE: the session sends it the idle notice.
+    pub(crate) idle_notice: bool,
     respond: Respond,
     /// A framer that answers from borrowed statics and records nothing (the cost runs): the script
     /// then allocates nothing itself, so what is counted is the session's own.
@@ -74,6 +80,9 @@ pub(crate) struct Script {
     /// Every credit the engine gave, in order: (stream, bytes) of each `emit(E_CONSUMED)`. Recorded
     /// before the framer answers the call, so a framer that models its far end's window reads it.
     credits: Arc<Mutex<Vec<(u64, u64)>>>,
+    /// Every `emit` call the framer was given, as (stream, piece set): one entry per crossing, however
+    /// many pieces it carried.
+    emits: Emits,
     dropped: Arc<AtomicU64>,
 }
 
@@ -93,6 +102,12 @@ impl Script {
             lean(call, sink);
             return Ok(());
         }
+        if let Call::Emit { stream, piece, .. } = call {
+            self.emits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((stream, piece));
+        }
         if let Call::Emit {
             stream,
             piece: busbar_plugin_abi::transport::E_CONSUMED,
@@ -105,27 +120,16 @@ impl Script {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((stream, credit));
         }
-        let seen = match call {
-            Call::Ingest(bytes) => Seen::Ingest(Vec::from(bytes)),
-            Call::Emit {
-                stream,
-                piece,
-                arg,
-                bytes,
-                ..
-            } => Seen::Emit {
-                stream,
-                piece,
-                arg,
-                bytes: Vec::from(bytes),
-            },
-            Call::Timer => Seen::Timer,
-        };
-        let outs = (self.respond)(&seen);
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(seen);
+        // A set is seen as its pieces, in order, each answered as if it came alone (`emits` keeps
+        // the calls themselves): the scripts answer pieces.
+        let mut outs = Vec::new();
+        for seen in seen_of(call) {
+            outs.extend((self.respond)(&seen));
+            self.seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(seen);
+        }
         for out in &outs {
             match out {
                 Out::Write(bytes) => sink(control(bytes)),
@@ -173,7 +177,24 @@ impl Script {
                     secured: false,
                     bytes: b"dg",
                 }),
+                Out::WakeIn(after) => sink(TransportOut::WakeAt(
+                    busbar_plugin_abi::host_side::host_vt::vt::mono()
+                        .saturating_add(u64::try_from(after.as_nanos()).unwrap_or(u64::MAX)),
+                )),
+                Out::Fails(_) => {}
             }
+        }
+        if let Some(text) = outs.iter().find_map(|out| match out {
+            Out::Fails(text) => Some(*text),
+            _ => None,
+        }) {
+            return Err(PortError::Failed {
+                code: busbar_plugin_abi::fail::failed::F_INTERNAL,
+                text: text.into(),
+                retry_after_s: None,
+                backend_status: None,
+                error: None,
+            });
         }
         Ok(())
     }
@@ -186,10 +207,64 @@ impl Script {
     }
 }
 
+/// A call as the pieces it carries: an emit of a set (transport 2.0) is one [`Seen::Emit`] per piece,
+/// in the contract's order, each with its own entry and the argument that is its own (the set's
+/// `arg` is E_BODY's when a body is in it, else E_HEAD's).
+fn seen_of(call: Call<'_>) -> Vec<Seen> {
+    use busbar_plugin_abi::transport::E_TRAILERS;
+    match call {
+        Call::Ingest(bytes) => vec![Seen::Ingest(Vec::from(bytes))],
+        Call::Timer => vec![Seen::Timer],
+        Call::Emit {
+            stream,
+            piece,
+            arg,
+            parts,
+            ..
+        } => {
+            let set = E_HEAD | E_BODY | E_TRAILERS | E_END;
+            if piece & set == 0 || piece & !set != 0 || piece.count_ones() == 1 {
+                let bytes = parts
+                    .head
+                    .or(parts.body)
+                    .or(parts.trailers)
+                    .or(parts.refuse)
+                    .unwrap_or_default();
+                return vec![Seen::Emit {
+                    stream,
+                    piece,
+                    arg,
+                    bytes: Vec::from(bytes),
+                }];
+            }
+            [
+                (E_HEAD, parts.head),
+                (E_BODY, parts.body),
+                (E_TRAILERS, parts.trailers),
+                (E_END, parts.end),
+            ]
+            .into_iter()
+            .filter(|(bit, _)| piece & bit != 0)
+            .map(|(bit, entry)| Seen::Emit {
+                stream,
+                piece: bit,
+                arg: match bit {
+                    E_BODY => arg,
+                    E_HEAD if parts.body.is_none() => arg,
+                    _ => 0,
+                },
+                bytes: Vec::from(entry.unwrap_or_default()),
+            })
+            .collect()
+        }
+    }
+}
+
 struct Scripted {
     conn: TransportConn,
     seen: Arc<Mutex<Vec<Seen>>>,
     charges: Arc<Mutex<Vec<FaultReason>>>,
+    emits: Emits,
     dropped: Arc<AtomicU64>,
 }
 
@@ -242,8 +317,26 @@ async fn rejected_upgrade_retires_original_tcp_writer_before_failed_receipt() {
     assert_eq!(script.dropped.load(Ordering::Relaxed), 1);
 }
 
+/// A framer that answers by `lean` alone and records nothing ([`TransportConn::lean`]).
+pub(crate) fn lean_script(lean: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>))) -> Script {
+    Script {
+        quarantined: false,
+        idle_notice: false,
+        respond: Box::new(|_| Vec::new()),
+        lean: Some(lean),
+        seen: Arc::default(),
+        charges: Arc::default(),
+        credits: Credits::default(),
+        emits: Emits::default(),
+        dropped: Arc::default(),
+    }
+}
+
 /// The log a scripted framer records the engine's credits in.
 type Credits = Arc<Mutex<Vec<(u64, u64)>>>;
+
+/// The log a scripted framer records each `emit` call in: (stream, piece set).
+type Emits = Arc<Mutex<Vec<(u64, u32)>>>;
 
 fn scripted(respond: Respond, stall_ms: Option<u32>, quarantined: bool) -> Scripted {
     scripted_stating(
@@ -266,20 +359,24 @@ fn scripted_stating(
 ) -> Scripted {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let charges = Arc::new(Mutex::new(Vec::new()));
+    let emits = Emits::default();
     let dropped = Arc::new(AtomicU64::new(0));
     let script = Script {
         quarantined,
+        idle_notice: false,
         respond,
         lean: None,
         seen: Arc::clone(&seen),
         charges: Arc::clone(&charges),
         credits,
+        emits: Arc::clone(&emits),
         dropped: Arc::clone(&dropped),
     };
     Scripted {
         conn: TransportConn::scripted_stating(script, stall_ms, Instant::now(), session),
         seen,
         charges,
+        emits,
         dropped,
     }
 }
@@ -1515,9 +1612,7 @@ fn rig() -> Rig {
     let counters = Arc::new(SessionCounters::default());
     let wiring = Wiring {
         delivery: DeliveryLedger::default(),
-        registrations,
-        feeds: feed_rx,
-        inbound: inbound_tx,
+        lanes: SessionLanes::made(registrations, feed_rx, inbound_tx),
         close: close_rx,
         write_timeout: Duration::from_secs(5),
         drain_grace: Duration::from_secs(5),
@@ -1578,7 +1673,7 @@ async fn an_abandoned_registration_stops_its_answer_and_holds_nothing() {
     let s = scripted(Box::new(serving), None, false);
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -1627,7 +1722,7 @@ async fn a_registration_for_a_stream_the_transport_never_announced_is_refused() 
     let s = scripted(Box::new(serving), None, false);
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (peer, server) = tokio::io::duplex(64);
     let feeds = r.feeds;
     let body = async move {
@@ -1664,7 +1759,7 @@ async fn an_answer_is_whole_when_its_end_mark_is_out_and_the_engine_holds_the_la
     let s = scripted(Box::new(serving), None, false);
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -1732,6 +1827,329 @@ async fn an_answer_is_whole_when_its_end_mark_is_out_and_the_engine_holds_the_la
     );
 }
 
+/// A connection that reads from a duplex and counts every write it is given (a vectored write is
+/// one), keeping the bytes.
+struct CountedWrites {
+    read: tokio::io::DuplexStream,
+    wrote: Arc<Mutex<Vec<u8>>>,
+    writes: Arc<AtomicU64>,
+}
+
+impl AsyncRead for CountedWrites {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for CountedWrites {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Poll::Ready(Ok(bytes.len()))
+    }
+    fn poll_write_vectored(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        slices: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        let mut wrote = self.wrote.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut took = 0;
+        for slice in slices {
+            wrote.extend_from_slice(slice);
+            took += slice.len();
+        }
+        Poll::Ready(Ok(took))
+    }
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// ONE WRITE PER ANSWER: a small answer core has ready whole (a healthz-sized head and body and
+/// its end, all queued before the session takes any of it) leaves in exactly one socket write,
+/// each of its pieces still answered and checked on its own, and its record is `whole`.
+#[tokio::test]
+async fn a_small_answer_ready_whole_leaves_in_one_socket_write() {
+    use busbar_contract::response_delivery::DeliveryTerminal;
+    let s = scripted(Box::new(serving), None, false);
+    let mut r = rig();
+    let (registration, registrations) = mpsc::channel(1);
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
+    let (mut peer, server) = tokio::io::duplex(64);
+    let wrote = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::new(AtomicU64::new(0));
+    let io = CountedWrites {
+        read: server,
+        wrote: Arc::clone(&wrote),
+        writes: Arc::clone(&writes),
+    };
+    let mut inbound = r.inbound;
+    let feeds = r.feeds;
+    let close = r.close;
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        let key = response_key(1);
+        let (admitted, acknowledged) = oneshot::channel();
+        registration
+            .send(RegisterResponse { key, admitted })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        // The whole answer is queued before the session is given its feed.
+        let (pieces, receiver) = mpsc::channel(3);
+        pieces.send(piece(E_HEAD, b"head")).await.unwrap();
+        pieces.send(piece(E_BODY, b"ok")).await.unwrap();
+        handles.release.freeze(key, 1).unwrap();
+        handles.release.publish(key, 1).unwrap();
+        pieces.send(piece(E_END, b"")).await.unwrap();
+        handles.input.producer_ended();
+        feeds
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        let snapshot = handles.watch.terminal().await;
+        assert_eq!(snapshot.terminal, Some(DeliveryTerminal::Complete));
+        let record = handles.watch.record().expect("the delivery record");
+        assert_eq!(
+            (record.state, record.reason, record.body_bytes),
+            ("whole", None, 2)
+        );
+        close.send(CR_NORMAL).unwrap();
+        (peer, inbound, feeds, pieces)
+    };
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), io, r.wiring)), body)
+    })
+    .await
+    .expect("the answer is delivered");
+    assert!(
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_slice(),
+        b"HokE"
+    );
+    assert_eq!(
+        writes.load(Ordering::Relaxed),
+        1,
+        "the answer's head, body and end mark leave in one socket write"
+    );
+    // The transport took each piece, in order (in one call: see
+    // a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit).
+    let emits: Vec<u32> = seen(&s.seen)
+        .iter()
+        .filter_map(|call| match call {
+            Seen::Emit { piece, .. } => Some(*piece),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(emits, [E_HEAD, E_BODY, E_END, E_CLOSE]);
+}
+
+/// ONE CROSSING PER SMALL ANSWER: a small answer core has ready whole (head, body, end, all queued
+/// before the session takes any of it) crosses to the transport in ONE `emit`, the set
+/// E_HEAD | E_BODY | E_END with one entry per piece (transport 2.0: `pieces` is a set), not one call
+/// per piece. Its bytes still leave in one socket write and its record is `whole`.
+#[tokio::test]
+async fn a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit() {
+    use busbar_contract::response_delivery::DeliveryTerminal;
+    let s = scripted(Box::new(serving), None, false);
+    let mut r = rig();
+    let (registration, registrations) = mpsc::channel(1);
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
+    let (mut peer, server) = tokio::io::duplex(64);
+    let wrote = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::new(AtomicU64::new(0));
+    let io = CountedWrites {
+        read: server,
+        wrote: Arc::clone(&wrote),
+        writes: Arc::clone(&writes),
+    };
+    let mut inbound = r.inbound;
+    let feeds = r.feeds;
+    let close = r.close;
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        let key = response_key(1);
+        let (admitted, acknowledged) = oneshot::channel();
+        registration
+            .send(RegisterResponse { key, admitted })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        // The whole answer is queued before the session is given its feed.
+        let (pieces, receiver) = mpsc::channel(3);
+        pieces.send(piece(E_HEAD, b"head")).await.unwrap();
+        pieces.send(piece(E_BODY, b"ok")).await.unwrap();
+        handles.release.freeze(key, 1).unwrap();
+        handles.release.publish(key, 1).unwrap();
+        pieces.send(piece(E_END, b"")).await.unwrap();
+        handles.input.producer_ended();
+        feeds
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        let snapshot = handles.watch.terminal().await;
+        assert_eq!(snapshot.terminal, Some(DeliveryTerminal::Complete));
+        let record = handles.watch.record().expect("the delivery record");
+        assert_eq!(
+            (record.state, record.reason, record.body_bytes),
+            ("whole", None, 2)
+        );
+        close.send(CR_NORMAL).unwrap();
+        (peer, inbound, feeds, pieces)
+    };
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), io, r.wiring)), body)
+    })
+    .await
+    .expect("the answer is delivered");
+    assert!(
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        wrote
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_slice(),
+        b"HokE"
+    );
+    assert_eq!(writes.load(Ordering::Relaxed), 1, "one socket write");
+    let emits = s
+        .emits
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        emits,
+        [(1, E_HEAD | E_BODY | E_END), (0, E_CLOSE)],
+        "the answer's head, body and end cross to the transport in one emit"
+    );
+}
+
+/// WHAT JOINS A SET: a small answer's head, body and end, in order, and nothing else. A body over
+/// [`SET_BODY_MAX`], a second body, a reset and anything after an interim (1xx) head stay out; a
+/// piece taken to see whether it joined is the stream's next piece, nothing is lost or reordered.
+#[test]
+fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
+    use busbar_plugin_abi::records::{Fixed, Writer as _};
+    fn status(code: u32) -> Vec<u8> {
+        let mut head = [0_u8; 64];
+        let len = {
+            let mut writer = Fixed::new(&mut head);
+            writer
+                .put_pod(tag::H_STATUS, &U32Rec { value: code, _r: 0 })
+                .expect("the status");
+            writer.len()
+        };
+        head[..len].to_vec()
+    }
+    fn kinds(set: &[Piece]) -> Vec<u32> {
+        set.iter().map(|piece| piece.piece).collect()
+    }
+    // The first piece of a turn is already taken: `turn` takes it and gathers.
+    fn turn(slots: &mut Slots) -> Vec<u32> {
+        let slot = slots.by_stream.get_mut(&1).expect("the slot");
+        let first = slot
+            .ahead
+            .take()
+            .or_else(|| slot.pieces.try_recv().ok())
+            .expect("a piece");
+        let mut set = smallvec::SmallVec::<[Piece; 4]>::new();
+        set.push(first);
+        let next = gather(slots, 1, &mut set);
+        if let Some(next) = next {
+            slots.by_stream.get_mut(&1).expect("the slot").ahead = Some(next);
+        }
+        kinds(&set)
+    }
+    let (ok, switching) = (status(200), status(101));
+    let big = vec![0x42_u8; SET_BODY_MAX + 1];
+    let mut slots = Slots::default();
+    let (tx, rx) = mpsc::channel(16);
+    slots.by_stream.insert(
+        1,
+        Slot {
+            pieces: rx,
+            ahead: None,
+            held: false,
+            head_sent: false,
+        },
+    );
+    // A small answer: one set.
+    for one in [piece(E_HEAD, &ok), piece(E_BODY, b"ok"), piece(E_END, b"")] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(turn(&mut slots), [E_HEAD, E_BODY, E_END]);
+    // A large body crosses on its own, and its end after it.
+    for one in [piece(E_HEAD, &ok), piece(E_BODY, &big), piece(E_END, b"")] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(turn(&mut slots), [E_HEAD]);
+    assert_eq!(turn(&mut slots), [E_BODY]);
+    assert_eq!(turn(&mut slots), [E_END]);
+    // A second body does not join the first; a reset joins nothing.
+    for one in [
+        piece(E_BODY, b"a"),
+        piece(E_BODY, b"b"),
+        piece(E_RESET, b""),
+    ] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(turn(&mut slots), [E_BODY]);
+    assert_eq!(turn(&mut slots), [E_BODY]);
+    assert_eq!(turn(&mut slots), [E_RESET]);
+    // An interim head crosses alone: what follows it may be a new owner's.
+    for one in [piece(E_HEAD, &switching), piece(E_BODY, b"ws")] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(turn(&mut slots), [E_HEAD]);
+    assert!(
+        slots.by_stream[&1].ahead.is_none(),
+        "nothing was taken past the interim head"
+    );
+    assert_eq!(turn(&mut slots), [E_BODY]);
+}
+
 #[tokio::test]
 async fn a_breach_of_the_output_model_writes_nothing_charges_the_instance_and_fails_every_open_answer(
 ) {
@@ -1751,7 +2169,7 @@ async fn a_breach_of_the_output_model_writes_nothing_charges_the_instance_and_fa
     );
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(2);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -1830,7 +2248,7 @@ async fn a_stream_the_engine_reset_that_the_transport_never_ends_closes_the_conn
     let mut r = rig();
     r.wiring.write_timeout = Duration::from_millis(50);
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -2196,6 +2614,106 @@ async fn peer_eof_with_nothing_left_ends_the_session_with_no_e_close() {
     drop((feeds, inbound, close));
 }
 
+/// How long after its answer the framer of [`an_idle_framed_stream_drives_its_timer_and_wakes_the_unit`]
+/// asks to be woken.
+const WAKE_IN: Duration = Duration::from_millis(80);
+
+/// PROOF-093-E:3 (cut-root/TESTS.tsv:86, owed by P095): a native transport session whose framer
+/// answered WAKE_AT and then sees no I/O has `timer` called at that time (not before it), and the
+/// timer's answer is applied like any other (its bytes reach the peer); a timer answer that fails
+/// ends the session with the call's own error.
+#[tokio::test]
+async fn an_idle_framed_stream_drives_its_timer_and_wakes_the_unit() {
+    // The timer is called once the wake time passed, with no read and no feed in between, and what
+    // it answers is written.
+    let s = scripted(
+        Box::new(|call: &Seen| match call {
+            Seen::Ingest(bytes) if bytes == b"arm" => vec![Out::WakeIn(WAKE_IN)],
+            Seen::Timer => vec![Out::Write(b"woke"), Out::Close(false)],
+            _ => Vec::new(),
+        }),
+        None,
+        false,
+    );
+    let Rig {
+        feeds,
+        inbound,
+        close,
+        counters: _,
+        wiring,
+    } = rig();
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let body = async move {
+        let armed = Instant::now();
+        client.write_all(b"arm").await.expect("write");
+        let mut got = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut got))
+            .await
+            .expect("the idle session was woken in time")
+            .expect("read");
+        assert_eq!(got, b"woke", "the timer's answer is written");
+        assert!(
+            armed.elapsed() >= WAKE_IN,
+            "the timer is not called before the time the framer asked for"
+        );
+        (feeds, inbound, close, client)
+    };
+    let (outcome, _keep) = tokio::join!(drive(s.conn, Vec::new(), server, wiring), body);
+    assert!(matches!(outcome, Outcome::Closed), "{outcome:?}");
+    assert_eq!(
+        seen(&s.seen),
+        vec![Seen::Ingest(b"arm".to_vec()), Seen::Timer],
+        "the idle session's one call after the wake is its timer"
+    );
+
+    // A timer answer that fails ends the session with that failure as its reason.
+    let s = scripted(
+        Box::new(|call: &Seen| match call {
+            Seen::Ingest(bytes) if bytes == b"arm" => vec![Out::WakeIn(WAKE_IN)],
+            Seen::Timer => vec![Out::Fails("the framer's timer failed")],
+            _ => Vec::new(),
+        }),
+        None,
+        false,
+    );
+    let Rig {
+        feeds,
+        inbound,
+        close,
+        counters: _,
+        wiring,
+    } = rig();
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let body = async move {
+        client.write_all(b"arm").await.expect("write");
+        (feeds, inbound, close, client)
+    };
+    let (outcome, _keep) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(drive(s.conn, Vec::new(), server, wiring), body)
+    })
+    .await
+    .expect("the failed timer ended the session in time");
+    assert!(
+        matches!(
+            &outcome,
+            Outcome::Ended(Ended::Port(PortError::Failed { text, .. }))
+                if &**text == "the framer's timer failed"
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        seen(&s.seen),
+        vec![Seen::Ingest(b"arm".to_vec()), Seen::Timer]
+    );
+    assert!(
+        s.charges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty(),
+        "a failed call is the call's own error, not a grammar breach charged to the instance"
+    );
+}
+
 #[tokio::test]
 async fn a_client_opening_learns_its_stream_and_its_later_pieces_go_on_it() {
     let s = scripted(
@@ -2433,9 +2951,9 @@ fn cost_answer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
         Call::Emit { piece: E_HEAD, .. } => sink(control(&COST_HEAD)),
         Call::Emit {
             piece: E_BODY,
-            bytes,
+            parts,
             ..
-        } => sink(control(bytes)),
+        } => sink(control(parts.body.unwrap_or_default())),
         _ => {}
     }
 }
@@ -2913,9 +3431,7 @@ impl AcceptParts {
         let progress = self.io.progress();
         let wiring = Wiring {
             delivery,
-            registrations: self.registrations,
-            feeds: self.feeds,
-            inbound: self.inbound,
+            lanes: SessionLanes::made(self.registrations, self.feeds, self.inbound),
             close: self.close,
             write_timeout: Duration::from_secs(5),
             drain_grace: Duration::from_secs(5),
@@ -2973,10 +3489,12 @@ fn an_accepted_connection_waiting_for_its_first_byte_has_made_nothing() {
         assert_eq!(holders.walk(), 1, "a tick that saw none asks for it");
         assert!(driven.as_mut().poll(&mut cx).is_pending());
         if counted {
+            // The idle point lets go of the block and of the one-action array `begin`'s answer
+            // left (the session's answer storage, kept while active, released when idle).
             assert_eq!(
                 with_block - crate::support::held_bytes(),
-                READ_CHUNK as isize,
-                "the read block is gone"
+                (READ_CHUNK + std::mem::size_of::<Act>()) as isize,
+                "the read block and the session's answer array are gone"
             );
         }
         assert!(holders.is_empty());
@@ -3454,7 +3972,7 @@ async fn a_reset_stream_s_late_body_does_not_close_the_window_of_an_accepted_con
     );
     let mut r = rig();
     let (registration, registrations) = mpsc::channel(1);
-    r.wiring.registrations = registrations;
+    r.wiring.lanes.ends.as_mut().expect("made").registrations = registrations;
     let (mut peer, server) = tokio::io::duplex(64);
     let mut inbound = r.inbound;
     let feeds = r.feeds;
@@ -3525,4 +4043,251 @@ async fn a_reset_stream_s_late_body_does_not_close_the_window_of_an_accepted_con
         10 * 64,
         "{given:?}"
     );
+}
+
+// ---- THE IDLE POINT (owner's ruling: keep while active, release when idle) ----
+
+/// A kept-alive connection answered one request, then read nothing for a whole housekeeping tick:
+/// at the idle point the session lets go of the answer storage the request made (its output block,
+/// wiped, and its action array), not only of a read block.
+#[test]
+fn a_kept_alive_connection_gone_idle_lets_its_answer_storage_go() {
+    use futures::FutureExt;
+    use tokio::io::AsyncReadExt as _;
+    let runtime = custody_runtime();
+    let _entered = runtime.enter();
+    let waker = futures::task::noop_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let parts = accept_parts(answer_kept_alive);
+    let holders = Arc::clone(&parts.holders);
+    let (mut driven, mut kept) = parts.task(accepted_ledger());
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    // A small request: it fits the task's own room, so no read block is made.
+    kept.peer
+        .write_all(&request_of(64))
+        .now_or_never()
+        .expect("room in the pipe")
+        .expect("written");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    let mut answer = [0u8; 256];
+    let got = kept
+        .peer
+        .read(&mut answer)
+        .now_or_never()
+        .expect("answered")
+        .expect("read");
+    assert_eq!(&answer[..got], HEALTHZ_RESPONSE);
+    assert_eq!(
+        holders.len(),
+        1,
+        "a connection that read bytes is walked, block or none"
+    );
+    let active = crate::support::held_bytes();
+    assert_eq!(holders.walk(), 0, "a tick that saw bytes keeps everything");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(crate::support::held_bytes(), active, "kept while active");
+    assert_eq!(holders.walk(), 1, "a tick that saw none asks");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    let freed = active - crate::support::held_bytes();
+    let answer_storage =
+        isize::try_from(storage::OUTPUT_MIN + std::mem::size_of::<Act>()).unwrap_or(isize::MAX);
+    assert!(
+        freed >= answer_storage,
+        "the idle point let go of {freed} bytes; the output block and the action array are \
+         {answer_storage}"
+    );
+    assert!(
+        holders.is_empty(),
+        "out of the tick's list until bytes arrive again"
+    );
+    // Served again: the storage is made again by the next answer.
+    kept.peer
+        .write_all(&request_of(64))
+        .now_or_never()
+        .expect("room in the pipe")
+        .expect("written");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    let got = kept
+        .peer
+        .read(&mut answer)
+        .now_or_never()
+        .expect("answered again")
+        .expect("read");
+    assert_eq!(&answer[..got], HEALTHZ_RESPONSE);
+    assert_eq!(holders.len(), 1, "walked again");
+    drop((driven, kept));
+}
+
+/// THE LANES ARE MADE AT FIRST USE AND LET GO WHEN IDLE: an accepted connection's lanes to core
+/// hold no channel until its first stream item; they serve the request; at the idle point the
+/// session lets its ends go, core's ends follow, and the transport that stated D_IDLE is told once
+/// (E_IDLE on stream 0). The next request makes the lanes again.
+#[tokio::test]
+async fn the_lanes_are_made_at_first_use_and_let_go_at_the_idle_point_with_one_idle_notice() {
+    use busbar_contract::response_delivery::DeliveryTerminal;
+    use busbar_plugin_abi::transport::E_IDLE;
+    let mut s = scripted(Box::new(serving), None, false);
+    if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
+        script.idle_notice = true;
+    }
+    let (mut core, session_lanes) = lanes();
+    assert!(!core.is_made(), "nothing made at accept");
+    let mut r = rig();
+    r.wiring.lanes = session_lanes;
+    let holders = Arc::new(ReadHolders::default());
+    r.wiring.read_holders = Some(Arc::clone(&holders));
+    let (mut peer, server) = tokio::io::duplex(64);
+    let close = r.close;
+    let log = Arc::clone(&s.seen);
+    let idle_notices = move || {
+        seen(&log)
+            .iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    Seen::Emit {
+                        stream: 0,
+                        piece: E_IDLE,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let body = async move {
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(core.next_input().await, Some(head(1)));
+        assert!(core.is_made(), "made by the first stream item");
+        let key = response_key(1);
+        let (admitted, acknowledged) = oneshot::channel();
+        core.registrations()
+            .expect("made")
+            .send(RegisterResponse { key, admitted })
+            .await
+            .unwrap();
+        let handles = acknowledged.await.unwrap().unwrap();
+        let (pieces, receiver) = mpsc::channel(1);
+        core.feeds()
+            .expect("made")
+            .send(Feed {
+                stream: 1,
+                pieces: receiver,
+                opened: None,
+            })
+            .await
+            .unwrap();
+        pieces.send(piece(E_HEAD, b"head")).await.unwrap();
+        read_exactly(&mut peer, b"H").await;
+        handles.release.freeze(key, 1).unwrap();
+        handles.release.publish(key, 1).unwrap();
+        pieces.send(piece(E_END, b"")).await.unwrap();
+        handles.input.producer_ended();
+        read_exactly(&mut peer, b"E").await;
+        let snapshot = handles.watch.terminal().await;
+        assert_eq!(snapshot.terminal, Some(DeliveryTerminal::Complete));
+        drop(pieces);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(idle_notices(), 0, "never while active");
+        // Two ticks: the first saw bytes, the second saw none.
+        assert_eq!(holders.walk(), 0);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(holders.walk(), 1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), core.next_input())
+                .await
+                .is_err(),
+            "the lanes went with the idle point: no item, and the session goes on"
+        );
+        assert!(!core.is_made(), "core's ends went with the session's");
+        assert_eq!(idle_notices(), 1, "the transport is told once");
+        // More quiet ticks: the same idle spell, nothing more is sent.
+        holders.walk();
+        holders.walk();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(idle_notices(), 1, "once per idle spell");
+        // The next request makes the lanes again.
+        peer.write_all(b"open").await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), core.next_input())
+                .await
+                .expect("the next request reaches core"),
+            Some(head(1))
+        );
+        assert!(core.is_made());
+        close.send(CR_NORMAL).unwrap();
+        (peer, core)
+    };
+    let (outcome, _kept) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
+    })
+    .await
+    .expect("the session runs through its idle point");
+    assert!(
+        matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+        "{outcome:?}"
+    );
+    assert!(s.charges.lock().unwrap().is_empty(), "nothing charged");
+}
+
+/// The idle notice goes only to an image that stated D_IDLE, and its answer carries no record: one
+/// that writes is FAULT BadRecords (the instance charged, the session ended).
+#[tokio::test]
+async fn the_idle_notice_goes_only_to_an_image_that_stated_d_idle_and_takes_no_record() {
+    use busbar_plugin_abi::transport::E_IDLE;
+    for takes in [false, true] {
+        let mut s = scripted(
+            Box::new(|call: &Seen| match call {
+                Seen::Emit { piece: E_IDLE, .. } => vec![Out::Write(b"no")],
+                _ => Vec::new(),
+            }),
+            None,
+            false,
+        );
+        if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
+            script.idle_notice = takes;
+        }
+        let mut r = rig();
+        let holders = Arc::new(ReadHolders::default());
+        r.wiring.read_holders = Some(Arc::clone(&holders));
+        let (mut peer, server) = tokio::io::duplex(64);
+        let close = r.close;
+        let body = async move {
+            peer.write_all(b"x").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            holders.walk();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            holders.walk();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = close.send(CR_NORMAL);
+            peer
+        };
+        let (outcome, _peer) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(Box::pin(drive(s.conn, Vec::new(), server, r.wiring)), body)
+        })
+        .await
+        .expect("the session ends");
+        let notices = seen(&s.seen)
+            .iter()
+            .filter(|call| matches!(call, Seen::Emit { piece: E_IDLE, .. }))
+            .count();
+        if takes {
+            assert_eq!(notices, 1);
+            assert!(
+                matches!(outcome, Outcome::Ended(Ended::Fault(GRAMMAR))),
+                "{outcome:?}"
+            );
+            assert_eq!(*s.charges.lock().unwrap(), vec![GRAMMAR]);
+        } else {
+            assert_eq!(
+                notices, 0,
+                "an image that did not state D_IDLE is never sent it"
+            );
+            assert!(
+                matches!(outcome, Outcome::CoreClosed(CR_NORMAL)),
+                "{outcome:?}"
+            );
+            assert!(s.charges.lock().unwrap().is_empty());
+        }
+    }
 }

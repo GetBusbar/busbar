@@ -12,8 +12,8 @@ use busbar_contract::json;
 use super::{as_bearer, read, received_at, verdict, Presentation, Reason};
 use crate::auth::native_data::DataRefused;
 use crate::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+use crate::issuer::seam::{Issued, IssuerVerdict};
 use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
-use crate::oauth_as::seam::{DpopRefused, DpopVerdict};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -197,31 +197,28 @@ fn the_proof_names_the_public_origin_and_the_path_as_received() {
 
 #[test]
 fn only_a_proven_verdict_is_an_admission() {
-    assert_eq!(verdict(DpopVerdict::Proven), Ok(()));
+    let issued = |bound: bool| Issued {
+        subject: "user-1".to_owned(),
+        client: "client-1".to_owned(),
+        scopes: Vec::new(),
+        audience: "https://gw.example.com/mcp".to_owned(),
+        bound,
+        live_until_s: 4_102_444_800,
+    };
+    assert_eq!(verdict(IssuerVerdict::Live(issued(true))), Ok(issued(true)));
     for refused in [
-        DpopRefused::Malformed,
-        DpopRefused::NotAProof,
-        DpopRefused::Algorithm,
-        DpopRefused::ProofKey,
-        DpopRefused::Signature,
-        DpopRefused::Method,
-        DpopRefused::Uri,
-        DpopRefused::Stale,
-        DpopRefused::Jti,
-        DpopRefused::AccessTokenHash,
-        DpopRefused::KeyBinding,
-        DpopRefused::NotHeld,
-        DpopRefused::Replayed,
+        IssuerVerdict::Dead,
+        IssuerVerdict::NotMine,
+        IssuerVerdict::Live(issued(false)),
     ] {
         assert_eq!(
-            verdict(DpopVerdict::Refused(refused)),
+            verdict(refused.clone()),
             Err(DataRefused::Credential),
             "{refused:?} is the one 401: the reason is logged, never answered"
         );
-        assert!(!refused.as_str().is_empty());
     }
     assert_eq!(
-        verdict(DpopVerdict::Unavailable),
+        verdict(IssuerVerdict::Unavailable),
         Err(DataRefused::Unavailable),
         "a store that cannot answer is never an admission"
     );

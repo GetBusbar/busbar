@@ -3,7 +3,7 @@
 
 use super::fixtures::*;
 use busbar_kernel_ledger::cost::{
-    price, Author, CardEntryDraft, History, HistorySeq, LaneClass, Posting, RateCard,
+    price, Author, History, HistorySeq, LaneClass, Posting, PriceEntryDraft, RateCard,
     STANDARD_TIER_BP,
 };
 
@@ -14,7 +14,7 @@ fn an_appended_entry_prices_later_instants_and_moves_nothing_earlier() {
 
     let mut history = History::opening(at_boot, 0);
     assert_eq!(history.head(), Some(HistorySeq(0)));
-    let second = history.append(CardEntryDraft {
+    let second = history.append(PriceEntryDraft {
         effective_from: 5_000,
         effective_until: None,
         card: corrected,

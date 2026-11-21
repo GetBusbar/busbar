@@ -1,0 +1,3019 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE NATIVE LISTENER'S AUTHENTICATION, over the application Store (OWED-095 P095-14).
+//!
+//! The fixture is the data listener's own assembly and admission, in-process: the App is built
+//! over the application Store (a MIN-3 image) with `auth.chain: [keys]`; two plane seats are
+//! mounted through `serve::data_mounts` and `min3_physical::assemble_slot` exactly as the boot's
+//! listener plan mounts them (the configured chain's built-in `keys` member, no opened instance);
+//! the slot is installed on the published App and selected by a `PhysicalListener`. Every request
+//! is a real physical arrival (`PhysicalConnection::head`, its body, its completion latch), is
+//! verified by the slot's own data completion (`NativeSlot::data_for`, `prepare`, `complete`) as
+//! `listener_native_data::prepare_for` verifies it, and is answered, when refused, by the
+//! listener's own refusal writer (`listener_native_data::refuse_prepared`, `corekey::prepare`,
+//! `unrouted::prepare`). Keys are minted, revoked and rotated by the Store's own governance.
+//!
+//! Core authenticates and plugins never see each other: the planes here are kind-neutral fakes
+//! that state routes; every judgement under test is core's.
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+use busbar_contract::kinds::codes::KindCode;
+use busbar_contract::route::{RouteAuth, METHOD_POST};
+use busbar_contract::services::Caller;
+use busbar_kernel::auth::native_data::{DataAuthorization, DataPreparationFailed, DataRefused};
+use busbar_kernel::auth::native_ticket::{IssuerBound, Issuers, Redeem, TicketDesk, TICKET_DOOR};
+use busbar_kernel::governance::{GovState, NewKeySpec};
+use busbar_kernel::host_services::{KernelServices, NativeInvocationAdmission};
+use busbar_kernel::inbound::native::{Arrival, RouteTarget};
+use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
+use busbar_kernel::plane_driver::port_intents::{IntentHost, Looked, Namespace};
+use busbar_kernel::plane_grants::{SealedTickets, TicketMint, Tickets};
+use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope, StoreRecords};
+use busbar_kernel::state::{App, AppHandle};
+use busbar_plugin_abi::fail::FaultReason;
+use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_TICKET};
+use busbar_ports::plane::{
+    PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+};
+use busbar_ports::{CallCx, PortError};
+
+use crate::root::min3_physical::{assemble_slot, NativeSlot, SlotOwners};
+use crate::root::serve::Served;
+
+/// The deployment's `public_url` in `min3_auth::tests::store_app`.
+const PUBLIC_URL: &str = "https://gw.example";
+/// The audience-bound plane's `canonical_uri` (RFC 8707), its route and its declared challenge.
+const AUDIENCE: &str = "https://gw.example/aud";
+const AUDIENCE_PATH: &str = "/aud/messages";
+const AUDIENCE_CHALLENGE: &str =
+    "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/aud\"";
+/// The plane bound to no audience: a principal route that opens a unit, and a ticket route.
+const KEYED: &str = "/v1/messages";
+const TICKETED: &str = "/v1/realtime";
+/// A path no route mounts.
+const UNROUTED: &str = "/no/such/route";
+/// The ticket store's host key input, as `min3_boot::ticket_store` derives it from a signing key.
+const SIGNING: [u8; 32] = [7u8; 32];
+
+fn refused() -> PortError {
+    PortError::Call(busbar_plugin_abi::fail::CallError::NotDeclared)
+}
+
+/// A plane that states routes and serves nothing: what is under test is core's admission.
+struct StatedPlane {
+    routes: Vec<RouteInfo>,
+    challenge: Option<&'static str>,
+}
+
+impl PlanePort for StatedPlane {
+    fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
+        use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_UNIT, SCOPE_NONE};
+        Some((SCOPE_NONE, MONEY_UNIT, CALLERS_SHARED, ""))
+    }
+    fn route_challenge(&self, _: u32) -> Option<&str> {
+        self.challenge
+    }
+    fn routes(&self) -> &[RouteInfo] {
+        &self.routes
+    }
+    fn dialects(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn usage_classes(&self) -> &[UsageClass] {
+        &[]
+    }
+    fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+        Default::default()
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn tick_s(&self) -> Option<u64> {
+        None
+    }
+    fn admin_openapi(&self) -> Option<&str> {
+        None
+    }
+    fn charge(&self, _: FaultReason) {}
+    fn resource_facts(
+        &self,
+        _: u32,
+        _: &PlaneIn<'_>,
+        _: &[u8],
+        _: usize,
+    ) -> Result<Vec<u8>, PortError> {
+        Err(refused())
+    }
+    fn request(
+        &self,
+        _: &PlaneIn<'_>,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<PlaneSession, PortError> {
+        Err(refused())
+    }
+    fn upstream(
+        &self,
+        _: &mut PlaneSession,
+        _: &TargetIn<'_>,
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Err(refused())
+    }
+    fn piece(
+        &self,
+        _: &mut PlaneSession,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Err(refused())
+    }
+    fn rewrite(
+        &self,
+        _: &mut PlaneSession,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Err(refused())
+    }
+    fn end(&self, _: PlaneSession, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+        Err(refused())
+    }
+    fn render(
+        &self,
+        _: &PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Err(refused())
+    }
+    fn probe(
+        &self,
+        _: &TargetIn<'_>,
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<PlaneSession, PortError> {
+        Err(refused())
+    }
+    fn demux(&self, _: &str, _: &[u8], _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+        Err(refused())
+    }
+    fn admin<'a>(
+        &'a self,
+        _: CallCx,
+        _: u32,
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<Vec<u8>, PortError>> {
+        Box::pin(async { Err(refused()) })
+    }
+}
+
+struct NoIntents;
+
+impl IntentHost for NoIntents {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        _: &'a [u8],
+        _: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+}
+
+fn route(route: u32, auth: u32, pattern: &str) -> RouteInfo {
+    RouteInfo {
+        route,
+        methods: METHOD_POST,
+        flags: 0,
+        auth,
+        pattern: pattern.into(),
+        cred_header: None,
+        resource_kinds: Default::default(),
+    }
+}
+
+/// One plane seat over the generation's one core, as `min3_boot` composes it: its driver, its
+/// stated routes, its audience and, where the ticket store is open, its desk.
+fn seat(
+    core: &Arc<KernelServices>,
+    name: &str,
+    instance: u64,
+    routes: Vec<RouteInfo>,
+    audience: Option<&str>,
+    challenge: Option<&'static str>,
+    desk: Option<(Arc<dyn Redeem>, Arc<Issuers>)>,
+) -> (PortSeat, NativeInvocationAdmission) {
+    let caller = Caller::issue(
+        &busbar_kernel::seal::acquire(),
+        Arc::from(name),
+        KindCode::Plane,
+    );
+    let admission = core
+        .admit_native_invocation(&caller)
+        .expect("the seat's native invocation is admitted");
+    let who = Namespace {
+        plugin: Arc::from(name),
+        name: Arc::from(name),
+        instance,
+        slot: 1,
+    };
+    let mut driver = PortDriver::new(
+        Arc::new(StatedPlane { routes, challenge }),
+        Arc::clone(core),
+        caller,
+        Arc::new(busbar_kernel::refusal::CoreRefusals::new()),
+        &|_| None,
+    )
+    .expect("the stated routes mount");
+    if let Some((door, issuers)) = desk {
+        driver = driver.with_ticket_desk(TicketDesk::new(door, who.clone(), issuers));
+    }
+    let seat = PortSeat {
+        public_url: Some(PUBLIC_URL.into()),
+        image: Arc::new(
+            busbar_kernel::plane_driver::image_identity::PlaneImageIdentity::new(name.into(), None)
+                .expect("the plane image identity"),
+        ),
+        instance: name.into(),
+        request_routes: Arc::new(
+            busbar_kernel::plane_driver::request_admission::RequestRoutes::new(
+                name, None, None, None,
+            )
+            .expect("the seat's request routes"),
+        ),
+        channel_budget: busbar_kernel::channels::budget::ChannelBudget::new().instance(),
+        driver: Arc::new(driver),
+        audience: audience.map(Into::into),
+        intents: Arc::new(NoIntents),
+        who,
+        upstream: None,
+        carrier: None,
+    };
+    (seat, admission)
+}
+
+/// An answer as the caller receives it: status, header lines and body bytes.
+#[derive(Debug, PartialEq, Eq)]
+struct Answer {
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    async fn of(response: axum::response::Response) -> Self {
+        let status = response.status().as_u16();
+        let mut headers: Vec<(String, Vec<u8>)> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+            .collect();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .expect("the refusal body reads")
+            .to_vec();
+        // A framed answer carries `content-length`; when present it must be exactly the body's
+        // length (RFC 9110 §8.6). It is framing, not part of the answer's identity, so it is
+        // checked here and removed from the compared headers.
+        if let Some(at) = headers
+            .iter()
+            .position(|(name, _)| name == "content-length")
+        {
+            let (_, value) = headers.remove(at);
+            assert_eq!(
+                value,
+                body.len().to_string().into_bytes(),
+                "content-length must equal the body length"
+            );
+        }
+        Self {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    fn header(&self, name: &str) -> Option<&[u8]> {
+        self.headers
+            .iter()
+            .find(|(field, _)| field.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_slice())
+    }
+}
+
+fn bearer(token: &str) -> Vec<(String, Vec<u8>)> {
+    vec![(
+        "authorization".to_owned(),
+        format!("Bearer {token}").into_bytes(),
+    )]
+}
+
+/// What a completed admission was, read before its physical join consumed it.
+struct Admitted {
+    key: String,
+    subject: String,
+    withheld: Vec<Box<str>>,
+    ticket_record: Option<Vec<u8>>,
+}
+
+/// The listener's assembly over one App: the data mounts and the slot, as the plan assembles them,
+/// installed on a candidate of `base`.
+fn assemble(
+    base: &App,
+    served: &Served,
+    owners_of: &dyn Fn(&App) -> SlotOwners,
+    transport: &Arc<dyn TransportPort>,
+) -> Arc<App> {
+    let owners = owners_of(base);
+    // The configured chain (`[keys]`): no opened instance, the built-in member `keys`.
+    let mounts = crate::root::serve::data_mounts(
+        served.clone(),
+        &[],
+        &["keys".to_owned()],
+        &Default::default(),
+        &owners.core,
+    )
+    .expect("the data mounts seal");
+    let guests = mounts.data.guests.clone();
+    let slot = assemble_slot(
+        base,
+        "listen",
+        Arc::clone(transport),
+        guests,
+        mounts,
+        &owners,
+        None,
+    )
+    .expect("the data slot assembles over the stated routes");
+    let mut app = base.clone();
+    crate::root::serve::install_native_slots(
+        &mut app,
+        BTreeMap::from([("listen".to_owned(), slot)]),
+    )
+    .expect("the slot installs");
+    Arc::new(app)
+}
+
+struct Rig {
+    handle: Arc<AppHandle>,
+    /// The one framer every slot of the rig is planned on (the listener's selected transport).
+    transport: Arc<dyn TransportPort>,
+    listener: PhysicalListener,
+    connection: PhysicalConnection,
+    budget: Arc<ProcessAdmission>,
+    gov: Arc<GovState>,
+    served: Served,
+    owners_of: Box<dyn Fn(&App) -> SlotOwners>,
+    /// The ticket store the keyed plane's desk redeems at, its issuers and its namespace.
+    tickets: Arc<IssuerBound<SealedTickets<StoreRecords>>>,
+    ticket_who: Namespace,
+    _admissions: Vec<NativeInvocationAdmission>,
+}
+
+impl Rig {
+    async fn new() -> Self {
+        busbar_core_admin::install();
+        let base = crate::root::min3_auth::tests::physical_app().await;
+        let gov = base
+            .governance
+            .clone()
+            .expect("the application Store governs keys");
+        // The ticket store as `min3_boot::ticket_store` builds it: sealed under a key derived
+        // from the signing key, bound to its issuers and to the generation's standing re-check.
+        let mut host_key = SecureVec::zeroed(32);
+        busbar_contract::crypto::hkdf_sha256(
+            b"busbar.ticket-host.v1",
+            &SIGNING,
+            b"host-key",
+            &mut host_key[..],
+        )
+        .expect("the ticket host key derives");
+        let sealed = SealedTickets::new(
+            StoreRecords::new(crate::root::real_store::core().await),
+            &host_key[..],
+            busbar_kernel::store::now,
+        )
+        .expect("the ticket store opens");
+        let issuers = Issuers::new();
+        let tickets = Arc::new(IssuerBound::new(
+            sealed,
+            Arc::clone(&issuers),
+            busbar_kernel::plane_driver::policy_standing(
+                base.governance.clone(),
+                base.role_bindings.clone(),
+            ),
+            busbar_kernel::store::now,
+        ));
+        let core = Arc::new(KernelServices::new());
+        let (bound, bound_admission) = seat(
+            &core,
+            "plane-aud",
+            11,
+            vec![route(1, AUTH_PRINCIPAL, AUDIENCE_PATH)],
+            Some(AUDIENCE),
+            Some(AUDIENCE_CHALLENGE),
+            None,
+        );
+        let (keyed, keyed_admission) = seat(
+            &core,
+            "plane-keyed",
+            12,
+            vec![
+                route(1, AUTH_PRINCIPAL, KEYED),
+                route(2, AUTH_PRINCIPAL | AUTH_TICKET, TICKETED),
+            ],
+            None,
+            None,
+            Some((
+                Arc::clone(&tickets) as Arc<dyn Redeem>,
+                Arc::clone(&issuers),
+            )),
+        );
+        let ticket_who = keyed.who.clone();
+        let served = Served {
+            ports: vec![bound, keyed],
+            ..Default::default()
+        };
+        let (_directory, holds, _refresh) = busbar_kernel::directory::KernelDirectory::prepare(
+            crate::root::real_store::core().await,
+            Arc::new(busbar_kernel::directory::LogEvents),
+            Vec::new(),
+        )
+        .await
+        .expect("the directory prepares");
+        let auth_owners = crate::root::min3_admin_auth::owners(
+            &base,
+            &busbar_kernel::config::min3::Min3Config::default(),
+            &[],
+            Arc::new(StoreRecords::new(crate::root::real_store::core().await)),
+        )
+        .expect("the Store-backed credential and replay owners");
+        let auth = Arc::new(
+            crate::root::min3_auth::AuthSet::new(
+                Vec::new(),
+                &holds,
+                auth_owners,
+                Duration::from_secs(30),
+            )
+            .expect("the candidate's auth set"),
+        );
+        let keys = Arc::new(busbar_kernel::door::UnitKeyMint::default());
+        let lines_served = served.clone();
+        let owners_of: Box<dyn Fn(&App) -> SlotOwners> = Box::new(move |app: &App| SlotOwners {
+            auth: Arc::clone(&auth),
+            epoch: app
+                .config_generation
+                .load(std::sync::atomic::Ordering::Acquire),
+            inventories: Arc::default(),
+            keys: Arc::clone(&keys),
+            core: crate::root::min3_listener_plan::core_lines(app, &lines_served).into(),
+        });
+        let transport = crate::root::min3_boot::transports::tests::framer(&["http"]);
+        let first = assemble(&base, &served, &*owners_of, &transport);
+        let handle = Arc::new(AppHandle::new(first));
+        let listener = PhysicalListener::new(
+            Arc::clone(&handle),
+            "listen".into(),
+            Arc::clone(&transport),
+            AdmissionClass::Data,
+            Arc::new(|app, name| {
+                crate::root::serve::native_slot(app, name).map(|slot| slot.prepared().clone())
+            }),
+        )
+        .expect("the listener selects the installed slot");
+        // A Data listener only: no Operator reserve, so every byte of the budget is Data's (an
+        // Operator reserve equal to the whole budget would leave Data none and deny the connection).
+        let budget = ProcessAdmission::with_limits(64, 1 << 22, 0);
+        let connection = Self::connect_on(&listener, &budget);
+        Self {
+            handle,
+            transport,
+            listener,
+            connection,
+            budget,
+            gov,
+            served,
+            owners_of,
+            tickets,
+            ticket_who,
+            _admissions: vec![bound_admission, keyed_admission],
+        }
+    }
+
+    fn connect_on(
+        listener: &PhysicalListener,
+        budget: &Arc<ProcessAdmission>,
+    ) -> PhysicalConnection {
+        listener.connect(
+            AcceptedConnection::capture(
+                &budget.connection_storage(AdmissionClass::Data),
+                "192.0.2.1",
+                "192.0.2.2",
+                "http/1.1",
+                &[],
+            )
+            .expect("the connection facts are captured"),
+        )
+    }
+
+    /// A second accepted connection on the same listener.
+    fn connect(&self) -> PhysicalConnection {
+        Self::connect_on(&self.listener, &self.budget)
+    }
+
+    /// A reload: the next generation, its slot assembled and installed, published on the handle.
+    async fn reload(&self) -> Arc<App> {
+        let base = (*self.handle.load()).clone();
+        let next = assemble(&base, &self.served, &*self.owners_of, &self.transport);
+        self.handle.swap(Arc::clone(&next)).await;
+        next
+    }
+
+    async fn mint(&self, name: &str) -> (busbar_contract::records::VirtualKey, String) {
+        let now = busbar_kernel::store::now();
+        let (key, token) = self
+            .gov
+            .mint_signed_async(
+                NewKeySpec {
+                    name: name.into(),
+                    ..Default::default()
+                },
+                now + 3600,
+                now,
+            )
+            .await
+            .expect("the application Store mints the key");
+        let token = token.expose(&busbar_kernel::seal::lend()).clone();
+        (key, token)
+    }
+
+    /// One physical arrival on `connection`: its head, its body, and its completion latch.
+    fn arrive_on(
+        &self,
+        connection: &PhysicalConnection,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (CompletingPhysicalRequest, StreamOwner) {
+        Self::arrive_classed(
+            connection,
+            &self.budget,
+            AdmissionClass::Data,
+            stream,
+            path,
+            fields,
+        )
+    }
+
+    /// One physical arrival on `connection`, admitted to `budget` under `class` (the class of the
+    /// listener the connection was accepted on).
+    fn arrive_classed(
+        connection: &PhysicalConnection,
+        budget: &Arc<ProcessAdmission>,
+        class: AdmissionClass,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (CompletingPhysicalRequest, StreamOwner) {
+        let arrival = Arrival::at(
+            busbar_kernel::store::monotonic_ns(),
+            Duration::from_secs(30),
+        )
+        .expect("the arrival's deadline");
+        let mut head = Head::default();
+        head.method = "POST".into();
+        head.target = path.into();
+        head.fields = fields;
+        let (request, owner) = connection
+            .head(
+                stream,
+                head,
+                budget
+                    .try_enter(class)
+                    .expect("the request is admitted to the process"),
+                Some(arrival),
+            )
+            .expect("the head is bound to its route");
+        let body: &[u8] = b"{}";
+        let credit = request
+            .binding()
+            .request()
+            .try_reserve(body.len())
+            .expect("the body is charged");
+        let request = request
+            .finish_input(SecureVec::from(body), credit)
+            .expect("the body is retained")
+            .begin_completion()
+            .expect("the request completes its input");
+        (request, owner)
+    }
+
+    fn arrive(
+        &self,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (CompletingPhysicalRequest, StreamOwner) {
+        self.arrive_on(&self.connection, stream, path, fields)
+    }
+
+    /// The seat whose plane owns the request's route.
+    fn seat_of(&self, request: &CompletingPhysicalRequest) -> &PortSeat {
+        let RouteTarget::Plane(target) = request.binding().route().target() else {
+            panic!("the request is on no plane route")
+        };
+        self.served
+            .ports
+            .iter()
+            .find(|seat| seat.driver.caller().same_incarnation(target.caller()))
+            .expect("the route's seat")
+    }
+}
+
+/// The slot the listener selects for the request: the one installed on the App it arrived on.
+fn slot_of(request: &CompletingPhysicalRequest) -> Arc<NativeSlot> {
+    crate::root::serve::native_slot(request.binding().app(), "listen")
+        .expect("the request's App has its data slot")
+}
+
+/// The request's route verified as `listener_native_data::prepare_for` verifies it: the route's
+/// data completion prepares on the original latch, then completes at the publication gate.
+async fn verify(
+    request: &mut CompletingPhysicalRequest,
+) -> Result<DataAuthorization, DataPreparationFailed> {
+    let binding = request.binding().clone();
+    let route = slot_of(request)
+        .data_for(&binding)
+        .expect("the route has its data completion");
+    let preparation = request
+        .begin_data_preparation()
+        .expect("the preparation latch is spent once");
+    let cx = CallCx {
+        deadline: binding.deadline().expect("the arrival deadline"),
+        request_id: binding.invocation().request_id().get(),
+        stack: Default::default(),
+        mono_ns: binding.mono_ns().expect("the arrival reading"),
+    };
+    match route.prepare(preparation, cx).await {
+        Ok(pending) => pending.complete().await,
+        Err(failed) => Err(failed),
+    }
+}
+
+impl Rig {
+    /// A request the route admits, joined to its physical arrival as the listener joins it.
+    async fn admitted(&self, stream: u64, path: &str, fields: Vec<(String, Vec<u8>)>) -> Admitted {
+        let (mut request, _owner) = self.arrive(stream, path, fields);
+        let authorization = match verify(&mut request).await {
+            Ok(authorization) => authorization,
+            Err(failed) => panic!("{path} (stream {stream}) was refused: {failed:?}"),
+        };
+        let admitted = Admitted {
+            key: authorization.key().id.clone(),
+            subject: authorization.identity().subject().to_owned(),
+            withheld: authorization.route().withheld().to_vec(),
+            ticket_record: authorization.ticket_record().map(<[u8]>::to_vec),
+        };
+        assert!(
+            request.complete(authorization).is_ok(),
+            "{path}: the authorization joins its own physical arrival"
+        );
+        admitted
+    }
+
+    /// A request the route refuses, answered by the listener's refusal writer.
+    async fn refused(
+        &self,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (DataRefused, Answer) {
+        let (mut request, _owner) = self.arrive(stream, path, fields);
+        let failed = match verify(&mut request).await {
+            Ok(_) => panic!("{path} (stream {stream}) was admitted"),
+            Err(failed) => failed,
+        };
+        let reason = failed.reason();
+        let route = slot_of(&request)
+            .data_for(request.binding())
+            .expect("the route has its data completion");
+        let seat = self.seat_of(&request).clone();
+        let Ok((response, _refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+        else {
+            panic!("{path}: a denial has its answer")
+        };
+        (reason, Answer::of(response).await)
+    }
+
+    /// The one unverified answer: 401, never a word about why.
+    async fn unverified(&self, stream: u64, path: &str, fields: Vec<(String, Vec<u8>)>) -> Answer {
+        let (reason, answer) = self.refused(stream, path, fields).await;
+        assert!(!reason.after_verification(), "{path}: {reason:?}");
+        assert_eq!(answer.status, 401, "{path}: {reason:?}");
+        answer
+    }
+
+    /// The listener's answer on core's keyed route (`/stats`): served or the one 401.
+    async fn core_key(&self, stream: u64, fields: Vec<(String, Vec<u8>)>) -> Answer {
+        let (path, _, _) = self.keyed_core();
+        let (request, _owner) = self.arrive_get(stream, &path, fields);
+        let slot = slot_of(&request);
+        let Ok(answered) = super::corekey::prepare(request, Some(slot)).await else {
+            panic!("{path}: the keyed core route answers")
+        };
+        match answered {
+            super::corekey::KeyAnswered::Served(response, _) => Answer::of(response).await,
+            super::corekey::KeyAnswered::Refused(response, _) => Answer::of(response).await,
+        }
+    }
+
+    /// The listener's answer to a path no route mounts.
+    async fn unrouted(&self, stream: u64, path: &str, fields: Vec<(String, Vec<u8>)>) -> Answer {
+        let (request, _owner) = self.arrive(stream, path, fields);
+        let slot = slot_of(&request);
+        let Ok((response, _refusal)) = super::unrouted::prepare(request, Some(slot)).await else {
+            panic!("{path}: an unrouted request is answered")
+        };
+        Answer::of(response).await
+    }
+
+    /// Core's keyed data route, as the generation declares it.
+    fn keyed_core(&self) -> (String, busbar_contract::route::RouteMethod, RouteAuth) {
+        crate::root::min3_listener_plan::core_lines(&self.handle.load(), &self.served)
+            .into_iter()
+            .find(|(_, _, auth)| *auth == RouteAuth::Key)
+            .expect("the data listener declares a keyed core route")
+    }
+
+    fn arrive_get(
+        &self,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (CompletingPhysicalRequest, StreamOwner) {
+        let (_, method, _) = self.keyed_core();
+        let arrival = Arrival::at(
+            busbar_kernel::store::monotonic_ns(),
+            Duration::from_secs(30),
+        )
+        .expect("the arrival's deadline");
+        let mut head = Head::default();
+        head.method = method.as_str().into();
+        head.target = path.into();
+        head.fields = fields;
+        let (request, owner) = self
+            .connection
+            .head(
+                stream,
+                head,
+                self.budget
+                    .try_enter(AdmissionClass::Data)
+                    .expect("the request is admitted to the process"),
+                Some(arrival),
+            )
+            .expect("the head is bound to its route");
+        let credit = request
+            .binding()
+            .request()
+            .try_reserve(0)
+            .expect("the empty body is charged");
+        let request = request
+            .finish_input(SecureVec::new(), credit)
+            .expect("the body is retained")
+            .begin_completion()
+            .expect("the request completes its input");
+        (request, owner)
+    }
+}
+
+/// OWED-095 G:129 (SECURITY-OWED row 28). At the native listener a key the Store minted resolves
+/// to itself; a revoked key is refused with the one 401; rotation admits the replacement and
+/// retires the old token; a revocation that lands between verification and the publication gate
+/// is refused at the gate; and the credential's carrier is withheld from the plane, alone.
+#[tokio::test]
+async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier_custody() {
+    let rig = Rig::new().await;
+    let nobody = rig.unverified(1, KEYED, Vec::new()).await;
+
+    let (key, token) = rig.mint("inbound-custody").await;
+    let admitted = rig.admitted(3, KEYED, bearer(&token)).await;
+    assert_eq!(admitted.key, key.id, "the minted key resolves to itself");
+    assert_eq!(
+        admitted.withheld,
+        vec![Box::<str>::from("authorization")],
+        "the credential's carrier, and only it, is withheld from the plane"
+    );
+
+    rig.gov
+        .revoke_async(&key.id, "actual inbound revoke")
+        .await
+        .expect("the application Store revokes");
+    // A rejected credential is told what any rejected credential is (RFC 6750 §3.1
+    // `invalid_token`), never which check rejected it.
+    let rejected = rejected_401();
+    assert_eq!(
+        (
+            nobody.status,
+            &nobody.body,
+            nobody.header("www-authenticate")
+        ),
+        (rejected.status, &rejected.body, Some(&b"Bearer"[..])),
+        "a caller with no credential is told the one 401 and no error"
+    );
+    assert_eq!(
+        rig.unverified(5, KEYED, bearer(&token)).await,
+        rejected,
+        "a revoked key is told what any rejected credential is told"
+    );
+
+    let (key, old) = rig.mint("inbound-rotate").await;
+    assert_eq!(rig.admitted(7, KEYED, bearer(&old)).await.key, key.id);
+    let now = busbar_kernel::store::now();
+    let new = rig
+        .gov
+        .rotate_key_outcome_async(&key.id, now + 3600)
+        .await
+        .expect("the application Store rotates")
+        .expect("the key had a credential to rotate");
+    let new = new.token.expose(&busbar_kernel::seal::lend()).clone();
+    assert_eq!(
+        rig.unverified(9, KEYED, bearer(&old)).await,
+        rejected,
+        "rotation retires the old token"
+    );
+    assert_eq!(
+        rig.admitted(11, KEYED, bearer(&new)).await.key,
+        key.id,
+        "rotation admits its replacement under the same key"
+    );
+
+    let (_, expired) = rig
+        .gov
+        .mint_signed_async(
+            NewKeySpec {
+                name: "inbound-expired".into(),
+                ..Default::default()
+            },
+            now - 60,
+            now - 3600,
+        )
+        .await
+        .expect("the application Store mints the expired key");
+    let expired = expired.expose(&busbar_kernel::seal::lend()).clone();
+    assert_eq!(rig.unverified(13, KEYED, bearer(&expired)).await, rejected);
+    assert_eq!(
+        rig.unverified(15, KEYED, bearer("bbk_not-a-key")).await,
+        rejected
+    );
+    assert_eq!(
+        rig.unverified(
+            17,
+            KEYED,
+            vec![("x-api-key".into(), new.clone().into_bytes())]
+        )
+        .await,
+        nobody,
+        "a token on a carrier the route does not read is no credential"
+    );
+
+    // Verified on the head, revoked before the gate: the gate re-judges the key as it stands.
+    let (key, token) = rig.mint("inbound-gate").await;
+    let (mut request, _owner) = rig.arrive(19, KEYED, bearer(&token));
+    let binding = request.binding().clone();
+    let route = slot_of(&request)
+        .data_for(&binding)
+        .expect("data completion");
+    let preparation = request.begin_data_preparation().expect("the latch");
+    let pending = match route
+        .prepare(
+            preparation,
+            CallCx {
+                deadline: binding.deadline().expect("deadline"),
+                request_id: binding.invocation().request_id().get(),
+                stack: Default::default(),
+                mono_ns: binding.mono_ns().expect("reading"),
+            },
+        )
+        .await
+    {
+        Ok(pending) => pending,
+        Err(failed) => panic!("the minted key verifies on the head: {failed:?}"),
+    };
+    rig.gov
+        .revoke_async(&key.id, "revoked between verification and the gate")
+        .await
+        .expect("the application Store revokes");
+    let Err(failed) = pending.complete().await else {
+        panic!("a key revoked before the gate was admitted")
+    };
+    assert!(
+        !failed.reason().after_verification(),
+        "the revoked key is refused as unverified: {:?}",
+        failed.reason()
+    );
+}
+
+/// OWED-095 G:128 (SECURITY-OWED row 27). At the native listener a ticket is spent only by the
+/// admission that verifies it at its route's desk: a ticket refused before that point (beside
+/// another credential, on a route that takes no ticket) is left unspent and still admits once
+/// alone, as its issuer; the second presentation is refused. A credential whose prefix is not a
+/// ticket prefix, or whose seal does not open, is refused and never admits.
+#[tokio::test]
+async fn actual_ticket_preflight_preserves_unspent_custody_and_invalid_prefix_refusal() {
+    let rig = Rig::new().await;
+    let nobody = rig.unverified(1, TICKETED, Vec::new()).await;
+    let (key, token) = rig.mint("ticket-issuer").await;
+
+    // Issuance is an authenticated act: the ticket is minted while the issuer's verified request
+    // on the instance is being served.
+    let (mut request, _owner) = rig.arrive(3, TICKETED, bearer(&token));
+    let authorization = match verify(&mut request).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("the issuer's key is verified on the ticket route: {failed:?}"),
+    };
+    assert_eq!(authorization.key().id, key.id);
+    let subject = authorization.identity().subject().to_owned();
+    let (ticket, _) = rig
+        .tickets
+        .mint(
+            &rig.ticket_who.caller(),
+            TicketMint {
+                subject: &subject,
+                scope: "realtime",
+                audience: TICKET_DOOR,
+                ttl_s: 60,
+                once: false,
+                prefix: "ek_",
+                record: b"session-config",
+            },
+        )
+        .await
+        .expect("a served principal mints a ticket");
+    let ticket: String = ticket.into();
+    assert!(request.complete(authorization).is_ok());
+
+    // Refused before its desk: beside another credential, and on a route that takes no ticket.
+    // Each is a presented credential that is rejected: RFC 6750 §3.1 `invalid_token`, the status
+    // and body a caller with no credential is told.
+    let rejected = rejected_401();
+    assert_eq!(
+        (
+            nobody.status,
+            &nobody.body,
+            nobody.header("www-authenticate")
+        ),
+        (rejected.status, &rejected.body, Some(&b"Bearer"[..]))
+    );
+    let mut beside = bearer(&ticket);
+    beside.extend(bearer(&token));
+    assert_eq!(rig.unverified(5, TICKETED, beside).await, rejected);
+    let keyed_nobody = rig.unverified(7, KEYED, Vec::new()).await;
+    assert_eq!(keyed_nobody, nobody);
+    assert_eq!(
+        rig.unverified(9, KEYED, bearer(&ticket)).await,
+        rejected,
+        "a ticket is no credential on a route that takes none"
+    );
+
+    // Neither spent it: alone, on its route, it admits once, as its issuer.
+    let admitted = rig.admitted(11, TICKETED, bearer(&ticket)).await;
+    assert_eq!(
+        admitted.key, key.id,
+        "the ticket runs under its issuer's key"
+    );
+    assert_eq!(admitted.subject, subject);
+    assert_eq!(
+        admitted.ticket_record.as_deref(),
+        Some(&b"session-config"[..])
+    );
+    assert_eq!(
+        rig.unverified(13, TICKETED, bearer(&ticket)).await,
+        rejected,
+        "the admission spent it"
+    );
+
+    // Invalid prefixes and forged seals are refused and admit nothing.
+    let sealed = ticket.strip_prefix("ek_").expect("the minted prefix");
+    for invalid in [
+        format!("e!_{sealed}"),
+        format!("{}{sealed}", "p".repeat(17)),
+        "ek_bbt1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        "tk_malformed".to_owned(),
+    ] {
+        assert_eq!(
+            rig.unverified(15, TICKETED, bearer(&invalid)).await,
+            rejected,
+            "{invalid:?} admits nothing"
+        );
+    }
+    // An ordinary key stays usable on the ticket route.
+    assert_eq!(rig.admitted(17, TICKETED, bearer(&token)).await.key, key.id);
+}
+
+/// OWED-095 G:130 (SECURITY-OWED row 29). A request keeps only the authority of the generation it
+/// arrived under: one verified before a reload is admitted under its own App and slot, never the
+/// next; one still pending when the reload publishes is refused at the gate; the next
+/// generation's slot refuses a binding of the old one; and a request arriving after the reload is
+/// bound to, and admitted by, the new generation alone.
+#[tokio::test]
+async fn actual_inbound_generation_keeps_only_original_request_authority() {
+    let rig = Rig::new().await;
+    let (key, token) = rig.mint("generation-holder").await;
+    let first = rig.handle.load();
+
+    let (mut admitted, _admitted_owner) = rig.arrive(1, KEYED, bearer(&token));
+    let authorization = match verify(&mut admitted).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("admitted under the first generation: {failed:?}"),
+    };
+    assert!(Arc::ptr_eq(authorization.binding().app(), &first));
+
+    let (mut pending_request, _pending_owner) = rig.arrive(3, KEYED, bearer(&token));
+    let pending_binding = pending_request.binding().clone();
+    let route = slot_of(&pending_request)
+        .data_for(&pending_binding)
+        .expect("data completion");
+    let preparation = pending_request.begin_data_preparation().expect("the latch");
+    let pending = match route
+        .prepare(
+            preparation,
+            CallCx {
+                deadline: pending_binding.deadline().expect("deadline"),
+                request_id: pending_binding.invocation().request_id().get(),
+                stack: Default::default(),
+                mono_ns: pending_binding.mono_ns().expect("reading"),
+            },
+        )
+        .await
+    {
+        Ok(pending) => pending,
+        Err(failed) => panic!("verified on the head: {failed:?}"),
+    };
+
+    let second = rig.reload().await;
+    assert!(!Arc::ptr_eq(&first, &second));
+
+    // Verified before the reload: it joins its own arrival under its own generation.
+    assert!(Arc::ptr_eq(authorization.binding().app(), &first));
+    assert!(admitted.complete(authorization).is_ok());
+
+    // Pending at the reload: the gate refuses it; it is never admitted under the next App.
+    assert!(
+        pending.complete().await.is_err(),
+        "a request pending across a reload is not admitted"
+    );
+
+    // The new generation's slot has no completion for a binding of the old one.
+    let new_slot = crate::root::serve::native_slot(&second, "listen").expect("the reload's slot");
+    assert!(new_slot.data_for(&pending_binding).is_err());
+    assert!(!Arc::ptr_eq(
+        new_slot.prepared(),
+        pending_binding.prepared()
+    ));
+
+    // After the reload a request is bound to, and admitted by, the new generation.
+    let (mut next, _next_owner) = rig.arrive(5, KEYED, bearer(&token));
+    assert!(Arc::ptr_eq(next.binding().app(), &second));
+    let authorization = match verify(&mut next).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("admitted under the second generation: {failed:?}"),
+    };
+    assert_eq!(authorization.key().id, key.id);
+    assert!(next.complete(authorization).is_ok());
+}
+
+/// OWED-095 G:131 (SECURITY-OWED row 30). A foreign binding cannot start verification: a route's
+/// completion refuses a preparation of a request bound to another route. A session cannot be
+/// reused by another: an authorization joins only its own physical arrival, and an equal stream
+/// number on another connection is not that arrival's owner. Auth withholds only its credential.
+#[tokio::test]
+async fn actual_inbound_foreign_binding_and_session_custody() {
+    let rig = Rig::new().await;
+    let (_, token) = rig.mint("foreign-binding").await;
+
+    // A preparation of a request on one route handed to another route's completion.
+    let (mut on_keyed, _keyed_owner) = rig.arrive(1, KEYED, bearer(&token));
+    let (on_ticketed, _ticketed_owner) = rig.arrive(3, TICKETED, bearer(&token));
+    let foreign_route = slot_of(&on_ticketed)
+        .data_for(on_ticketed.binding())
+        .expect("data completion");
+    assert!(
+        slot_of(&on_keyed)
+            .data_for(on_keyed.binding())
+            .is_ok_and(|own| !Arc::ptr_eq(&own, &foreign_route)),
+        "two routes have two completions"
+    );
+    let binding = on_keyed.binding().clone();
+    let preparation = on_keyed.begin_data_preparation().expect("the latch");
+    let Err(failed) = foreign_route
+        .prepare(
+            preparation,
+            CallCx {
+                deadline: binding.deadline().expect("deadline"),
+                request_id: binding.invocation().request_id().get(),
+                stack: Default::default(),
+                mono_ns: binding.mono_ns().expect("reading"),
+            },
+        )
+        .await
+    else {
+        panic!("a foreign route's completion verified the request")
+    };
+    assert_eq!(failed.reason(), DataRefused::Binding);
+
+    // Another connection's arrival on the same stream number: neither its owner nor its join.
+    let other = rig.connect();
+    let (mut mine, mine_owner) = rig.arrive(5, KEYED, bearer(&token));
+    let (theirs, theirs_owner) = rig.arrive_on(&other, 5, KEYED, bearer(&token));
+    assert!(mine.binding().owns_stream(&mine_owner));
+    assert!(!mine.binding().owns_stream(&theirs_owner));
+    assert!(!theirs.binding().owns_stream(&mine_owner));
+    let authorization = match verify(&mut mine).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("verified: {failed:?}"),
+    };
+    assert!(
+        theirs.complete(authorization).is_err(),
+        "an authorization never joins another arrival"
+    );
+
+    // Auth withholds its credential's carrier, and nothing else of the request.
+    let mut fields = bearer(&token);
+    fields.push(("x-trace".into(), b"keep".to_vec()));
+    fields.push(("cookie".into(), b"keep".to_vec()));
+    let admitted = rig.admitted(7, KEYED, fields).await;
+    assert_eq!(admitted.withheld, vec![Box::<str>::from("authorization")]);
+}
+
+/// OWED-095 G:161 (SECURITY-OWED row 32). At the native listener an unauthenticated call on an
+/// audience-bound plane is 401 with the plane's Bearer challenge naming its `resource_metadata`
+/// under core's public URL; a token minted for that audience is admitted there and on every other
+/// route (another plane, core's keyed route, a path no route mounts) is refused exactly as a key
+/// nobody issued is (RFC 6750 §3.1 `invalid_token`); a plain data-plane key is refused on the
+/// audience-bound plane with the plane's challenge and `invalid_token`.
+#[tokio::test]
+async fn an_audience_bound_token_is_confined_to_its_door_plane() {
+    let rig = Rig::new().await;
+    let nobody = rig.unverified(1, AUDIENCE_PATH, Vec::new()).await;
+    assert_eq!(
+        nobody.header("www-authenticate"),
+        Some(
+            format!(
+                "Bearer resource_metadata=\"{PUBLIC_URL}/.well-known/oauth-protected-resource/aud\""
+            )
+            .as_bytes()
+        ),
+        "the plane's challenge, written by core under its public URL"
+    );
+
+    let now = busbar_kernel::store::now();
+    let (key, bound) = rig
+        .gov
+        .mint_signed_for_audience_async(
+            NewKeySpec {
+                name: "audience-bound".into(),
+                ..Default::default()
+            },
+            now + 3600,
+            now,
+            AUDIENCE,
+        )
+        .await
+        .expect("the application Store mints the audience-bound key");
+    let bound = bound.expose(&busbar_kernel::seal::lend()).clone();
+    assert_eq!(
+        rig.admitted(3, AUDIENCE_PATH, bearer(&bound)).await.key,
+        key.id,
+        "admitted on its own plane"
+    );
+
+    // Off its plane the bound token is any rejected token: told what a key nobody issued is told
+    // (RFC 6750 §3.1 `invalid_token`), never that it is good somewhere else.
+    let rejected: Option<&[u8]> = Some(b"Bearer error=\"invalid_token\"");
+    let keyed_forged = rig.unverified(5, KEYED, bearer("bbk_not-a-key")).await;
+    assert_eq!(keyed_forged.header("www-authenticate"), rejected);
+    assert_eq!(
+        rig.unverified(7, KEYED, bearer(&bound)).await,
+        keyed_forged,
+        "a rejected credential on another plane"
+    );
+    let core_forged = rig.core_key(9, bearer("bbk_not-a-key")).await;
+    assert_eq!(core_forged.status, 401);
+    assert_eq!(core_forged.header("www-authenticate"), rejected);
+    assert_eq!(
+        rig.core_key(11, bearer(&bound)).await,
+        core_forged,
+        "a rejected credential on core's keyed route"
+    );
+    let unrouted_forged = rig.unrouted(13, UNROUTED, bearer("bbk_not-a-key")).await;
+    assert_eq!(unrouted_forged.status, 401);
+    assert_eq!(unrouted_forged.header("www-authenticate"), rejected);
+    assert_eq!(
+        rig.unrouted(15, UNROUTED, bearer(&bound)).await,
+        unrouted_forged,
+        "a rejected credential where no route is mounted"
+    );
+
+    let (plain_key, plain) = rig.mint("plain-data-key").await;
+    assert_eq!(
+        rig.admitted(17, KEYED, bearer(&plain)).await.key,
+        plain_key.id,
+        "the plain key is good on the plane bound to no audience"
+    );
+    let refused_plain = rig.unverified(19, AUDIENCE_PATH, bearer(&plain)).await;
+    assert_eq!(
+        (refused_plain.status, &refused_plain.body),
+        (nobody.status, &nobody.body),
+        "a plain key is refused on the audience-bound plane with the one 401"
+    );
+    assert_eq!(
+        refused_plain.header("www-authenticate"),
+        Some(
+            format!(
+                "Bearer error=\"invalid_token\", resource_metadata=\"{PUBLIC_URL}/.well-known/oauth-protected-resource/aud\""
+            )
+            .as_bytes()
+        ),
+        "the plane's challenge, and that the presented key was rejected"
+    );
+}
+
+/// P058B (PROOF-058 / LEDGER S-C8, the listener's half). An anonymous caller (no credential) on a
+/// principal-required route is refused with the one 401, and the listener's delivery of that
+/// refusal writes its audit count: one (listener, Authenticate, Unauthenticated, 401) count on
+/// the connection's core, and no record line (the request has no identity and opened no unit).
+/// The refusal is the listener's own (`refuse_prepared` over the route's chain), registered and
+/// delivered by `RegisteredResponse` exactly as `dispatch` delivers it; the core's count is what
+/// the audit flush writes.
+#[tokio::test]
+async fn refused_anonymous_is_counted_once_by_the_listener_on_its_core() {
+    use busbar_contract::caps::{ReasonCode, StepName};
+    use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
+    use busbar_plugin_abi::transport::{E_END, E_HEAD};
+
+    let rig = Rig::new().await;
+    let (mut request, owner) = rig.arrive(1, KEYED, Vec::new());
+    let failed = match verify(&mut request).await {
+        Ok(_) => panic!("an anonymous caller was admitted on a principal-required route"),
+        Err(failed) => failed,
+    };
+    assert_eq!(
+        failed.reason(),
+        DataRefused::Credential,
+        "the chain refuses a caller that presents no credential"
+    );
+    let listener: Box<str> = request.binding().slot().into();
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    let Ok((response, refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+    else {
+        panic!("the anonymous caller's denial has its answer")
+    };
+    assert_eq!(response.status(), 401, "the one unverified answer");
+    assert_eq!(
+        refusal.counted(),
+        Some((StepName::Authenticate, ReasonCode::Unauthenticated)),
+        "the refusal is counted as an unauthenticated request"
+    );
+    assert_eq!(refusal.unit(), None, "no unit was opened for it");
+
+    // The connection's response side, as the listener's connection owns it: its core's audit
+    // state, its registrations and its feeds, the carrier answering both.
+    let (_store, service, mut ledger, cores) =
+        crate::root::durability::response_intent_tests::rig().await;
+    let core = cores.core();
+    let connection = service
+        .connection(Arc::clone(&core))
+        .expect("the connection's response identities");
+    let (registrations, mut registered) = tokio::sync::mpsc::channel::<RegisterResponse>(1);
+    let (feeds, mut fed) = tokio::sync::mpsc::channel::<Feed>(1);
+    let carrier = tokio::spawn(async move {
+        let RegisterResponse { key, admitted } = registered
+            .recv()
+            .await
+            .expect("the refusal registers its response");
+        assert!(admitted.send(ledger.admit(key)).is_ok());
+        let mut feed = fed.recv().await.expect("the refusal is fed to the carrier");
+        let mut pieces = Vec::new();
+        while let Some(piece) = feed.pieces.recv().await {
+            pieces.push(piece.piece);
+        }
+        // The carrier is gone after the answer's last piece: its delivery is terminal.
+        drop(ledger);
+        pieces
+    });
+
+    let node = crate::root::plane_node::Node::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let Ok(registered) = super::delivery::RegisteredResponse::register(
+        &connection,
+        &registrations,
+        super::delivery::ResponseAuthority::Refused(refusal),
+        Arc::new(owner),
+        deadline,
+        &node,
+    )
+    .await
+    else {
+        panic!("the refusal registers with the listener's delivery")
+    };
+    assert!(
+        core.refusals_held().is_empty(),
+        "nothing is counted before the answer is delivered"
+    );
+    let completed = registered.send_http(response, &feeds).await;
+    assert!(completed.result.is_ok(), "the refusal is delivered whole");
+    let pieces = carrier.await.expect("the carrier ends");
+    assert_eq!(pieces.first(), Some(&E_HEAD), "the 401 head goes first");
+    assert_eq!(pieces.last(), Some(&E_END), "and the answer ends");
+
+    let held = core.refusals_held();
+    assert_eq!(held.len(), 1, "one count for the one refusal");
+    let count = &held[0];
+    assert_eq!(
+        &*count.listener, &*listener,
+        "on the listener it arrived on"
+    );
+    assert_eq!(
+        (count.step, count.reason, count.status, count.count),
+        (StepName::Authenticate, ReasonCode::Unauthenticated, 401, 1),
+        "Authenticate / Unauthenticated, answered 401, once"
+    );
+    assert_eq!(
+        core.records().held(),
+        0,
+        "a refusal with no identity is a count, not a record line"
+    );
+}
+
+/// ONE WRITE PER ANSWER, the producer's half: an answer whose pieces are all ready (here the one
+/// unverified 401: its head, its small body and its end) reaches the session as one feed with
+/// every piece already queued in it, so the session's first turn on it takes them all and writes
+/// them in one socket write (the session's half:
+/// `transport_session_tests::a_small_answer_ready_whole_leaves_in_one_socket_write`).
+#[tokio::test]
+async fn a_small_answer_ready_whole_is_fed_with_every_piece_queued() {
+    use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
+    use busbar_plugin_abi::transport::{E_BODY, E_END, E_HEAD};
+
+    let rig = Rig::new().await;
+    let (mut request, owner) = rig.arrive(1, KEYED, Vec::new());
+    let Err(failed) = verify(&mut request).await else {
+        panic!("an anonymous caller was admitted on a principal-required route")
+    };
+    let route = slot_of(&request)
+        .data_for(request.binding())
+        .expect("the route has its data completion");
+    let seat = rig.seat_of(&request).clone();
+    let Ok((response, refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+    else {
+        panic!("the anonymous caller's denial has its answer")
+    };
+
+    let (_store, service, mut ledger, cores) =
+        crate::root::durability::response_intent_tests::rig().await;
+    let connection = service
+        .connection(cores.core())
+        .expect("the connection's response identities");
+    let (registrations, mut registered) = tokio::sync::mpsc::channel::<RegisterResponse>(1);
+    let (feeds, mut fed) = tokio::sync::mpsc::channel::<Feed>(1);
+    let carrier = tokio::spawn(async move {
+        let RegisterResponse { key, admitted } = registered
+            .recv()
+            .await
+            .expect("the answer registers its response");
+        assert!(admitted.send(ledger.admit(key)).is_ok());
+        let mut feed = fed.recv().await.expect("the answer is fed to the carrier");
+        // What the session's first turn on this feed finds: the pieces queued, taken without waiting.
+        let mut queued = Vec::new();
+        while let Ok(piece) = feed.pieces.try_recv() {
+            queued.push(piece.piece);
+        }
+        while feed.pieces.recv().await.is_some() {}
+        // The carrier is gone after the answer's last piece: its delivery is terminal.
+        drop(ledger);
+        queued
+    });
+
+    let node = crate::root::plane_node::Node::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let Ok(registered) = super::delivery::RegisteredResponse::register(
+        &connection,
+        &registrations,
+        super::delivery::ResponseAuthority::Refused(refusal),
+        Arc::new(owner),
+        deadline,
+        &node,
+    )
+    .await
+    else {
+        panic!("the answer registers with the listener's delivery")
+    };
+    let completed = registered.send_http(response, &feeds).await;
+    assert!(completed.result.is_ok(), "the answer is delivered whole");
+    assert_eq!(
+        carrier.await.expect("the carrier ends"),
+        [E_HEAD, E_BODY, E_END],
+        "the answer's head, body and end are all queued when the session is given its feed"
+    );
+}
+
+/// Core's JSON refusal body, spelled out: `{"error":{"code":"<code>","message":"<message>"}}`.
+fn core_body(code: &str, message: &str) -> Vec<u8> {
+    format!("{{\"error\":{{\"code\":\"{code}\",\"message\":\"{message}\"}}}}").into_bytes()
+}
+
+fn field(name: &str, value: &[u8]) -> (String, Vec<u8>) {
+    (name.to_owned(), value.to_vec())
+}
+
+/// The one 401 to a presented credential that was rejected, on a route that declares no
+/// challenge: core's generic Bearer challenge with RFC 6750 §3.1's `error="invalid_token"`, and
+/// the status and body a caller that presented nothing is told.
+fn rejected_401() -> Answer {
+    Answer {
+        status: 401,
+        headers: vec![
+            field("content-type", b"application/json"),
+            field("www-authenticate", b"Bearer error=\"invalid_token\""),
+        ],
+        body: core_body(
+            "authentication_required",
+            busbar_kernel::auth::admission_table::TEXT_UNVERIFIED,
+        ),
+    }
+}
+
+impl Rig {
+    /// One physical arrival with `method` and an empty body.
+    fn arrive_method(
+        &self,
+        stream: u64,
+        method: &str,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (CompletingPhysicalRequest, StreamOwner) {
+        let arrival = Arrival::at(
+            busbar_kernel::store::monotonic_ns(),
+            Duration::from_secs(30),
+        )
+        .expect("the arrival's deadline");
+        let mut head = Head::default();
+        head.method = method.into();
+        head.target = path.into();
+        head.fields = fields;
+        let (request, owner) = self
+            .connection
+            .head(
+                stream,
+                head,
+                self.budget
+                    .try_enter(AdmissionClass::Data)
+                    .expect("the request is admitted to the process"),
+                Some(arrival),
+            )
+            .expect("the head is bound to its route");
+        let credit = request
+            .binding()
+            .request()
+            .try_reserve(0)
+            .expect("the empty body is charged");
+        let request = request
+            .finish_input(SecureVec::new(), credit)
+            .expect("the body is retained")
+            .begin_completion()
+            .expect("the request completes its input");
+        (request, owner)
+    }
+
+    /// The listener's answer to a request no route matched (no path, or no method of its path).
+    async fn unrouted_as(
+        &self,
+        stream: u64,
+        method: &str,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> Answer {
+        let (request, _owner) = self.arrive_method(stream, method, path, fields);
+        assert!(
+            matches!(request.binding().route().target(), RouteTarget::Unrouted),
+            "{method} {path}: bound to no route"
+        );
+        let slot = slot_of(&request);
+        let Ok((response, _refusal)) = super::unrouted::prepare(request, Some(slot)).await else {
+            panic!("{method} {path}: an unrouted request is answered")
+        };
+        Answer::of(response).await
+    }
+
+    /// A request whose body went over the cap, answered as `dispatch::input_refused` answers a
+    /// principal route's: its chain judges the head; a denial is that denial, and a verified
+    /// caller's preparation is refused with the input's row.
+    async fn over_cap(
+        &self,
+        stream: u64,
+        path: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> (
+        DataRefused,
+        axum::response::Response,
+        busbar_kernel::inbound::native::PhysicalRefusal,
+        Arc<busbar_kernel::inbound::native::RequestBinding>,
+        StreamOwner,
+    ) {
+        use busbar_kernel::auth::admission_table::Refusal;
+        let (mut request, owner) = self.arrive(stream, path, fields);
+        let binding = request.binding().clone();
+        let route = slot_of(&request)
+            .data_for(&binding)
+            .expect("the route has its data completion");
+        let preparation = request.begin_data_preparation().expect("the latch");
+        let failed = match route
+            .prepare(
+                preparation,
+                CallCx {
+                    deadline: binding.deadline().expect("deadline"),
+                    request_id: binding.invocation().request_id().get(),
+                    stack: Default::default(),
+                    mono_ns: binding.mono_ns().expect("reading"),
+                },
+            )
+            .await
+        {
+            Ok(pending) => pending.refuse_input(Refusal::BodyTooLarge),
+            Err(failed) => failed,
+        };
+        let reason = failed.reason();
+        let seat = self.seat_of(&request).clone();
+        let Ok((response, refusal)) = super::data::refuse_prepared(request, failed, &route, &seat)
+        else {
+            panic!("{path}: an over-cap request has its answer")
+        };
+        (reason, response, refusal, binding, owner)
+    }
+}
+
+/// Delivers one refusal through the listener's delivery exactly as `dispatch` does and returns
+/// the counts the connection's core then holds, as (listener, step, reason, status, count), and
+/// the number of record lines it holds.
+async fn delivered_counts(
+    response: axum::response::Response,
+    refusal: busbar_kernel::inbound::native::PhysicalRefusal,
+    owner: StreamOwner,
+) -> (
+    Vec<(
+        Box<str>,
+        busbar_contract::caps::StepName,
+        busbar_contract::caps::ReasonCode,
+        u16,
+        u64,
+    )>,
+    usize,
+) {
+    use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
+    use busbar_plugin_abi::transport::{E_END, E_HEAD};
+
+    let (_store, service, mut ledger, cores) =
+        crate::root::durability::response_intent_tests::rig().await;
+    let core = cores.core();
+    let connection = service
+        .connection(Arc::clone(&core))
+        .expect("the connection's response identities");
+    let (registrations, mut registered) = tokio::sync::mpsc::channel::<RegisterResponse>(1);
+    let (feeds, mut fed) = tokio::sync::mpsc::channel::<Feed>(1);
+    let carrier = tokio::spawn(async move {
+        let RegisterResponse { key, admitted } = registered
+            .recv()
+            .await
+            .expect("the refusal registers its response");
+        assert!(admitted.send(ledger.admit(key)).is_ok());
+        let mut feed = fed.recv().await.expect("the refusal is fed to the carrier");
+        let mut pieces = Vec::new();
+        while let Some(piece) = feed.pieces.recv().await {
+            pieces.push(piece.piece);
+        }
+        drop(ledger);
+        pieces
+    });
+    let node = crate::root::plane_node::Node::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let Ok(registered) = super::delivery::RegisteredResponse::register(
+        &connection,
+        &registrations,
+        super::delivery::ResponseAuthority::Refused(refusal),
+        Arc::new(owner),
+        deadline,
+        &node,
+    )
+    .await
+    else {
+        panic!("the refusal registers with the listener's delivery")
+    };
+    assert!(
+        core.refusals_held().is_empty(),
+        "nothing is counted before the answer is delivered"
+    );
+    let completed = registered.send_http(response, &feeds).await;
+    assert!(completed.result.is_ok(), "the refusal is delivered whole");
+    let pieces = carrier.await.expect("the carrier ends");
+    assert_eq!(pieces.first(), Some(&E_HEAD));
+    assert_eq!(pieces.last(), Some(&E_END));
+    let counts = core
+        .refusals_held()
+        .into_iter()
+        .map(|count| {
+            (
+                count.listener.clone(),
+                count.step,
+                count.reason,
+                count.status,
+                count.count,
+            )
+        })
+        .collect();
+    (counts, core.records().held())
+}
+
+/// OWED-095 G:132 (SECURITY-OWED row 31). The native listener's refusals answer core's exact
+/// bytes: 405 with `Allow` (and 404) only to a verified caller, the one 401 to anyone else; 413
+/// for a verified caller's body over the cap, the one 401 for an unverified one; and on the
+/// audience-bound plane the 401 carries its protected-resource metadata challenge. RFC 6750
+/// §3.1: the challenge to a caller that presented a credential which was rejected carries
+/// `error="invalid_token"`, and the challenge to a caller that presented none carries no `error`;
+/// the status and body are the same either way. A refused request is retired at its refusal (its
+/// binding is never live again) and its delivery writes exactly one count to the real sink, the
+/// connection's core, and no record line.
+#[tokio::test]
+async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real_sink_events() {
+    use busbar_contract::caps::{ReasonCode, StepName};
+    use busbar_kernel::auth::admission_table::{
+        TEXT_NO_ROUTE, TEXT_TOO_LARGE, TEXT_UNVERIFIED, TEXT_WRONG_METHOD,
+    };
+
+    let rig = Rig::new().await;
+    let (_, token) = rig.mint("refusal-bytes").await;
+    let json = || field("content-type", b"application/json");
+    let one_401 = Answer {
+        status: 401,
+        headers: vec![json(), field("www-authenticate", b"Bearer")],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+    let rejected_401 = Answer {
+        status: 401,
+        headers: vec![
+            json(),
+            field("www-authenticate", b"Bearer error=\"invalid_token\""),
+        ],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+
+    // 405: the path is mounted for POST only. A verified caller is told, with `Allow`.
+    assert_eq!(
+        rig.unrouted_as(1, "GET", KEYED, bearer(&token)).await,
+        Answer {
+            status: 405,
+            headers: vec![json(), field("allow", b"POST")],
+            body: core_body("method_not_allowed", TEXT_WRONG_METHOD),
+        },
+        "a verified caller's wrong method: core's 405 bytes"
+    );
+    assert_eq!(rig.unrouted_as(3, "GET", KEYED, Vec::new()).await, one_401);
+    assert_eq!(
+        rig.unrouted_as(5, "GET", KEYED, bearer("bbk_not-a-key"))
+            .await,
+        rejected_401,
+        "an unverified caller learns nothing of the route's methods, only that its token was \
+         rejected"
+    );
+    // 404: the same rule for a path no route has.
+    assert_eq!(
+        rig.unrouted_as(7, "POST", UNROUTED, bearer(&token)).await,
+        Answer {
+            status: 404,
+            headers: vec![json()],
+            body: core_body("not_found", TEXT_NO_ROUTE),
+        }
+    );
+    assert_eq!(
+        rig.unrouted_as(9, "POST", UNROUTED, Vec::new()).await,
+        one_401
+    );
+
+    // 413: a verified caller's body over the cap; the route's plane cannot render the record, so
+    // core's plain rendering of the row is what is written.
+    let (reason, response, refusal, binding, _owner) =
+        rig.over_cap(11, KEYED, bearer(&token)).await;
+    assert_eq!(reason, DataRefused::TooLarge);
+    assert!(
+        binding.check_live().is_err(),
+        "the refused request is retired at its refusal"
+    );
+    assert_eq!(
+        refusal.counted(),
+        Some((StepName::Decode, ReasonCode::BodyTooLarge))
+    );
+    assert_eq!(refusal.unit(), None, "no unit was opened for it");
+    assert_eq!(
+        Answer::of(response).await,
+        Answer {
+            status: 413,
+            headers: vec![field("content-type", b"text/plain; charset=utf-8")],
+            body: TEXT_TOO_LARGE.as_bytes().to_vec(),
+        }
+    );
+    drop(refusal);
+    let (reason, response, _refusal, _binding, _owner) = rig.over_cap(13, KEYED, Vec::new()).await;
+    assert_eq!(reason, DataRefused::Credential);
+    assert_eq!(
+        Answer::of(response).await,
+        one_401,
+        "an unverified caller's oversized body is the one 401, not 413"
+    );
+
+    // Protected-resource metadata: the audience-bound plane's 401 keeps its `resource_metadata`
+    // whatever is presented; a presented credential it rejects (a key nobody issued, a key minted
+    // for no audience) is also told `error="invalid_token"`.
+    let metadata_401 = Answer {
+        status: 401,
+        headers: vec![
+            json(),
+            field(
+                "www-authenticate",
+                format!(
+                    "Bearer resource_metadata=\"{PUBLIC_URL}/.well-known/oauth-protected-resource/aud\""
+                )
+                .as_bytes(),
+            ),
+        ],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+    let metadata_rejected_401 = Answer {
+        status: 401,
+        headers: vec![
+            json(),
+            field(
+                "www-authenticate",
+                format!(
+                    "Bearer error=\"invalid_token\", resource_metadata=\"{PUBLIC_URL}/.well-known/oauth-protected-resource/aud\""
+                )
+                .as_bytes(),
+            ),
+        ],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+    for (stream, fields, expected) in [
+        (15, Vec::new(), &metadata_401),
+        (17, bearer("bbk_not-a-key"), &metadata_rejected_401),
+        (19, bearer(&token), &metadata_rejected_401),
+    ] {
+        assert_eq!(
+            &rig.unverified(stream, AUDIENCE_PATH, fields).await,
+            expected
+        );
+    }
+    let (reason, response, _refusal, _binding, _owner) =
+        rig.over_cap(21, AUDIENCE_PATH, Vec::new()).await;
+    assert_eq!(reason, DataRefused::Credential);
+    assert_eq!(Answer::of(response).await, metadata_401);
+
+    // The real sink: one delivered refusal is one count on the connection's core, and the
+    // retired request writes nothing more.
+    let (_, response, refusal, binding, owner) = rig.over_cap(23, KEYED, bearer(&token)).await;
+    let listener: Box<str> = binding.slot().into();
+    let (counts, records) = delivered_counts(response, refusal, owner).await;
+    assert_eq!(
+        counts,
+        vec![(listener, StepName::Decode, ReasonCode::BodyTooLarge, 413, 1)],
+        "one count for the one refusal, on the listener it arrived on"
+    );
+    assert_eq!(records, 0, "a refusal with no unit is a count, not a line");
+    assert!(
+        binding.check_live().is_err(),
+        "the delivered refusal's request stays retired"
+    );
+}
+
+// ----------------------------------------------------------------------------------------------
+// THE TERMINAL BOOK AT THE NATIVE ENTRY (OWED-095 G:122, G:123, G:124; cut-root/TESTS.tsv:577-579).
+//
+// `Node::install_native` is the one place a native data unit enters the node's terminal book. Each
+// case drives it with an allocation the rig's keyed route really authorized (the Store minted the
+// key, the slot's data completion verified it, the physical arrival joined it), on a node bound to
+// the application Store's money book as the boot binds it (`boot::book`, `bind_book`,
+// `bind_native_notary`), with the serving generation's billing (`min3_candidate::native_served`).
+// The node's terminal book is funded from its own process accounts, separate from the requests'
+// budget, so every byte either side holds is read exactly.
+
+/// Set in the child process a terminal-book case re-executes itself in ([`in_own_process`]).
+const TERMINAL_CHILD: &str = "BUSBAR_TERMINAL_BOOK_CASE_CHILD";
+/// What the child prints once its case returned: a child that ran no case never prints it.
+const TERMINAL_WITNESS: &str = "terminal-book case: exercised";
+/// How long one case's child may run, its rig included.
+const TERMINAL_CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Each case binds the application Store's money book (`boot::book`), and a process binds it once
+/// (its rate-card Store is bound once per process). So the case re-executes itself, alone, in a
+/// child process (`--exact` on the test thread's name, [`TERMINAL_CHILD`] set) and judges the
+/// child here: it must exit successfully within [`TERMINAL_CHILD_TIMEOUT`] and print
+/// [`TERMINAL_WITNESS`]. Returns `true` in the child, which runs the case.
+fn in_own_process() -> bool {
+    if std::env::var_os(TERMINAL_CHILD).is_some() {
+        return true;
+    }
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let name = std::thread::current()
+        .name()
+        .expect("the test runner names the case's thread")
+        .to_owned();
+    let mut child = Child(
+        std::process::Command::new(std::env::current_exe().expect("the test binary's path"))
+            .args(["--exact", &name, "--nocapture"])
+            .env(TERMINAL_CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the case in its own process"),
+    );
+    // Drained as it is written, so a talkative child never blocks on a full pipe.
+    let mut stdout = child.0.stdout.take().expect("the case child's output");
+    let output = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = String::new();
+        let _ = stdout.read_to_string(&mut output);
+        output
+    });
+    let until = std::time::Instant::now() + TERMINAL_CHILD_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.0.try_wait().expect("poll the case child") {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "the case child timed out"
+        );
+        std::thread::park_timeout(Duration::from_millis(5));
+    };
+    let output = output.join().expect("read the case child's output");
+    assert!(
+        status.success(),
+        "the case child failed: {status}: {output}"
+    );
+    assert!(
+        output.contains(TERMINAL_WITNESS),
+        "the case child did not complete its case: {output}"
+    );
+    false
+}
+
+/// The bytes of the node accounts' Data class (`with_limits(_, NODE_BYTES, NODE_OPERATOR)`).
+const NODE_BYTES: u32 = 1 << 22;
+const NODE_OPERATOR: u32 = 1 << 21;
+const NODE_DATA: usize = (NODE_BYTES - NODE_OPERATOR) as usize;
+
+/// The node a served generation posts native units to and the generation's billing.
+///
+/// Built in the boot's order: the book first (its boot publication advances the deployment's
+/// generation, ADMIN-API-1.6 6.1), then the listener's slot assembled over the generation the
+/// book published (`main` installs the native slots only after `boot_app` bound the book). A slot
+/// assembled before the book carries the old generation's chain epoch, and the DATA gate refuses
+/// every request on it (DECISIONS-LOG, MONEY-KEY-POLICY).
+struct Installer {
+    node: Arc<crate::root::plane_node::Node>,
+    post: Arc<crate::root::plane_node::NodeEndPost>,
+    billing: busbar_kernel::plane_driver::port_billing::PortBilling,
+    /// The process accounts the node's terminal book is funded from.
+    storage: Arc<ProcessAdmission>,
+    _book: crate::root::durability::NodeBook,
+}
+
+impl Installer {
+    /// [`Self::booked`], then the rig's slot assembled again over the generation the book
+    /// published, as the boot assembles its native slots after the book.
+    async fn new(rig: &Rig, node: crate::root::plane_node::Node) -> Self {
+        let installer = Self::booked(rig, node).await;
+        rig.reload().await;
+        installer
+    }
+
+    /// `node`'s terminal book is funded from fresh process accounts (when it has a book at all) and
+    /// it is bound to the application Store's money book before any unit enters, as at boot. The
+    /// rig's slot is left as it was assembled, before the book.
+    async fn booked(rig: &Rig, node: crate::root::plane_node::Node) -> Self {
+        use crate::root::test_plugins as plugins;
+        let module = plugins::native_manifest(
+            "store",
+            &plugins::application_store_library(),
+            plugins::FIXTURE_PUBLISHER,
+        )
+        .name;
+        let app = rig.handle.load();
+        let book = crate::root::boot::book(&app, &module)
+            .await
+            .expect("the application Store binds the money book");
+        let storage = ProcessAdmission::with_limits(64, NODE_BYTES, NODE_OPERATOR);
+        let node = Arc::new(node);
+        if node.dial_storage().is_some() {
+            node.rebind_terminal_storage(&storage);
+        }
+        node.bind_book(Arc::clone(&book.durability));
+        node.bind_native_notary()
+            .expect("bind the native audit notary to the money book");
+        // As at boot, after the node is bound: the audit notary signs the money book, so the
+        // book's original chain is ready for native entries.
+        let audit = book
+            .audit
+            .as_ref()
+            .expect("the application Store's money book carries its audit services");
+        let gov = Arc::downgrade(&rig.gov);
+        let floor = Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
+            as crate::root::durability::notary::FloorHints;
+        assert!(
+            audit.start_notary(
+                busbar_kernel::config::sections::DEFAULT_AUDIT_SEAL_EVERY_MS,
+                busbar_kernel::governance::drain::DrainClock::new(
+                    busbar_kernel::governance::drain::DRAIN_TIMEOUT,
+                ),
+                Some(floor),
+                Arc::clone(&book.durability),
+            ),
+            "the audit notary starts on the money book"
+        );
+        let post = Arc::new(crate::root::plane_node::NodeEndPost::new(Arc::clone(&node)));
+        let money = Arc::new(busbar_kernel::plane_driver::PlaneMoney::new(
+            Arc::clone(&rig.gov),
+            Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::EndPost>,
+        ));
+        node.bind_native_money(&money);
+        let billing = busbar_kernel::plane_driver::port_billing::PortBilling::new(
+            money,
+            Arc::clone(&rig.gov),
+            node.kernel_and_keys().1,
+            Arc::new(busbar_kernel::plane_driver::CoreAudit),
+        )
+        .with_journal(Arc::clone(&post) as Arc<dyn busbar_kernel::plane_driver::HookJournal>);
+        Self {
+            node,
+            post,
+            billing,
+            storage,
+            _book: book,
+        }
+    }
+
+    /// Everything the node holds for native units: terminal entries, native entries, in-flight
+    /// owners, open records-to-be, and the bytes its process accounts lend (total, Data).
+    fn held(&self) -> (usize, usize, usize, usize, (usize, usize)) {
+        (
+            self.node.terminal_pending(),
+            self.node.native_pending(),
+            self.node.inflight.len(),
+            self.post.open_units(),
+            self.storage.used(),
+        )
+    }
+}
+
+/// One request on the keyed route, authorized by the Store-minted `token` and registered as the
+/// listener registers it (`listener_native_data`), with the stream owner and the plane's classes.
+struct Authorized {
+    allocation: busbar_kernel::auth::native_data::NativeDataAllocation,
+    stream: Arc<StreamOwner>,
+    classes: Arc<[String]>,
+}
+
+async fn authorized(
+    connection: &PhysicalConnection,
+    budget: &Arc<ProcessAdmission>,
+    class: AdmissionClass,
+    stream: u64,
+    token: &str,
+    rig: &Rig,
+) -> Authorized {
+    let (mut request, owner) =
+        Rig::arrive_classed(connection, budget, class, stream, KEYED, bearer(token));
+    let authorization = match verify(&mut request).await {
+        Ok(authorization) => authorization,
+        Err(failed) => panic!("the keyed route refused stream {stream}: {failed:?}"),
+    };
+    let classes = rig.seat_of(&request).driver.usage_classes();
+    let authorized = request
+        .complete(authorization)
+        .unwrap_or_else(|_| panic!("stream {stream}: the authorization joins its arrival"));
+    let allocation = busbar_kernel::auth::native_data::NativeDataAllocation::register(authorized)
+        .unwrap_or_else(|refused| panic!("stream {stream}: the allocation registers: {refused:?}"))
+        .with_downgrades(Arc::clone(&rig.gov));
+    Authorized {
+        allocation,
+        stream: Arc::new(owner),
+        classes,
+    }
+}
+
+impl Authorized {
+    fn install(
+        &mut self,
+        installer: &Installer,
+    ) -> Result<
+        crate::root::plane_node::NativeNodeHandle,
+        (
+            InputError,
+            Option<crate::root::plane_node::NativeNodeHandle>,
+        ),
+    > {
+        installer
+            .node
+            .install_native(
+                &mut self.allocation,
+                Arc::clone(&self.stream),
+                Arc::clone(&installer.post),
+                &installer.billing,
+                Arc::clone(&self.classes),
+            )
+            .map(|(handle, _unit, _ordinary)| handle)
+    }
+}
+
+/// An Operator-class listener on the rig's same slot, its connection and its request budget: the
+/// dedicated operator listener's class, assigned by boot assembly, never by the request.
+fn operator_door(rig: &Rig) -> (PhysicalListener, PhysicalConnection, Arc<ProcessAdmission>) {
+    let listener = PhysicalListener::new(
+        Arc::clone(&rig.handle),
+        "listen".into(),
+        Arc::clone(&rig.transport),
+        AdmissionClass::Operator,
+        Arc::new(|app, name| {
+            crate::root::serve::native_slot(app, name).map(|slot| slot.prepared().clone())
+        }),
+    )
+    .expect("the operator listener selects the installed slot");
+    let budget = ProcessAdmission::with_limits(64, 1 << 22, 1 << 21);
+    let connection = listener.connect(
+        AcceptedConnection::capture(
+            &budget.connection_storage(AdmissionClass::Operator),
+            "192.0.2.1",
+            "192.0.2.2",
+            "http/1.1",
+            &[],
+        )
+        .expect("the operator connection facts are captured"),
+    );
+    (listener, connection, budget)
+}
+
+/// OWED-095 G:122 (cut-root/TESTS.tsv:577). A native unit enters the terminal book under its
+/// request's admission class: a Data request's entry is charged to the node's Data account and to
+/// nothing else. An entry the book refuses (its Data partition full) leaves nothing behind: no
+/// terminal or native entry, no in-flight owner, no open record-to-be, not one byte more on the
+/// node's accounts and not one byte more on the request's own budget (the receipt credit and the
+/// ordinary terminal slot reserved before the entry are returned).
+#[tokio::test]
+async fn reservation_uses_the_request_class_and_unwinds_before_effects() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("terminal-class").await;
+    let mut first = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    let mut refused = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &rig,
+    )
+    .await;
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "nothing entered yet"
+    );
+    let _entered = match first.install(&installer) {
+        Ok(handle) => handle,
+        Err((error, _)) => panic!("an authorized Data unit enters the book: {error:?}"),
+    };
+    let (pending, native, inflight, open, (total, data)) = installer.held();
+    assert_eq!(
+        (pending, native, inflight, open),
+        (1, 1, 1, 1),
+        "one entry, one owner, one record-to-be"
+    );
+    assert!(
+        data > 0,
+        "the Data unit's entry is charged to the node's Data account"
+    );
+    assert_eq!(
+        total, data,
+        "a Data unit's entry is charged to no Operator byte"
+    );
+
+    // Fill the node's Data partition: the next Data entry cannot be backed.
+    let _full = installer
+        .storage
+        .connection_storage(AdmissionClass::Data)
+        .try_reserve(NODE_DATA - data)
+        .expect("the rest of the node's Data account is held");
+    let before = installer.held();
+    let request_before = rig.budget.used();
+    match refused.install(&installer) {
+        Ok(_) => panic!("a Data entry the full partition cannot back is admitted"),
+        Err((error, handle)) => {
+            assert!(
+                matches!(error, InputError::Capacity),
+                "refused for capacity: {error:?}"
+            );
+            assert!(
+                handle.is_none(),
+                "a refused entry leaves no handle to a book entry"
+            );
+        }
+    }
+    assert_eq!(
+        installer.held(),
+        before,
+        "the refused entry leaves the node exactly as it was"
+    );
+    assert_eq!(
+        rig.budget.used(),
+        request_before,
+        "the refused entry returns every byte it reserved from its request"
+    );
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// OWED-095 G:123 (cut-root/TESTS.tsv:578). On a node with no bound terminal book (production's
+/// node before the boot binds its terminal storage), `install_native` refuses an authorized native
+/// unit with `Invalid`, before any effect: no entry, no in-flight owner, no record-to-be, and every
+/// byte reserved from the request returned. The same node, once its terminal storage is bound,
+/// admits the next authorized unit: the refusal was the unbound book's, not another gate's.
+#[tokio::test]
+async fn unbound_terminal_storage_refuses_before_effects() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(
+        &rig,
+        crate::root::plane_node::Node::without_terminal_storage(),
+    )
+    .await;
+    let (_, token) = rig.mint("terminal-unbound").await;
+    let mut unit = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    let mut next = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &rig,
+    )
+    .await;
+    assert!(
+        installer.node.dial_storage().is_none(),
+        "the node has no terminal book"
+    );
+    let request_before = rig.budget.used();
+    match unit.install(&installer) {
+        Ok(_) => panic!("a node with no terminal book admits a native unit"),
+        Err((error, handle)) => {
+            assert!(
+                matches!(error, InputError::Invalid),
+                "refused as invalid: {error:?}"
+            );
+            assert!(handle.is_none(), "no entry was made");
+        }
+    }
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "nothing entered, nothing is owned or open"
+    );
+    assert_eq!(
+        rig.budget.used(),
+        request_before,
+        "every byte reserved from the request is returned"
+    );
+
+    installer.node.rebind_terminal_storage(&installer.storage);
+    assert!(
+        next.install(&installer).is_ok(),
+        "with its terminal storage bound the same node admits the next unit"
+    );
+    assert_eq!(installer.node.terminal_pending(), 1);
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// OWED-095 G:124 (cut-root/TESTS.tsv:579). With the node's Data storage saturated,
+/// `install_native` refuses a Data unit (Capacity, nothing entered) and still admits an Operator
+/// unit: the Operator reserve is the operator's, never lent to Data.
+#[tokio::test]
+async fn saturated_data_terminal_storage_keeps_operator_reservations() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("terminal-saturated").await;
+    let mut data = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    let (_listener, connection, budget) = operator_door(&rig);
+    let mut operator = authorized(
+        &connection,
+        &budget,
+        AdmissionClass::Operator,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    let _full = installer
+        .storage
+        .connection_storage(AdmissionClass::Data)
+        .try_reserve(NODE_DATA)
+        .expect("the node's whole Data account is held");
+    let saturated = installer.held();
+
+    match data.install(&installer) {
+        Ok(_) => panic!("a Data unit enters a saturated Data partition"),
+        Err((error, handle)) => {
+            assert!(
+                matches!(error, InputError::Capacity),
+                "refused for capacity: {error:?}"
+            );
+            assert!(handle.is_none(), "no entry was made");
+        }
+    }
+    assert_eq!(
+        installer.held(),
+        saturated,
+        "the refused Data unit leaves nothing"
+    );
+
+    if let Err((error, _)) = operator.install(&installer) {
+        panic!("an Operator unit keeps its reserve while Data is saturated: {error:?}");
+    }
+    let (pending, native, _, _, (total, data_bytes)) = installer.held();
+    assert_eq!(
+        (pending, native),
+        (1, 1),
+        "the Operator unit entered the book"
+    );
+    assert_eq!(data_bytes, NODE_DATA, "no Data byte moved");
+    assert!(
+        total > saturated.4 .0,
+        "the Operator unit's entry is charged to the Operator reserve"
+    );
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// OWED-095 P095-24 F:121 (cut-root/TESTS.tsv:390), MONEY. A unit's terminal custody (its original
+/// receipt credit and its ordinary terminal slot) is funded from its own request before the
+/// monetary gate. With the request's storage exhausted, `install_native` refuses an authorized Data
+/// unit with `Capacity` before a session attaches: no handle, no book entry, no in-flight owner, no
+/// record-to-be, no money unit on the bound seam, no governed-admission hold, and every byte of the
+/// request's budget exactly where it was. Once the request's storage is returned, the same node
+/// admits the next authorized unit: the refusal was the unfunded custody's, not another gate's.
+#[tokio::test]
+async fn exhausted_terminal_storage_refuses_before_session_attachment() {
+    if !in_own_process() {
+        return;
+    }
+    /// The rig's request budget (`Rig::new`: `with_limits(64, 1 << 22, 0)`), every byte Data's.
+    const REQUEST_BYTES: usize = 1 << 22;
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("terminal-exhausted").await;
+    let mut unit = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        &token,
+        &rig,
+    )
+    .await;
+    let arrived = rig.budget.used();
+    assert_eq!(arrived.0, arrived.1, "every request byte is Data's");
+    // Exhaust the request's own storage: the custody it would fund has no byte left.
+    let exhausted = unit
+        .allocation
+        .request()
+        .try_reserve(REQUEST_BYTES - arrived.0)
+        .expect("the rest of the request's budget is held");
+    assert_eq!(
+        rig.budget.used(),
+        (REQUEST_BYTES, REQUEST_BYTES),
+        "the request's budget is exhausted"
+    );
+    assert!(
+        unit.allocation.request().try_reserve(1).is_err(),
+        "not one more byte can be reserved for the request"
+    );
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "nothing entered yet"
+    );
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "no money unit yet"
+    );
+    assert_eq!(rig.gov.admissions().live(), 0, "no governed hold yet");
+
+    match unit.install(&installer) {
+        Ok(_) => panic!("unfunded terminal custody admitted a native unit"),
+        Err((error, handle)) => {
+            assert!(
+                matches!(error, InputError::Capacity),
+                "refused for capacity: {error:?}"
+            );
+            assert!(
+                handle.is_none(),
+                "a refused unit leaves no handle a session could attach to"
+            );
+        }
+    }
+    assert_eq!(
+        installer.held(),
+        (0, 0, 0, 0, (0, 0)),
+        "no terminal or native entry, no in-flight owner, no record-to-be, no node byte"
+    );
+    assert_eq!(installer.node.native_pending(), 0, "native_pending 0");
+    assert_eq!(
+        installer.node.native_open_unit_count(),
+        0,
+        "no money unit opened on the bound seam"
+    );
+    assert_eq!(rig.gov.admissions().live(), 0, "no governed-admission hold");
+    assert_eq!(
+        rig.budget.used(),
+        (REQUEST_BYTES, REQUEST_BYTES),
+        "the refusal kept no byte and returned every byte it reserved"
+    );
+
+    drop(exhausted);
+    assert_eq!(
+        rig.budget.used(),
+        arrived,
+        "the held rest of the request's budget is returned exactly"
+    );
+    let mut next = authorized(
+        &rig.connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        &token,
+        &rig,
+    )
+    .await;
+    if let Err((error, _)) = next.install(&installer) {
+        panic!("with its request's storage free the same node admits the next unit: {error:?}");
+    }
+    assert_eq!(installer.node.terminal_pending(), 1);
+    assert_eq!(installer.node.native_pending(), 1);
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// MONEY-KEY-POLICY (NEEDS 1064), MONEY. Binding the money book keeps a core-signed key's
+/// standing. The book's boot publication advances the deployment's generation, so a listener slot
+/// assembled before the book (its chain on the old generation's epoch) is refused at the DATA gate;
+/// the key still verifies and stands under the application Store's governance, and the slot
+/// assembled over the published generation, as the boot assembles it, admits the same token.
+#[tokio::test]
+async fn binding_the_book_keeps_key_standing_and_a_slot_assembled_after_it_admits_the_key() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let (key, token) = rig.mint("book-standing").await;
+    let generation = || {
+        rig.handle
+            .load()
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+    };
+    let before = generation();
+    let _installer = Installer::booked(&rig, crate::root::plane_node::Node::new()).await;
+    let published = generation();
+    assert!(
+        published > before,
+        "the book's boot publication advances the generation: {before} -> {published}"
+    );
+    let standing = rig
+        .gov
+        .verify_token_authority(&token, busbar_kernel::store::now(), None)
+        .expect("the key verifies and stands once the book is bound");
+    assert_eq!(standing.original_key().id, key.id);
+
+    let (mut stale, _stale_owner) = rig.arrive(1, KEYED, bearer(&token));
+    assert!(
+        verify(&mut stale).await.is_err(),
+        "a slot assembled before the book is on the old generation and admits nothing"
+    );
+
+    rig.reload().await;
+    let admitted = rig.admitted(3, KEYED, bearer(&token)).await;
+    assert_eq!(
+        admitted.key, key.id,
+        "the slot assembled after the book admits the key"
+    );
+    println!("{TERMINAL_WITNESS}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// THE NATIVE AUTH IMAGES (OWED-095 P095-14 G:178 and G:180; TESTLIBS-SIGV4-MINT)
+//
+// Two separately built MIN-3 auth products are dropped in exactly as production admits them (the
+// image through the loader's `admit`, from the libraries `scripts/test-libs.sh` builds at the
+// product pins: the `sigv4` row, `BUSBAR_TEST_AUTH_SIGV4_CDYLIB`, and the `oauth` row,
+// `BUSBAR_TEST_AUTH_OAUTH_CDYLIB`) and opened through the real registry. Core's judgement is what
+// is under test: the kernel's own chain, the Store's own credential custody and the deployment's
+// one destination guard; neither plugin holds a rule of its own. An unset variable fails the
+// test, never skips it.
+// ---------------------------------------------------------------------------------------------
+mod native_images {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use busbar_kernel::auth::native_chain::{
+        AuthInstance, NativeChain, NativePreparedAnswer, OpenedAuth,
+    };
+    use busbar_kernel::host_services::DestJudge;
+    use busbar_kernel::plane_grants::KeyRefresh;
+    use busbar_plugin_abi::host_side::caller::{Caller as NeedCaller, InstanceLimits};
+    use busbar_plugin_abi::host_side::needs::{
+        ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
+    };
+    use busbar_plugin_abi::types::{Bytes, Pair, Str};
+    use busbar_plugin_loader::instance::{
+        Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
+    };
+    use busbar_ports::auth::{AuthIn, AuthPort};
+
+    use super::*;
+
+    /// The variables `scripts/test-libs.sh` exports for the two dropped-in images.
+    const SIGV4_IMAGE: &str = "BUSBAR_TEST_AUTH_SIGV4_CDYLIB";
+    const OAUTH_IMAGE: &str = "BUSBAR_TEST_AUTH_OAUTH_CDYLIB";
+    /// The identities the images' stamps state: the plugin scope the test trust admits them under.
+    const SIGV4: &str = "busbar-auth-sigv4";
+    const OAUTH: &str = "busbar-auth-oauth";
+
+    /// Every Need denied: neither image makes one at the calls these tests make (the sigv4 open
+    /// and verify touch no network, record or secret; oauth is only asked what it declares).
+    struct DeniedNeeds;
+
+    impl Needs for DeniedNeeds {
+        async fn open(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _n: OpenNeed<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn starttls(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _c: ConnId,
+            _tls: TlsMode<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn write(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _c: ConnId,
+            _bytes: &[u8],
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn read(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _c: ConnId,
+            _max: u32,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn close(&self, _cx: &NeedCaller<'_>, _c: ConnId, _reusable: bool) {}
+        async fn fetch(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _n: FetchNeed<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn secret(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _handle: u32,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn record(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _n: RecordNeed<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        async fn directory(
+            &self,
+            _cx: &NeedCaller<'_>,
+            _n: DirNeed<'_>,
+            _res: &mut NeedOut<'_>,
+        ) -> Result<(), NeedErr> {
+            Err(NeedErr::Denied)
+        }
+        fn release(&self, _cx: &NeedCaller<'_>) {}
+    }
+
+    /// The settings hold no reference paths that resolve.
+    struct NoRefs;
+
+    impl busbar_ports::binder::RefSource for NoRefs {
+        fn resolve<'a>(
+            &'a self,
+            _: u64,
+            _: u32,
+            _: u32,
+            _: &'a busbar_contract::secret_ref::SecretRef,
+        ) -> BoxFut<'a, Option<busbar_contract::secure::SecureVec>> {
+            Box::pin(std::future::ready(None))
+        }
+    }
+
+    /// The registry over the dropped-in image `variable` names, admitted as production admits it. A
+    /// missing library is the job's set-up failure, never a skipped test.
+    fn admitted(variable: &str, identity: &str, former_names: &[&str]) -> Registry {
+        let path = std::env::var_os(variable).unwrap_or_else(|| {
+            panic!("{variable} names no library: provision it with scripts/test-libs.sh")
+        });
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("read the image {}: {e}", path.to_string_lossy()));
+        let process = crate::root::boot::images::process()
+            .unwrap_or_else(|e| panic!("the process resources: {e}"));
+        let manifest = busbar_plugin_loader::test_host::test_manifest(&bytes, former_names)
+            .expect("the image carries one stamp");
+        let image = busbar_plugin_loader::test_host::admit_bytes(&bytes, &manifest, identity)
+            .expect("the dropped-in image admits");
+        assert_eq!(image.identity(), identity, "the image is the named product");
+        let mut images = ImagesBuilder::new(
+            &busbar_plugin_abi::host_side::HOST,
+            Arc::clone(process.slots()),
+            Ceilings::DEFAULT,
+        );
+        images.admit(image).expect("the image is described");
+        let binder: Arc<dyn busbar_kernel::plugin_config::ConfigBinder> =
+            Arc::new(busbar_kernel::plugin_config::Binder::new(
+                Arc::new(busbar_contract::secret_ref::Sugars::default()),
+                Vec::new(),
+            ));
+        Registry::new(images.finish(), binder, Arc::clone(process.ids()))
+    }
+
+    fn spec<'a>(identity: &'a str, name: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
+        InstanceSpec {
+            purpose: OpenPurpose::Canonical,
+            identity,
+            name,
+            config_json: config,
+            limits: InstanceLimits::default(),
+            public_url: None,
+            caller_upstreams: &[],
+            store_migration: None,
+        }
+    }
+
+    // ---- the AWS4 signer: independent of the production one (RFC 2104 over core's SHA-256) ----
+
+    /// The request clock every case states, and the date it signs under (the AWS test-suite instant).
+    const NOW: u64 = 1_440_938_160;
+    const AMZDATE: &str = "20150830T123600Z";
+    const DATESTAMP: &str = "20150830";
+    const HOST: &str = "svc.us-east-1.amazonaws.com";
+    const PATH: &str = "/model/vendor.model/converse";
+
+    fn hmac(key: &[u8], message: &[u8]) -> [u8; 32] {
+        busbar_contract::crypto::HmacSha256Key::new(key)
+            .expect("a usable key")
+            .sign(message)
+    }
+
+    /// The head lines of a POST of `body` to [`PATH`] signed by `secret` as `akid`, declaring the payload
+    /// hash `declared` (the body's own unless a case says otherwise).
+    fn signed_lines(
+        akid: &str,
+        secret: &str,
+        body: &[u8],
+        declared: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let payload = declared.map_or_else(
+            || hex::encode(busbar_contract::crypto::sha256(body)),
+            str::to_owned,
+        );
+        let names = "host;x-amz-content-sha256;x-amz-date";
+        let canonical_headers =
+            format!("host:{HOST}\nx-amz-content-sha256:{payload}\nx-amz-date:{AMZDATE}\n");
+        let request = format!("POST\n{PATH}\n\n{canonical_headers}\n{names}\n{payload}");
+        let request_hash = hex::encode(busbar_contract::crypto::sha256(request.as_bytes()));
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n{AMZDATE}\n{DATESTAMP}/us-east-1/svc/aws4_request\n{request_hash}"
+        );
+        let date = hmac(format!("AWS4{secret}").as_bytes(), DATESTAMP.as_bytes());
+        let region = hmac(&date, b"us-east-1");
+        let service = hmac(&region, b"svc");
+        let key = hmac(&service, b"aws4_request");
+        let signature = hex::encode(hmac(&key, to_sign.as_bytes()));
+        vec![
+            (
+                "authorization".to_owned(),
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={akid}/{DATESTAMP}/us-east-1/svc/aws4_request, \
+                     SignedHeaders={names}, Signature={signature}"
+                ),
+            ),
+            ("host".to_owned(), HOST.to_owned()),
+            ("x-amz-content-sha256".to_owned(), payload),
+            ("x-amz-date".to_owned(), AMZDATE.to_owned()),
+        ]
+    }
+
+    /// What the chain made of one request: the verified subject, or the one refusal.
+    #[derive(Debug)]
+    enum Judged {
+        Admitted(String),
+        Refused,
+        NotMine,
+    }
+
+    /// The request as core snapshots it for a verifier (the head's lines and the body as received).
+    fn snapshot(
+        view: &AuthIn<'_>,
+    ) -> Arc<busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot> {
+        use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+        use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+        let process = ProcessAdmission::new(2);
+        let request = process
+            .try_enter(AdmissionClass::Operator)
+            .expect("the request is admitted");
+        ChargedRequestSnapshot::capture(
+            SnapshotInput {
+                method: view.method,
+                path: view.path,
+                query: view.query,
+                query_present: !view.query.is_empty(),
+                authority: view.authority,
+                headers: view.headers.iter().map(|p| (p.name.get(), p.value.get())),
+                peer: view.peer,
+                tls_peer_cert: view.tls_peer_cert,
+                body: view.body,
+                now_s: view.now_s,
+            },
+            &request,
+        )
+        .expect("the request is charged")
+    }
+
+    /// What the chain makes of one request, through the preparation loop the data routes run.
+    async fn judged(chain: &Arc<NativeChain>, lines: &[(String, String)], body: &[u8]) -> Judged {
+        let pairs: Vec<Pair<'_>> = lines
+            .iter()
+            .map(|(name, value)| Pair {
+                name: Str::new(name),
+                value: Bytes::new(value.as_bytes()),
+            })
+            .collect();
+        let request = snapshot(&AuthIn {
+            method: "POST",
+            path: PATH,
+            query: "",
+            authority: HOST,
+            headers: &pairs,
+            peer: "203.0.113.9:4000",
+            tls_peer_cert: &[],
+            body,
+            now_s: NOW,
+        });
+        let cx = CallCx {
+            deadline: Instant::now() + Duration::from_secs(30),
+            request_id: 1,
+            stack: Default::default(),
+            mono_ns: 0,
+        };
+        match chain.prepare_snapshot(cx, request).await {
+            Ok(NativePreparedAnswer::Identity(prepared)) => {
+                Judged::Admitted(prepared.identity().subject().to_owned())
+            }
+            Ok(NativePreparedAnswer::NotMine) => Judged::NotMine,
+            Ok(NativePreparedAnswer::Rejected | NativePreparedAnswer::Held) => Judged::Refused,
+            Err(error) => panic!("the chain could not answer: {error:?}"),
+        }
+    }
+
+    fn refused(end: &Judged) -> bool {
+        matches!(end, Judged::Refused)
+    }
+    /// OWED-095 G:178 (SECURITY-OWED row 35), on the native path. AWS4-HMAC-SHA256 is verified by the
+    /// dropped-in sigv4 image opened as a native auth instance, over the credential the application
+    /// Store issued and holds (core looks it up; the image never sees a secret it was not handed for
+    /// that id): no identity is admitted from a signed head whose body does not prove out, a signature
+    /// by any other secret or for an id core never issued is refused, a credential the operator did
+    /// not grant to this verifier is no credential, and a revoked credential is refused the next
+    /// time, whatever the signature says.
+    #[tokio::test]
+    async fn actual_signed_reader_preserves_credential_body_gate_and_revocation_custody() {
+        let base = crate::root::min3_auth::tests::physical_app().await;
+        let gov = base
+            .governance
+            .clone()
+            .expect("the application Store governs keys");
+        let registry = admitted(SIGV4_IMAGE, SIGV4, &["sigv4"]);
+        let needs = Arc::new(DeniedNeeds);
+        let refs: Arc<dyn busbar_ports::binder::RefSource> = Arc::new(NoRefs);
+        let config = spec(SIGV4, "sigv4", b"{}");
+        let prepared = registry.reserve(&config).expect("the instance reserves");
+        let who = Namespace {
+            plugin: Arc::from(prepared.identity()),
+            name: Arc::from(prepared.name()),
+            instance: prepared.id(),
+            slot: prepared.slot(),
+        };
+        let opening = registry
+            .open_auth_reserved_with_metadata(prepared, &needs, &refs)
+            .await
+            .unwrap_or_else(|e| panic!("the sigv4 image opens as a native auth instance: {e:?}"));
+        assert_eq!(
+            opening.port.issued_kind(),
+            Some("sigv4"),
+            "the image states the credential kind it verifies"
+        );
+        let opened = |who: &Namespace| OpenedAuth {
+            who: who.clone(),
+            port: Arc::clone(&opening.port),
+            methods: opening.methods,
+            limits: opening.limits,
+            out_of_process: false,
+        };
+        let instance = Arc::new(AuthInstance {
+            opened: opened(&who),
+            keys: Arc::new(KeyRefresh::new(Duration::from_secs(30))),
+            holds: Box::default(),
+        });
+        let records =
+            || async { Arc::new(StoreRecords::new(crate::root::real_store::core().await)) };
+        let granted = busbar_kernel::config::min3::Min3Config {
+            issued_kinds: BTreeMap::from([(
+                Box::<str>::from("sigv4"),
+                BTreeSet::from([Box::<str>::from("sigv4")]),
+            )]),
+            ..Default::default()
+        };
+        let chain_under = |owners| {
+            Arc::new(
+                NativeChain::data(7, vec![Arc::clone(&instance)], Arc::new(owners))
+                    .expect("the chain assembles over the opened instance"),
+            )
+        };
+        let chain = chain_under(
+            crate::root::min3_admin_auth::owners(&base, &granted, &[opened(&who)], records().await)
+                .expect("the Store-backed credential owners resolve the grant"),
+        );
+        // The same verifier with no grant: core lends it no credential.
+        let ungranted = chain_under(
+            crate::root::min3_admin_auth::owners(
+                &base,
+                &busbar_kernel::config::min3::Min3Config::default(),
+                &[opened(&who)],
+                records().await,
+            )
+            .expect("the Store-backed owners with no grant"),
+        );
+
+        let now = busbar_kernel::store::now();
+        let shape = busbar_contract::auth_calls::IssuedShape {
+            id_prefix: "AKIA".into(),
+            id_len: 20,
+            id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+            secret_len: 40,
+            secret_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+                .into(),
+        };
+        let (key, _bearer, akid, secret) = gov
+            .mint_signed_with_credential_async(
+                NewKeySpec {
+                    name: "actual inbound signed reader".into(),
+                    ..Default::default()
+                },
+                now + 3600,
+                now,
+                "sigv4",
+                &shape,
+            )
+            .await
+            .expect("the application Store issues an encrypted recoverable credential");
+        let secret = secret.expose(&busbar_kernel::seal::lend()).clone();
+        let body = b"hello";
+
+        // The signed request, body proven: the verifier admits the AccessKeyId as the subject.
+        let lines = signed_lines(&akid, &secret, body, None);
+        match judged(&chain, &lines, body).await {
+            Judged::Admitted(subject) => {
+                assert_eq!(subject, akid, "the verified subject is the issued id");
+            }
+            other => panic!("the signed request with its own body was not admitted: {other:?}"),
+        }
+
+        // No identity from a signed head before its body proves out: a body other than the one the
+        // head states (a replaced, an empty, an extended one) admits nobody.
+        for other in [&b"hellO"[..], &b""[..], &b"hello!"[..]] {
+            let end = judged(&chain, &lines, other).await;
+            assert!(
+                refused(&end),
+                "a body that is not the signed one is refused: {end:?}"
+            );
+        }
+        // A head that declares no body proof at all admits nobody.
+        let unsigned = signed_lines(&akid, &secret, body, Some("UNSIGNED-PAYLOAD"));
+        let end = judged(&chain, &unsigned, body).await;
+        assert!(refused(&end), "an unbound payload is refused: {end:?}");
+
+        // Another secret, and an id core never issued, admit nobody.
+        let forged = signed_lines(
+            &akid,
+            "not/the+secret0000000000000000000000000000",
+            body,
+            None,
+        );
+        let end = judged(&chain, &forged, body).await;
+        assert!(refused(&end), "a forged signature: {end:?}");
+        let stranger = signed_lines("AKIAUNKNOWN0000000000", &secret, body, None);
+        let end = judged(&chain, &stranger, body).await;
+        assert!(refused(&end), "an id nobody issued: {end:?}");
+
+        // A verifier the operator granted no issued kind is lent no credential, so a perfect
+        // signature by the real secret still admits nobody.
+        let end = judged(&ungranted, &lines, body).await;
+        assert!(refused(&end), "no grant, no credential lent: {end:?}");
+        assert!(
+            !format!("{end:?}").contains(&secret),
+            "a refusal carries no credential"
+        );
+
+        // Revocation takes effect at the next judgement.
+        gov.revoke_async(&key.id, "actual signed reader revoke")
+            .await
+            .expect("the application Store revokes");
+        let end = judged(&chain, &lines, body).await;
+        assert!(
+            refused(&end),
+            "a revoked signed credential is refused: {end:?}"
+        );
+    }
+
+    /// OWED-095 G:180 (SECURITY-OWED row 38), on the native path. The mint need an auth image declares
+    /// (the oauth product's token endpoint, read from the dropped-in image's own `check`) is a FETCH
+    /// in the provider class, judged by the deployment's one destination guard: a private token
+    /// endpoint is refused `DEST_INTERNAL` (the provider's own host is no global grant, and the class
+    /// is neither open-web nor loopback-allowed, which 1.5.5's plaintext mint to a private endpoint
+    /// would have needed), and cloud metadata is refused whatever the endpoint is called.
+    #[tokio::test]
+    async fn every_linked_auth_plugins_outbound_need_is_refused_without_selected_route_authority() {
+        use busbar_contract::conn::codes::{
+            EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_PROVIDER,
+        };
+        use busbar_contract::services::codes::{DEST_INTERNAL, DEST_METADATA};
+
+        let registry = admitted(OAUTH_IMAGE, OAUTH, &["oauth"]);
+        let config = br#"{"style":"oauth-client-credentials","credential":{"module":"env","settings":{"name":"OAUTH_CLIENT"}},"settings":{"token_url":"https://token.internal/token","scope":"read"}}"#;
+        let declared = registry
+            .check_endpoints(&spec(OAUTH, "oauth", config))
+            .await
+            .unwrap_or_else(|e| panic!("the oauth image's check answers: {e:?}"));
+        assert!(
+            !declared.is_empty(),
+            "the oauth image declares its token endpoint (the mint need), so this cell proves one"
+        );
+
+        let strict = crate::root::connector::guard_for(&busbar_kernel::config::Destinations {
+            block_private_addresses: true,
+            ..Default::default()
+        })
+        .expect("the owner-default guard");
+        let private = vec!["10.0.0.5".parse::<std::net::IpAddr>().unwrap()];
+        let imds = vec!["169.254.169.254".parse::<std::net::IpAddr>().unwrap()];
+        for (n, need) in declared.iter().enumerate() {
+            let class = (need.flags >> 16) & 0xF;
+            let host = need
+                .dest
+                .split("://")
+                .last()
+                .and_then(|rest| rest.split(['/', ':']).next())
+                .expect("the declared destination names a host");
+            assert_eq!(
+                need.op,
+                busbar_plugin_abi::need::op::FETCH,
+                "need {n} ({host}) is a token-endpoint fetch"
+            );
+            assert_eq!(
+                class, EGRESS_PROVIDER,
+                "need {n} ({host}) is judged in the provider class"
+            );
+            assert!(
+                ![EGRESS_OPEN_WEB, EGRESS_LOOPBACK_ALLOWED].contains(&class),
+                "need {n}: the mint is neither open-web nor loopback-allowed"
+            );
+            assert_eq!(
+                strict
+                    .judge_answer(host, &private, class)
+                    .err()
+                    .map(|refused| refused.verdict),
+                Some(DEST_INTERNAL),
+                "need {n} ({host}): a private token endpoint with no allow entry is refused"
+            );
+            assert_eq!(
+                strict
+                    .judge_answer(host, &imds, class)
+                    .err()
+                    .map(|refused| refused.verdict),
+                Some(DEST_METADATA),
+                "need {n} ({host}): metadata is refused whatever the endpoint is called"
+            );
+        }
+    }
+}

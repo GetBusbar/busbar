@@ -260,19 +260,17 @@ fn a_dest_binds_with_its_defaults_and_keep_is_bounded() {
 #[test]
 fn a_trust_path_holds_pem_or_refuses() {
     let b = binder("unused");
-    let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    let root = anchor::made("Bound Root", anchor::Kind::Ca, anchor::IN_FORCE);
+    let pem = root.pem.as_str();
     let cfg = json!({"ca_cert_pem": pem});
     let out = read(
         &b.bind(6, &bytes(&cfg), &[], &["/ca_cert_pem"], &[], &[])
             .expect("binds"),
     );
     assert_eq!(out, json!({"ca_cert_pem": {"$trust": 1}}));
-    let anchor = b.trust(6, 1).expect("bound");
-    assert_eq!(anchor.der.len(), 1);
-    assert_eq!(
-        anchor.sha256,
-        busbar_contract::crypto::sha256(&anchor.der[0])
-    );
+    let bound = b.trust(6, 1).expect("bound");
+    assert_eq!(bound.der, vec![root.der.clone()]);
+    assert_eq!(bound.sha256, busbar_contract::crypto::sha256(&bound.der[0]));
     let back = read(&b.unbind_refs(6, &bytes(&out)).expect("unbinds"));
     assert_eq!(back, cfg);
     let bad = json!({"ca_cert_pem": "not a pem"});
@@ -494,4 +492,195 @@ fn committed_reads_each_ref_digest_and_a_failed_successor_changes_nothing() {
     assert_eq!(b.committed(9), None, "an unknown instance");
     b.unbind(3);
     assert_eq!(b.committed(3), None);
+}
+
+/// Real certificates for the trust-anchor rule: each with its own subject name (so no two share an issuer name by
+/// accident), self-signed unless an issuer is given.
+mod anchor {
+    use busbar_contract::crypto::testing::rcgen;
+
+    /// A validity window in force today.
+    pub(super) const IN_FORCE: ((i32, u8, u8), (i32, u8, u8)) = ((2020, 1, 1), (2045, 1, 1));
+
+    pub enum Kind {
+        /// `CA:TRUE`, no keyUsage.
+        Ca,
+        /// `CA:TRUE` whose keyUsage is `digitalSignature` only (no `keyCertSign`).
+        CaThatCannotSignCertificates,
+        /// `CA:FALSE`.
+        Leaf,
+    }
+
+    pub struct Made {
+        pub pem: String,
+        pub der: Vec<u8>,
+        pub key_pem: String,
+        params: rcgen::CertificateParams,
+        key: rcgen::KeyPair,
+    }
+
+    fn params(
+        name: &str,
+        kind: &Kind,
+        (from, to): ((i32, u8, u8), (i32, u8, u8)),
+    ) -> rcgen::CertificateParams {
+        let mut params =
+            rcgen::CertificateParams::new(vec![name.to_owned()]).expect("certificate parameters");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        params.is_ca = match kind {
+            Kind::Ca | Kind::CaThatCannotSignCertificates => {
+                rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained)
+            }
+            Kind::Leaf => rcgen::IsCa::ExplicitNoCa,
+        };
+        if matches!(kind, Kind::CaThatCannotSignCertificates) {
+            params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        }
+        params.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
+        params.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
+        params
+    }
+
+    /// A self-signed certificate for `name`.
+    pub fn made(name: &str, kind: Kind, window: ((i32, u8, u8), (i32, u8, u8))) -> Made {
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let params = params(name, &kind, window);
+        let cert = params.self_signed(&key).expect("the certificate");
+        Made {
+            pem: cert.pem(),
+            der: cert.der().to_vec(),
+            key_pem: key.serialize_pem(),
+            params,
+            key,
+        }
+    }
+
+    /// A `CA:FALSE` certificate for `name` that `ca` issued.
+    pub(super) fn issued_by(ca: Made, name: &str) -> Made {
+        let key = rcgen::KeyPair::generate().expect("a key");
+        let params = params(name, &Kind::Leaf, IN_FORCE);
+        let issuer = rcgen::Issuer::new(ca.params, ca.key);
+        let cert = params
+            .signed_by(&key, &issuer)
+            .expect("the issued certificate");
+        Made {
+            pem: cert.pem(),
+            der: cert.der().to_vec(),
+            key_pem: key.serialize_pem(),
+            params,
+            key,
+        }
+    }
+}
+
+/// P095-13 (manager ruling on the P066 finding): A TRUST ANCHOR IS JUDGED WHEN THE CONFIGURATION IS READ, NOT FIRST
+/// AT THE DIAL. A D_TRUST_PATH value that decodes as a CERTIFICATE section but cannot serve as a root (its body is
+/// not a certificate; a leaf another CA issued; a CA expired or not yet valid; a CA whose keyUsage cannot sign
+/// certificates; a bundle that also carries a private key) is refused at its position by the boot's binder and by
+/// the apply's candidate bind on the running generation's binder (nothing of the candidate held, the running anchor
+/// untouched), and an upstream's `tls.trust` read by the same rule is refused in words that repeat no key material.
+/// A CA, and a self-signed certificate as its own root (docs/mcp.md "A self-signed upstream"), are anchors.
+#[test]
+fn a_decodable_but_unusable_certificate_is_refused_as_a_trust_anchor_at_boot_and_at_apply() {
+    use anchor::{issued_by, made, Kind, IN_FORCE};
+    let at = "/ca_cert_pem";
+    let bind = |b: &Binder, instance: u64, pem: &str| {
+        b.bind(
+            instance,
+            &bytes(&json!({"ca_cert_pem": pem})),
+            &[],
+            &[at],
+            &[],
+            &[],
+        )
+    };
+
+    let root = made("Usable Root", Kind::Ca, IN_FORCE);
+    let own_root = made("tools.internal", Kind::Leaf, IN_FORCE);
+    let running = binder("unused");
+    bind(&running, 1, root.pem.as_str()).expect("a CA is an anchor");
+    bind(&running, 2, own_root.pem.as_str()).expect("a self-signed certificate is its own root");
+    assert_eq!(
+        running.trust(2, 1).expect("held").der,
+        vec![own_root.der.clone()]
+    );
+    for usable in [root.pem.as_str(), own_root.pem.as_str()] {
+        crate::plugin_config::upstream_anchor(usable).expect("an upstream's tls.trust takes it");
+    }
+    let held = running.trust(1, 1).expect("the running anchor").sha256;
+
+    let bundled = made("Bundled Root", Kind::Ca, IN_FORCE);
+    let unusable = [
+        (
+            "a CERTIFICATE section whose body is not a certificate",
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".to_owned(),
+            String::new(),
+        ),
+        (
+            "a leaf another CA issued",
+            issued_by(made("Issuing Root", Kind::Ca, IN_FORCE), "server.internal").pem,
+            String::new(),
+        ),
+        (
+            "an expired CA",
+            made("Old Root", Kind::Ca, ((2000, 1, 1), (2010, 1, 1))).pem,
+            String::new(),
+        ),
+        (
+            "a CA not yet valid",
+            made("Future Root", Kind::Ca, ((2090, 1, 1), (2095, 1, 1))).pem,
+            String::new(),
+        ),
+        (
+            "a CA whose keyUsage cannot sign certificates",
+            made("No Cert Sign", Kind::CaThatCannotSignCertificates, IN_FORCE).pem,
+            String::new(),
+        ),
+        (
+            "a CA bundled with a private key",
+            format!("{}{}", bundled.pem, bundled.key_pem),
+            bundled.key_pem.clone(),
+        ),
+    ];
+    for (n, (what, pem, key_pem)) in (10_u64..).zip(&unusable) {
+        let pem = pem.as_str();
+        assert!(
+            matches!(
+                bind(&binder("unused"), 1, pem),
+                Err(BindError::BadPem { pointer }) if &*pointer == at
+            ),
+            "{what}: refused at boot, at its position"
+        );
+        assert!(
+            matches!(
+                bind(&running, n, pem),
+                Err(BindError::BadPem { pointer }) if &*pointer == at
+            ),
+            "{what}: the apply's candidate is refused, at its position"
+        );
+        assert!(
+            running.trust(n, 1).is_none(),
+            "{what}: nothing of the refused candidate is held"
+        );
+        assert_eq!(
+            running
+                .trust(1, 1)
+                .expect("the running anchor stays")
+                .sha256,
+            held,
+            "{what}: the running anchor is untouched"
+        );
+        let why = crate::plugin_config::upstream_anchor(pem)
+            .err()
+            .unwrap_or_else(|| panic!("{what}: an upstream's tls.trust refuses it"));
+        assert!(!why.contains("PRIVATE KEY"), "{what}: {why}");
+        if let Some(body) = key_pem.lines().nth(1) {
+            assert!(
+                !why.contains(body),
+                "{what}: the refusal repeats no key material"
+            );
+        }
+    }
 }

@@ -189,7 +189,47 @@ fn field_named_secret_ref(code: &str) -> Option<String> {
         return None;
     }
 
-    ty.contains("SecretRef").then(|| name.to_string())
+    names_secret_ref_type(ty).then(|| name.to_string())
+}
+
+/// The one type whose name starts with `SecretRef` but holds no reference: a secret source's
+/// value-free refusal (`busbar_contract::secret::SecretRefused { error_kind, text }`).
+const NOT_A_SECRET_REF: &str = "SecretRefused";
+
+/// Whether `ty` mentions `SecretRef` anywhere (bare, in a path, a generic or a longer name) once
+/// every whole [`NOT_A_SECRET_REF`] identifier is set aside.
+fn names_secret_ref_type(ty: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut rest = String::with_capacity(ty.len());
+    let mut at = 0;
+    for (start, word) in ty.match_indices(NOT_A_SECRET_REF) {
+        let end = start + word.len();
+        if start >= at && !ty[end..].starts_with(ident) {
+            rest.push_str(&ty[at..start]);
+            rest.push(' ');
+            at = end;
+        }
+    }
+    rest.push_str(&ty[at..]);
+    rest.contains("SecretRef")
+}
+
+#[test]
+fn only_the_value_free_refusal_type_is_set_aside() {
+    for ty in [
+        " SecretRef,",
+        " Option<SecretRef>,",
+        " crate::config::SecretRef,",
+        " BTreeMap<String, SecretRef>,",
+        " MySecretRef,",
+        " SecretRefusedHolder<SecretRef>,",
+        " (SecretRefused, SecretRef)",
+    ] {
+        assert!(names_secret_ref_type(ty), "{ty}");
+    }
+    assert!(!names_secret_ref_type(
+        " Option<busbar_contract::secret::SecretRefused>,"
+    ));
 }
 
 fn read_between(path: &Path, from: &str, to: &str) -> String {
@@ -323,7 +363,6 @@ fn unreferenced_identity_provider_token_is_enumerated_but_not_resolved_by_valida
     let yaml = r#"
 listen: "127.0.0.1:8080"
 providers: {}
-models: {}
 identity-providers:
   oracle-keys:
     module: keys
@@ -357,7 +396,6 @@ auth:
     let yaml = r#"
 listen: "127.0.0.1:8080"
 providers: {}
-models: {}
 identity-providers:
   OPERATOR:
     module: OPERATOR
@@ -392,35 +430,45 @@ auth:
     );
 }
 
+/// KR-I9: the OAuth confidential-client secret is the auth instance's own settings secret, never a
+/// core key. Written under `browser_login:` it is REFUSED at parse, naming the key, so it can never
+/// be silently skipped by validation (the original defect); under `settings:` core resolves it as a
+/// plugin-declared secret slot.
 #[test]
-fn browser_login_client_secret_is_enumerated() {
+fn browser_login_client_secret_is_refused_never_skipped() {
     let yaml = r#"
 listen: "127.0.0.1:8080"
 public_url: "https://busbar.example.com"
 providers: {}
-models: {}
 identity-providers:
   corp-oidc:
     module: oidc
     browser_login:
-      client_id: busbar-web
       client_secret: { module: fixture-source, settings: { slot: BUSBAR_TEST_OIDC_CLIENT_SECRET } }
 auth:
   chain: []
 "#;
+    let err = busbar_contract::yaml::from_str::<crate::config::DeployCfg>(yaml)
+        .expect_err("a client_secret under browser_login is not a core key");
+    assert!(
+        err.to_string().contains("client_secret"),
+        "the refusal names the key: {err}"
+    );
+    let moved = yaml.replace(
+        "    browser_login:\n      client_secret:",
+        "    browser_login: {}\n    settings:\n      client_secret:",
+    );
     let deploy: crate::config::DeployCfg =
-        busbar_contract::yaml::from_str(yaml).expect("the fixture DeployCfg yaml must parse");
+        busbar_contract::yaml::from_str(&moved).expect("the moved fixture DeployCfg must parse");
     let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new())
         .expect("the fixture config must resolve");
-
     let paths: Vec<String> = super::secret_refs(&cfg)
         .into_iter()
         .map(|(p, _)| p)
         .collect();
     assert!(
-        paths.contains(&"identity-providers.corp-oidc.browser_login.client_secret".to_string()),
-        "secret_refs did not enumerate the OAuth confidential-client secret; --validate would \
-         report `ok: config valid` for a config whose client_secret cannot resolve. Got: {paths:?}"
+        paths.iter().all(|p| !p.contains("browser_login")),
+        "browser_login holds no secret: {paths:?}"
     );
 }
 
@@ -435,7 +483,6 @@ providers:
     api_key: { module: fixture-source, settings: { slot: BUSBAR_TEST_HOSTED_KEY } }
   local:
     api_key: none
-models: {}
 tls:
   cert: { module: fixture-source, settings: { slot: /run/secrets/cert.pem } }
   key: { module: fixture-source, settings: { slot: /run/secrets/key.pem } }
@@ -449,9 +496,7 @@ identity-providers:
     token: { module: fixture-source, settings: { slot: BUSBAR_TEST_ADMIN_TOKEN } }
   corp-oidc:
     module: oidc
-    browser_login:
-      client_id: busbar-web
-      client_secret: { module: fixture-source, settings: { slot: BUSBAR_TEST_OIDC_CLIENT_SECRET } }
+    browser_login: {}
 auth:
   chain: [keys]
   admin_auth: [OPERATOR]

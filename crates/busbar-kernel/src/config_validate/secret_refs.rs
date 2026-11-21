@@ -10,7 +10,7 @@ use busbar_contract::plugin_rows::PluginRows;
 /// module-existence check in `registry_refusal_with` (deferred until the plugin registry exists)
 /// both walk this list, so a new secret-bearing field is covered by both the moment it is added here.
 ///
-/// Every secret-bearing config field must be visited by credential validation. A missing reference must fail validation before runtime, including `identity-providers.<name>.browser_login.client_secret`, which the core presents during confidential-client code-to-token exchange. Exhaustive typed traversal prevents a field from being silently skipped by a hand-maintained path list.
+/// Every secret-bearing config field must be visited by credential validation. A missing reference must fail validation before runtime. Exhaustive typed traversal prevents a field from being silently skipped by a hand-maintained path list.
 ///
 ///
 ///
@@ -24,8 +24,8 @@ use busbar_contract::plugin_rows::PluginRows;
 /// 1. A NEW FIELD ON A TYPE ALREADY WALKED HERE is a COMPILE ERROR. Every struct below is taken
 ///    apart with an EXHAUSTIVE destructure and no `..`, the idiom already used by
 ///    `RootSettings::is_empty` and `config::patch`. Adding a field to `RootCfg`, `TlsCfg`,
-///    `AuthCfg`, `AuthChainEntry`, `AuthMethodCfg`, `BrowserLoginCfg`, `IdentityProviderCfg`
-///    or `ResolvedProvider` fails to build with `E0027 pattern does not mention field` until somebody has
+///    `AuthCfg`, `AuthChainEntry`, `IdentityProviderCfg` or
+///    `ResolvedProvider` fails to build with `E0027 pattern does not mention field` until somebody has
 ///    decided, here, whether it carries a secret.
 /// 2. A NEW SECRET-BEARING TYPE is a TEST failure. The compiler cannot help with a `SecretRef`
 ///    added to a struct this function never destructures, so
@@ -189,13 +189,13 @@ fn walk_secret_refs_with_boot_token<'a>(
         listen: _,
         listen_explicit: _,
         public_url: _,
+        log: _,
         admin_listen: _,
         admin_auth: _,
         global_hooks: _,
 
         groups: _,
         rate_card: _,
-        per_request_fee: _,
         plane_fees: _,
         limits: _,
         blocked_metadata_hosts: _,
@@ -204,7 +204,6 @@ fn walk_secret_refs_with_boot_token<'a>(
         guard: _,
         outbound_tls: _,
         proxy_resolution: _,
-        upstream_credentials: _,
 
         plane_sections: _,
 
@@ -213,9 +212,6 @@ fn walk_secret_refs_with_boot_token<'a>(
         hooks: _,
         export: _,
         export_defs: _,
-
-        models: _,
-        pools: _,
 
         endpoint_resources: _,
 
@@ -229,10 +225,9 @@ fn walk_secret_refs_with_boot_token<'a>(
 
     let mut refs: Vec<(String, &crate::config::SecretRef)> = Vec::new();
 
-    if let Some(crate::oauth_as::seam::CheckedAsBlock {
+    if let Some(crate::config::CheckedIssuance {
         block: _,
         secret_refs,
-        admin_origin: _,
     }) = oauth_as
     {
         refs.extend(secret_refs.iter().map(|(path, key)| (path.clone(), key)));
@@ -261,7 +256,7 @@ fn walk_secret_refs_with_boot_token<'a>(
     for (name, def) in identity_providers {
         let crate::config::IdentityProviderCfg {
             token,
-            browser_login,
+            browser_login: _,
             module: _,
             max_admin_scope: _,
             settings: _,
@@ -273,23 +268,19 @@ fn walk_secret_refs_with_boot_token<'a>(
         if let (Some(tok), TokenRefs::Every) = (token, tokens) {
             refs.push((format!("identity-providers.{name}.token"), tok));
         }
-        push_browser_login_refs(
-            &mut refs,
-            &format!("identity-providers.{name}"),
-            browser_login.as_ref(),
-        );
     }
 
     if let Some(auth) = auth {
         let crate::config::AuthCfg {
             verdict_cache: _,
+            one_time_tokens: _,
             outbound: _,
             unknown_key_refresh_s: _,
             require_if_match: _,
             signing_key,
             chain,
             admin_auth,
-            methods,
+            methods: _,
 
             role_bindings: _,
 
@@ -321,18 +312,6 @@ fn walk_secret_refs_with_boot_token<'a>(
                 }
             }
         }
-        for (name, method) in methods {
-            let crate::config::AuthMethodCfg {
-                browser_login,
-                module: _,
-                settings: _,
-            } = method;
-            push_browser_login_refs(
-                &mut refs,
-                &format!("auth.methods.{name}"),
-                browser_login.as_ref(),
-            );
-        }
     }
 
     for plane_cfg in plane_defs.values() {
@@ -359,26 +338,6 @@ fn push_tls_refs<'a>(
     refs.push((format!("{at}.key"), key));
     if let Some(ca) = client_ca {
         refs.push((format!("{at}.client_ca"), ca));
-    }
-}
-
-fn push_browser_login_refs<'a>(
-    refs: &mut Vec<(String, &'a crate::config::SecretRef)>,
-    at: &str,
-    login: Option<&'a crate::config::BrowserLoginCfg>,
-) {
-    let Some(login) = login else {
-        return;
-    };
-    let crate::config::BrowserLoginCfg {
-        client_secret,
-
-        client_id: _,
-        max_failures: _,
-        failure_window: _,
-    } = login;
-    if let Some(secret) = client_secret {
-        refs.push((format!("{at}.browser_login.client_secret"), secret));
     }
 }
 
@@ -411,8 +370,7 @@ pub(crate) const SECRET_BEARING_TYPES: &[(&str, SecretBearing)] = &[
     ("AuthCfg", SecretBearing::Walked),
     ("AuthChainEntry", SecretBearing::Walked),
     ("IdentityProviderCfg", SecretBearing::Walked),
-    ("BrowserLoginCfg", SecretBearing::Walked),
-    ("CheckedAsBlock", SecretBearing::Walked),
+    ("CheckedIssuance", SecretBearing::Walked),
     (
         "DoorSection",
         SecretBearing::DoorDeclared(

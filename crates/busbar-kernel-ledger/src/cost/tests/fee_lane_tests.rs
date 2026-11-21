@@ -5,8 +5,8 @@
 
 use crate::cost::{
     compose_plane_cards, plane_fee_lane, price_at_card, price_fail_closed, EntryKey, LaneClass,
-    PlaneFees, Posting, Quantity, RateCard, Tally, TierRates, NANOS_PER_CENT, PER_REQUEST,
-    PER_SESSION, STANDARD_TIER_BP,
+    PlaneFees, Posting, Quantity, RateCard, Tally, NANOS_PER_CENT, PER_REQUEST, PER_SESSION,
+    STANDARD_TIER_BP,
 };
 
 /// The lane plane `p` serves traffic on.
@@ -17,37 +17,37 @@ fn card() -> RateCard {
     use std::collections::BTreeMap;
     let flat = BTreeMap::from([(
         "lane-flat".to_string(),
-        TierRates {
-            input: Some(1_000),
-            ..TierRates::default()
-        },
+        super::units4(Some(1_000), Some(0), Some(0), Some(0)),
     )]);
     let planes = BTreeMap::from([(
         "p".to_string(),
-        BTreeMap::from([(LANE.to_string(), TierRates::default())]),
+        BTreeMap::from([(LANE.to_string(), super::zero4())]),
     )]);
     let map = compose_plane_cards(Some(&flat), &planes).expect("a composed map");
-    RateCard::from_config(Some(map.iter().map(|(lane, t)| (lane.as_str(), *t))), 5)
-        .with_unit_rates([(
-            LaneClass::new(format!("p{}{LANE}", crate::cost::PLANE_LANE_SEP), "calls"),
-            7_000,
-        )])
-        .with_plane_fees([
-            (
-                "p",
-                PlaneFees {
-                    per_request: 3,
-                    per_session: 40,
-                },
-            ),
-            (
-                "s",
-                PlaneFees {
-                    per_request: 2,
-                    per_session: 0,
-                },
-            ),
-        ])
+    RateCard::from_config(
+        Some(map.iter().map(|(lane, t)| (lane.as_str(), t.clone()))),
+        5,
+    )
+    .with_unit_rates([(
+        LaneClass::new(format!("p{}{LANE}", crate::cost::PLANE_LANE_SEP), "calls"),
+        7_000,
+    )])
+    .with_plane_fees([
+        (
+            "p",
+            PlaneFees {
+                per_request: 3,
+                per_session: 40,
+            },
+        ),
+        (
+            "s",
+            PlaneFees {
+                per_request: 2,
+                per_session: 0,
+            },
+        ),
+    ])
 }
 
 fn posting(lane: String, quantities: &[(&'static str, u64)], fee_count: u64) -> Posting {
@@ -202,7 +202,10 @@ fn the_fee_card_by_plane_key_is_the_card_of_the_spelled_fee_lane() {
     let mut card = card();
     card.measurements.insert(
         "kind".to_string(),
-        RateCard::from_config(None::<std::iter::Empty<(&str, TierRates)>>, 9),
+        RateCard::from_config(
+            None::<std::iter::Empty<(&str, Vec<(&str, Option<u64>)>)>>,
+            9,
+        ),
     );
     for plane in plane_keys() {
         let spelled = plane_fee_lane(&plane);

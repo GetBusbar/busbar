@@ -17,7 +17,7 @@ use busbar_contract::yaml::{MappingExt, Value, ValueExt};
 ///
 /// This type lives OUTSIDE `config/` on purpose: `cargo xtask gate config-schema` fingerprints the
 /// `config/` directory, and the `#[cfg(feature = "plane-<x>")]` twin field (declared LAST) is what
-/// that fingerprint records — so the `tools:`/`mcp:`/`agents:` schema is unchanged by this capture. A
+/// that fingerprint records — so no plane section's schema is changed by this capture. A
 /// `RawPlaneSection` type declared under `config/` would add a new fingerprinted type and drift the
 /// committed snapshot; declared here it never enters the config surface.
 ///

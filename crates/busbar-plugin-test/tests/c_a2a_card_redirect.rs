@@ -84,7 +84,8 @@ fn a_cross_origin_redirect_is_not_followed_and_audited_with_core_text() {
     assert_eq!(
         row.text(),
         "redirect from https://agent.example to https://cdn.example:8443 not followed: busbar 1.6 follows only \
-         same-origin redirects when fetching an agent card; set `upstreams.agent.url` to the card's origin"
+         same-origin redirects when fetching an upstream's published document; set `upstreams.agent.url` to \
+         the document's origin"
     );
     let http = next_hop(
         answered(&hop, 301, "http://agent.example/card", 0),

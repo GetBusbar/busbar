@@ -54,7 +54,8 @@ fn migration_rows_stream_bounded_current_chunks_before_manifest() {
 
 fn settings(fee: i64) -> RootSettings {
     RootSettings {
-        per_request_fee: Some(fee),
+        // A marker root setting (ROOT-TERM-CUT: `per_request_fee` is no root setting).
+        listen: Some(fee.to_string()),
         ..Default::default()
     }
 }
@@ -72,7 +73,7 @@ async fn native_overlay_rejects_a_stale_carrier_until_explicit_reload() {
         .await
         .is_err());
     let (reloaded, doc) = first.reopen_for_reload_async().await.unwrap();
-    assert_eq!(doc.unwrap().root.unwrap().per_request_fee, Some(2));
+    assert_eq!(doc.unwrap().root.unwrap().listen.as_deref(), Some("2"));
     persist_root_async(Some(&reloaded), &settings(3))
         .await
         .unwrap();
@@ -143,8 +144,20 @@ async fn lost_native_publication_replays_its_exact_candidate_before_new_edits() 
     assert!(sent.len() >= 2);
     assert_eq!(sent[0], sent[1]);
     let (reloaded, doc) = overlay.reopen_for_reload_async().await.unwrap();
-    assert_eq!(doc.unwrap().root.unwrap().per_request_fee, Some(7));
+    assert_eq!(doc.unwrap().root.unwrap().listen.as_deref(), Some("7"));
     persist_root_async(Some(&reloaded), &settings(8))
         .await
         .unwrap();
+}
+
+#[test]
+fn an_unreadable_or_newer_overlay_refusal_names_config_only_not_the_removed_flag() {
+    let unreadable = NativeOverlay::decode(Some(b"{not json".to_vec())).unwrap_err();
+    let newer = NativeOverlay::decode(Some(br#"{"version":4294967295}"#.to_vec())).unwrap_err();
+    for text in [unreadable, newer] {
+        assert!(
+            text.contains("--config-only") && !text.contains("--ignore-overlay"),
+            "{text}"
+        );
+    }
 }

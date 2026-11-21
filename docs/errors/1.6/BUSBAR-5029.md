@@ -8,11 +8,11 @@ slug: docs/1.6/errors/BUSBAR-5029
 
 ## What it means
 
-The usage tap's `read_response` could not decode a same-protocol 2xx body into the IR, so it bills 0 tokens for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
+The usage tap's `read_response` could not decode a same-protocol 2xx body into the IR, so it bills 0 units for the request. Warned once per (protocol, reason); BILLING_TAP_DECODE_FAIL_TOTAL carries the volume.
 
 ## How to fix it
 
-None — self-heals per request. If a metered dialect bills 0 tokens repeatedly, the upstream's response shape may have changed; check for a busbar update covering it.
+None — self-heals per request. If a metered upstream bills 0 units repeatedly, the upstream's response shape may have changed; check for a busbar update covering it.
 
 ---
 

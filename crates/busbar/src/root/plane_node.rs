@@ -103,8 +103,12 @@ impl Arrived {
     }
 }
 
+/// The rate-card history a native unit is admitted under, pinned at its open.
+pub(crate) type CardSource =
+    Arc<dyn Fn() -> Option<crate::root::kernel::PinnedHistory> + Send + Sync>;
+
 pub(crate) struct Node {
-    kernel: Arc<busbar_kernel::teller::Kernel>,
+    pub(in crate::root) kernel: Arc<busbar_kernel::teller::Kernel>,
     pub(in crate::root) inflight: busbar_kernel::inflight::InFlight,
     gauge: busbar_kernel::slice::ConcurrencyGauge,
     door: crate::root::kernel::AdmissionDoor,
@@ -121,11 +125,16 @@ pub(crate) struct Node {
     /// The money seams of the native serving generations, held weakly: what the exit walk reads
     /// for its open-units report (SHUTDOWN-HANG F4). A generation that a reload replaced stays
     /// listed while one of its units is still open and drops out when its seam is destroyed.
-    native_money: Mutex<Vec<std::sync::Weak<busbar_kernel::plane_driver::PlaneMoney>>>,
+    pub(crate) native_money: Mutex<Vec<std::sync::Weak<busbar_kernel::plane_driver::PlaneMoney>>>,
 
     /// The clock a unit's arrival is read from: once, at the door, and every window it is
     /// admitted and billed in is the one that reading names.
     clock: Arc<dyn busbar_kernel::Clock>,
+
+    /// Where a native unit pins the rate-card history it is admitted under: the process's one
+    /// history (`ROOT_CARD`), read once at the unit's open. Its record's card entry and policy
+    /// generation are the ones in force at its arrival on that snapshot.
+    cards: CardSource,
 
     book: std::sync::OnceLock<Arc<Mutex<crate::root::durability::Durability>>>,
 
@@ -142,7 +151,8 @@ pub(crate) struct Node {
     /// The node the bound book seals as: the node half of every unit id this node stamps.
     sealing: std::sync::OnceLock<crate::root::durability::LineIdentity>,
 
-    durability_token: busbar_contract::caps::Grant<busbar_contract::caps::DurableWrite>,
+    pub(in crate::root) durability_token:
+        busbar_contract::caps::Grant<busbar_contract::caps::DurableWrite>,
 }
 
 impl std::fmt::Debug for Node {
@@ -182,6 +192,7 @@ impl Node {
             mono: AtomicU64::new(0),
             native_money: Mutex::new(Vec::new()),
             clock: Arc::new(busbar_kernel::WallClock),
+            cards: Arc::new(|| crate::root::kernel::ROOT_CARD.pin()),
         }
     }
 
@@ -302,6 +313,43 @@ impl Node {
         }
     }
 
+    /// A node whose native units pin their rate-card history from `cards`.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_cards(cards: CardSource) -> Self {
+        Self {
+            cards,
+            ..Self::new()
+        }
+    }
+
+    /// A node as production builds it before the boot binds its terminal storage
+    /// ([`Node::bind_terminal_storage`]): no terminal book (the test-only fixture book is not made).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn without_terminal_storage() -> Self {
+        Self {
+            lost: Arc::new(RetainedBook(Mutex::new(None))),
+            ..Self::new()
+        }
+    }
+
+    /// Open a native unit's record-to-be on `post`, as [`Node::install_native`] does once its
+    /// owner has entered: under its principal, at its one arrival reading, with its checkpoint
+    /// identity (`data`, its origin), and the rate-card history pinned once, here, so its record
+    /// names the card entry and policy generation in force at its arrival.
+    fn open_native(
+        &self,
+        post: &NodeEndPost,
+        key: UnitKey,
+        principal: PrincipalId,
+        arrived: Arrived,
+        origin: OriginKind,
+    ) {
+        post.open(key, principal, arrived, (self.cards)());
+        post.checkpoint_identity(key, OpClassId::new("data"), origin);
+    }
+
     #[must_use]
     pub(crate) fn kernel_and_keys(
         &self,
@@ -334,6 +382,14 @@ impl Node {
     #[must_use]
     pub(crate) fn lanes(&self) -> Arc<Mutex<Registration>> {
         Arc::clone(&self.lanes)
+    }
+
+    /// THE UNIT ID IS THE REQUEST ID (ADMIN-API-1.6 §3.4 C5): the node-qualified id of unit `key`,
+    /// as its sealed record carries it (`AuditRecord::unit_id`: the node the bound book seals as,
+    /// this process's boot nonce, the unit's key). `None` before a book is bound: no node seals it.
+    pub(crate) fn unit_id(&self, key: UnitKey) -> Option<busbar_kernel_audit::UnitId> {
+        let node = self.sealing.get()?.node;
+        busbar_kernel_audit::UnitId::of(node, busbar_kernel::snapshot::boot_nonce(), key.get())
     }
 
     pub(crate) fn bind_book(&self, book: Arc<Mutex<crate::root::durability::Durability>>) {
@@ -467,18 +523,13 @@ impl Node {
                     pulled.kept.push(*back);
                 }
             }
-            for count in refusals {
-                let staged = !refused
-                    && self.checked_mono().is_ok_and(|mono| {
-                        let inputs = self.refusal_line(&count, from_ms, to_ms, mono);
-                        let pass = busbar_kernel::teller::verb_audit_pass(&self.kernel);
-                        held.stage_line(inputs, pass, &self.durability_token)
-                            .is_ok()
-                    });
-                if !staged {
-                    pulled.refusals.push(count);
-                }
-            }
+            self.stage_refusal_lines(
+                &mut held,
+                refusals,
+                refused,
+                (from_ms, to_ms),
+                &mut pulled.refusals,
+            );
         }
         let flushed = journal.flush().await;
         if refused || !pulled.refusals.is_empty() {
@@ -557,60 +608,6 @@ impl Node {
                 ..busbar_kernel_audit::UnitFacts::at(registered.ms())
             },
         })
-    }
-
-    /// The one aggregate line for `count` refusals of one (listener, reason) between `from_ms`
-    /// and `to_ms`: subject `Aggregate`, op class `refusals`, the listener in `destination`, the
-    /// count in `attempts_total`, the interval's start in `wall_ms` and its end in `wall`.
-    fn refusal_line(
-        &self,
-        count: &crate::root::durability::core_audit::RefusalCount,
-        from_ms: u64,
-        to_ms: u64,
-        mono: u64,
-    ) -> AuditInputs {
-        let card = crate::root::kernel::ROOT_CARD.pin();
-        AuditInputs {
-            subject: Subject::Aggregate,
-            what: What {
-                unit_key: self.mint(),
-                incarnation: 0,
-                op_class: RecordOpClass::new(REFUSALS_OP_CLASS),
-                destination: Some(count.listener.to_string()),
-                parent: None,
-                pre_hook_head: None,
-                post_hook_head: None,
-            },
-            wall: to_ms / 1_000,
-            mono,
-            origin: self.kernel.origin(OriginKind::Arrival),
-            outcome: OutcomeFacts {
-                unit_end: Outcome::Refused(count.step, count.reason),
-                step: Some(count.step),
-                finish: RecordFinish::Error,
-                hook_failed: false,
-                emission_delta: 0,
-                stale_policy: false,
-            },
-            usage: RecordUsage {
-                lines: Vec::new(),
-                tier_bp: 10_000,
-                fee_count: 0,
-                rate_card_version: card_in_force(card.as_ref(), to_ms),
-                bucket_chain_ref: String::new(),
-            },
-            controls: Controls {
-                policy_epoch: policy_in_force(card.as_ref(), to_ms),
-                ..Controls::default()
-            },
-            correlation_label: None,
-            unit: busbar_kernel_audit::UnitFacts {
-                status: count.status,
-                attempts_total: u32::try_from(count.count).unwrap_or(u32::MAX),
-                boot_nonce: busbar_kernel::snapshot::boot_nonce(),
-                ..busbar_kernel_audit::UnitFacts::at(from_ms)
-            },
-        }
     }
 
     /// THE FLUSHER (design 2, A3): pulls every core every `advanced.usage_flush_interval_ms`
@@ -745,11 +742,34 @@ impl Node {
         open: &OpenUnit,
         // The original money owner's transferred report, never a re-derived bill.
         report: Option<&Report>,
+        // The answer's final delivery verdict, sealed with the line; None when none registered.
+        delivery: Option<busbar_kernel_audit::DeliveryFacts>,
     ) -> Result<AuditInputs, &'static str> {
-        let context = terminal.context();
-        let outcome = terminal.outcome();
-        let facts = terminal.facts();
-        if terminal.admission().is_some() && report.is_none() {
+        let mut inputs = self.native_inputs(
+            terminal.context(),
+            terminal.outcome(),
+            terminal.facts(),
+            terminal.admission().is_some(),
+            open,
+            report,
+        )?;
+        inputs.unit.delivery = delivery;
+        Ok(inputs)
+    }
+
+    /// A native unit's terminal line: its terminal's context, outcome and facts (`admitted`: money
+    /// was opened for it, so its original report must be present) over what its open unit
+    /// gathered while it ran.
+    fn native_inputs(
+        &self,
+        context: &UnitCtx,
+        outcome: Outcome,
+        facts: busbar_contract::caps::AuditFacts,
+        admitted: bool,
+        open: &OpenUnit,
+        report: Option<&Report>,
+    ) -> Result<AuditInputs, &'static str> {
+        if admitted && report.is_none() {
             return Err("native terminal has no original monetary report");
         }
         let ran = &open.sealing.ran;
@@ -814,6 +834,7 @@ impl Node {
                 attempts,
                 attempts_total,
                 records: ran.records.clone(),
+                delivery: None,
             },
         })
     }
@@ -990,6 +1011,18 @@ impl NodeEndPost {
     ) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.sealing.door = Some((facts, pass));
+        }
+    }
+
+    /// THE ANSWER, AS THE DRIVE SAW IT LEAVE (`docs/audit-link-v1.md`: "`status`, `ttft_us` and
+    /// `total_us` are the answer's HTTP status and timing in microseconds"): what the caller was
+    /// answered, onto the unit's record-to-be before it seals. `attempts` is the dials the unit's
+    /// walk made; a walk whose dials no journal tap saw is counted from it, one tap or the other,
+    /// never both.
+    pub(crate) fn answered(&self, key: UnitKey, measured: Measured, attempts: u32) {
+        if let Some(open) = self.lock(key).get_mut(&key) {
+            open.sealing.ran.measured = measured;
+            open.sealing.ran.walked_unseen(attempts);
         }
     }
 
@@ -1239,6 +1272,27 @@ pub(crate) struct Measured {
     pub(crate) total_us: u64,
 }
 
+impl Measured {
+    /// The readings of an answer of `status` to a unit that arrived at `arrived_ns`, whose first
+    /// body write was at `first_write_ns` (`None`: no body was written) and whose last frame was
+    /// handed over at `ended_ns`, all on the one monotonic clock (`store::monotonic_ns`), in
+    /// microseconds after the arrival.
+    #[must_use]
+    pub(crate) fn of(
+        status: u16,
+        arrived_ns: u64,
+        first_write_ns: Option<u64>,
+        ended_ns: u64,
+    ) -> Self {
+        let after = |ns: u64| ns.saturating_sub(arrived_ns) / 1_000;
+        Self {
+            status,
+            ttft_us: first_write_ns.map_or(0, after),
+            total_us: after(ended_ns),
+        }
+    }
+}
+
 /// One dial of an egress walk, as the journal port saw it: copies only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Walked {
@@ -1256,6 +1310,15 @@ impl Ran {
             });
         }
         self.walked_total = self.walked_total.saturating_add(1);
+    }
+
+    /// The walk reports it made `dials` that no journal tap saw (a seat whose dispatch journal
+    /// writes nothing): they are kept as dials to no named target. Dials the tap already saw are
+    /// never counted twice.
+    fn walked_unseen(&mut self, dials: u32) {
+        while self.walked_total < dials {
+            self.dial(None);
+        }
     }
 
     /// The latest dial never produced an answer.
@@ -1665,6 +1728,8 @@ impl Sealing {
                 attempts,
                 attempts_total,
                 records: ran.records,
+                // This seal runs on the port path, which holds no answer verdict of its own.
+                delivery: None,
             },
         };
         let unit = seal.key.get();
@@ -1801,6 +1866,10 @@ mod seal_tests;
 #[cfg(test)]
 #[path = "tests/plane_node_money.rs"]
 mod node_money_tests;
+
+#[cfg(test)]
+#[path = "tests/plane_node_record.rs"]
+mod record_tests;
 
 #[cfg(test)]
 #[test]

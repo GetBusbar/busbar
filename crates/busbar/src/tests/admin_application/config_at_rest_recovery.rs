@@ -96,7 +96,6 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
         let operator = crate::root::test_plugins::bind_operator();
         let document = json::json!({
             "providers": {},
-            "models": {},
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
@@ -184,9 +183,11 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
             key_id: "rewrap-owner".into(),
             kind: app
                 .auth
-                .issued_credential()
+                .issued_shapes()
+                .kinds()
+                .next()
                 .expect("the actual linked credential reader declares the recoverable kind")
-                .0,
+                .to_owned(),
             slot: 0,
             public_id: "rewrap-public".into(),
             secret_form: SecretForm::Recoverable,

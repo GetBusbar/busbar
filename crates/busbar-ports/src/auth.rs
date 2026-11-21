@@ -10,7 +10,8 @@ use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::auth::{self as abi, tag as t};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::records::{
-    record_size, tag, FactRec, Fixed, Full, PairRec, Rec, RecErr, Records, U64Rec, Writer,
+    record_size, tag, FactRec, FactTextRec, Fixed, Full, PairRec, Rec, RecErr, Records, U64Rec,
+    Writer,
 };
 use busbar_plugin_abi::types::Pair;
 
@@ -45,7 +46,14 @@ pub struct Identity {
     cache_s: Option<u32>,
     expires_at_s: Option<u64>,
     replay: Option<(Arc<SecureVec>, u64)>,
+    /// VF_BOUND: the instance stated the credential sender-constrained with its proof verified.
+    bound: bool,
+    /// VF_LIVE_UNTIL: seconds since the epoch until which the verdict stands.
+    live_until_s: Option<u64>,
 }
+
+/// The longest VF_AUDIENCE text a verify answer may state (busbar-plugin-abi auth `VF_AUDIENCE`: ≤ 512 bytes).
+const VF_AUDIENCE_MAX: usize = 512;
 
 impl core::fmt::Debug for Identity {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -103,6 +111,32 @@ impl Identity {
         self.expires_at_s
     }
 
+    /// VF_AUDIENCE: the opaque audience the verifying instance stated the credential is bound to (`None` = bound
+    /// to none). Read lazily from the kept FACT_TEXT frame; core compares it as text, never parses it.
+    pub fn audience(&self) -> Option<&str> {
+        let tail = self.recs.get(self.id_len as usize..).unwrap_or_default();
+        Records::new(tail)
+            .map_while(Result::ok)
+            .filter(|r| r.tag == tag::FACT_TEXT)
+            .find_map(|r| {
+                let (head, value) = r.pod_tail::<FactTextRec>().ok()?;
+                (head.key == abi::VF_AUDIENCE)
+                    .then(|| core::str::from_utf8(value).ok())
+                    .flatten()
+            })
+    }
+
+    /// VF_BOUND: the instance stated the credential sender-constrained and its proof verified.
+    pub fn bound(&self) -> bool {
+        self.bound
+    }
+
+    /// VF_LIVE_UNTIL: the instant (seconds since the epoch) until which the verdict stands; `None` = no limit
+    /// stated. The verdict cache never serves this identity at or past it.
+    pub fn live_until_s(&self) -> Option<u64> {
+        self.live_until_s
+    }
+
     /// The raw REPLAY claim (key, ttl_s); kernel policy runs before its atomic claim.
     pub fn replay(&self) -> Option<(&[u8], u64)> {
         self.replay.as_ref().map(|(key, ttl_s)| (&key[..], *ttl_s))
@@ -145,6 +179,8 @@ impl Identity {
             cache_s: None,
             expires_at_s: None,
             replay: None,
+            bound: false,
+            live_until_s: None,
         }
     }
 
@@ -156,7 +192,7 @@ impl Identity {
 
 /// The longest REPLAY claim key (§8.3 ReplayRec) and the ttl clamp core applies to it.
 const REPLAY_KEY_MAX: usize = 256;
-pub const REPLAY_TTL_S: core::ops::RangeInclusive<u64> = 1..=86_400;
+const REPLAY_TTL_S: core::ops::RangeInclusive<u64> = 1..=86_400;
 
 /// What one OK verify / verify_io answer said (§8.3): an identity (with or without a REPLAY claim the adapter
 /// still has to win), or ISSUED_WANTED with the credential id core is asked to look up.
@@ -168,7 +204,8 @@ pub enum VerifyOk {
 
 /// Decodes an OK verify / verify_io answer (§8.3). Identity: ID_SUBJECT first and exactly once, then ID_GROUP*
 /// and ID_CLAIM* (in any order between them, but contiguous: no ID_* after the first non-ID record), then STRIP*,
-/// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?, REPLAY? in any order. ISSUED_WANTED stands alone. Generic METRIC
+/// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?, the verdict facts FACT_TEXT(VF_AUDIENCE)?, FACT(VF_BOUND = 1)?,
+/// FACT(VF_LIVE_UNTIL)?, REPLAY? in any order. ISSUED_WANTED stands alone. Generic METRIC
 /// records are skipped (they are decoded once, by `decode_metrics`). Every other shape is RecErr, which the
 /// adapter turns into a FAULT (BadRecords / UnknownTag).
 pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
@@ -184,6 +221,9 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
     let mut cache_s: Option<u32> = None;
     let mut expires_at_s: Option<u64> = None;
     let mut replay: Option<(Arc<SecureVec>, u64)> = None;
+    let mut audience = false;
+    let mut bound: Option<bool> = None;
+    let mut live_until_s: Option<u64> = None;
     let mut any = false;
     loop {
         let before = records.rest();
@@ -234,6 +274,27 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
                         cache_s = Some(u32::try_from(f.value).unwrap_or(u32::MAX));
                     }
                     abi::F_EXPIRES_AT_S if expires_at_s.is_none() => expires_at_s = Some(f.value),
+                    // VF_BOUND is FACT 1: any other value is not a verdict this contract defines.
+                    abi::VF_BOUND if bound.is_none() && f.value == 1 => bound = Some(true),
+                    abi::VF_LIVE_UNTIL if live_until_s.is_none() => live_until_s = Some(f.value),
+                    _ => return Err(RecErr::Size),
+                }
+            }
+            tag::FACT_TEXT => {
+                id_len.get_or_insert(kept(&w));
+                let (f, value) = rec.pod_tail::<FactTextRec>()?;
+                if f._r != 0 {
+                    return Err(RecErr::Reserved);
+                }
+                match f.key {
+                    abi::VF_AUDIENCE if !audience => {
+                        let text = core::str::from_utf8(value).map_err(|_| RecErr::Utf8)?;
+                        if text.is_empty() || text.len() > VF_AUDIENCE_MAX {
+                            return Err(RecErr::Size);
+                        }
+                        audience = true;
+                        w.iter_mut().for_each(|w| w.extend_from_slice(frame));
+                    }
                     _ => return Err(RecErr::Size),
                 }
             }
@@ -263,6 +324,8 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
         cache_s,
         expires_at_s,
         replay,
+        bound: bound.unwrap_or(false),
+        live_until_s,
     }))
 }
 
@@ -352,9 +415,43 @@ pub struct OutboundAnswer {
     pub grant_update: Option<SecureVec>,
 }
 
+/// 1.6 growth (E01, D_CARRIER `place`): where a declared credential carrier is presented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarrierPlace {
+    /// CF_HEADER: a request header.
+    Header,
+    /// CF_QUERY: a query parameter.
+    Query,
+    /// CF_COOKIE: a cookie.
+    Cookie,
+}
+
+/// 1.6 growth (E01, D_CARRIER): one credential carrier an auth image declares it reads. Core strips every declared
+/// carrier of every admitted instance from upstream requests and hands the presented ones to verify.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredCarrier {
+    pub place: CarrierPlace,
+    /// DC_FIELD: the lowercase field name.
+    pub field: Box<str>,
+    /// DC_SCHEME: the scheme word a header value starts with (`None` = the whole value is the credential).
+    pub scheme: Option<Box<str>>,
+    /// CF_PROOF: a proof field presented beside a credential (e.g. a sender-constraint proof), not a credential.
+    pub proof: bool,
+}
+
 pub trait AuthPort: Send + Sync + 'static {
     fn facts(&self) -> u64;
     fn cred_headers(&self) -> &[Box<str>];
+    /// 1.6 growth (E01): D_CHALLENGE, the `WWW-Authenticate` text core sends on a 401 for a route this instance is
+    /// bound to (`{public_url}` and `{mount}` are substituted by core at mount). `None` = the image states none.
+    fn challenge(&self) -> Option<&str> {
+        None
+    }
+    /// 1.6 growth (E01): D_CARRIER*, the credential carriers this instance reads. Empty = the image states none
+    /// (its D_CRED_HEADER names, if any, are still read through `cred_headers`).
+    fn carriers(&self) -> &[DeclaredCarrier] {
+        &[]
+    }
     /// D_BODY_MAX, if declared: the most body bytes this image's credential covers (auth 4.0; only
     /// an image that declares FB_NEEDS_BODY may state one). `None` = the image states no bound: it
     /// verifies no route whose body must be read before its caller is judged, so a signed route
@@ -566,6 +663,82 @@ mod tests {
         w.put_text(tag::ID_SUBJECT, "ada").unwrap();
         w.put_fact(abi::F_NEXT_REFRESH_S, 1).unwrap();
         assert_eq!(err(&w), RecErr::Size);
+    }
+
+    #[test]
+    fn the_verdict_facts_of_a_verify_answer_are_accepted_and_read() {
+        // E01 (NEEDS ARCH-E02 309): a plugin stating VF_AUDIENCE / VF_BOUND / VF_LIVE_UNTIL is not a FAULT.
+        let mut w = Reply::new();
+        w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        w.put_text(t::STRIP, "authorization").unwrap();
+        w.put_fact_text(abi::VF_AUDIENCE, "https://mcp.example.com/tools")
+            .unwrap();
+        w.put_fact(abi::VF_BOUND, 1).unwrap();
+        w.put_fact(abi::VF_LIVE_UNTIL, 1_700_000_900).unwrap();
+        w.put_fact(abi::F_CACHE_S, 60).unwrap();
+        let id = identity(&w);
+        assert_eq!(id.audience(), Some("https://mcp.example.com/tools"));
+        assert!(id.bound());
+        assert_eq!(id.live_until_s(), Some(1_700_000_900));
+        assert_eq!(id.strip().collect::<Vec<_>>(), ["authorization"]);
+        assert_eq!(id.cache_s(), Some(60));
+        // The facts stay out of the identity prefix planes and hooks receive.
+        let tags: Vec<u16> = Records::new(id.identity_records())
+            .map(|r| r.unwrap().tag)
+            .collect();
+        assert_eq!(tags, [tag::ID_SUBJECT]);
+
+        // An answer stating none is bound to no audience, not sender-constrained, with no stated standing.
+        let mut w = Reply::new();
+        w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        let id = identity(&w);
+        assert_eq!(id.audience(), None);
+        assert!(!id.bound());
+        assert_eq!(id.live_until_s(), None);
+        assert_eq!(
+            Identity::of_subject("ada").audience(),
+            None,
+            "a core-built identity states no audience"
+        );
+    }
+
+    #[test]
+    fn a_malformed_verdict_fact_is_a_fault() {
+        let subject = || {
+            let mut w = Reply::new();
+            w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+            w
+        };
+        // VF_BOUND is FACT 1, nothing else.
+        let mut w = subject();
+        w.put_fact(abi::VF_BOUND, 0).unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        // Each fact at most once.
+        let mut w = subject();
+        w.put_fact(abi::VF_LIVE_UNTIL, 1).unwrap();
+        w.put_fact(abi::VF_LIVE_UNTIL, 2).unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        let mut w = subject();
+        w.put_fact_text(abi::VF_AUDIENCE, "a").unwrap();
+        w.put_fact_text(abi::VF_AUDIENCE, "b").unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        // The audience is 1..=512 bytes of text.
+        let mut w = subject();
+        w.put_fact_text(abi::VF_AUDIENCE, "").unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        let mut w = subject();
+        w.put_fact_text(abi::VF_AUDIENCE, &"a".repeat(VF_AUDIENCE_MAX + 1))
+            .unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        // A text fact key the verify answer does not carry.
+        let mut w = subject();
+        w.put_fact_text(abi::F_CACHE_S, "60").unwrap();
+        assert_eq!(err(&w), RecErr::Size);
+        // Facts follow the subject.
+        let mut w = Reply::new();
+        w.put_fact_text(abi::VF_AUDIENCE, "a").unwrap();
+        w.put_text(tag::ID_SUBJECT, "ada").unwrap();
+        assert_eq!(err(&w), RecErr::Unknown(tag::FACT_TEXT));
     }
 
     #[test]

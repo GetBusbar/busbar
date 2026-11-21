@@ -5,19 +5,45 @@ use std::borrow::Cow;
 
 use axum::response::{IntoResponse, Response};
 
-pub(super) fn as_plane(app: &busbar_kernel::state::App) -> Option<&super::plane::AsPlane> {
-    app.oauth_as_any()
-        .and_then(|p| p.downcast_ref::<super::plane::AsPlane>())
+/// The current generation's serving issuer: `None` while it is dormant, and then every path
+/// answers exactly as no route.
+pub(super) fn as_issuer(app: &busbar_kernel::state::App) -> Option<&super::issuer::Issuer> {
+    app.issuer().and_then(super::issuer::serving)
 }
 
 pub(crate) async fn forward(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
     request: axum::extract::Request,
 ) -> Response {
-    let Some(plane) = as_plane(&app) else {
+    forward_on(as_issuer(&app), request).await
+}
+
+/// [`forward`] for one generation's serving issuer (`None`: dormant). The pushed authorization
+/// request endpoint is no route unless the FAPI 2.0 posture is on; the device authorization
+/// endpoint is refused with the OAuth error while no operator approval page can be reached.
+pub(crate) async fn forward_on(
+    issuer: Option<&super::issuer::Issuer>,
+    request: axum::extract::Request,
+) -> Response {
+    let Some(issuer) = issuer else {
         return not_found();
     };
-    into_axum(plane.handle(request).await)
+    let path = request.uri().path();
+    if path == crate::config::PAR_PATH && !issuer.identity().fapi2() {
+        return not_found();
+    }
+    if path == crate::config::DEVICE_AUTHORIZATION_PATH && issuer.admin_origin().is_none() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            [
+                (axum::http::header::CONTENT_TYPE, "application/json"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            super::cold::NO_APPROVAL_PAGE_DEVICE,
+        )
+            .into_response();
+    }
+    into_axum(issuer.handle(request).await)
 }
 
 fn into_axum(response: oauth_as::http::Response) -> Response {
@@ -43,8 +69,30 @@ pub(crate) async fn authorize(
     busbar_kernel::state::CurrentApp(app): busbar_kernel::state::CurrentApp,
     request: axum::extract::Request,
 ) -> Response {
-    let Some(plane) = as_plane(&app) else {
+    authorize_on(as_issuer(&app), request).await
+}
+
+/// [`authorize`] for one generation's serving issuer (`None`: dormant). While no operator
+/// approval page can be reached every request is refused with the OAuth error, as a page, and
+/// never sent to its unvalidated `redirect_uri`.
+pub(crate) async fn authorize_on(
+    issuer: Option<&super::issuer::Issuer>,
+    request: axum::extract::Request,
+) -> Response {
+    let Some(issuer) = issuer else {
         return not_found();
+    };
+    let Some(consent_url) = issuer.consent_url() else {
+        let page = super::cold::authorization_error_page(
+            axum::http::StatusCode::FORBIDDEN,
+            super::cold::NO_APPROVAL_PAGE_AUTHORIZE,
+        );
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            crate::page::Page(page),
+        )
+            .into_response();
     };
     // 3. **The starting browser is named by its start cookie S** (#140), minted here only if it has
     //    none, and never stored: an unauthenticated endpoint must not fill the session table.
@@ -66,15 +114,15 @@ pub(crate) async fn authorize(
         handle,
     };
     let undecided = match GateInputs::of(&request) {
-        Some(gate) => pushed_request_gate(plane, gate, &browser).await,
+        Some(gate) => pushed_request_gate(issuer, gate, &browser, &consent_url).await,
         None => None,
     };
     let mut response = match undecided {
         Some(undecided) => into_axum(undecided),
-        None => error_page(plane.authorize(request, browser).await),
+        None => error_page(issuer.authorize(request, browser).await),
     };
     if minted {
-        let cookie = super::consent::start_cookie(plane.identity(), &start);
+        let cookie = super::consent::start_cookie(issuer.identity(), &start);
         let Ok(cookie) = axum::http::HeaderValue::try_from(cookie) else {
             return not_representable();
         };
@@ -152,18 +200,19 @@ impl<'q> GateInputs<'q> {
 /// consent session WITH the T it came back with: a wrong or missing T never reaches the library,
 /// so it cannot burn the one-time `request_uri`.
 async fn pushed_request_gate(
-    plane: &super::plane::AsPlane,
+    issuer: &super::issuer::Issuer,
     gate: GateInputs<'_>,
     browser: &super::consent::Browser,
+    consent_url: &str,
 ) -> Option<oauth_as::http::Response> {
-    let pushed = plane.pushed(&gate.request_uri).await?;
+    let pushed = issuer.pushed(&gate.request_uri).await?;
     if pushed.client_id != *gate.client_id {
         return None;
     }
     let key = super::consent::pushed_key(&gate.client_id, &gate.request_uri);
     let decided = match &browser.handle {
         Some(handle) => {
-            plane
+            issuer
                 .is_staked(
                     &browser.session,
                     &super::consent::handled_key(key, handle.as_str()),
@@ -176,7 +225,7 @@ async fn pushed_request_gate(
         return None;
     }
     Some(super::consent::login_redirect(
-        &plane.consent_url(),
+        consent_url,
         gate.target,
         &browser.session,
     ))
@@ -220,26 +269,26 @@ pub(super) fn query_value<'t>(target: &'t str, name: &str) -> Option<Cow<'t, str
 pub(super) struct Pending<'t> {
     pub(super) client_id: Cow<'t, str>,
 
-    pub(super) scope: crate::plane::Granted<'t>,
+    pub(super) scope: crate::issuer::Granted<'t>,
     pub(super) redirect_host: String,
 
     pub(super) revisit: bool,
 }
 
 pub(super) async fn pending_request<'t>(
-    plane: &super::plane::AsPlane,
+    issuer: &super::issuer::Issuer,
     target: &'t str,
 ) -> Result<Pending<'t>, oauth_as::store::StorageError> {
     let (client_id, scope, redirect_host) = client_and_scope_of(target)
         .unwrap_or_else(|| (Cow::Borrowed("(unnamed)"), None, String::new()));
     let mut pushed = None;
     if let Some(handle) = query_value(target, "request_uri") {
-        if let Some(p) = plane
+        if let Some(p) = issuer
             .pushed(&handle)
             .await
             .filter(|p| p.client_id == *client_id)
         {
-            let revisit = plane.mark_pushed_shown(&handle).await;
+            let revisit = issuer.mark_pushed_shown(&handle).await;
             pushed = Some((p, revisit));
         }
     }
@@ -248,7 +297,7 @@ pub(super) async fn pending_request<'t>(
         None => (scope, redirect_host, false),
     };
     Ok(Pending {
-        scope: plane.granted_scope(&client_id, requested).await?,
+        scope: issuer.granted_scope(&client_id, requested).await?,
         client_id,
         redirect_host,
         revisit,
@@ -337,8 +386,48 @@ fn form_decoded(s: &str) -> Cow<'_, str> {
     }
     Cow::Owned(match String::from_utf8(out) {
         Ok(text) => text,
-        Err(invalid) => super::cold::lossy_form_component(invalid.as_bytes()),
+        Err(invalid) => replaced_in_place(invalid.into_bytes()),
     })
+}
+
+/// `bytes` with each invalid UTF-8 sequence replaced by U+FFFD exactly as
+/// `String::from_utf8_lossy` replaces them, in the decoded buffer itself: it grows once by what
+/// the replacements add, the bytes move to its end, and are written back from the front. The
+/// write never overtakes the read: what the replacements still to come add is always between
+/// them, and each adds at least nothing (an invalid sequence is 1 to 3 bytes, U+FFFD is 3).
+fn replaced_in_place(mut bytes: Vec<u8>) -> String {
+    const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
+    let extra: usize = bytes
+        .utf8_chunks()
+        .map(|chunk| match chunk.invalid().len() {
+            0 => 0,
+            n => REPLACEMENT.len().saturating_sub(n),
+        })
+        .sum();
+    let len = bytes.len();
+    bytes.resize(len + extra, 0);
+    bytes.copy_within(..len, extra);
+    let (mut read, mut write) = (extra, 0);
+    while read < bytes.len() {
+        let (valid, invalid) = match std::str::from_utf8(&bytes[read..]) {
+            Ok(rest) => (rest.len(), 0),
+            Err(e) => (
+                e.valid_up_to(),
+                e.error_len()
+                    .unwrap_or(bytes.len() - read - e.valid_up_to()),
+            ),
+        };
+        bytes.copy_within(read..read + valid, write);
+        read += valid;
+        write += valid;
+        if invalid > 0 {
+            bytes[write..write + REPLACEMENT.len()].copy_from_slice(REPLACEMENT);
+            read += invalid;
+            write += REPLACEMENT.len();
+        }
+    }
+    bytes.truncate(write);
+    String::from_utf8(bytes).unwrap_or_default()
 }
 
 pub(super) fn no_entropy() -> Response {
@@ -367,7 +456,7 @@ pub(super) fn not_found() -> Response {
 }
 
 pub(super) const PAGE_NO_REQUEST: &str = "<!doctype html><meta charset=utf-8><title>busbar</title>\
-    <p>There is no authorization request waiting. Start the login from your agent.</p>";
+    <p>There is no authorization request waiting. Start the login from your client.</p>";
 
 pub(super) const PAGE_NO_SESSION: &str = "<!doctype html><meta charset=utf-8><title>busbar</title>\
     <p>This server could not start a session. Try again, and tell your operator if it persists.</p>";

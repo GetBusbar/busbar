@@ -484,3 +484,172 @@ fn no_configured_chain_is_never_an_open_slot() {
         busbar_kernel::auth::native_chain::EMPTY_CHAIN_REFUSED
     );
 }
+
+/// A data listener with no plane image: no plane port is served, so its slot carries only core's own lines.
+/// It still assembles, installs and answers them: `GET /healthz` is routed to core (no credential) and is
+/// answered with core's own health status.
+#[tokio::test]
+async fn an_empty_plane_set_still_stages_the_core_listener_lines() {
+    use busbar_kernel::inbound::native::{AcceptedConnection, PhysicalListener, RouteTarget};
+    use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    use tower::ServiceExt as _;
+    busbar_core_admin::install();
+    let base = crate::root::min3_auth::tests::physical_app().await;
+    let served = crate::root::serve::Served::default();
+    assert!(served.ports.is_empty(), "no plane image is served");
+
+    let (_directory, holds, _refresh) = busbar_kernel::directory::KernelDirectory::prepare(
+        crate::root::real_store::core().await,
+        Arc::new(busbar_kernel::directory::LogEvents),
+        Vec::new(),
+    )
+    .await
+    .expect("the directory prepares");
+    let auth_owners = crate::root::min3_admin_auth::owners(
+        &base,
+        &busbar_kernel::config::min3::Min3Config::default(),
+        &[],
+        Arc::new(busbar_kernel::plugin_records::StoreRecords::new(
+            crate::root::real_store::core().await,
+        )),
+    )
+    .expect("the Store-backed credential and replay owners");
+    let auth = Arc::new(
+        crate::root::min3_auth::AuthSet::new(
+            Vec::new(),
+            &holds,
+            auth_owners,
+            std::time::Duration::from_secs(30),
+        )
+        .expect("the candidate's auth set"),
+    );
+    let core = crate::root::min3_listener_plan::core_lines(&base, &served);
+    assert!(
+        core.iter()
+            .any(|(path, _, auth)| path == busbar_kernel::auth::HEALTHZ_PATH
+                && *auth == RouteAuth::None),
+        "core states its health line with no plane: {core:?}"
+    );
+    let owners = SlotOwners {
+        auth,
+        epoch: base
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire),
+        inventories: Arc::default(),
+        keys: Arc::new(busbar_kernel::door::UnitKeyMint::default()),
+        core: core.into(),
+    };
+    let mounts = crate::root::serve::data_mounts(
+        served,
+        &[],
+        &["keys".to_owned()],
+        &Default::default(),
+        &owners.core,
+    )
+    .expect("the data mounts seal with no plane");
+    let guests = mounts.data.guests.clone();
+    let transport = crate::root::min3_boot::transports::tests::framer(&["http"]);
+    let slot = assemble_slot(
+        &base,
+        "listen",
+        transport.clone(),
+        guests,
+        mounts,
+        &owners,
+        None,
+    )
+    .expect("the data slot assembles with no plane route");
+    assert!(
+        slot.prepared()
+            .core_lines()
+            .any(|(path, _, auth)| path == busbar_kernel::auth::HEALTHZ_PATH
+                && auth == RouteAuth::None),
+        "the slot stages core's health line"
+    );
+    let mut candidate = (*base).clone();
+    crate::root::serve::install_native_slots(
+        &mut candidate,
+        BTreeMap::from([("listen".into(), slot)]),
+    )
+    .expect("the slot installs");
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(candidate)));
+    let listener = PhysicalListener::new(
+        handle.clone(),
+        "listen".into(),
+        transport,
+        AdmissionClass::Data,
+        Arc::new(|app, name| {
+            crate::root::serve::native_slot(app, name).map(|slot| slot.prepared().clone())
+        }),
+    )
+    .expect("the listener selects the installed slot");
+    let budget = ProcessAdmission::new(4);
+    let connection = listener.connect(
+        AcceptedConnection::capture(
+            &budget.connection_storage(AdmissionClass::Data),
+            "192.0.2.1",
+            "192.0.2.2",
+            "http/1.1",
+            &[],
+        )
+        .expect("the connection facts are captured"),
+    );
+    let (request, _owner) = connection
+        .head(
+            1,
+            busbar_kernel::inbound::Head {
+                method: "GET".into(),
+                target: busbar_kernel::auth::HEALTHZ_PATH.into(),
+                authority: String::new(),
+                query: None,
+                fields: Vec::new(),
+            },
+            budget
+                .try_enter(AdmissionClass::Data)
+                .expect("the data class admits one request"),
+            None,
+        )
+        .expect("the health request is routed");
+    assert!(matches!(
+        request.binding().route().target(),
+        RouteTarget::Core(RouteAuth::None)
+    ));
+    let credit = request.binding().request().try_reserve(0).unwrap();
+    let execution = request
+        .finish_input(busbar_contract::secure::SecureVec::new(), credit)
+        .unwrap()
+        .begin_completion()
+        .unwrap()
+        .complete_public()
+        .unwrap();
+    let router = busbar_kernel::router::serve_listener_generations(
+        handle,
+        |app| crate::root::serve::native_slot(app, "listen").map(|slot| slot.prepared().clone()),
+        1024,
+        0,
+        false,
+    );
+    let expected = busbar_kernel::endpoints::healthz(busbar_kernel::state::CurrentApp(
+        execution.binding().app().clone(),
+    ))
+    .await
+    .status();
+    let mut http = axum::http::Request::builder()
+        .method("GET")
+        .uri(busbar_kernel::auth::HEALTHZ_PATH)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    http.extensions_mut()
+        .insert(execution.binding().app().clone());
+    http.extensions_mut()
+        .insert(execution.binding().request().clone());
+    http.extensions_mut()
+        .insert(execution.binding().snapshot().unwrap());
+    let response = router.oneshot(http).await.unwrap();
+    assert_eq!(response.status(), expected);
+    assert!(
+        response.status().is_success(),
+        "a node with no plane is healthy: {}",
+        response.status()
+    );
+}

@@ -294,11 +294,11 @@ async fn app() -> (
     assert!(settings.is_object());
     let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC artifact");
     let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, "custody-auth", false);
+    common::credentials::install_auth_plugin(&directory, &oidc_module, false);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32])).unwrap();
     let deploy=busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
-        "providers":{},"models":{},
+        "providers":{},
         "identity-providers":{"custody-auth":{"module":oidc_module,"max_admin_scope":"full","settings":common::credentials::settings("api://admin-custody")}},
         "auth":{"chain":[],"admin_auth":["custody-auth"],"signing_key":{"file":signing},"role_bindings":{"custody-auth":{"custodians":{"admin_scope":"full"}}}},
         "store":{"module":module,"settings":settings},"advanced":{}

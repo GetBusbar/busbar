@@ -28,7 +28,8 @@ async fn an_unquiesced_capture_producer_keeps_native_journal_intake_open() {
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
     post.control_drain = Box::pin(std::future::pending());
-    let drain = ShutdownDrain::new(DrainClock::new(SHORT));
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
 
     let (code, _) = finished(post, &drain).await;
     assert_eq!(code, 75, "an unquiesced producer prevents clean retirement");
@@ -77,7 +78,7 @@ async fn a_held_budget_flight_detaches_the_money_driver_and_exits_70() {
     let clock = DrainClock::new(SHORT);
     let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
     let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-    let drain = ShutdownDrain::new(clock);
+    let drain = seen.drain(clock);
     coordinate_test(&drain, &shutdown_tx);
     let (code, _) = finished(post, &drain).await;
     assert_eq!(
@@ -107,7 +108,7 @@ async fn a_held_journal_flush_is_detached_at_the_deadline_and_exits_75() {
     *fixture.seen.backend.journal.lock().unwrap() = Some(gate.clone());
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
-    let drain = ShutdownDrain::new(DrainClock::new(SHORT));
+    let drain = seen.drain(DrainClock::new(SHORT));
     coordinate_test(&drain, &shutdown_tx);
     let (code, took) = finished(post, &drain).await;
     assert_eq!(code, 75);
@@ -136,7 +137,7 @@ async fn a_held_retirement_write_is_detached_and_the_writer_stays_open() {
     *fixture.seen.backend.other.lock().unwrap() = Some(gate.clone());
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
     let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
-    let drain = ShutdownDrain::new(DrainClock::new(SHORT));
+    let drain = seen.drain(DrainClock::new(SHORT));
     coordinate_test(&drain, &shutdown_tx);
     let (code, _) = finished(post, &drain).await;
     assert_eq!(code, 75, "an unconfirmed retirement is never a clean exit");
@@ -180,7 +181,7 @@ async fn unflushed_metering_or_a_dirty_cell_at_the_deadline_exits_70() {
         }
         let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
         let (post, seen) = fixture.post(true, None, &shutdown_tx, None);
-        let drain = ShutdownDrain::new(DrainClock::new(SHORT));
+        let drain = seen.drain(DrainClock::new(SHORT));
         coordinate_test(&drain, &shutdown_tx);
         let (code, _) = finished(post, &drain).await;
         assert_eq!(code, 70, "budget_cell={budget_cell}");
@@ -210,11 +211,11 @@ async fn unflushed_metering_or_a_dirty_cell_at_the_deadline_exits_70() {
 async fn a_second_signal_ends_the_drain_at_once() {
     let fixture = Fixture::new(16).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (mut post, _seen) = fixture.post(false, None, &shutdown_tx, None);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
     // A graceful serve future that never ends: one connection is still in flight.
     post.admin = Some(Box::pin(std::future::pending::<()>()));
     let clock = DrainClock::new(Duration::from_secs(20));
-    let drain = ShutdownDrain::new(Arc::clone(&clock));
+    let drain = seen.drain(Arc::clone(&clock));
     coordinate_test(&drain, &shutdown_tx);
     let signalled = Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
     let signals = {
@@ -259,14 +260,14 @@ impl Drop for DroppedFlag {
 async fn a_stalled_work_recovery_is_cut_at_c1_and_never_cancelled() {
     let fixture = Fixture::new(16).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (mut post, _seen) = fixture.post(false, None, &shutdown_tx, None);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
     let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = DroppedFlag(Arc::clone(&dropped));
     post.work_recovery = tokio::spawn(async move {
         let _flag = flag;
         std::future::pending::<()>().await;
     });
-    let drain = ShutdownDrain::new(DrainClock::new(SHORT));
+    let drain = seen.drain(DrainClock::new(SHORT));
     coordinate_test(&drain, &shutdown_tx);
     let (code, took) = finished(post, &drain).await;
     assert_eq!(code, 75, "work recovery that did not stop is undrained");
@@ -288,12 +289,12 @@ async fn a_stalled_work_recovery_is_cut_at_c1_and_never_cancelled() {
 async fn serving_longer_than_the_budget_cuts_nothing_before_the_first_signal() {
     let fixture = Fixture::new(16).await;
     let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
-    let (mut post, _seen) = fixture.post(false, None, &shutdown_tx, None);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
     let budget = Duration::from_secs(3);
     post.admin = Some(Box::pin(async move {
         tokio::time::sleep(budget + Duration::from_secs(1)).await;
     }));
-    let drain = ShutdownDrain::new(DrainClock::new(budget));
+    let drain = seen.drain(DrainClock::new(budget));
     coordinate_test(&drain, &shutdown_tx);
     let started = std::time::Instant::now();
     let code = tokio::time::timeout(budget * 3, finish(post, &drain))
@@ -330,7 +331,7 @@ async fn a_held_unit_select_detaches_the_money_driver_and_exits_70() {
         let clock = DrainClock::new(SHORT);
         let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
         let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-        let drain = ShutdownDrain::new(clock);
+        let drain = seen.drain(clock);
         coordinate_test(&drain, &shutdown_tx);
         let (code, _) = finished(post, &drain).await;
         assert_eq!(
@@ -390,7 +391,18 @@ async fn a_held_unit_delete_preserves_signed_audit_and_detaches_the_money_driver
         busbar_kernel::teller::Kernel::new().durability_token(),
     );
     let (node_seq, audit) = evidence.find_audit(unit.unit, 7).await.unwrap().unwrap();
-    assert!(audit.key_id.is_some(), "the durable audit line is signed");
+    // SEALING-FIX §3.2: a production line is head-signed (the notary stamps the chain head it
+    // links into), never signed per line; its proof is its chained digest.
+    assert_eq!(
+        audit.record_version(),
+        Some(busbar_kernel_audit::RecordVersion::SignedHead),
+        "the durable audit line is a head-signed chain line"
+    );
+    assert_eq!(
+        busbar_kernel_audit::AuditChain::digest_of(&audit),
+        audit.hash,
+        "the durable audit line proves by its chained digest"
+    );
     let originals = fixture
         .seen
         .journal
@@ -404,7 +416,8 @@ async fn a_held_unit_delete_preserves_signed_audit_and_detaches_the_money_driver
     let clock = DrainClock::new(SHORT);
     let flusher = money_driver(&fixture.seen.gov, &clock, &shutdown_tx);
     let (post, seen) = fixture.post(true, Some(flusher), &shutdown_tx, None);
-    let drain = ShutdownDrain::new(clock);
+    let drain = seen.drain(clock);
+    coordinate_test(&drain, &shutdown_tx);
     let mut finishing = std::pin::pin!(finish(post, &drain));
     super::tests::until_entered(finishing.as_mut(), &gate).await;
     let code = tokio::time::timeout(SHORT + SLACK, finishing)
@@ -422,8 +435,9 @@ async fn a_held_unit_delete_preserves_signed_audit_and_detaches_the_money_driver
     );
     seen.still_admitted().await;
     gate.release();
+    // Replay refuses while the detached delete is still in flight; done means it answers empty.
     eventually("the detached delete releases terminal custody", || async {
-        sink.replay().await.unwrap().is_empty()
+        matches!(sink.replay().await, Ok(lines) if lines.is_empty())
     })
     .await;
     assert_eq!(

@@ -316,7 +316,6 @@ pub mod host_records;
 )]
 pub mod host_records_async;
 pub mod host_units;
-pub mod host_verify;
 pub mod host_work;
 // busbar:request-path
 #[cfg_attr(
@@ -372,7 +371,6 @@ pub mod host_services;
 )]
 pub mod json;
 pub mod limits;
-pub mod oauth_as;
 pub mod observability;
 pub mod outbox;
 pub mod rt;
@@ -516,6 +514,7 @@ pub mod directory;
 // W2-K8P: the CA-5 hold (Holds, HoldSet) and the mass-deprovision guard cell (IF §12.29).
 pub mod holds;
 pub mod issued;
+pub mod issuer;
 pub mod media;
 pub mod path_claims;
 pub mod plane_grants;
@@ -556,6 +555,10 @@ pub mod router;
 mod tests;
 
 #[cfg(test)]
+#[path = "tests/secret_never_rendered.rs"]
+mod secret_never_rendered;
+
+#[cfg(test)]
 #[path = "tests/caps_tests/mod.rs"]
 mod caps_tests;
 
@@ -586,7 +589,6 @@ pub fn base_data_core_lines(
     router::base_data_router(
         &crate::plugin_routes::PluginRouteTable::default(),
         &app.plane_slots,
-        app.oauth_as.as_ref(),
         Vec::new(),
     )
     .1
