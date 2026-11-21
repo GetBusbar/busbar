@@ -2011,7 +2011,7 @@ diagnostics! {
     /// Readiness reason: a configured plane's door did not open.
     READINESS_PLANE_NOT_OPEN = 7112, Plane, Actionable, "readiness-plane-not-open", "1.6.0", false,
         "Not ready: a configured plane is not open",
-        "A plane configured in this generation has a door slot whose facing did not answer, so it serves nothing. /readyz answers 503 and GET /info readiness names this reason with the time this generation was published (since_ms).",
+        "A plane configured in this generation has a door slot whose facing did not answer, so it serves nothing. /readyz answers 503 and GET /info readiness names this reason with the time the plane's door was first refused (since_ms), kept across reloads while it stays refused.",
         "Read the plane's own diagnostic for why its door did not open, fix it and reload.";
 
     /// Readiness reason: every lane of every seat is suppressed by its breaker.
