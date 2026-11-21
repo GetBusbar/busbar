@@ -471,11 +471,37 @@ fn an_otlp_url_held_in_a_file_sends_its_decoded_userinfo_as_basic_auth_and_never
         .output()
         .expect("run busbar --validate");
     let text = said(&out);
-    assert!(
-        out.status.success(),
-        "--validate refuses a file-held url ({}):\n{text}",
-        out.status
-    );
+    if !out.status.success() {
+        // Name why: the same file without userinfo (is it the file form or the content?), and the
+        // node's own boot refusal, which names the secret source's reason where --validate does not.
+        let boot_log = dir.join("boot.log");
+        let boot = busbar(&dir)
+            .stdout(std::fs::File::create(&boot_log).expect("boot log"))
+            .stderr(
+                std::fs::File::options()
+                    .append(true)
+                    .open(&boot_log)
+                    .expect("boot log"),
+            )
+            .spawn();
+        std::thread::sleep(Duration::from_secs(5));
+        if let Ok(mut boot) = boot {
+            let _ = boot.kill();
+            let _ = boot.wait();
+        }
+        url_file(&dir, &format!("http://127.0.0.1:{collector}/v1/traces"));
+        let control = busbar(&dir)
+            .arg("--validate")
+            .output()
+            .expect("run busbar --validate");
+        panic!(
+            "--validate refuses a file-held url ({}):\n{text}\n--- control (same file, no userinfo): {}\n{}\n--- boot:\n{}",
+            out.status,
+            control.status,
+            said(&control),
+            std::fs::read_to_string(&boot_log).unwrap_or_default()
+        );
+    }
     assert_password_absent(&text, "--validate's output");
 
     let log_path = dir.join("node.log");
