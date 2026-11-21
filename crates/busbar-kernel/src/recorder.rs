@@ -157,6 +157,8 @@ struct Book {
     ids: HashMap<u32, Box<str>>,
     /// name -> series, kept across describes while the name stays declared with the same kind and keys.
     series: BTreeMap<Box<str>, Series>,
+    /// The ids whose misfit observation was already logged (and, undeclared, audited): once per instance and id.
+    misfits: HashSet<u32>,
 }
 
 /// One instance's metrics, by its configured name. The adapter keeps the `Arc` and records into it.
@@ -199,7 +201,7 @@ impl InstanceMetrics {
     /// Records one METRIC observation: `MetricObs { id, op, value }` and the label values, in declared key order.
     pub fn observe(&self, id: u32, op: u32, value: f64, labels: &[&str]) -> Observed {
         let mut book = self.lock();
-        let Book { ids, series } = &mut *book;
+        let Book { ids, series, .. } = &mut *book;
         let Some(series) = ids.get(&id).and_then(|name| series.get_mut(name)) else {
             return Observed::Undeclared;
         };
@@ -403,6 +405,164 @@ impl Recorder {
             })
             .collect()
     }
+}
+
+/// The process's one plugin metrics recorder (DES-NATIVE-HOOKS-PARITY §B.2(5)): every opened instance records
+/// into it through [`ProcessSinks`], and `/metrics/hooks` serves its [`Scope::Hooks`] families.
+#[must_use]
+pub fn process() -> &'static Recorder {
+    static PROCESS: std::sync::OnceLock<Recorder> = std::sync::OnceLock::new();
+    PROCESS.get_or_init(Recorder::new)
+}
+
+/// The audit reason written the first time an instance reports a metric id it did not declare (records.rs METRIC).
+pub(crate) const UNDECLARED_REASON: &str = "plugin_metric_undeclared";
+
+impl busbar_ports::metric::MetricSink for InstanceMetrics {
+    fn observe(&self, id: u32, op: u32, value: f64, labels: &[&str]) {
+        let observed = InstanceMetrics::observe(self, id, op, value, labels);
+        if matches!(
+            observed,
+            Observed::Undeclared | Observed::WrongOp | Observed::BadValue | Observed::LabelCount
+        ) {
+            self.misfit(id, observed);
+        }
+    }
+}
+
+impl InstanceMetrics {
+    /// An observation that does not fit the declarations: dropped, and audited once per (instance, id).
+    #[cold]
+    fn misfit(&self, id: u32, observed: Observed) {
+        if !self.lock().misfits.insert(id) {
+            return;
+        }
+        let kind = self.kind.word();
+        tracing::warn!(
+            kind,
+            instance = &*self.name,
+            metric_id = id,
+            ?observed,
+            "plugin metric observation does not fit its declaration; dropped"
+        );
+        if observed == Observed::Undeclared {
+            crate::audit::auditlog::record_plugin_refusal(
+                crate::audit::auditlog::PluginRefusal::Op,
+                kind,
+                &self.name,
+                UNDECLARED_REASON,
+            );
+        }
+    }
+}
+
+/// The process recorder as the loader's [`busbar_ports::metric::MetricSinks`]: an opened instance's admitted
+/// D_METRIC declarations are declared under its configured name (series kept across a reopen of the same name);
+/// an instance that declared nothing gets no sink.
+pub struct ProcessSinks;
+
+impl busbar_ports::metric::MetricSinks for ProcessSinks {
+    fn sink(
+        &self,
+        kind: KindCode,
+        instance: &str,
+        decls: &[busbar_ports::metric::MetricDecl<'_>],
+    ) -> Result<
+        Option<Arc<dyn busbar_ports::metric::MetricSink>>,
+        busbar_ports::metric::DeclareRefused,
+    > {
+        if decls.is_empty() {
+            return Ok(None);
+        }
+        let decls: Vec<MetricDeclIn<'_>> = decls
+            .iter()
+            .map(|d| MetricDeclIn {
+                id: d.id,
+                kind: d.kind,
+                name: d.name,
+                label_keys: d.label_keys,
+            })
+            .collect();
+        process()
+            .declare(kind, instance, &decls)
+            .map(|metrics| Some(metrics as Arc<dyn busbar_ports::metric::MetricSink>))
+            .map_err(|why| {
+                busbar_ports::metric::DeclareRefused(format!(
+                    "{} `{instance}` declared metrics the recorder refuses: {why:?}",
+                    kind.word()
+                ))
+            })
+    }
+}
+
+/// The recorder's `scope` families as export families, for the instances `live` keeps (the published
+/// generation's names: an instance a reload removed is not served, whatever the table still holds).
+///
+/// A counter or gauge is one family of its type. A summary (sum, count, min, max) is served as `<name>_sum` and
+/// `<name>_count` counters and `<name>_min` and `<name>_max` gauges: core keeps no quantiles, so it never claims
+/// a summary type it cannot fill (DES-NATIVE-HOOKS-PARITY §B.2(6)).
+#[must_use]
+pub fn export_families(
+    recorder: &Recorder,
+    scope: Scope,
+    live: impl Fn(&str) -> bool,
+) -> Vec<busbar_contract::export_calls::Family> {
+    use busbar_contract::export_calls::codes::{SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE};
+    use busbar_contract::export_calls::{Family as Out, Sample as OutSample};
+    fn instance_of(s: &Sample) -> Option<&str> {
+        s.labels
+            .iter()
+            .find(|(k, _)| k == INSTANCE_LABEL)
+            .map(|(_, v)| v.as_str())
+    }
+    let mut out: BTreeMap<String, Out> = BTreeMap::new();
+    let mut push = |name: String, kind: u8, labels: &[(String, String)], value: f64| {
+        let family = out.entry(name.clone()).or_insert_with(|| Out {
+            name: name.clone(),
+            help: None,
+            unit: None,
+            kind,
+            samples: Vec::new(),
+        });
+        family.samples.push(OutSample {
+            name,
+            labels: labels.to_vec(),
+            value: value.to_string(),
+        });
+    };
+    for family in recorder.snapshot(scope) {
+        for sample in family
+            .samples
+            .iter()
+            .filter(|s| instance_of(s).is_some_and(&live))
+        {
+            match sample.value {
+                Value::Counter(v) => {
+                    push(family.name.clone(), SCRAPE_KIND_COUNTER, &sample.labels, v);
+                }
+                Value::Gauge(v) => push(family.name.clone(), SCRAPE_KIND_GAUGE, &sample.labels, v),
+                Value::Summary {
+                    sum,
+                    count,
+                    min,
+                    max,
+                } => {
+                    let named = |suffix: &str| format!("{}_{suffix}", family.name);
+                    push(named("sum"), SCRAPE_KIND_COUNTER, &sample.labels, sum);
+                    // A sample count stays far below 2^53, where an f64 is exact.
+                    push(
+                        named("count"),
+                        SCRAPE_KIND_COUNTER,
+                        &sample.labels,
+                        count as f64,
+                    );
+                    push(named("min"), SCRAPE_KIND_GAUGE, &sample.labels, min);
+                    push(named("max"), SCRAPE_KIND_GAUGE, &sample.labels, max);
+                }
+            }
+        }
+    }
+    out.into_values().collect()
 }
 
 #[cfg(test)]
