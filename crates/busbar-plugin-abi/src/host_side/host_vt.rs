@@ -69,8 +69,7 @@ fn contain<R>(fallback: R, body: impl FnOnce() -> R) -> R {
 }
 
 /// The injection point at the top of `contain` (C-PANIC-HOST): the unit tests' and, through the dev-only
-/// `conformance` feature ([`conformance`]), the conformance crate's. Its `uncontained` negative control lands
-/// with the C-PANIC-HOST arm that needs it.
+/// `conformance` feature ([`conformance`]), the conformance crate's. Its negative control is `conformance::uncontained_now`.
 #[cfg(any(test, feature = "conformance"))]
 mod injection {
     use core::cell::Cell;
@@ -115,6 +114,15 @@ pub mod conformance {
     /// The `HOST_PANIC`s `contain` caught on this thread so far (`HOST_FAULTS` is process-wide).
     pub fn caught() -> u64 {
         super::injection::caught()
+    }
+
+    /// The negative control of C-PANIC-HOST: the `now` entry with no `contain` around its body. It arms the
+    /// injection and fires it, so the panic unwinds out of an `extern "C"` fn, which is a process abort
+    /// (SIGABRT). The test runs it only in a child process: it never returns.
+    pub extern "C" fn uncontained_now(_ctx: busbar_ffi::Ctx<'_>) -> u64 {
+        super::injection::arm_panic();
+        super::injection::fire();
+        super::now_ns()
     }
 }
 
@@ -808,8 +816,8 @@ mod tests {
     use super::*;
     use busbar_ffi::Bytes;
     use core::cell::Cell;
-    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
 
     fn req<'a>(alg: u32, key_form: u32, key: &'a [u8], data: &'a [u8], aux: &'a [u8]) -> Req<'a> {
         Req {
