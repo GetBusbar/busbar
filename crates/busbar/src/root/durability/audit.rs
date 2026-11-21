@@ -225,7 +225,14 @@ impl Durability {
         })
     }
 
-    pub(super) fn resume_audit(&mut self, records: &[JournalRecord]) -> Result<(), String> {
+    /// Resume the chain's tail from `records` and its anchors from `heads`, the head history the
+    /// Store retained (audit-chain-digest-v4 §6): a record that no longer decodes, skipped here
+    /// with a finding, keeps its anchor.
+    pub(super) fn resume_audit(
+        &mut self,
+        records: &[JournalRecord],
+        heads: busbar_kernel_audit::HeadHistory,
+    ) -> Result<(), String> {
         use busbar_kernel_audit::linked_record::{
             linked_record_from_journal_body, AuditLinkedRecord,
         };
@@ -253,6 +260,7 @@ impl Durability {
         if !sealed.is_empty() {
             self.record = AuditChain::resume_linked(&sealed)?.sealing_as(self.record.node());
         }
+        self.record = std::mem::take(&mut self.record).with_heads(heads);
         if let Some(last) = sealed.last() {
             let fp = last.fingerprint()?;
             self.head.publish(&Head {
