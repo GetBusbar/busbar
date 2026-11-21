@@ -545,6 +545,7 @@ impl NativeChain {
                     deadline: cx.deadline,
                     stack: cx.stack,
                     out_of_process: opened.out_of_process,
+                    mono_ns: cx.mono_ns,
                     limits: opened.limits,
                 });
             }
@@ -580,6 +581,7 @@ fn caller(instance: &AuthInstance, cx: CallCx) -> Caller<'_> {
         deadline: cx.deadline,
         stack: cx.stack,
         out_of_process: opened.out_of_process,
+        mono_ns: cx.mono_ns,
         limits: opened.limits,
     }
 }

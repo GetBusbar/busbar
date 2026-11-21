@@ -310,3 +310,172 @@ fn the_deleted_router_chain_offload_codes_are_retired() {
         assert!(d.title.ends_with("— RETIRED"), "{code} title: {}", d.title);
     }
 }
+
+/// THE CATALOG ADVERTISES ONLY WHAT IS EMITTED. Every live (not retired) built-in code must have an
+/// emitter in the shipped source: its const named (`diag_warn!(NAME, ..)`, `NAME.coded(..)`), its
+/// typed constructor called (`coded::name(..)`), or its `BUSBAR-NNNN` spelled in code. A live code
+/// nothing emits sends an operator to a page for a condition busbar never reports: emit it where
+/// the condition occurs, or retire it (`retired: true`, the number kept). Test code, comments, the
+/// catalog table itself and a contract-owned code's own definition do not count.
+#[test]
+fn every_live_catalog_code_has_an_emitter() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    };
+
+    // The const name of every built-in code: the table's own entries, then the contract-owned ones
+    // it re-exports (named by their definition in busbar-contract).
+    let catalog = root.join("crates/busbar-kernel/src/diagnostics/mod.rs");
+    let source = read(&catalog);
+    let (outside_head, rest) = source
+        .split_once("\ndiagnostics! {\n")
+        .expect("the catalog table opens with `diagnostics! {`");
+    let (table, outside_tail) = rest
+        .split_once("\n}\n")
+        .expect("the catalog table closes with `}` at column 0");
+    let mut names: std::collections::BTreeMap<u16, String> = std::collections::BTreeMap::new();
+    let mut reexported = Vec::new();
+    for line in table.lines() {
+        let line = line.trim();
+        if let Some((name, after)) = line.split_once(" = ") {
+            if name
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            {
+                if let Some(Ok(code)) = after.split(',').next().map(str::parse::<u16>) {
+                    names.insert(code, name.to_owned());
+                }
+            }
+        } else if let Some((name, _)) = line.split_once(" in busbar_contract::diagnostic;") {
+            reexported.push(name.to_owned());
+        }
+    }
+    let contract = read(&root.join("crates/busbar-contract/src/diagnostic.rs"));
+    for name in &reexported {
+        let head = format!("pub const {name}: Diagnostic = Diagnostic {{");
+        let (_, body) = contract
+            .split_once(&head)
+            .unwrap_or_else(|| panic!("{name} is defined in busbar_contract::diagnostic"));
+        let code = body
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("code: "))
+            .and_then(|c| c.trim_end_matches(',').parse::<u16>().ok())
+            .unwrap_or_else(|| panic!("{name}'s definition states its code"));
+        names.insert(code, name.clone());
+    }
+
+    // The shipped lines of one file: comment lines, a contract-owned code's own definition and an
+    // inline `#[cfg(test)] mod .. { .. }` (skipped to its closing brace) are not emitters.
+    fn shipped(text: &str, corpus: &mut String) {
+        let mut lines = text.lines().peekable();
+        let mut test_depth: Option<usize> = None;
+        while let Some(line) = lines.next() {
+            if let Some(depth) = test_depth.as_mut() {
+                let opens = line.matches('{').count();
+                let closes = line.matches('}').count();
+                *depth = (*depth + opens).saturating_sub(closes);
+                if *depth == 0 {
+                    test_depth = None;
+                }
+                continue;
+            }
+            let trimmed = line.trim_start();
+            let test_mod = lines.peek().is_some_and(|next| {
+                next.trim_start().starts_with("mod ") && next.trim_end().ends_with('{')
+            });
+            if trimmed == "#[cfg(test)]" && test_mod {
+                // The `mod .. {` line comes next and opens the depth this skips to its close.
+                test_depth = Some(0);
+                continue;
+            }
+            if trimmed.starts_with("//")
+                || (trimmed.starts_with("pub const ")
+                    && trimmed.ends_with(": Diagnostic = Diagnostic {"))
+            {
+                continue;
+            }
+            corpus.push_str(line);
+            corpus.push('\n');
+        }
+    }
+    let mut corpus = String::new();
+    shipped(outside_head, &mut corpus);
+    shipped(outside_tail, &mut corpus);
+    // The shipped source: every .rs under crates/ and dist/ that is not a test, a bench, the test
+    // harness crates or a build output.
+    let mut dirs = vec![root.join("crates"), root.join("dist")];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            if path.is_dir() {
+                if !matches!(
+                    file.as_str(),
+                    "tests"
+                        | "benches"
+                        | "target"
+                        | "fixtures"
+                        | "busbar-plugin-test"
+                        | "busbar-plugin-bench"
+                ) {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if !file.ends_with(".rs")
+                || file.ends_with("_tests.rs")
+                || file == "tests.rs"
+                || path == catalog
+            {
+                continue;
+            }
+            shipped(&read(&path), &mut corpus);
+        }
+    }
+
+    // One pass: every identifier the source names, and every `BUSBAR-NNNN` it spells.
+    let words: std::collections::HashSet<&str> = corpus
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let spelled: std::collections::HashSet<u16> = corpus
+        .split("BUSBAR-")
+        .skip(1)
+        .filter_map(|after| {
+            let digits = after.get(..4)?;
+            let more = after[4..].starts_with(|c: char| c.is_ascii_digit());
+            if more || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse().ok()
+        })
+        .collect();
+    let mut unemitted = Vec::new();
+    for d in REGISTRY.iter().filter(|d| !d.retired) {
+        let name = names
+            .get(&d.code)
+            .unwrap_or_else(|| panic!("{} has a const name in the catalog table", d.banner()));
+        let constructor = name.to_ascii_lowercase();
+        if !(words.contains(name.as_str())
+            || words.contains(constructor.as_str())
+            || spelled.contains(&d.code))
+        {
+            unemitted.push(format!("{} {name}", d.banner()));
+        }
+    }
+    assert!(
+        unemitted.is_empty(),
+        "{} live catalog code(s) have no emitter in the shipped source; emit each where its \
+         condition occurs, or retire it:\n{}",
+        unemitted.len(),
+        unemitted.join("\n")
+    );
+}
