@@ -38,7 +38,8 @@ const DIRECT: usize = 2;
 const THROUGH_POOL: usize = 3;
 
 /// The deployment: one keyless OpenAI provider on a loopback upstream (its plaintext accepted by
-/// the operator, a key of `pools:`), the model [`MODEL`] on it, priced, and the pool [`POOL`] over it.
+/// the operator, a key of `pools:`), the model [`MODEL`] on it, priced, and the pool [`POOL`]
+/// over it.
 fn llm(tag: &str, upstream: &Scripted) -> Deployment {
     Deployment::new(tag)
         .keyless_provider("mock", "openai", &upstream.url(""))
@@ -128,13 +129,14 @@ fn declared(kind_row: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// The subject of a record's lane: what follows the plane key in `target`, or the whole lane.
+/// The subject of a record's lane: what follows the plane key (and U+001F) in `target`, or the
+/// whole lane.
 fn subject(record: &Value) -> String {
     let target = record["target"]
         .as_str()
         .unwrap_or_else(|| panic!("a served record names its lane: {record}"));
     target
-        .rsplit_once('/')
+        .rsplit_once('\u{1f}')
         .map_or(target, |(_, s)| s)
         .to_owned()
 }
