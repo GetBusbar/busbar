@@ -1380,7 +1380,10 @@ impl NativeConnection {
         if !plain.is_empty() {
             self.ingest(plain.as_slice())?;
         }
-        if ended {
+        // After the framer's CLOSE the session takes no further call: an end met in the same feed as
+        // the answer that closed it (a TLS answer and its close_notify in one read) is not handed to
+        // it, and the answers it came with stand.
+        if ended && self.session.as_ref().is_some_and(TransportConn::is_live) {
             self.ingest(&[])?;
         }
         Ok(self.inbox_pieces() > before)
