@@ -654,6 +654,15 @@ impl futures::io::AsyncWrite for SecuredIo {
     ) -> std::task::Poll<std::io::Result<usize>> {
         Pin::new(&mut self.io).poll_write(cx, buf)
     }
+    /// Passed on whole: the trait's default writes only the first slice, which splits a session's
+    /// one vectored write of an answer into a socket write per slice.
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write_vectored(cx, bufs)
+    }
     fn poll_flush(
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,

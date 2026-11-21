@@ -199,3 +199,44 @@ async fn real_tcp_factory_observes_the_socket_write_boundary() {
     assert_eq!(progress.snapshot().written_plaintext, 5);
     assert_eq!(progress.snapshot().fault, None);
 }
+
+/// SPEED-KEEPALIVE: a session gives a turn's answer to its connection as ONE vectored write
+/// (`session_delivery.rs` `write_runs`). Every layer between the session and the socket (the
+/// session's stream, the secured stream, the erased plain connection, the carrier) must pass those
+/// slices on whole. One that passes on only the first slice splits a small answer's head and body
+/// into two socket writes: two TCP segments, two wakeups of the client and twice the kernel's send
+/// work for each kept-alive request.
+#[tokio::test]
+async fn a_vectored_write_crosses_the_plain_connection_chain_whole() {
+    use busbar_contract::transport::wire::SecuredIo;
+    use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let (client, accepted) =
+        tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
+    let mut client = client.expect("connect");
+    let (accepted, _) = accepted.expect("accept");
+    let budget = ProcessAdmission::with_limits(1, 64, 8);
+    // The chain the native listener builds for a plaintext connection (listener_native.rs).
+    let plain = super::connection(
+        super::tcp(accepted),
+        budget.connection_storage(AdmissionClass::Data),
+    );
+    let mut session = super::session(SecuredIo::anonymous(plain));
+    let head = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n";
+    let took = session
+        .write_vectored(&[IoSlice::new(head), IoSlice::new(b"ok")])
+        .await
+        .expect("socket write");
+    assert_eq!(
+        took,
+        head.len() + 2,
+        "one vectored write of a small answer takes its head and its body together"
+    );
+    let mut bytes = vec![0; head.len() + 2];
+    client.read_exact(&mut bytes).await.expect("peer read");
+    assert_eq!(&bytes[..head.len()], head);
+    assert_eq!(&bytes[head.len()..], b"ok");
+}
