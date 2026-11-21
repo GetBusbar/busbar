@@ -610,19 +610,49 @@ fn the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing() 
         panic!("a line-carrier launch no plane claims must refuse, not serve: {e}\n{stderr}")
     });
     assert_ne!(code, 0, "the refusal exits nonzero: {stderr}");
-    // A linked plane is an instance with or without its section (this file runs only where the
-    // MCP plane is linked), so the MCP plane still claims the carrier; with no `mcp:` block it has
-    // no audience to bind a session to, and the start is refused naming that.
+    // A plane with no section makes no instance (LAW 7), so no configured plane serves a line
+    // route and the launch is refused with the coded `StdioRefusal::None` text.
     assert!(
-        stderr.contains(
-            "busbar: mcp stdio serve refused to start: this deployment's `mcp:` block states no \
-             canonical resource, so a stdio session has no audience to be bound to."
-        ),
+        stderr.contains("`--stdio`: no configured plane serves a line route"),
         "the line carrier's refusal names why: {stderr}"
     );
     assert!(
         !stderr.contains("busbar listening"),
         "no listener is bound on a line-carrier launch: {stderr}"
+    );
+    assert!(
+        child.stdout.try_recv().is_err(),
+        "nothing is written to stdout"
+    );
+}
+
+#[test]
+fn a_presented_credential_with_no_canonical_resource_is_refused() {
+    let dir = fixture_dir("no-canonical");
+    write_configs(&dir, "auth:\n  chain: [anonymous]\n");
+    let line = format!("  canonical_uri: \"{}\"\n", canonical());
+    let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    assert!(
+        config.contains(&line),
+        "the fixture writes the plane's canonical_uri"
+    );
+    std::fs::write(dir.join("config.yaml"), config.replace(&line, "")).unwrap();
+    let mut child = spawn(&dir, Some(&token_for(canonical())));
+    let exited = common::lines::try_wait_bounded(&mut child.child, Duration::from_secs(80));
+    let stderr = child.stderr_so_far();
+    let _ = std::fs::remove_dir_all(&dir);
+    let code = exited.unwrap_or_else(|e| {
+        panic!("a credential that cannot be bound must be refused, not served: {e}\n{stderr}")
+    });
+    assert_ne!(code, 0, "the refusal exits nonzero: {stderr}");
+    let expected = format!(
+        "the credential in {} cannot be bound to this deployment: its `mcp:` block states no \
+         canonical resource for a stdio session to be bound to.",
+        surface("credential_env")
+    );
+    assert!(
+        stderr.contains(&expected),
+        "the refusal names why: {stderr}"
     );
     assert!(
         child.stdout.try_recv().is_err(),
