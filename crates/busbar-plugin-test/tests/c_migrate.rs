@@ -570,6 +570,116 @@ fn native_migrated_settings_validation_checks_without_open_or_settlement() {
     assert!(harness.records().is_empty());
 }
 
+/// #430: a settling `open` that resolves its secret and hands its bytes back in a field the image does not
+/// declare secret. Core writes the settled answer back to config.yaml, so a resolved value there is a leak.
+mod leaking_fixture {
+    use super::*;
+    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_plugin_abi::need::{need, SecretHandle};
+    use busbar_plugin_abi::plugin::Describe;
+
+    pub struct Fixture(Vec<u8>);
+
+    impl Open for Fixture {
+        async fn open(_: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            let config = config.to_vec();
+            let value = json::parse_value(&config).map_err(|_| Fail::refused(refused::R_CONFIG))?;
+            let mode = value
+                .get("mode")
+                .and_then(|mode| mode.as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let resolved = need::secret(SecretHandle(1)).await?;
+            let resolved = String::from_utf8_lossy(resolved.as_slice()).into_owned();
+            let scope = match mode.as_str() {
+                "raw" => resolved,
+                "embedded" => format!("read {resolved} write"),
+                _ => "read write".to_owned(),
+            };
+            Ok(Self(
+                format!(r#"{{"token":{{"$secret":1}},"scope":"{scope}"}}"#).into_bytes(),
+            ))
+        }
+
+        fn check(_: &Host, _: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#).secret_path("/token");
+        }
+
+        fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
+            settled::config(out, &self.0)
+        }
+    }
+
+    impl busbar_plugin_abi::Auth for Fixture {}
+    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-settled-secret-leak");
+}
+
+/// The resolved value of the fixture's `/token`: distinctive, JSON-safe.
+const LEAKED: &[u8] = b"sk-resolved-7f3a9c2e51";
+
+fn leaking_harness() -> busbar_plugin_test::suites::harness::Harness {
+    let mut needs = busbar_plugin_test::FakeNeeds::new().scrubbing();
+    needs.secret("/token", LEAKED);
+    busbar_plugin_test::suites::harness::Harness::admit(leaking_fixture::PLUGIN.plugin(), needs)
+        .unwrap()
+}
+
+#[test]
+fn a_settled_answer_holding_a_resolved_secret_outside_a_secret_position_is_refused() {
+    use busbar_plugin_test::suites::harness::OpenError;
+
+    let harness = leaking_harness();
+    for (name, mode) in [("leaky", "raw"), ("embedding", "embedded")] {
+        let bag = format!(
+            r#"{{"token":{{"module":"file","path":"/private/key"}},"scope":"read","mode":"{mode}"}}"#
+        );
+        let result = harness.open_converting(name, bag.as_bytes());
+        let Err(OpenError::Config { code, text, .. }) = result else {
+            panic!("{name}: a settled answer carrying the resolved secret must refuse CONFIG");
+        };
+        assert_eq!(code, refused::R_CONFIG, "{name}");
+        assert!(
+            text.contains(name),
+            "{name}: the refusal names the instance: {text}"
+        );
+        assert!(
+            text.contains("/scope"),
+            "{name}: the refusal names the pointer: {text}"
+        );
+        assert!(
+            !text.contains(core::str::from_utf8(LEAKED).unwrap()),
+            "{name}: the refusal never echoes the value"
+        );
+        assert!(
+            harness.settled(name).is_none(),
+            "{name}: nothing is kept for the write-back"
+        );
+    }
+}
+
+#[test]
+fn a_settled_change_holding_no_resolved_secret_still_writes_back() {
+    use busbar_contract::json;
+
+    let harness = leaking_harness();
+    let bag = br#"{"token":{"module":"file","path":"/private/key"},"scope":"read","mode":"plain"}"#;
+    drop(harness.open_converting("plain", bag).unwrap());
+    let answer = harness
+        .settled("plain")
+        .expect("a legitimate change is kept");
+    assert_eq!(
+        json::parse_value(answer.config_json.as_slice()).unwrap(),
+        json::parse_value(
+            br#"{"token":{"module":"file","path":"/private/key"},"scope":"read write"}"#
+        )
+        .unwrap()
+    );
+}
+
 busbar_plugin_abi::kind! {
     /// A secret-shaped kind for this case.
     pub trait Source: kind = 2, abi = 3 {

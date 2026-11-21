@@ -758,7 +758,8 @@ impl Startup {
             (Some(_), None) => return Err(Error::IncompleteInitialization),
             (None, Some(_)) => return Err(Error::Corrupt),
             (Some(root_bytes), Some(bytes)) => {
-                let cursor = values[3].as_ref().map(|value| value.expose(&seal).clone());
+                // Rows stay in wiping custody: the holder is cloned, never the exposed bytes.
+                let cursor = values[3].clone();
                 match classify(bytes.expose(&seal), |from| self.supports(from)) {
                     // A cursor beside a Current manifest is contradictory evidence: refuse it,
                     // never ignore or delete it.
@@ -768,7 +769,7 @@ impl Startup {
                         if cursor.is_some() {
                             return Err(Error::Corrupt);
                         }
-                        let birth = values[2].as_ref().map(|value| value.expose(&seal).clone());
+                        let birth = values[2].clone();
                         return self
                             .open(from, root_bytes.expose(&seal), bytes.expose(&seal), birth)
                             .await;
@@ -809,8 +810,8 @@ impl Startup {
                     .map(|bytes| Birth::decode(bytes.expose(&seal), info.dataset))
                     .transpose()?;
                 let mut predicates = vec![
-                    exact(root_address(), root_bytes.expose(&seal).clone()),
-                    exact(manifest_address(), bytes.expose(&seal).clone()),
+                    exact_held(root_address(), root_bytes.clone()),
+                    exact_held(manifest_address(), bytes.clone()),
                     exact(
                         writer_address(manifest.registrar.writer),
                         registrar.encode().ok_or(Error::Corrupt)?.to_vec(),
@@ -837,14 +838,15 @@ impl Startup {
                                 first_start::r0_progress_address(),
                             ])
                             .await?;
-                        let bytes = observed[0].as_ref().ok_or(Error::Corrupt)?.expose(&seal);
+                        let held = observed[0].as_ref().ok_or(Error::Corrupt)?;
+                        let bytes = held.expose(&seal);
                         let prior = control::Writer::decode(bytes).ok_or(Error::Corrupt)?;
                         let r0 = observed[1].as_ref().map(|value| value.expose(&seal));
                         if prior.retired_through == prior.admitted_through {
                             // The owner can no longer write: it handed over on exit (§2.7) or
                             // was retired. Take ownership now; nothing is left to retire.
                             self.stall = None;
-                            predicates.push(exact(writer_address(previous), bytes.clone()));
+                            predicates.push(exact_held(writer_address(previous), held.clone()));
                         } else {
                             let digest =
                                 progress_digest(&birth_bytes, bytes, r0.map(Vec::as_slice));
@@ -882,11 +884,12 @@ impl Startup {
                                     &retired.encode().ok_or(Error::Corrupt)?,
                                 )
                                 .map_err(|_| Error::Authority)?;
-                                predicates.push(exact(writer_address(previous), bytes.clone()));
-                                predicates.push(match r0 {
-                                    Some(value) => {
-                                        exact(first_start::r0_progress_address(), value.clone())
-                                    }
+                                predicates.push(exact_held(writer_address(previous), held.clone()));
+                                predicates.push(match &observed[1] {
+                                    Some(value) => exact_held(
+                                        first_start::r0_progress_address(),
+                                        value.clone(),
+                                    ),
                                     None => Predicate {
                                         address: first_start::r0_progress_address(),
                                         expected: ExpectedValue::Absent,
@@ -957,7 +960,7 @@ impl Startup {
         from: u32,
         root_bytes: &[u8],
         bytes: &[u8],
-        birth: Option<Vec<u8>>,
+        birth: Option<Secret<Vec<u8>>>,
     ) -> Result<Option<Progress>, Error> {
         let dataset = self.backend.info().dataset;
         let manifest = self.older_manifest(root_bytes, bytes)?;
@@ -968,7 +971,8 @@ impl Startup {
             .flatten()
             .ok_or(Error::Corrupt)?;
         let seal = crate::seal::lend();
-        let registrar_bytes = registrar.expose(&seal).clone();
+        // The row MOVES out of its custody (the same allocation, never a copy).
+        let registrar_bytes = registrar.into_exposed(&seal);
         let registrar_row = control::Writer::decode(&registrar_bytes).ok_or(Error::Corrupt)?;
         if !registrar_row.admits(manifest.registrar.execution_epoch) {
             return Err(Error::Authority);
@@ -977,10 +981,10 @@ impl Startup {
         // takeover and format takeover must never both acquire the dataset.
         let birth_predicate = match birth {
             Some(birth_bytes) => {
-                if !Birth::decode(&birth_bytes, dataset)?.published {
+                if !Birth::decode(birth_bytes.expose(&seal), dataset)?.published {
                     return Err(Error::IncompleteInitialization);
                 }
-                exact(first_start::address(), birth_bytes)
+                exact_held(first_start::address(), birth_bytes)
             }
             None => Predicate {
                 address: first_start::address(),
@@ -1050,7 +1054,7 @@ impl Startup {
         from: u32,
         root_bytes: &[u8],
         bytes: &[u8],
-        cursor: Vec<u8>,
+        cursor: Secret<Vec<u8>>,
     ) -> Result<Option<Progress>, Error> {
         let dataset = self.backend.info().dataset;
         let manifest = self.older_manifest(root_bytes, bytes)?;
@@ -1076,7 +1080,8 @@ impl Startup {
             .flatten()
             .ok_or(Error::Corrupt)?;
         let seal = crate::seal::lend();
-        let writer_bytes = writer.expose(&seal).clone();
+        // The row MOVES out of its custody (the same allocation, never a copy).
+        let writer_bytes = writer.into_exposed(&seal);
         if !control::Writer::decode(&writer_bytes)
             .ok_or(Error::Corrupt)?
             .admits(manifest.registrar.execution_epoch)
@@ -1087,7 +1092,7 @@ impl Startup {
         for part in [
             root_bytes,
             bytes,
-            cursor.as_slice(),
+            cursor.expose(&seal).as_slice(),
             writer_bytes.as_slice(),
         ] {
             hash.update((part.len() as u64).to_le_bytes());
@@ -1132,7 +1137,7 @@ impl Startup {
         let predicates = vec![
             exact(root_address(), root_bytes.to_vec()),
             exact(manifest_address(), bytes.to_vec()),
-            exact(cursor_address(), cursor),
+            exact_held(cursor_address(), cursor),
             exact(writer_address(previous), writer_bytes),
             Predicate {
                 address: writer_address(owner.writer),
@@ -1310,6 +1315,14 @@ pub(super) fn exact(address: Address, value: Vec<u8>) -> Predicate {
     Predicate {
         address,
         expected: ExpectedValue::Exact(Secret::new(value)),
+    }
+}
+/// [`exact`] on a row still in wiping custody: the holder itself becomes the expected value, so
+/// the row is never copied out of a [`Secret`] into a bare buffer to build a predicate.
+pub(super) fn exact_held(address: Address, value: Secret<Vec<u8>>) -> Predicate {
+    Predicate {
+        address,
+        expected: ExpectedValue::Exact(value),
     }
 }
 fn root(manifest: Manifest) -> control::Dataset {
