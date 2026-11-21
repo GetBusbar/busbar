@@ -34,6 +34,8 @@ struct OrdinaryTerminalOwner {
     usage: Arc<UsageFold>,
     provider: Option<String>,
     fee: Arc<FeeAccount>,
+    /// This unit owns the fee (its admission charged it); a child sharing it counts none.
+    fee_owner: bool,
 }
 
 impl NativeOrdinaryTerminalSlot {
@@ -173,6 +175,7 @@ impl PlaneMoney {
             usage,
             provider: open.provider.take(),
             fee: open.fee.account.clone(),
+            fee_owner: open.fee.owner,
         });
         let mut removed = all
             .remove(&key)
@@ -226,6 +229,26 @@ impl NativeOrdinaryTerminalSlot {
             .terminal
             .as_ref()
             .map(|owner| Arc::clone(&owner.money.classes))
+    }
+
+    /// The original fee, for the unit's one line: its rule (which classes are fee units, never
+    /// usage lines) and the fees the line counts. The fee's owner counts the one result its
+    /// account published once the owner and every child ended (Charged 1, Refunded 0; None
+    /// while a participant still holds it); a child riding its parent's admission charged
+    /// nothing and counts 0. None before the single transfer.
+    pub fn ordinary_fee(&self) -> Option<(super::FeeRefund, Option<u32>)> {
+        use crate::governance::unit_checkpoint::partitions::FeeResult;
+        let state = locked(&self.state);
+        let owner = state.terminal.as_ref()?;
+        let count = if owner.fee_owner {
+            owner.fee.completion.observe().map(|result| match result {
+                FeeResult::Charged => 1,
+                FeeResult::Refunded => 0,
+            })
+        } else {
+            Some(0)
+        };
+        Some((owner.money.fee.clone(), count))
     }
 }
 
