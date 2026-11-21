@@ -1912,7 +1912,7 @@ fn a_member_with_a_bad_tier_is_refused_at_the_section_build() {
 }
 
 #[test]
-fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_names() {
+fn named_definition_pools_are_tiered_in_declared_order_and_never_reach_the_plane() {
     let section = "pools:\n  twins:\n    members: [{name: beta}, alpha]\n";
     let read = read_pools("mcp", section).expect("the pool reads");
     assert_eq!(read["mcp"]["twins"].tiers, [0, 1]);
@@ -1923,9 +1923,9 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     );
     let handed = handed_to_plane("mcp", section);
     assert_eq!(
-        handed["pools"]["twins"]["members"],
-        json!(["beta", "alpha"]),
-        "the plane is handed bare names: {handed}"
+        handed["pools"],
+        json!(null),
+        "the section's `pools` are core's words, never the plane's: {handed}"
     );
     let tiered = handed_to_plane(
         "mcp",
@@ -1933,11 +1933,8 @@ fn named_definition_pools_are_tiered_in_declared_order_and_the_plane_sees_bare_n
     );
     assert_eq!(
         tiered,
-        json!({
-            "canonical_uri": "https://tools.example",
-            "pools": {"t": {"members": ["beta", "alpha"]}},
-        }),
-        "a member's tier is the walk's, never the plane's; every other key as written"
+        json!({"canonical_uri": "https://tools.example"}),
+        "a pool and its member's tier are the walk's, never the plane's; every other key as written"
     );
 }
 
@@ -1981,19 +1978,21 @@ fn a_sections_core_hooks_and_usage_observations_never_reach_the_plane() {
     // G1: a plane's bag is its root block with core's words lifted. The all-section `hooks:` attach
     // list and `usage_observations:` are core's alone (a plane with a closed grammar, such as
     // plane-streaming's `deny_unknown_fields`, refused the boot on them: BUSBAR-9007). Core still
-    // reads both from its own view of the section; the plane's own keys reach it as written.
+    // reads both from its own view of the section; the plane's own keys reach it as written. The
+    // section's `upstream_credentials` default, `pools` and `work` bounds are core's words too
+    // (ARCH-PLAN D1, `docs/configuration.md` reserved tables): core applies or refuses them.
     let section = "session:\n  model: test-model\nhooks: [gate]\nusage_observations:\n  m1: \
                    { accounting_namespace: ns, classes: [calls], reserve_nanos: 1 }\n\
-                   upstream_credentials: own\ncontext_window_tokens: 16384\n";
+                   upstream_credentials: own\nwork: { max_live: 4 }\n\
+                   context_window_tokens: 16384\n";
     let handed = handed_to_plane("streaming", section);
     assert_eq!(
         handed,
         json!({
             "session": {"model": "test-model"},
-            "upstream_credentials": "own",
             "context_window_tokens": 16384,
         }),
-        "core's `hooks` and `usage_observations` are lifted; every plane key as written: {handed}"
+        "core's section words are lifted; every plane key as written: {handed}"
     );
 }
 

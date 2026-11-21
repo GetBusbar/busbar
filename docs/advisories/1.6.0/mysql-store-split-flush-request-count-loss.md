@@ -83,9 +83,7 @@ SQLite in the interim, none of which exhibited the defect at either measured flu
 
 Per SECURITY.md's backport policy, backport eligibility is Critical/High-only; this is a billing
 integrity defect with no confidentiality/authentication/authorization dimension, so it does not
-meet that bar on its own. No 1.5.x patch tag is proposed here; disclosed at the 1.6.0 tag as the
-ledger's own ruling directs ("advisory at the tag"). An owner override to backport is possible if
-the requests-cap-bypass angle is judged security-relevant enough to warrant it — not ruled here.
+meet that bar on its own. No 1.5.x patch release is made; the defect is disclosed with the 1.6.0 release.
 
 ## Credit
 

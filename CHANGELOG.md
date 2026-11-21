@@ -7,22 +7,41 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **busbar-crypto-backend API 4 also lets a backend own one root config section (CONFIG_SECTION, accept_section).**
+  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `CONFIG_SECTION` (`None`, or the one top-level key it owns) and `accept_section`, which judges that block before any listener binds, on `--validate` and on reload; a refusal is `Error::SelfTest(code)`, shown verbatim. The software backend owns no section, so the default build's config schema is unchanged and an unknown top-level key is refused as before. The unreleased `backend 4` line of `ci/crypto-api.pin` is re-pinned.
+
+- **A credential without the grant is told `insufficient_scope`, in the spec's words (admin API revision 13).**
+  1.6.0 Changed: an admin call whose credential authenticated but lacks the scope is `403 forbidden` with reason `insufficient_scope` (was `scope_insufficient`), `details.required_scope` and `details.required_verb` (were `needed_scope` and `needed_verb`), and `WWW-Authenticate: Bearer error="insufficient_scope", scope="<required_scope>"` (RFC 6750 §3.1). A data-plane key without the grant for what it names (and a verified identity whose roles earn no key) is `403` with `error="insufficient_scope"` in the Bearer challenge (the route's declared parameters, such as MCP's `resource_metadata`, kept) and `insufficient_scope` as core's body code (was `permission_denied`). A guarded config write without the `If-Match` that `auth.require_if_match: true` requires is `428 precondition_required` (RFC 6585 §3; was `invalid_request`). Refusals are unchanged: only their codes, header and body shape.
+
+- **An admin hook write reopens the hook before it answers.**
+  1.6.0 Changed: `POST /hooks`, `PUT` and `DELETE /hooks/{name}` and `PATCH /hooks/{name}/settings` build a new configuration generation as a reload does, opening every hook it leaves with its settings, persisting the overlay, then publishing; the next call runs on the reopened hook and a deleted hook is closed. The edited hook's own refused open answers `400` `hook_no_ack`; any other refusal of the candidate answers the new reason `config_candidate_refused` (`details: {cause, detail}`, admin API revision 12). Nothing commits on a refusal and the running generation keeps serving; a refused write leaves the hooks' metric series as they were.
+
+- **Every node writes the durable admin audit log, each to its own chain (HA).**
+  1.6.0 Changed: 1.5.5 took one durable audit writer and a second node detached its durable sink. Now each node appends to its own hash chain in the shared store (`chain` = its node id; `seq` and `prev_hash` count within it), every chain is verified on its own at boot, and a 1.5.5 store's single chain stays readable as the closed chain `admin`. `GET /audit` reads the store: without `chain=` it merges every chain by time, with `chain=<id>` it is one chain in `seq` order, and each page lists every chain (`chains`). Disclosure change: the exported `events` stream gains `node_id` (the chain) in its default and pinned fields.
+
 - **Key access is deny by default (security).**
   1.6.0 Changed: a key or role binding reaches only the kinds it is granted: per plane `allowed_<root term>` (`allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`; never pluralised, any other spelling refused) is a list (those items), `["*"]` (every item of that kind) or `[]`/absent (none), so a key with no `allowed_*` reaches nothing and a newly installed plane is reachable by no existing key until granted. The upgrade keeps 1.5.5 reach: every key and binding keeps `allowed_pools` as it had it, and one with none gets `allowed_pools: ["*"]`.
 
 
-- **busbar-crypto-backend API 3: VALIDATION (Option, None until a certificate reference), the checked operations; contract frozen by ci/crypto-api.pin.**
-  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 3` and `VALIDATION` (validated mode derives from it alone), and its `Error` and `rsa::Scheme` variants are frozen; any other API fails to compile with "busbar-crypto-backend API must be 3". The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
+- **busbar-crypto-backend API 4: VALIDATION (Option, None until a certificate reference), the checked operations, no DTLS provider; contract frozen by ci/crypto-api.pin.**
+  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 4` and `VALIDATION` (validated mode derives from it alone), and its `Error` and `rsa::Scheme` variants are frozen; any other API fails to compile with "busbar-crypto-backend API must be 4". API 4 drops API 3's DTLS provider and per-session certificate (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) and the facade's `dtls` module: core never called them, and the DTLS crate behind them (dimpl) drew record nonces, its cookie secret and the handshake Random from its own RNG instead of the backend's (#288). The facade and backend now link no third-party random source, which `busbar-ci-checks crypto-graph` holds. The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
 
 - **`busbar --migrate-config` and `busbar --migrate-overlay` are removed; the first boot migrates.** 1.5.5 operators ran `--migrate-config` to convert a config and `--migrate-overlay` to import a file overlay. 1.6.0 has neither: either name is now the CLI's unknown-option usage error (exit 2). The first boot of a 1.5.5 `config.yaml` (no `config_version`) migrates it once, in place, stamps `config_version: 1`, keeps the original as `config.yaml.1.5.5`, and folds a 1.5.5 overlay file into the same write. BUSBAR-3401 to 3404 are retired and keep their pages.
 
 - **A plane member's upstream credential rides out a source outage until its lease ends.**
   1.6.0 Changed: a renewal that cannot read the source (unavailable, internal fault, an empty or non-text value) keeps the held credential until `lease_ttl_ms` runs out and retries with a jittered backoff, reported as `BUSBAR-8026`; a source that answers not-found or permission-denied twice, one second apart, drops it at once (`BUSBAR-8027`, cause `revoked-at-source`), and a lease that ends unrenewed reports `BUSBAR-8027` when it ends. Renewal runs at half the lease, at most every five minutes, on a bounded pool so one hung source never delays another member (owner-signed 2026-11-12).
-- **A secret or auth plugin's own rotating credential is re-lent without a reload.**
-  1.6.0 Changed: every 30 seconds busbar re-reads the secret references a secret or auth plugin instance was opened with (a workload-identity token file, for example); a changed value is handed to the plugin's `refresh`, or, for a plugin with no `refresh`, to a new instance of the same artifact that is swapped in. A refusal keeps the running instance (`BUSBAR-8028`). Secret plugins may open in two steps (PENDING), and their `tick` is driven; a failed tick is retried rather than ending the schedule (`BUSBAR-8029`).
+- **A running plugin instance takes a rotated secret with no reload.**
+  1.6.0 Changed: every 30 seconds busbar re-reads each unleased secret reference a running plugin instance resolved through its secret handles (a leased value still renews at its lease end), so a rotated value, such as a `{file:}` token replaced on disk, is used by the instance's next request with no reload and the old value stays masked. A failed re-read keeps the old value, reports `BUSBAR-8028` (at most once a minute per instance) and is audited as `plugin.credential.rotate`, degraded. A value written into an instance's settings when it opened still takes effect on reload or restart. busbar drives no `tick` for a secret or auth plugin instance; a plugin that refreshes its own credential reports its failures under its own `BUSBAR-<plugin>-NNNN` codes. `BUSBAR-8029` is retired (nothing emits it). Secret plugins may open in two steps (PENDING).
 
 - **`GET /stats` lanes drop the `limit` alias.**
   1.6.0 Removed: `limit` is gone from each lane record (owner CLEAN-1.6, no aliases); read `max_concurrent`, which carries the same value.
+
+- **A hook rewrite the plane cannot apply fails closed (security).**
+  1.6.0 Fixed: when a plane answers a `prompt: rw` hook's rewrite with "does not fit this request"
+  (`R_INVALID`), the rewriting hook has failed and its `on_error` applies: `reject` refuses the
+  request with the 503 instead of sending the original, unredacted content upstream. A `prompt: rw`
+  hook that names no `on_error` now defaults to `reject` (config and admin API alike; other grants
+  keep `nothing`), and a rewrite is audited `modify` only once the plane has applied it.
 
 - **Hook API change:** configuration and admin writes require `module` and `phase`; use
   `phase: [response]` for a single stage. Hook responses omit `at`; clients read `fires_at`.
@@ -62,6 +81,11 @@ All notable changes to Busbar are documented here. The format is based on
   prompt, a request stage reuses at most two arenas whatever its rewrite count, and a plane that
   asks for more projection room than its input can need is refused and counted by
   `busbar_hook_project_over_cap_total{part}`.
+- Every hook call is counted and timed: `busbar_hook_calls_total{hook,point}`,
+  `busbar_hook_call_failures_total{hook,point,reason}` and
+  `busbar_hook_call_duration_seconds{hook,point}`, by the hook's configured name and its call point
+  (route, rewrite or notify). Each series is resolved once per hook and point, so a call adds no
+  allocation.
 - Cross-dialect Bedrock document requests use a neutral attachment label when the source filename is not a valid native document name.
 - Cross-dialect Anthropic answers omit unrepresentable citations with a named warning and audit record instead of inventing source indices.
 - Cross-dialect Bedrock citations use source web locations without reinterpreting answer offsets as source-document coordinates.
@@ -879,9 +903,9 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   `advanced.allow_destinations` entry that names a cloud-metadata host, address, or /32 or /128 equal
   to one refuses startup (BUSBAR-3134). `security.blocked_metadata_hosts` still extends the
   denylist. BUSBAR-5045 is retired. Signed by the owner on 2026-11-13.
-- 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); `dest.judge` refuses the operator-infrastructure class and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
-  `UPGRADE_VERIFY_OFF` and a CA PEM through `trust_from` stay honoured in 1.6.x, deprecated and
-  refused from 1.7.0; a used `UPGRADE_VERIFY_OFF` is flagged once per instance (BUSBAR-6015).
+- 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); `dest.judge` refuses the operator-infrastructure class or any egress class outside the defined set and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
+  The 1.6.0 ABI has no `UPGRADE_VERIFY_OFF` flag (BUSBAR-6015 is retired: nothing emits it); a CA
+  PEM through `trust_from` stays honoured in 1.6.x, deprecated and refused from 1.7.0.
 - 1.6.0 Breaking: `POST /api/v1/admin/ledger/amend-rate-history` is served on every node and needs only a `full` admin grant, with no operator key or signature.
   1.5.5 had no such route, and its router answered the path `404 not_found`; a 1.6.0 node answers
   with the verb's own result, so a malformed correction is `400 invalid_request`. No admin verb
