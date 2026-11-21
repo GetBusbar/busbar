@@ -326,11 +326,11 @@ pub fn load_config_from_disk_with_document_patches(
     )
 }
 
-/// Set once by the binary when it was booted with `--ignore-overlay`.
+/// Set once by the binary when it was booted with `--config-only`.
 pub static IGNORE_OVERLAY_FLAG: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Whether this process was booted with `--ignore-overlay`; a later reload/apply re-merges
+/// Whether this process was booted with `--config-only`; a later reload/apply re-merges
 /// the Store overlay.
 pub fn booted_with_ignore_overlay() -> bool {
     IGNORE_OVERLAY_FLAG.load(std::sync::atomic::Ordering::Relaxed)
@@ -1757,9 +1757,10 @@ fn provider_credentials_resolve(
 /// section 2: always present, no enable switch), with the accepted `oauth_as:` settings block when
 /// the operator wrote one and with none otherwise. The build never fails for a missing
 /// precondition: the owner answers with a handle that serves nothing until public_url, a core store
-/// and a protected resource are all there. `None` only when this build links no owner (the
-/// composition root always installs one); a block no owner accepted was refused by `resolve`, and
-/// is refused here too, never ignored.
+/// and a protected resource are all there. What the owner refuses (a written block it cannot build,
+/// a reload it cannot apply) refuses boot and the apply, naming the key. `None` only when this
+/// build links no owner (the composition root always installs one); a block no owner accepted was
+/// refused by `resolve`, and is refused here too, never ignored.
 pub(crate) async fn build_issuer(
     block: Option<&config::CheckedIssuance>,
     resolve_secret: impl Fn(
@@ -1804,7 +1805,7 @@ pub(crate) async fn build_issuer(
             admin_origin,
             custody,
         })
-        .await,
+        .await?,
     ))
 }
 
@@ -2046,13 +2047,17 @@ async fn build_app_native(
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
     // The protected resources are the audiences of the recognized plane instances whose admitted
-    // images serve HTTP routes (r3 section 2.3); the grammar carries that judgement. Taken here,
-    // while `cfg` is whole.
-    let protected_resources: Vec<String> =
-        config::recognizer::plane_audiences(&cfg.instance_sections(), |instance| {
+    // images serve HTTP routes (r3 section 2.3), each section's `canonical_uri` and each route
+    // audience (`<term>.routes.<id>.audience`, D6) alike: the same audiences the seats are bound
+    // to. The grammar carries the HTTP judgement. Taken here, while `cfg` is whole.
+    let protected_resources: Vec<String> = config::recognizer::plane_audiences(
+        &cfg.instance_sections(),
+        &cfg.min3.route_audiences,
+        |instance| {
             cfg.grammar()
                 .is_ok_and(|grammar| grammar.serves_http(instance))
-        });
+        },
+    );
 
     let transition_requirements =
         governance::principal_transition::requirements(&cfg, plugin_registry.as_ref())?;
@@ -2110,6 +2115,9 @@ async fn build_app_native(
     };
     // #359 SEC-L1: a root listener served in the clear under its acceptance is bannered and audited.
     crate::config::listener_acceptance::announce(&cfg);
+    // TRANSPORT-SECURITY-POLICY §4: every non-plane instance acceptance is logged (BUSBAR-3162) and audited; a
+    // plane's is its seat's (`plane_seats::audit_acceptance`).
+    crate::config::min3::announce_instances(&cfg);
     let plaintext_listeners: Vec<&'static str> = crate::config::listener_acceptance::accepted(&cfg)
         .into_iter()
         .map(|(listener, _)| listener.setting)
