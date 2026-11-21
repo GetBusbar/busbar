@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-5039
 
 ## What it means
 
-A plane target answered a DEFINITIVE failure (auth/billing), so busbar trips its breaker hard-down: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted per hard-down disposition for the named target.
+A plane target (a pool member: a model lane, an MCP server, an A2A agent) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.
 
 ## How to fix it
 
