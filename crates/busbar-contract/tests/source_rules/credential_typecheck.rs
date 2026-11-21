@@ -51,7 +51,12 @@ const SINKS: &[&str] = &[
     "println", "eprintln", "print", "eprint", "dbg", "panic", "info", "warn", "error", "debug",
     "trace", "event",
 ];
-const COPIES: &[&str] = &["to_vec", "to_string", "to_owned", "into_owned"];
+/// Methods whose result is a fresh, bare allocation holding a copy of their receiver. `clone` on an
+/// exposed `&Vec<u8>` or `&String` (or an alias of one) copies the plaintext exactly as `to_vec` does.
+const COPIES: &[&str] = &["to_vec", "to_string", "to_owned", "into_owned", "clone"];
+/// Constructors (`<type>::<fn>`) whose result is a fresh, bare allocation holding a copy of their
+/// argument: `Vec::from(exposed.as_slice())` is the same copy as `exposed.to_vec()`.
+const COPY_CALLS: &[(&str, &str)] = &[("Vec", "from"), ("String", "from")];
 
 /// `name` is `needle`, or ends `_<needle>`.
 fn tail(name: &str, needle: &str) -> bool {
@@ -371,6 +376,23 @@ fn guarded_constructor(expr: &syn::Expr) -> bool {
         }
 }
 
+/// The call is one of [`COPY_CALLS`] (`Vec::from`, `std::string::String::from`, ...).
+fn copy_call(expr: &syn::Expr) -> bool {
+    let syn::Expr::Path(p) = expr else {
+        return false;
+    };
+    let names: Vec<_> = p
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    names.len() >= 2
+        && COPY_CALLS
+            .iter()
+            .any(|(ty, f)| names[names.len() - 2] == *ty && names[names.len() - 1] == *f)
+}
+
 fn raw_url_value(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Path(p) => p
@@ -422,6 +444,15 @@ impl<'ast> Visit<'ast> for StmtScan {
         self.guarded = old;
     }
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if !self.guarded
+            && copy_call(&call.func)
+            && call
+                .args
+                .iter()
+                .any(|arg| exposes(arg, &self.exposed_aliases))
+        {
+            self.hits += 1;
+        }
         let old = self.guarded;
         self.guarded = guarded_constructor(&call.func);
         syn::visit::visit_expr_call(self, call);
@@ -660,6 +691,34 @@ fn credential_typecheck_uses_success_types_and_expression_provenance() {
             "expose-copy alias",
             "expose-copy closure",
             "url-in-sink raw"
+        ]
+    );
+}
+
+/// `clone` of exposed bytes (directly or through an alias) and `Vec::from` / `String::from` over
+/// them are copies into a bare allocation, exactly as `to_vec` is; inside a guarded custody
+/// constructor they are not. Cloning the holder itself copies custody, not plaintext.
+#[test]
+fn credential_typecheck_flags_clone_and_from_copies() {
+    let found = planted(
+        r#"
+        fn cloned(s: &Secret<Vec<u8>>) { let v = s.expose(pass).clone(); }
+        fn alias_clone(s: &Secret<Vec<u8>>) { let b = s.expose(pass); keep(Record::new(1, 2, b.clone())); }
+        fn from_vec(s: &Secret<Vec<u8>>) { let v = Vec::from(s.expose(pass).as_slice()); }
+        fn from_string(s: &Secret<String>) { let v = std::string::String::from(s.expose(pass).as_str()); }
+        fn custody(s: &Secret<Vec<u8>>) { let v = Secret::new(s.expose(pass).clone()); let w = SecureVec::from(s.expose(pass).clone()); }
+        fn custody_from(s: &Secret<Vec<u8>>) { let v = Secret::new(Vec::from(s.expose(pass).as_slice())); }
+        fn holder(s: &Secret<Vec<u8>>) { let h = s.clone(); let n = s.expose(pass).len(); }
+        fn public(name: &str) { let v = String::from(name); let w = name.to_owned().clone(); }
+    "#,
+    );
+    assert_eq!(
+        found,
+        [
+            "expose-copy cloned",
+            "expose-copy alias_clone",
+            "expose-copy from_vec",
+            "expose-copy from_string"
         ]
     );
 }
