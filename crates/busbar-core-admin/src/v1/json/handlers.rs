@@ -2246,19 +2246,29 @@ pub(crate) async fn put_auth(
         }
 
         // A fresh configuration generation, never a clone of the serving App (its native admin
-        // chains are the serving generation's). Live only: nothing is persisted, so the next
-        // reload or restart returns to disk truth.
+        // chains are the serving generation's). The chain is stored in the overlay's root section
+        // before it is published: every later read of the configuration (a group write, a mint
+        // that provisions its group, a reload, a restart) builds this chain, never the file's
+        // (audit P2-C4: a live-only chain was silently restored by the next rebuild).
         let snapshot = current.clone();
         let admin_auth = req.admin_auth;
         Ok(Outcome::asynchronous(async move {
+            let stored = admin_auth.clone();
             let (next, rotate, limits) = Box::pin(crate::v1::service::build_with_admin_auth(
                 &snapshot, admin_auth,
             ))
             .await?;
             let installed = Arc::new(next);
+            let store = installed.clone();
             Ok(Outcome::commit_rates_async_then(
                 installed.clone(),
-                std::future::ready(Ok(())),
+                async move {
+                    busbar_kernel::config::overlay::persist_admin_auth_async(
+                        store.overlay_path.as_deref(),
+                        &stored,
+                    )
+                    .await
+                },
                 limits,
                 origin,
                 async move {
@@ -2299,7 +2309,7 @@ pub(crate) async fn put_auth(
                 "modules": chain,
                 "applied": true,
                 "config_version": installed.config_version,
-                "note": "live until the next config reload/restart returns to disk truth; persist by updating config.yaml"
+                "note": "stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"
             }),
         ),
         installed.config_version,
@@ -2836,6 +2846,9 @@ fn merge_root_settings(
         // parsed (`put_config_settings`), so a request never carries one to merge.
         rate_card: _,
         per_request_fee: _,
+        // Written only by `PUT /admin-auth`; a settings request naming it is refused before it is
+        // parsed, so the stored chain in `base` is kept.
+        admin_auth: _,
     } = req;
 
     if listen.is_some() {
@@ -2884,6 +2897,7 @@ fn reload_to_apply_fields(req: &busbar_kernel::config::overlay::RootSettings) ->
         routing: _,
         rate_card: _,
         per_request_fee: _,
+        admin_auth: _,
 
         limits,
         advanced,
@@ -3085,6 +3099,15 @@ pub(crate) async fn put_config_settings(
              own (`pools.rate_card`, `pools.fees.per_request`); edit them through the \
              configuration document (`document_patch` on `/pools/rate_card` or `/pools/fees`)"
         )));
+    }
+    // The admin chain has one writer, `PUT /admin-auth`: its module check and its lock-out guard
+    // judge every chain the overlay stores.
+    if raw.get("admin_auth").is_some() {
+        return err_json(&AdminError::Validation(
+            "`admin_auth` is set through PUT /api/v1/admin/admin-auth (its lock-out guard judges \
+             the new chain), not through /config/settings"
+                .into(),
+        ));
     }
     let req: busbar_kernel::config::overlay::RootSettings = match serde_json::from_value(raw) {
         Ok(r) => r,
@@ -4368,6 +4391,10 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         }),
     );
 
+    for (path, item) in live_stream_operations() {
+        paths.insert(path, item);
+    }
+
     use crate::v1::contract::taxonomy;
 
     for (path, methods) in paths.iter_mut() {
@@ -4416,7 +4443,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                             {"description": "Missing/invalid admin credential (error code `unauthorized`)"}
                         ));
                         resps.entry("403").or_insert(json!({"description": format!(
-                            "Authenticated but under-scoped: requires `{}` (error code `forbidden`)",
+                            "Authenticated but under-scoped: requires `{}` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
                             scope.as_str()
                         )}));
                         if m != axum::http::Method::GET && m != axum::http::Method::HEAD {
@@ -4441,10 +4468,16 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
 
     type QueryParam = (&'static str, &'static str, bool);
     const PAGE_PARAMS: &[QueryParam] = &[
-        ("limit", "Page size (default 200, max 1000)", false),
+        (
+            "limit",
+            "Page size (default 200, max 1000). A larger integer is clamped to 1000 and 0 to 1; \
+             a value that is not a decimal integer is 400 `invalid_query_value`",
+            false,
+        ),
         (
             "cursor",
-            "Opaque continuation cursor from `next_cursor`",
+            "Opaque continuation cursor from `next_cursor`, bound to this list and its filters: \
+             sent to another list or with other filters it is 400 `cursor_mismatch`",
             false,
         ),
     ];
@@ -4590,6 +4623,20 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 .map(|(name, desc, required)| {
                     let schema = if *path == "/usage" && *name == "as_of" {
                         json!({"type": "string", "pattern": "^[0-9a-fA-F]{40}$"})
+                    } else if *name == "limit" {
+                        // One rule (v1/json/cursor.rs `limit`): a decimal integer, clamped to
+                        // 1..=LIST_LIMIT_MAX; anything else is 400 `invalid_query_value`. The
+                        // default is the one the list's handler passes to `cursor::window`.
+                        use crate::v1::contract::{
+                            LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, VERSIONS_LIMIT_DEFAULT,
+                        };
+                        let default = if *path == "/config/versions" {
+                            VERSIONS_LIMIT_DEFAULT
+                        } else {
+                            LIST_LIMIT_DEFAULT
+                        };
+                        json!({"type": "integer", "default": default, "minimum": 1,
+                               "maximum": LIST_LIMIT_MAX})
                     } else {
                         json!({"type": "string"})
                     };
@@ -5061,6 +5108,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
 
     super::kinds::doc::trust_components(&mut gen);
     let mut schemas = gen.definitions().clone();
+    live_stream_components(&mut schemas);
     schemas.insert(
         super::kinds::CORE_STATE_DURABILITY.to_string(),
         json!({
@@ -5154,7 +5202,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                             "enum": ["not_found", "unauthorized", "method_not_allowed", "forbidden",
                                      "invalid_request", "version_conflict", "conflict",
                                      "rate_limited", "internal", "unpriced_class",
-                                     "unavailable"]},
+                                     "unavailable", "precondition_required"]},
                         "reason": {"type": ["string", "null"],
                             "description": "A member of `components.x-busbar-reasons`; null only for `internal`."},
                         "message": {"type": "string",
@@ -5279,6 +5327,224 @@ fn unit_reasons_component() -> serde_json::Value {
         table.insert(code.to_string(), json!({"class": class, "steps": steps}));
     }
     serde_json::Value::Object(table)
+}
+
+/// The two stream operations of the generated document, each `(path, path item)`.
+#[cfg(feature = "openapi-schema")]
+fn live_stream_operations() -> Vec<(String, serde_json::Value)> {
+    use crate::v1::contract::{LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX};
+    use crate::v1::records::{RECORDS_LIMIT_DEFAULT, RECORDS_LIMIT_MAX, RECORDS_WAIT_MAX_SECS};
+
+    let last_event_id = |what: &str| {
+        json!({"name": "Last-Event-ID", "in": "header", "required": false,
+        "schema": {"type": "string"},
+        "description": format!(
+            "The `id` of the last event the caller read; the stream resumes with the \
+             event after it, so a reconnect misses nothing. {what} A malformed id is 400 \
+             `invalid_request`."
+        )})
+    };
+    let text = |name: &str, description: &str| {
+        json!({"name": name, "in": "query", "required": false,
+               "schema": {"type": "string"}, "description": description})
+    };
+    let integer = |name: &str, maximum: u64, description: &str| {
+        json!({"name": name, "in": "query", "required": false,
+               "schema": {"type": "integer", "minimum": 0, "maximum": maximum},
+               "description": description})
+    };
+    let framing = format!(
+        "Each event is `id`, `event` and one `data` line of compact JSON. With nothing to send \
+         for {RECORDS_WAIT_MAX_SECS} seconds the stream writes a `:` comment line. At most one \
+         page is queued ahead of the reader; a reader that takes no event for \
+         {RECORDS_WAIT_MAX_SECS} seconds while that page is full is sent a `close` event \
+         (`reason` `slow_reader`) and the stream ends. A stream also ends with a `close` event \
+         when the node drains (`draining`), when the chain does not answer (`unavailable`) or \
+         when its position is no longer retained (`cursor_expired`). Reconnect with \
+         `Last-Event-ID` to read on."
+    );
+
+    let audit = vec![
+        last_event_id(
+            "Its chain must be the stream's: an id of another chain is 400 `cursor_mismatch`. \
+             An id below what the log retains is 410 `cursor_expired`.",
+        ),
+        text(
+            "chain",
+            "The chain to stream: a node id, or `admin` for the single chain a 1.5.5 store \
+             carried. Default: this node's own chain.",
+        ),
+        text(
+            "action",
+            "Filter by action, a comma-separated list. Each entry is an exact action \
+             (`hook.register`) or a bare noun (`hook`), which matches every `hook.*`",
+        ),
+        text("resource", "Filter by exact resource (e.g. `hook:x`)"),
+        text(
+            "severity",
+            "Filter by severity: `info`, `warning` or `error`",
+        ),
+        text(
+            "kind",
+            "Filter by the engine kind of the instance a row is about",
+        ),
+        text("instance", "Filter by the instance a row is about"),
+        integer(
+            "limit",
+            LIST_LIMIT_MAX as u64,
+            &format!("At most this many rows per page (default {LIST_LIMIT_DEFAULT})."),
+        ),
+    ];
+
+    let mut records = vec![
+        last_event_id(
+            "An id of another node is 400 `cursor_mismatch` with `details.cursor_node_id`.",
+        ),
+        text(
+            "cursor",
+            "Where to start when no `Last-Event-ID` is sent: a `GET /records` `next_cursor` or \
+             an event `id` of this node.",
+        ),
+        integer(
+            "limit",
+            RECORDS_LIMIT_MAX as u64,
+            &format!("At most this many records per page (default {RECORDS_LIMIT_DEFAULT})."),
+        ),
+        integer(
+            "from_ms",
+            u64::MAX,
+            "A SEEK, not a filter: with no `Last-Event-ID` and no cursor the stream starts at \
+             the first record whose `arrived_at_ms` is at least this.",
+        ),
+        integer(
+            "to_ms",
+            u64::MAX,
+            "Only records whose `arrived_at_ms` is before this.",
+        ),
+    ];
+    for name in [
+        "kind", "instance", "key", "group", "model", "provider", "target", "outcome", "reason",
+        "unit",
+    ] {
+        records.push(text(
+            name,
+            "An exact filter on the record field of this name.",
+        ));
+    }
+
+    let op = |summary: &str,
+              description: String,
+              parameters: Vec<serde_json::Value>,
+              schema: &str,
+              gone: &str| {
+        json!({"get": {
+            "summary": summary,
+            "description": description,
+            "parameters": parameters,
+            RESPONSES_KEY: {
+                "200": {"description": "The event stream",
+                        "content": {"text/event-stream": {"schema": {
+                            "$ref": format!("#/components/schemas/{schema}")}}}},
+                "400": {"description": "`invalid_request`: an unknown, repeated or malformed \
+                                        query parameter, or `wait`; `malformed_cursor`: a \
+                                        `Last-Event-ID` that is no position of this stream; \
+                                        `cursor_mismatch`: a position of another chain or node"},
+                "404": {"description": "`not_found`: this node binds no audit chain to stream"},
+                "410": {"description": gone},
+            }
+        }})
+    };
+    vec![
+        (
+            ap(super::live::AUDIT_STREAM),
+            op(
+                "The admin audit log as a live event stream",
+                format!(
+                    "Every row `GET /audit` serves, of one chain, in `seq` order, as each is \
+                     appended: event `audit`, `data` an `AuditEntry`, `id` the row's position. \
+                     With no `Last-Event-ID` the stream starts at the oldest retained row. The \
+                     grant that admits `GET /audit` admits it, and no other. {framing}"
+                ),
+                audit,
+                "AuditEventStream",
+                "`cursor_expired`: the `Last-Event-ID` position is no longer retained",
+            ),
+        ),
+        (
+            ap(super::live::RECORDS_STREAM),
+            op(
+                "Per-unit records as a live event stream",
+                format!(
+                    "Every record `GET /records` serves, in chain order, as each unit is sealed: \
+                     event `record`, `data` a `UnitRecord` priced as `GET /records` prices it, \
+                     `id` the cursor that resumes after it. With no `Last-Event-ID`, no cursor \
+                     and no `from_ms` the stream starts at the oldest retained record. The grant \
+                     that admits `GET /records` admits it, and no other. {framing}"
+                ),
+                records,
+                "RecordsEventStream",
+                "`cursor_expired`: the position is no longer retained; \
+                 `details.oldest_available` resumes",
+            ),
+        ),
+    ]
+}
+
+/// The stream components: each stream's framing, and the `close` event's data.
+#[cfg(feature = "openapi-schema")]
+fn live_stream_components(schemas: &mut serde_json::Map<String, serde_json::Value>) {
+    let stream = |event: &str, data: &str| {
+        let mut events = serde_json::Map::new();
+        events.insert(
+            event.to_string(),
+            json!({"$ref": format!("#/components/schemas/{data}")}),
+        );
+        events.insert(
+            "close".to_string(),
+            json!({"$ref": "#/components/schemas/LiveStreamClose"}),
+        );
+        json!({
+            "type": "string",
+            "description": format!(
+                "`text/event-stream` framing (WHATWG HTML server-sent events). Event `{event}` \
+                 carries a `{data}` as its `data`; event `close` carries a `LiveStreamClose` and \
+                 is the last event of the stream."
+            ),
+            "x-busbar-events": events
+        })
+    };
+    schemas.insert(
+        "AuditEventStream".to_string(),
+        stream("audit", "AuditEntry"),
+    );
+    schemas.insert(
+        "RecordsEventStream".to_string(),
+        stream("record", "UnitRecord"),
+    );
+    let reasons: Vec<&str> = super::live::CLOSE_REASONS
+        .iter()
+        .map(|(reason, _)| *reason)
+        .collect();
+    let described: Vec<String> = super::live::CLOSE_REASONS
+        .iter()
+        .map(|(reason, why)| format!("`{reason}`: {why}"))
+        .collect();
+    schemas.insert(
+        "LiveStreamClose".to_string(),
+        json!({
+            "type": "object",
+            "description": "Why the stream ended. The caller reconnects with `Last-Event-ID` set \
+                            to the last event it read.",
+            "required": ["reason", "message"],
+            "properties": {
+                "reason": {"type": "string", "enum": reasons,
+                           "description": described.join("; ")},
+                "message": {"type": "string",
+                            "description": "Core-written English; never parsed."}
+            },
+            "additionalProperties": false
+        }),
+    );
 }
 
 #[cfg(feature = "openapi-schema")]
