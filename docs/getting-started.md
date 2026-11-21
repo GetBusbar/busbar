@@ -72,9 +72,19 @@ Linux (x86_64 and 64-bit ARM), macOS (Apple silicon and x86_64), Windows (x86_64
 container images. On ARM Linux there are two builds; the table in
 [operations](operations.md) says which instruction-set level each needs.
 
+On Windows, install with Scoop:
+
+```powershell
+scoop bucket add busbar https://github.com/GetBusbar/scoop-busbar
+scoop install busbar
+```
+
+The Windows zip is not Authenticode-signed; check it against the release's cosign-signed `SHA256SUMS`
+([verify](verify.md)).
+
 ## Next steps
 
-- [Configuration](configuration.md) and [config at a glance](config-at-a-glance.md).
+- [Configuration](configuration.md) and [config at a glance](https://getbusbar.com/docs/config-at-a-glance/).
 - [Architecture](architecture.md): how a request flows through Busbar.
 - [Operations](operations.md): listeners, TLS, health, shutdown and backup.
 - [Verify a release](verify.md) before you run it in production.
