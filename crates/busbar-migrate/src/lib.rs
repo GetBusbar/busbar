@@ -53,6 +53,7 @@ mod overlay;
 mod overlay_hooks;
 pub mod patch;
 pub mod records;
+mod renamed_pools;
 mod retired_carriers;
 mod secret_instances;
 mod settle;
@@ -785,15 +786,24 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
 
 /// Step 5's refusals without its writes: the settled document is re-planned and judged exactly as
 /// [`write_attempted`] will judge it, under the same lock, and nothing is written. The converting
-/// boot calls this before it converts the store, so a refusal changes nothing (#328).
+/// boot calls this before it converts the store, so a refusal changes nothing (#328). It answers the
+/// groups the planes' answers renamed ([`Applied::renamed`]; none when a peer stamped the file
+/// first), so the store's key grants are rewritten as the document's role bindings are.
 ///
 /// # Errors
 /// As [`write_settled`], for everything before its first write.
 #[cold]
 #[inline(never)]
-pub fn check_settled(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<(), Refusal> {
+pub fn check_settled(
+    plan: &Plan,
+    settled: &[Settled],
+    check: Check<'_>,
+) -> Result<Vec<(String, String)>, Refusal> {
     let _held = lock::Held::take(&plan.path)?;
-    rerun(plan, settled, check).map(drop)
+    Ok(match rerun(plan, settled, check)? {
+        Rerun::StampedByPeer => Vec::new(),
+        Rerun::Ready(ready) => ready.applied.renamed().to_vec(),
+    })
 }
 
 /// [`write_settled`] with the store side of step 5: `attempted` begins (5S) after the re-run and the
