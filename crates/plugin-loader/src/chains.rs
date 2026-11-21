@@ -564,9 +564,11 @@ fn visit(
 
 /// The r6 §3 step 2 order over configured kinds. `deps(i)` = the secret instances instance `i`'s bag references
 /// (indices into `kinds`). `roots` = the secret instances core's own sections reference (indices into
-/// `kinds`; ignored without a store, where there is no 2a). 2a = the store's secret instances and, transitively, theirs (depth at most 4, a cycle
-/// is refused), dependencies first; 2b = the store; 2c = every remaining instance kind by kind (secret, auth,
-/// hook, export, plane, transport), config order within a kind.
+/// `kinds`). 2a = the store's secret instances and, transitively, theirs (depth at most 4, a cycle
+/// is refused), dependencies first, then core's roots the same way; 2b = the store; 2c = every remaining
+/// instance kind by kind (secret, auth, hook, export, plane, transport), config order within a kind. A
+/// config that names no store (UD-09: no store named = no store) has no 2b, and its 2a is core's roots
+/// alone: core reads its own secrets before any 2c instance opens, store or none.
 pub(crate) fn plan_order(
     kinds: &[KindCode],
     roots: &[usize],
@@ -587,6 +589,11 @@ pub(crate) fn plan_order(
         }
         placed[store] = true;
         plan.push((store as u32, BootPhase::Store));
+    } else {
+        let mut path = Vec::new();
+        for &root in roots {
+            visit(root, kinds, deps, &mut path, &mut placed, &mut plan)?;
+        }
     }
     for kind in [
         KindCode::Store,
@@ -1822,10 +1829,12 @@ mod tests {
     }
 
     #[test]
-    fn core_roots_with_no_store_stay_in_2c() {
-        let kinds = [K::Auth, K::Secret];
+    fn core_roots_with_no_store_still_open_in_2a() {
+        // UD-09: a config that names no store boots with no 2b; core's own secrets still open
+        // before every 2c instance, and a secret core does not name stays in 2c.
+        let kinds = [K::Auth, K::Secret, K::Secret];
         let plan = plan_order(&kinds, &[1], &mut |_| Ok(vec![])).unwrap();
-        assert_eq!(plan, [(1, Rest), (0, Rest)]);
+        assert_eq!(plan, [(1, StoreSecrets), (2, Rest), (0, Rest)]);
     }
 
     #[test]
