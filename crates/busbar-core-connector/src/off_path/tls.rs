@@ -657,7 +657,13 @@ impl TrustStore {
         let withdrawn = self.withdrawn.read().expect("withdrawn").clone();
         let entries: Vec<&Entry> = matched.iter().map(|i| &self.entries[*i]).collect();
         let listed: Vec<&Anchor> = entries.iter().flat_map(|e| e.anchors.iter()).collect();
-        let replaces = !listed.is_empty() && !entries.iter().any(|e| e.include_roots);
+        // A Need carrying the instance's own CA (an operator `ca_cert_pem`) names a pinned destination of the
+        // operator's own: that CA is the only root its dial trusts (rule 37). The bundled roots, the global anchors
+        // and a matched entry's anchors (`include_roots` or not) are left out; the entry's pins, client identity and
+        // withdrawal still hold.
+        let own = need.and_then(|plan| plan.trust.as_ref());
+        let replaces =
+            own.is_some() || (!listed.is_empty() && !entries.iter().any(|e| e.include_roots));
         let mut roots = RootCertStore::empty();
         let mut own_left = 0usize;
         for a in &listed {
@@ -665,9 +671,11 @@ impl TrustStore {
                 continue;
             }
             own_left += 1;
-            roots
-                .add(CertificateDer::from(a.der.clone()))
-                .map_err(|e| TrustRefusal::Build(format!("anchor {}: {e}", a.fingerprint())))?;
+            if own.is_none() {
+                roots
+                    .add(CertificateDer::from(a.der.clone()))
+                    .map_err(|e| TrustRefusal::Build(format!("anchor {}: {e}", a.fingerprint())))?;
+            }
         }
         if !listed.is_empty() && own_left == 0 {
             return Err(TrustRefusal::Withdrawn(host));
@@ -684,7 +692,7 @@ impl TrustStore {
                 }
             }
         }
-        if let Some(anchor) = need.and_then(|plan| plan.trust.as_ref()) {
+        if let Some(anchor) = own {
             for der in &anchor.der {
                 roots
                     .add(CertificateDer::from(der.clone()))
