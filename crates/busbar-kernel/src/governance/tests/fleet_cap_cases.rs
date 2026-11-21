@@ -114,13 +114,13 @@ async fn a_node_shutting_down_returns_its_unspent_credit_to_the_fleet() {
     )]);
     let k = key("vk_fleet_release", Some("fleet"));
     let now = 1_700_000_000;
-    assert!(
-        admit_on(&a, &cm, &k, now).await,
-        "the first request is admitted"
-    );
-    // A reserved spare credit with its first admission; its shutdown hands the spare back.
+    for n in 1..=2 {
+        assert!(admit_on(&a, &cm, &k, now).await, "request {n} is admitted");
+    }
+    // A's second top-up claimed its need plus as much again as it had used: one credit of the
+    // three it holds is unspent, and its shutdown hands that credit back.
     a.release_fleet_caps(&cm).await;
-    let mut admitted = 1;
+    let mut admitted = 2;
     for _ in 0..2 * CAP {
         if admit_on(&b, &cm, &k, now).await {
             admitted += 1;
