@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-4013: Egress API key contains invalid header bytes (auth header omitted)"
+title: "BUSBAR-4013: Egress API key contains invalid header bytes (auth header omitted) — RETIRED"
 description: "What Busbar error BUSBAR-4013 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-4013
 ---
 
 **Area:** Auth & identity (4xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-A configured static egress credential contains bytes that are invalid in a header value (an ASCII control character, such as a trailing newline), so the auth plugin omits the auth header and the upstream rejects the request with 401. It is raised on each request that would have carried the header.
+RETIRED. Nothing emits this code: a static egress credential is presented by the header auth plugin, which reports a credential with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code (the plugin raised this core number before 1.6.0).
 
 ## How to fix it
 
-Fix the credential's configured value: strip the control character (often a trailing newline in the secret's source). Egress to that upstream 401s until it is fixed.
+Nothing emits this code. Look up the plugin code in the log line on the plugin's own diagnostics page.
 
 ---
 

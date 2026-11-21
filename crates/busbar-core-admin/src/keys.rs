@@ -112,18 +112,22 @@ impl CreateKeyReq {
         !self.issue.is_empty()
     }
 
-    /// The one issued kind this mint asks for, judged against the kind the admitted auth plugins
-    /// declare (`admitted`, their `D_ISSUED_KIND`). `Ok(None)`: no issued credential asked.
-    /// Refused: more than one kind, or a kind no admitted plugin declares.
-    fn issued_kind<'a>(&self, admitted: Option<&'a str>) -> Result<Option<&'a str>, String> {
+    /// The one issued kind this mint asks for and the shape it mints with, judged against the
+    /// kinds the admitted auth plugins declare (`admitted`, their `D_ISSUED_KIND` and
+    /// `D_ISSUED_SHAPE`). `Ok(None)`: no issued credential asked. Refused: more than one kind, or
+    /// a kind no admitted plugin declares.
+    fn issued_kind(
+        &self,
+        admitted: &busbar_kernel::issued::IssuedShapes,
+    ) -> Result<Option<(String, busbar_contract::auth_calls::IssuedShape)>, String> {
         let want = match self.issue.as_slice() {
             [] => return Ok(None),
             [one] => one.as_str(),
             _ => return Err("`issue` names more than one kind; a mint issues at most one".into()),
         };
-        match admitted {
-            Some(kind) if want == kind => Ok(Some(kind)),
-            _ => Err(format!(
+        match issued_shape(admitted, want) {
+            Ok(shape) => Ok(Some((want.to_owned(), shape))),
+            Err(_) => Err(format!(
                 "`issue` names `{want}`, which no admitted auth plugin declares as its issued kind"
             )),
         }
@@ -1137,10 +1141,8 @@ async fn create_key_owned(
     }
 
     // The issued credential this mint asks for: the kind and shape an admitted auth plugin declares.
-    let admitted_issued = app.auth.issued_credential();
-    let issued = match req.issued_kind(admitted_issued.as_ref().map(|(kind, _)| kind.as_str())) {
-        Ok(None) => None,
-        Ok(Some(_)) => admitted_issued,
+    let issued = match req.issued_kind(app.auth.issued_shapes()) {
+        Ok(issued) => issued,
         Err(message) => {
             return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
         }
