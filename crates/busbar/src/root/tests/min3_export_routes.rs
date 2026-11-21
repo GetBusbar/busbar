@@ -645,7 +645,6 @@ async fn the_export_sinks_declare_url_reference_capable_and_the_auth_header_valu
         .expect("the actual root installs its registry builder");
     let registry = build(
         busbar_kernel::preflight::RegistryIn {
-            linked: busbar_kernel::preflight::linked_rows(),
             plugins: Some(&plugins),
             data_dir: None,
             inventory_only: true,
