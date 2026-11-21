@@ -171,13 +171,13 @@ fn plane_owned(
                 standing: Standing::Counts,
             }]);
     let defs = busbar_kernel::config::providers::catalog_from_str(
-        "p:\n  protocol: dialect-a\n  base_url: https://127.0.0.1:9/api\n",
+        "p:\n  protocol: dialect-a\n  base_url: https://127.0.0.1:9/api\nq:\n  protocol: dialect-b\n  base_url: https://127.0.0.1:9/api\n",
         &grammar,
     )
     .expect("a def");
     let indented: String = block.lines().map(|line| format!("  {line}\n")).collect();
     let deploy = busbar_kernel::config::deploy_from_yaml_str(
-        &format!("store: {{module: memory}}\nproviders:\n  p: {{api_key: none}}\nllm:\n{indented}"),
+        &format!("store: {{module: memory}}\nproviders:\n  p: {{api_key: none}}\n  q: {{api_key: none}}\nllm:\n{indented}"),
         &grammar,
     )
     .expect("parses");
@@ -257,10 +257,8 @@ fn a_planes_own_member_numbers_reach_its_targets_exactly() {
 }
 
 #[test]
-fn a_models_protocol_override_is_handed_to_the_plane() {
-    let (_, plan) = plane_owned(
-        "models:\n  over:\n    provider: p\n    protocol: dialect-b\n  plain:\n    provider: p\n",
-    );
+fn a_models_second_provider_entry_hands_its_protocol_to_the_plane() {
+    let (_, plan) = plane_owned("models:\n  over:\n    provider: q\n  plain:\n    provider: p\n");
     assert_eq!(own_target(&plan, "over", "over").dialect, "dialect-b");
     assert_eq!(
         own_target(&plan, "plain", "plain").dialect,
