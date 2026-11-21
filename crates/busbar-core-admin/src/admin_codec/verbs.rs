@@ -147,9 +147,16 @@ pub fn named_class(name: &str) -> Option<busbar_kernel::ratelimit::MutationClass
         .and_then(|entry| crate::verb::declared_class(entry.verb))
 }
 
-/// The operation name checked by an admin allow-list, including externally mounted handlers.
+/// The operation name checked by an admin allow-list, including externally mounted handlers. A
+/// live stream (`GET /audit/stream`, `GET /records/stream`) is named as the read it follows, so
+/// exactly the grants that reach that read reach it.
 #[must_use]
 pub fn name_at(method: &str, path: &str) -> Option<&'static str> {
+    let target = operation_target(path);
+    let path = crate::v1::json::live::STREAM_READS
+        .iter()
+        .find(|(stream, _)| *stream == target)
+        .map_or(path, |(_, read)| *read);
     find_in(admin_grant_rows(), method, path).map(|(entry, _params)| entry.name)
 }
 
