@@ -692,25 +692,34 @@ async fn test_admin_v1_config_settings_unresolvable_store_secret_warns_not_rejec
         .unwrap();
     let st = put.status().as_u16();
     let body = put.text().await.unwrap_or_default();
+    // The Store is a protected boot instance (BUSBAR-8105, root/boot/inputs.rs): the instance the
+    // boot opened keeps the inputs it opened with, so a changed Store setting is refused for any
+    // value, resolvable or not, and an unresolvable reference is never staged beneath it.
     assert_eq!(
-        st, 200,
-        "an unresolvable store ref is staged, not refused: {body}"
+        st, 400,
+        "a changed Store input is refused as a protected boot instance input: {body}"
+    );
+    assert!(
+        body.contains("BUSBAR-8105")
+            && body.contains("protected boot instance inputs changed at store"),
+        "the refusal names the protected Store input: {body}"
     );
 
-    let doc = busbar_kernel::config::overlay::read_async(&overlay)
+    let staged = busbar_kernel::config::overlay::read_async(&overlay)
         .await
-        .expect("overlay written");
-    assert!(
-        doc.root
-            .as_ref()
-            .and_then(|r| r.store.as_ref())
-            .is_some_and(|s| json::to_value(
-                &s.settings.authoring(&busbar_kernel::seal::acquire())
-            )
-            .unwrap()
-            .get("db_path")
-                == Some(&json::json!({"env": var}))),
-        "the staged reference reaches the overlay"
+        .ok()
+        .and_then(|doc| doc.root)
+        .and_then(|root| root.store)
+        .and_then(|store| {
+            json::to_value(&store.settings.authoring(&busbar_kernel::seal::acquire()))
+                .unwrap()
+                .get("db_path")
+                .cloned()
+        });
+    assert_ne!(
+        staged,
+        Some(json::json!({"env": var})),
+        "the refused reference never reaches the overlay"
     );
 
     handle.abort();
