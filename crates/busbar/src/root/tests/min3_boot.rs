@@ -222,14 +222,6 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         "the plane owns its whole block: the section reaches it unchanged, canonical_uri included"
     );
     assert_eq!(
-        plane_audiences(&sections)
-            .unwrap()
-            .get("mcp")
-            .map(String::as_str),
-        Some("https://tools.example"),
-        "the section's canonical_uri is the audience the plane's seat is bound to"
-    );
-    assert_eq!(
         (planes[1].identity.as_str(), planes[1].name.as_str()),
         ("busbar-plane-x", "busbar-plane-x"),
         "an image with no alias is named by its identity"
@@ -237,28 +229,106 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
     assert_eq!(planes[1].config, b"{}");
 }
 
-/// RFC 8707 §2: a written audience that no token could name refuses the boot; the plane is never
-/// served silently unbound.
-#[test]
-fn an_audience_that_is_not_an_absolute_http_uri_without_fragment_is_refused() {
-    for written in [
-        "\"\"",
-        "tools.example/mcp",
-        "https:///mcp",
-        "https://tools.example/mcp#frag",
-        "[a, b]",
-    ] {
-        let mut sections = std::collections::BTreeMap::new();
-        sections.insert(
-            "mcp",
-            busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(&format!(
-                "canonical_uri: {written}\n"
-            ))
-            .unwrap(),
-        );
-        let refused = plane_audiences(&sections).expect_err(written);
-        assert!(refused.contains("mcp.canonical_uri"), "{refused}");
+/// One plane's settled answer: instance index 0, its block's settled bag `settings`.
+fn settled_plane(settings: &str) -> busbar_migrate::Settled {
+    busbar_migrate::Settled {
+        index: 0,
+        path: vec!["tools".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(settings)),
+        core_cfg: Vec::new(),
+        allowed_lifts: Default::default(),
+        known_secrets: Vec::new(),
+        placement: busbar_migrate::BagPlacement::Block,
     }
+}
+
+/// CC-53: the audience is core's only as D6 `routes.<id>.audience`. A plane's own audience word
+/// (MCP's `canonical_uri`) is the plane's to settle onto its routes: core reads the routes of the
+/// plane's settled block, by instance name, so the boot that first reads a block still stating the
+/// word serves the seat bound (the write-back lands for the next boot), and never reads the word.
+#[test]
+fn the_seat_is_bound_by_the_settled_route_audiences_never_by_a_plane_word() {
+    let mcp = |index: u32| (index == 0).then_some("mcp");
+    let bound = settled_route_audiences(
+        &[settled_plane(
+            r#"{"routes":{"2":{"audience":"https://tools.example/mcp"},"3":{"audience":"https://tools.example/mcp"}},"resource":{}}"#,
+        )],
+        mcp,
+    )
+    .expect("the settled routes bind");
+    assert_eq!(
+        bound,
+        busbar_kernel::config::min3::RouteAudiences::from([
+            (
+                (Box::from("mcp"), 2),
+                Box::from("https://tools.example/mcp")
+            ),
+            (
+                (Box::from("mcp"), 3),
+                Box::from("https://tools.example/mcp")
+            ),
+        ])
+    );
+    assert_eq!(
+        with_route_audiences(Default::default(), &bound)
+            .expect("one audience")
+            .get("mcp")
+            .map(String::as_str),
+        Some("https://tools.example/mcp"),
+        "the plane's seat is bound to the audience its settled routes carry"
+    );
+    assert!(
+        settled_route_audiences(
+            &[settled_plane(
+                r#"{"canonical_uri":"https://tools.example/mcp"}"#
+            )],
+            mcp
+        )
+        .expect("no routes")
+        .is_empty(),
+        "core never reads a plane's own audience word"
+    );
+    assert!(
+        settled_route_audiences(
+            &[settled_plane(
+                r#"{"routes":{"2":{"audience":"https://tools.example/mcp"}}}"#
+            )],
+            |_| None
+        )
+        .expect("not a plane")
+        .is_empty(),
+        "only a plane instance's settled block binds a seat"
+    );
+}
+
+/// RFC 8707 §2: a settled route audience that no token could name refuses the boot; the plane is
+/// never served silently unbound.
+#[test]
+fn a_settled_route_audience_that_is_not_an_absolute_http_uri_without_fragment_is_refused() {
+    for written in [
+        r#""""#,
+        r#""tools.example/mcp""#,
+        r#""https:///mcp""#,
+        r#""https://tools.example/mcp#frag""#,
+        r#"["a","b"]"#,
+    ] {
+        let refused = settled_route_audiences(
+            &[settled_plane(&format!(
+                r#"{{"routes":{{"2":{{"audience":{written}}}}}}}"#
+            ))],
+            |_| Some("mcp"),
+        )
+        .expect_err(written);
+        assert!(refused.contains("mcp.routes.2.audience"), "{refused}");
+    }
+    let refused = settled_route_audiences(
+        &[settled_plane(
+            r#"{"routes":{"two":{"audience":"https://tools.example/mcp"}}}"#,
+        )],
+        |_| Some("mcp"),
+    )
+    .expect_err("not a route number");
+    assert!(refused.contains("mcp.routes.two"), "{refused}");
 }
 
 /// D6 `routes.<id>.audience` binds the seat: a migrated block that states its audience on routes only

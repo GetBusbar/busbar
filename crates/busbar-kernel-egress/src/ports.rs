@@ -303,6 +303,12 @@ pub trait Telemetry: Send + Sync {
     /// A cell tripped, freshly.
     fn breaker_trip(&self, pool: &str, destination: DestinationId);
 
+    /// A definitive (auth/billing) answer tripped the destination hard-down, freshly: counted as a
+    /// trip unless the port also names it.
+    fn breaker_hard_down(&self, pool: &str, destination: DestinationId) {
+        self.breaker_trip(pool, destination);
+    }
+
     /// A request parked in the wait terminal, or left it: the change, and the pool's depth after it
     /// (counted by the pool itself, [`crate::pool::QueueDepth`]).
     fn queued(&self, pool: &str, delta: i64, depth: i64);

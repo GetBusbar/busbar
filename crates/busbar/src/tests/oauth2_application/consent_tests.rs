@@ -54,7 +54,7 @@ pub(super) async fn serve_at(
         let credential = directory.join("operator-token");
         std::fs::write(&credential, "oauth-consent-route-operator")
             .expect("write test operator input");
-        let operator = busbar_kernel::config::operator_provider();
+        let operator = crate::root::test_plugins::bind_operator();
         document["auth"]["admin_auth"] = serde_json::json!([operator]);
         document["identity-providers"] = serde_json::json!({});
         document["identity-providers"][operator] = serde_json::json!({
