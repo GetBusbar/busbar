@@ -1,0 +1,3 @@
+# The default install.
+# The seed names a provider its empty catalog does not hold: refused in its own words.
+real_binary_refuses: [BUSBAR-3105, BUSBAR-3128]

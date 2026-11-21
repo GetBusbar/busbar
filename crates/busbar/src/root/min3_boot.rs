@@ -293,6 +293,9 @@ pub(crate) struct Booted {
     pub(crate) deployment: [u8; 16],
     /// Durable WORK of every seat: what the recovery scheduler scans ([`recover_ports`]).
     work: Arc<StoreWork>,
+    /// The metric sinks this generation's opens staged, published once it serves
+    /// ([`Self::publish_metrics`]).
+    metrics: Mutex<Option<busbar_kernel::recorder::StagedMetrics>>,
 }
 
 impl std::fmt::Debug for Booted {
@@ -304,10 +307,18 @@ impl std::fmt::Debug for Booted {
 }
 
 impl Booted {
-    pub(crate) fn has_exports(&self) -> bool {
-        self._opened
-            .iter()
-            .any(|(_, _, port)| matches!(port, Some(OpenedPort::Export(_))))
+    /// Publishes the metric sinks this generation's opens staged into the process recorder (once:
+    /// the generation now serves). A generation that never serves never publishes, so a refused
+    /// candidate leaves the live series as they were (DES-NATIVE-HOOKS-PARITY r3 B-3).
+    pub(crate) fn publish_metrics(&self) {
+        let staged = self
+            .metrics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(staged) = staged {
+            staged.publish(busbar_kernel::recorder::process());
+        }
     }
 
     /// The boot's one summary line: what ran, never a value.
@@ -1970,12 +1981,13 @@ impl ServingReady {
         Arc::clone(self.candidate_secrets.resolver())
     }
 
-    /// Reserve the complete candidate before any export pump receives a producer handle.
+    /// Reserve the complete candidate before any export pump receives a producer handle: the
+    /// exports this generation opens (a runtime candidate opens none).
     pub(crate) fn export_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.instances
+        self.reserved
             .iter()
-            .filter(|instance| instance.kind == KindCode::Export)
-            .map(|instance| instance.name.clone())
+            .filter(|(_, prepared)| prepared.kind() == KindCode::Export)
+            .map(|(_, prepared)| prepared.name().to_owned())
     }
 }
 
@@ -2353,13 +2365,17 @@ fn prepare_serving_owned(
     if let Some(fixed) = &fixed_transports {
         fixed.check(&effective_images, &instances)?;
     }
+    // A runtime candidate (it carries the boot's fixed transports) reopens neither the boot's
+    // physical transports nor its exports: both stay the boot's instances for the process. The
+    // kernel projects the candidate's export routes onto the boot sinks and marks a changed export
+    // membership pending restart.
     let reserved = rest
         .into_iter()
         .filter(|index| {
             fixed_transports.is_none()
                 || instances
                     .get(*index as usize)
-                    .is_none_or(|one| one.kind != KindCode::Transport)
+                    .is_none_or(|one| !matches!(one.kind, KindCode::Transport | KindCode::Export))
         })
         .map(|index| {
             let (_, spec) = specs
@@ -2696,81 +2712,107 @@ pub(super) async fn finish_with_store(
     let mut export_doors = Vec::new();
     let mut opened_hooks = std::collections::BTreeMap::new();
     let mut opened_planes = Vec::new();
-    for (index, prepared) in reserved {
-        let instance_id = prepared.id();
-        let who = Namespace {
-            plugin: Arc::from(prepared.identity()),
-            name: Arc::from(prepared.name()),
-            instance: prepared.id(),
-            slot: prepared.slot(),
-        };
-        let plane = (prepared.kind() == KindCode::Plane).then(|| who.clone());
-        let port = if prepared.kind() == KindCode::Auth {
-            let prefix = steps.prefix();
-            let needs = built.needs_for(
-                Arc::clone(&prefix),
-                Arc::clone(&records),
-                Arc::clone(&directory),
-            );
-            let opening = built
-                .registry
-                .open_auth_reserved_with_metadata(prepared, &needs, &prefix.refs())
+    // The opens stage their metric sinks: a candidate refused after this point leaves every
+    // live series untouched; its generation publishes them when it serves
+    // (`Booted::publish_metrics`).
+    let (opens, staged_metrics) = busbar_kernel::recorder::staging(async {
+        for (index, prepared) in reserved {
+            let instance_id = prepared.id();
+            let who = Namespace {
+                plugin: Arc::from(prepared.identity()),
+                name: Arc::from(prepared.name()),
+                instance: prepared.id(),
+                slot: prepared.slot(),
+            };
+            let plane = (prepared.kind() == KindCode::Plane).then(|| who.clone());
+            let port = if prepared.kind() == KindCode::Auth {
+                let prefix = steps.prefix();
+                let needs = built.needs_for(
+                    Arc::clone(&prefix),
+                    Arc::clone(&records),
+                    Arc::clone(&directory),
+                );
+                let opening = built
+                    .registry
+                    .open_auth_reserved_with_metadata(prepared, &needs, &prefix.refs())
+                    .await
+                    .map_err(|error| serving_auth_refusal(index, &who.name, &error))?;
+                let port = Arc::clone(&opening.port);
+                opened_auth.push(super::min3_auth::OpenedAuth {
+                    who,
+                    port: opening.port,
+                    methods: opening.methods,
+                    limits: opening.limits,
+                    out_of_process: false,
+                });
+                Some(OpenedPort::Auth(port))
+            } else if prepared.kind() == KindCode::Hook {
+                // The line an admin hook write reads back: its own hook's refused open is
+                // `hook_no_ack`, another's is `config_candidate_refused` naming it.
+                let hook = hooks::open(
+                    &built,
+                    prepared,
+                    steps.prefix(),
+                    Arc::clone(&records),
+                    Arc::clone(&directory),
+                )
                 .await
-                .map_err(|error| serving_auth_refusal(index, &who.name, &error))?;
-            let port = Arc::clone(&opening.port);
-            opened_auth.push(super::min3_auth::OpenedAuth {
-                who,
-                port: opening.port,
-                methods: opening.methods,
-                limits: opening.limits,
-                out_of_process: false,
-            });
-            Some(OpenedPort::Auth(port))
-        } else if prepared.kind() == KindCode::Hook {
-            let hook = hooks::open(
-                &built,
-                prepared,
-                steps.prefix(),
-                Arc::clone(&records),
-                Arc::clone(&directory),
-            )
-            .await
-            .map_err(|error| format!("serving hook {index}: {error:?}"))?;
-            let port = Arc::clone(&hook.port);
-            opened_hooks.insert(hook.who.name.to_string(), hook);
-            Some(OpenedPort::Hook(port))
-        } else {
-            steps
-                .open_reserved(index, prepared)
-                .await
-                .map_err(|error| format!("serving open {index}: {error:?}"))?
-        };
-        if let (Some(who), Some(OpenedPort::Plane(port))) = (plane, &port) {
-            opened_planes.push((index, who, Arc::clone(port)));
+                .map_err(|error| {
+                    busbar_kernel::config::open_refusal::line(
+                        KindCode::Hook.word(),
+                        &who.name,
+                        format_args!(
+                            "serving hook {index}: {}",
+                            super::boot::walk::OpenText(&error)
+                        ),
+                    )
+                })?;
+                let port = Arc::clone(&hook.port);
+                opened_hooks.insert(hook.who.name.to_string(), hook);
+                Some(OpenedPort::Hook(port))
+            } else {
+                let kind = prepared.kind();
+                steps
+                    .open_reserved(index, prepared)
+                    .await
+                    .map_err(|error| {
+                        busbar_kernel::config::open_refusal::line(
+                            kind.word(),
+                            &who.name,
+                            format_args!("serving open {index}: {error:?}"),
+                        )
+                    })?
+            };
+            if let (Some(who), Some(OpenedPort::Plane(port))) = (plane, &port) {
+                opened_planes.push((index, who, Arc::clone(port)));
+            }
+            if let Some(OpenedPort::Export(port)) = &port {
+                let instance = instances
+                    .get(index as usize)
+                    .ok_or("opened export has no configured owner")?;
+                let disk = Arc::new(super::exports::ports::BoundDisk::new(
+                    instance_id,
+                    Arc::clone(&built.binder),
+                    super::linked::disk_lane(),
+                ));
+                let door = busbar_plugin_loader::export_pump::PortDoor::prepare(
+                    &instance.name,
+                    Arc::clone(port),
+                    disk,
+                    &instance.limits,
+                    export_observers
+                        .observer(&instance.name)
+                        .ok_or("opened export has no reserved observation owner")?,
+                    busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
+                );
+                export_doors.push((instance.name.clone(), door));
+            }
+            opened.push((index, busbar_plugin_loader::instance::BootPhase::Rest, port));
         }
-        if let Some(OpenedPort::Export(port)) = &port {
-            let instance = instances
-                .get(index as usize)
-                .ok_or("opened export has no configured owner")?;
-            let disk = Arc::new(super::exports::ports::BoundDisk::new(
-                instance_id,
-                Arc::clone(&built.binder),
-                super::linked::disk_lane(),
-            ));
-            let door = busbar_plugin_loader::export_pump::PortDoor::prepare(
-                &instance.name,
-                Arc::clone(port),
-                disk,
-                &instance.limits,
-                export_observers
-                    .observer(&instance.name)
-                    .ok_or("opened export has no reserved observation owner")?,
-                busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
-            );
-            export_doors.push((instance.name.clone(), door));
-        }
-        opened.push((index, busbar_plugin_loader::instance::BootPhase::Rest, port));
-    }
+        Ok::<(), String>(())
+    })
+    .await;
+    opens?;
     let walked = super::boot::walk::Booted {
         opened,
         deployment: leases.deployment,
@@ -3209,6 +3251,7 @@ pub(super) async fn finish_with_store(
         core,
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
+        metrics: Mutex::new(Some(staged_metrics)),
     });
     // Retain dormant maintenance until root has published the serving routes.
     let mut workers = super::boot::workers::PreparedWorkers::new();

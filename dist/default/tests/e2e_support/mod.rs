@@ -1096,13 +1096,13 @@ fn amz_time(epoch: u64) -> (String, String) {
     (stamp, date)
 }
 
-/// Mint a key that also carries an AWS credential (`issue_aws_credential`): the key, then its
+/// Mint a key that also carries a SigV4 credential (`issue: ["sigv4"]`): the key, then its
 /// access key id and secret access key.
 pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String> {
     let reply = node.operator(
         "POST",
         "/api/v1/admin/keys",
-        Some(&json!({ "name": name, "issue_aws_credential": true })),
+        Some(&json!({ "name": name, "issue": ["sigv4"] })),
     );
     if reply.status >= 300 {
         return Err(format!("the operator mints an AWS key: {}", reply.status));
@@ -1115,12 +1115,23 @@ pub fn mint_aws(node: &Node, name: &str) -> Result<(Key, String, String), String
             .map(str::to_owned)
             .ok_or_else(|| format!("the mint states no `{name}`"))
     };
+    // The credential a mint naming `issue` answers: `issued: [{kind, public_id, secret}]`, once.
+    let issued = |name: &str| {
+        let entry = &minted["issued"][0];
+        if entry["kind"] != "sigv4" {
+            return Err(format!("the mint issues no sigv4 credential: {minted}"));
+        }
+        entry[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the issued credential states no `{name}`"))
+    };
     Ok((
         Key {
             id: field("id")?,
             token: field("token")?,
         },
-        field("aws_access_key_id")?,
-        field("aws_secret_access_key")?,
+        issued("public_id")?,
+        issued("secret")?,
     ))
 }
