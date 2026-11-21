@@ -221,6 +221,7 @@ auth-admin-tokens = "busbar-auth-admin-tokens"
 auth-header = "busbar-auth-header"
 auth-sigv4 = "busbar-auth-sigv4"
 auth-oauth = "busbar-auth-oauth"
+hooks-ranking = "busbar-hook-ranking"
 
 # Core's source, which this distribution compiles: build.rs, src/main.rs and the root modules.
 [package.metadata.busbar.core]
@@ -267,6 +268,11 @@ plane-llm-door = "busbar-plane-llm"
 plane-mcp-door = "busbar-plane-mcp"
 plane-streaming = "busbar-plane-streaming"
 plane-a2a-door = "busbar-plane-a2a"
+# THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
+# crate's `PLUGIN` header) linked in every build on `min3-images`, the same image a dropped-in hook-ranking admits.
+# 044034749a dropped its door-era row with the `hooks` axis and nothing replaced it, so the default binary admitted
+# no ranking hook and refused every 1.5.5 pool naming a built-in strategy (BUSBAR-3111) that 1.5.5 routed by.
+hooks-ranking = "busbar-hook-ranking"
 
 # What each linked feature's crate registers (keyed by the feature, as the linked row is), axis by axis: `plane` (PLANE_DECLARATION + PLANE_HOOKS, joined
 # kernel-side), `protocols`, `protocol-seams`, `diagnostics`,
@@ -296,6 +302,7 @@ plane-a2a-door = "min3-images"
 secret-env = "min3-images"
 secret-file = "min3-images"
 store-memory = "min3-images"
+hooks-ranking = "min3-images"
 
 # A linked crate whose entry module is not `<crate>::linked`.
 [package.metadata.busbar.linked-entry]
@@ -419,6 +426,19 @@ busbar-transport-stdio = "stdio transport-stdio busbar-transport-stdio-plugin"
 [package.metadata.busbar.retired-plugins-notice]
 busbar-transport-tcp = "since 1.6.0 the engine itself listens on and dials every TCP socket; nothing changes for a listener or an upstream"
 busbar-transport-stdio = "since 1.6.0 the engine itself runs and frames `transport: stdio` child-process servers; a line may be at most 4 MiB (the plugin's line limit setting is no longer read)"
+
+# THE EXPORTERS 1.5.5 LINKED IN that this distribution ships as SEPARATELY INSTALLED plugins (owner ruling:
+# former built-ins are separate plugins; UD-36, UD-64): packaging data, read by src/linked_gen.rs
+# `installed_exporter_rows` into `INSTALLED_EXPORTERS` (root/migrate.rs names no plugin). Each key is the export
+# image's identity (plugins.yaml `repo`, its manifest name), its value the `module:` words a 1.5.5 config named it
+# by. The 1.6.0 upgrade carries a 1.5.5 instance naming one as `uninstalled: { accept: skip, reason }` and names
+# the identity to install; the boot skips it with a warning until that plugin is installed. A linked row can
+# never be listed here. No `#` or `=` in a value.
+[package.metadata.busbar.installed-exporters]
+busbar-export-prometheus = "prometheus"
+busbar-export-otlp = "otlp"
+busbar-export-webhook = "request-log-webhook"
+busbar-export-file = "request-log-file"
 
 [build-dependencies]
 serde_json = { workspace = true }
@@ -598,10 +618,10 @@ members = ["."]
 
 [workspace.dependencies]
 busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "5e0afcdeaf1a8e5fd218e1ae122f08e17d5dc3cc" }
-busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "af810f4ab8152068aedfc4608f5207aaa826d618" }
+busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "866ba48118354123b06be367e9fc470b82dd94e0" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "ada0133f45a9a69a71a15615441aa0092038eb29" }
+busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "b4e585d207c957f610482b4b3bd31ad63c441aed" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
@@ -913,8 +933,6 @@ busbar-plugin-abi = { path = "../../crates/busbar-plugin-abi" }
 [patch.crates-io]
 # Adopted funded TLS output/ticket storage and actual wire provenance.
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "02181ad51e81f9cb33a0648117b03039274716a3" }
-# Dependency patches are effective only at the consuming workspace root.
-postgres-protocol = { git = "https://github.com/MattJackson/rust-postgres", rev = "247b38d60748e6b6157cdd3a8d9ee271fed6b16c" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
 h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }

@@ -1,0 +1,7 @@
+# The launcher set the retired variables 1.5.5 read.
+operator_modules: [admin-tokens]
+env:
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
+  BUSBAR_WORKER_THREADS: "4"
+  TOKIO_WORKER_THREADS: "4"

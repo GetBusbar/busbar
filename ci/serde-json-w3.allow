@@ -134,7 +134,6 @@ crates/busbar-kernel/src/config/tests/tests.rs                                  
 crates/busbar-kernel/src/export/tests/plugin_tests.rs                                      # D
 crates/busbar-kernel/src/governance/tests/principal_transition_tests.rs                    # D
 crates/busbar-kernel/src/host_observations.rs                                              # D
-crates/busbar-kernel/src/host_record_bootstrap.rs                                          # D
 crates/busbar-kernel/src/observe.rs                                                        # D
 crates/busbar-kernel/src/off_path/export.rs                                                # D
 crates/busbar-kernel/src/off_path/governance/principal_transition.rs                       # D

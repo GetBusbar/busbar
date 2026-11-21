@@ -95,13 +95,13 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "ada0133f45a9a69a71a15615441aa0092038eb29",
+      "commit": "b4e585d207c957f610482b4b3bd31ad63c441aed",
       "package": "busbar-plane-llm-plugin",
       "kind": "plane",
       "alias": "llm",
       "image": "libbusbar_plane_llm_plugin.so",
       "declares": "plane-llm/declares.json",
-      "lock_sha256": "59cd0a9cde50a7eb75ade833c734dc9b313e6780f6c20edb440385bbd0112076"
+      "lock_sha256": "4236b5ba7764fb89a23d0b6168b37eb59dde6cbd95d0d481e93f33ff81c0d159"
     },
     {
       "repo": "busbar-secret-env",
@@ -222,7 +222,7 @@
     {
       "repo": "busbar-auth-oidc",
       "url": "https://github.com/GetBusbar/busbar-auth-oidc",
-      "commit": "3096e58272140bebf2307107d55603bab5e50d20",
+      "commit": "b8262d61503086355aa25169906c9c279cbe77d5",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
@@ -344,13 +344,13 @@
     {
       "repo": "busbar-store-postgres",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
-      "commit": "af810f4ab8152068aedfc4608f5207aaa826d618",
+      "commit": "866ba48118354123b06be367e9fc470b82dd94e0",
       "package": "busbar-store-postgres-plugin",
       "kind": "store",
       "alias": "postgres",
       "image": "libbusbar_store_postgres_plugin.so",
       "declares": "store-postgres/declares.json",
-      "lock_sha256": "da2f407e3d9a1d8001da1a34fbea1c03793216c903c44e531d0125fd39b72e08",
+      "lock_sha256": "7675fd6202f6f699c49698ee8f9fa3d19fe64e9ce015b113a58a04d0d76734a7",
       "former_names": [
         "busbar-store-postgres-plugin"
       ]
