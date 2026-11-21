@@ -31,6 +31,8 @@ enum It {
             busbar_plugin_abi::fallback_usage::EstimateValue,
         )],
     ),
+    /// UP_NEW: opens upstream exchange `n` on the session's current target.
+    UpNew(u32),
     UpMethod,
     UpEnd,
     AttemptUsage,
@@ -88,6 +90,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 ));
                 continue;
             }
+            It::UpNew(exchange) => PlaneOut::UpNew {
+                exchange: *exchange,
+                carrier: busbar_plugin_abi::plane::CARRIER_DEFAULT,
+                outbound: busbar_plugin_abi::plane::OUTBOUND_DEFAULT,
+            },
             It::UpMethod => PlaneOut::UpMethod("POST"),
             It::UpEnd => PlaneOut::UpEnd,
             It::AttemptUsage => {
@@ -706,6 +713,89 @@ fn a_deferred_forward_in_a_from_core_answer_is_the_first_forward() {
     assert!(first.forward.is_none());
     let answer = task.piece(FROM_CORE, 0, 0, b"", &fx).unwrap();
     assert_eq!(answer.forward.unwrap().wants, vec![(0x104, FactVal::U(3))]);
+}
+
+/// C-PLANE-DEFERRED-FORWARD (ABI-MIN3-INTERFACE §14; the arm busbar-plugin-test `c_plane_deferred_forward.rs`
+/// named), the FAULT arms not covered beside it: a deferred FORWARD (in a `piece(FROM_CORE)` answer, here the
+/// `P_LOOKUP` of the `request` answer's LOOKUP) comes "with no intent" (IF plane.rs `piece`, round 18): a FORWARD
+/// beside an intent, in either order, is FAULT and the session is cancelled. The writes it may carry (STORE,
+/// DELETE, COMMIT) are not intents in that sense, and a FORWARD with only its wants is the first FORWARD.
+#[test]
+fn c_plane_deferred_forward_beside_an_intent_is_a_fault() {
+    use busbar_plugin_abi::plane::{P_LOOKUP, W_MODEL};
+    for (order, answer) in [
+        (
+            "FORWARD then LOOKUP",
+            vec![It::Forward, It::WantText(W_MODEL, "m"), It::Lookup],
+        ),
+        (
+            "LOOKUP then FORWARD",
+            vec![It::Lookup, It::Forward, It::WantText(W_MODEL, "m")],
+        ),
+    ] {
+        let script = Script {
+            request: vec![It::Lookup],
+            ..Script::default()
+        };
+        pieces(&script, vec![answer]);
+        let fx = Emitted::default();
+        let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
+        assert!(
+            first.forward.is_none(),
+            "{order}: the request did not forward"
+        );
+        assert_eq!(
+            first.intents.len(),
+            1,
+            "{order}: the request asked one LOOKUP"
+        );
+        let err = task.piece(FROM_CORE, 0, P_LOOKUP, b"", &fx).unwrap_err();
+        assert!(
+            matches!(err, SessionError::Violation(_)),
+            "{order}: a deferred FORWARD beside an intent is FAULT: {err:?}"
+        );
+        assert!(!task.open(), "{order}: the session ends");
+        assert!(
+            script.dropped.load(Ordering::SeqCst),
+            "{order}: the session is cancelled by drop"
+        );
+    }
+
+    // The control: the same deferred FORWARD with its wants alone is the session's first FORWARD.
+    let script = Script {
+        request: vec![It::Lookup],
+        ..Script::default()
+    };
+    pieces(&script, vec![vec![It::Forward, It::WantText(W_MODEL, "m")]]);
+    let fx = Emitted::default();
+    let (mut task, _) = Task::begin(&script, &req(), b"", &fx).unwrap();
+    let answer = task.piece(FROM_CORE, 0, P_LOOKUP, b"", &fx).unwrap();
+    assert!(answer.forward.is_some());
+    assert!(answer.intents.is_empty());
+    assert!(task.open());
+}
+
+/// C-PLANE-DEFERRED-FORWARD: UP_NEW opens an exchange "on the session's current target (round 18: set by FORWARD,
+/// in `request` or deferred in `piece`; none yet = FAULT)" (IF plane.rs `UpNew`). A session that has not
+/// forwarded has no target: an UP_NEW in its `piece(FROM_CORE)` answer is FAULT and the session is cancelled.
+#[test]
+fn c_plane_deferred_forward_up_new_before_any_forward_is_a_fault() {
+    use busbar_plugin_abi::plane::P_LOOKUP;
+    let script = Script {
+        request: vec![It::Lookup],
+        ..Script::default()
+    };
+    pieces(&script, vec![vec![It::UpNew(1), It::UpMethod, It::UpEnd]]);
+    let fx = Emitted::default();
+    let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
+    assert!(first.forward.is_none());
+    let err = task.piece(FROM_CORE, 0, P_LOOKUP, b"", &fx).unwrap_err();
+    assert!(
+        matches!(err, SessionError::Violation(_)),
+        "an UP_NEW before any FORWARD is FAULT: {err:?}"
+    );
+    assert!(!task.open());
+    assert!(script.dropped.load(Ordering::SeqCst));
 }
 
 #[test]

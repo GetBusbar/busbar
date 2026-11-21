@@ -296,6 +296,12 @@ pub enum Violation {
     LateForward,
     /// FORWARD (or a WANT/EXPECT) in an answer that is not a `request` or `piece(FROM_CORE)` answer.
     ForwardOutOfPlace(Origin),
+    /// A deferred FORWARD (in a `piece(FROM_CORE)` answer) beside an intent: it may carry its wants, EXPECT*,
+    /// the accounting items and the writes (STORE, DELETE, COMMIT), never an intent core resolves (IF plane.rs
+    /// `piece`, round 18).
+    ForwardBesideIntent,
+    /// UP_NEW on a session with no current target: none is set before a FORWARD (IF plane.rs `UpNew`, round 18).
+    NoTarget,
     /// A to-client item after the response's END.
     AfterEnd,
     /// A USAGE the session may not keep (class, scale or source).
@@ -647,6 +653,16 @@ pub trait ClientSink: Send + Sync {
     /// the walk (refused at admission, or answered by its plane alone) tells nothing. Default: not
     /// kept.
     fn routed(&self, _member: Option<&str>) {}
+
+    /// THE CORE-DECIDED END of this client side, where it has one: fired when core ends the
+    /// request itself (its key revoked, disabled, rotated or expired, a drain, a deadline, its
+    /// connection gone). A session waiting on its far end lets the far end go when it fires, as
+    /// when the client went away, so the unit settles at the cut, billed the usage its plane
+    /// stated before it, and not when the far end next speaks. Default: none (the session learns
+    /// the client is gone only at its next item).
+    fn cut(&self) -> Option<tokio_util::sync::CancellationToken> {
+        None
+    }
 }
 
 /// A running session goes on only while its unit is within budget: once the money cut the unit at its spend
@@ -683,10 +699,25 @@ pub async fn hand_out(effects: &dyn Effects, items: &mut Vec<ToClient>) -> bool 
     }
 }
 
+/// What a deferred FORWARD may carry from the answer's intents (IF plane.rs `piece`, round 18): the writes core
+/// applies before its next call (STORE, DELETE, COMMIT) and the HANDLE they run in. Every other intent is one
+/// core resolves and answers with a piece, which a forwarded answer has no place for.
+fn beside_forward(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Store { .. }
+            | Intent::Delete { .. }
+            | Intent::Commit { .. }
+            | Intent::Handle { .. }
+    )
+}
+
 /// The once rules of one session.
 #[derive(Debug, Default)]
 pub struct Once {
     forwarded: bool,
+    /// The session was opened on a target core named (`probe`): its exchanges have one without a FORWARD.
+    targeted: bool,
     responded: bool,
     ended: bool,
 }
@@ -950,6 +981,9 @@ impl Answer {
                 upstream_placed(origin)?;
                 if exchange == 0 {
                     return Err(Violation::BadExchange);
+                }
+                if !(once.forwarded || once.targeted) {
+                    return Err(Violation::NoTarget);
                 }
                 let at = self.begin_exchange(exchange);
                 self.exchanges[at].carrier = carrier;
@@ -1596,7 +1630,10 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let declaration = FrozenUsage::of(calls, None, None)?;
         let usage = SessionUsage::declared(Arc::clone(&declaration.classes));
         let invocation = effects.invocation().cloned();
-        let mut once = Once::default();
+        let mut once = Once {
+            targeted: true,
+            ..Once::default()
+        };
         let mut answer = Answer::default();
         let session = calls
             .probe(target, &mut |out| {
@@ -1790,6 +1827,11 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let called = calls.piece(session, from, exchange, flags, bytes, &mut |out| {
             answer.take(&out, origin, once, &buffered);
         });
+        if answer.forward.is_some() && answer.intents.iter().any(|intent| !beside_forward(intent)) {
+            answer
+                .violation
+                .get_or_insert(Violation::ForwardBesideIntent);
+        }
         let answer = self.settle(called, answer)?;
         buffered.release();
         Ok(answer)
@@ -1962,10 +2004,14 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
-            // (`caller_scoped_write`): any other write is refused here, whatever the plane asked.
-            // A write is resolved only after the unit is admitted: the pending admission's screen
-            // holds it (`port_serve`), and the resolver scopes it to the DATA identity's subject,
-            // or the anonymous caller's handle (`port::serve_inner`'s principal).
+            // (`caller_scoped_write`), and the sighting of the destination a call verifies (SIGHT:
+            // the list the plane fetched from its own configured upstream before the TRUST read of
+            // the called item; it records what was seen in the plane's own trust book and can only
+            // hold or quarantine, never approve): any other write is refused here, whatever the
+            // plane asked. A write is resolved only after the unit is admitted: the pending
+            // admission's screen holds it (`port_serve`; a SIGHT is an opaque write, so a TRUST read
+            // beside it waits for it), and the resolver scopes a record write to the DATA
+            // identity's subject, or the anonymous caller's handle (`port::serve_inner`'s principal).
             } else if let Some(intent) = answer.intents.iter().find(|intent| {
                 !matches!(
                     intent,
@@ -1973,6 +2019,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Entitle { .. }
                         | Intent::Judge { .. }
                         | Intent::Handle { .. }
+                        | Intent::Sight { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {

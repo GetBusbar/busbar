@@ -1,14 +1,14 @@
-tools:
+mcp:
   format: 2
   canonical_uri: "http://127.0.0.1:{data_port}/mcp"
   resource: { authorization_servers: ["http://127.0.0.1:{admin_port}"] }
   servers:
     t1: { core_upstream: true, url: "https://t.example/rpc", pin: { mechanism: unpinned } }
-agents:
+a2a:
   format: 2
   agents:
-    billing: { url: "https://a.example/card", pin: unpinned }
-streams:
+    a1: { url: "https://a.example/card", pin: unpinned }
+streaming:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
   session:
     model: test-model
@@ -19,14 +19,8 @@ decisions:
     jev-1:
       description: "Busbar Decisions HTTP relay test fixture (not a provider model)"
       release_date: "2026-11-09"
-    nano-1:
-      description: "Busbar Decisions nanojev relay test fixture (not a provider model)"
-      release_date: "2026-11-09"
   models:
     jev-1:
       provider: decide
-    nano-1:
-      provider: nano
   rate_card:
     jev-1: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
-    nano-1: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
