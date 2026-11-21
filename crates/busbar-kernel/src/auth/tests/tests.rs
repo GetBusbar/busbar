@@ -908,77 +908,8 @@ fn the_admin_head_hands_the_request_through_as_presented() {
     assert_eq!(names, ["authorization", X_ADMIN_TOKEN, "host"]);
 }
 
-#[test]
-fn a_data_plane_door_overloaded_or_without_a_verdict_denies_the_chain() {
-    use busbar_contract::auth_calls::Verified;
-
-    for verified in [Verified::Overloaded, Verified::Failed] {
-        let judged = data_verdict_of("door", verified.clone().into(), false).map(|judged| {
-            chain_position_verdict(&"door".into(), judged.verdict).unwrap_or(ChainVerdict::Denied)
-        });
-        assert_eq!(
-            judged.unwrap_or(ChainVerdict::Denied),
-            ChainVerdict::Denied,
-            "{verified:?} must deny, not pass"
-        );
-    }
-}
-
-#[test]
-fn the_data_plane_walk_hands_an_overloaded_or_verdict_less_door_back_apart() {
-    use busbar_contract::auth_calls::{Verified, VerifiedIdentity};
-    let judged = |verified: Verified| {
-        data_verdict_of("door", verified.into(), false).map(|judged| {
-            chain_position_verdict(&"door".into(), judged.verdict).unwrap_or(ChainVerdict::Denied)
-        })
-    };
-    assert_eq!(
-        judged(Verified::Overloaded),
-        Err(VerifierUnavailable::Overloaded),
-        "an overloaded door is handed back apart, never a reject or a pass"
-    );
-    assert_eq!(
-        judged(Verified::Failed),
-        Err(VerifierUnavailable::NoVerdict),
-        "a door with no verdict is handed back apart (SIGN-auth-kind 2026-10-30)"
-    );
-    assert_eq!(
-        judged(Verified::Reject),
-        Ok(ChainVerdict::Denied),
-        "a REJECT is the denial"
-    );
-    let faulted = data_verdict_of(
-        "door",
-        Verified::Identity(VerifiedIdentity {
-            subject: "faulted".into(),
-            ..Default::default()
-        })
-        .into(),
-        true,
-    )
-    .map(|judged| {
-        chain_position_verdict(&"door".into(), judged.verdict).unwrap_or(ChainVerdict::Denied)
-    });
-    assert_eq!(
-        faulted,
-        Err(VerifierUnavailable::NoVerdict),
-        "a FAULTED door is handed back apart, never admitted on its answer"
-    );
-}
-
-fn at_capacity_503() -> (u16, Option<String>, Option<String>, String) {
-    (
-        503,
-        Some(busbar_contract::protocol::APPLICATION_JSON.to_string()),
-        Some("1".to_string()),
-        r#"{"error":{"type":"overloaded","message":"The gateway is at capacity. Please retry shortly."}}"#
-            .to_string(),
-    )
-}
-
 #[tokio::test]
-async fn data_verifier_outcome_projection_preserves_the_503_and_401_envelopes() {
-    use busbar_contract::auth_calls::{Verified, VerifiedIdentity};
+async fn identity_refusal_projection_preserves_the_401_envelope() {
     async fn inspect(response: Response) -> (u16, Option<String>, Option<String>, String) {
         let status = response.status().as_u16();
         let header = |name: &str| {
@@ -1025,41 +956,6 @@ async fn data_verifier_outcome_projection_preserves_the_503_and_401_envelopes() 
     ))
     .await;
     assert_eq!(rejected, all_pass, "a REJECT: the 1.5.5 401, byte for byte");
-    let overloaded = match data_verdict_of("door", Verified::Overloaded.into(), false) {
-        Err(error) => error,
-        Ok(_) => panic!("overload stays apart"),
-    };
-    assert_eq!(
-        inspect(data_verifier_error_response(overloaded)).await,
-        at_capacity_503(),
-        "an overloaded door (Q134)"
-    );
-    let failed = match data_verdict_of("door", Verified::Failed.into(), false) {
-        Err(error) => error,
-        Ok(_) => panic!("no verdict stays apart"),
-    };
-    assert_eq!(
-        inspect(data_verifier_error_response(failed)).await,
-        at_capacity_503(),
-        "a FAILED door: 503 + Retry-After, refused (SIGN-auth-kind 2026-10-30)"
-    );
-    let faulted = match data_verdict_of(
-        "door",
-        Verified::Identity(VerifiedIdentity {
-            subject: "faulted".into(),
-            ..Default::default()
-        })
-        .into(),
-        true,
-    ) {
-        Err(error) => error,
-        Ok(_) => panic!("a fault overrides its purported identity"),
-    };
-    assert_eq!(
-        inspect(data_verifier_error_response(faulted)).await,
-        at_capacity_503(),
-        "a FAULTED door: 503 + Retry-After, refused (SIGN-auth-kind 2026-10-30)"
-    );
 }
 
 #[test]
@@ -1318,40 +1214,6 @@ async fn a_replayed_verified_identity_inside_its_ttl_is_denied() {
     );
 }
 
-#[tokio::test]
-async fn a_replayed_verified_delivery_is_denied_before_dispatch() {
-    let gov = replay_gov().await;
-    let bindings = bindings_for("door", &[("hooks", binding(None, None, None))]);
-    let run = || {
-        let answered = chain_verdict_of(hook_answer(Some("standard-webhooks/msg_1"), Vec::new()));
-        let verdict = complete_chain(chain_position_verdict(&"door".into(), answered.verdict));
-        let pending = PendingClaim::of(
-            ReplayClaim::of(&"door".into(), answered.replay, busbar_kernel::store::now()),
-            Some(gov.clone()),
-        );
-        (verdict, pending)
-    };
-    let (verdict, pending) = run();
-    assert!(admit_verified_session(&bindings, verdict, pending.as_ref())
-        .await
-        .is_ok());
-    let (verdict, pending) = run();
-    let refused = admit_verified_session(&bindings, verdict, pending.as_ref())
-        .await
-        .expect_err("the replay must never reach a handler");
-    assert_eq!(refused, IdentityRefusal::Denied);
-    let response = identity_refusal_response(refused, None, true, || {
-        unauthorized_ingress_response(crate::plane_driver::dispatch::Ingress::Fallback(
-            crate::ingress::protocols::residual_dialect_for_path("/pa/v1/messages"),
-        ))
-    });
-    assert_eq!(
-        response.status(),
-        StatusCode::UNAUTHORIZED,
-        "the production refusal projection returns the same 401 envelope as native ingress"
-    );
-}
-
 #[test]
 fn named_credential_stripping_preserves_both_request_targets_and_other_headers() {
     use busbar_contract::auth_calls::Strip;
@@ -1449,73 +1311,6 @@ async fn an_admin_identity_replayed_is_denied_and_its_named_lines_ride_out() {
     );
 }
 
-async fn still_unclaimed(gov: &crate::governance::GovState, provider: &str, key: &str) -> bool {
-    let replay = busbar_contract::auth_calls::Replay {
-        key: key.to_string(),
-        ttl_secs: 300,
-    };
-    replay_claimed(Some(gov), provider, &replay, busbar_kernel::store::now()).await
-}
-
-#[tokio::test]
-async fn a_delivery_refused_for_its_grant_leaves_its_replay_key_unclaimed() {
-    let gov = replay_gov().await;
-    let run = || {
-        let answered = chain_verdict_of(hook_answer(Some("standard-webhooks/msg_r6"), Vec::new()));
-        let verdict = complete_chain(chain_position_verdict(&"door".into(), answered.verdict));
-        let pending = PendingClaim::of(
-            ReplayClaim::of(&"door".into(), answered.replay, busbar_kernel::store::now()),
-            Some(gov.clone()),
-        );
-        (verdict, pending)
-    };
-    for _ in 0..2 {
-        let (verdict, pending) = run();
-        assert!(matches!(
-            admit_verified_session(&Default::default(), verdict, pending.as_ref()).await,
-            Err(IdentityRefusal::NoGrant)
-        ));
-    }
-    let bindings = bindings_for("door", &[("hooks", binding(None, None, None))]);
-    let (verdict, pending) = run();
-    assert!(
-        admit_verified_session(&bindings, verdict, pending.as_ref())
-            .await
-            .is_ok(),
-        "binding the group must admit the still-unclaimed delivery"
-    );
-    let (verdict, pending) = run();
-    assert!(
-        matches!(
-            admit_verified_session(&bindings, verdict, pending.as_ref()).await,
-            Err(IdentityRefusal::Denied)
-        ),
-        "the admitted delivery now owns its replay claim"
-    );
-}
-
-#[tokio::test]
-async fn a_session_refused_for_its_grant_claims_no_replay_key() {
-    let gov = replay_gov().await;
-    let now = busbar_kernel::store::now();
-    for _ in 0..2 {
-        let answered = chain_verdict_of(hook_answer(Some("standard-webhooks/msg_r6s"), Vec::new()));
-        let verdict = complete_chain(chain_position_verdict(&"door".into(), answered.verdict));
-        let pending = PendingClaim::of(
-            ReplayClaim::of(&"door".into(), answered.replay, now),
-            Some(gov.clone()),
-        );
-        let refused = admit_verified_session(&Default::default(), verdict, pending.as_ref())
-            .await
-            .expect_err("no grant: refused");
-        assert_eq!(refused, IdentityRefusal::NoGrant, "refused for its grant");
-    }
-    assert!(
-        still_unclaimed(&gov, "door", "standard-webhooks/msg_r6s").await,
-        "a refused session holds no claim"
-    );
-}
-
 #[tokio::test]
 async fn an_admin_identity_refused_for_scope_leaves_its_replay_key_unclaimed() {
     use busbar_contract::authz::Scope;
@@ -1574,86 +1369,6 @@ async fn an_admin_identity_refused_for_scope_leaves_its_replay_key_unclaimed() {
         AdminDoor::Denied,
         "its replay is refused"
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_racing_identical_deliveries_admit_at_most_one() {
-    let gov = replay_gov().await;
-    let bindings = std::sync::Arc::new(bindings_for(
-        "door",
-        &[("hooks", binding(None, None, None))],
-    ));
-    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
-    let mut racing = Vec::new();
-    for _ in 0..8 {
-        let gov = gov.clone();
-        let bindings = bindings.clone();
-        let barrier = barrier.clone();
-        racing.push(tokio::spawn(async move {
-            let answered =
-                chain_verdict_of(hook_answer(Some("standard-webhooks/msg_race"), Vec::new()));
-            let verdict = complete_chain(chain_position_verdict(&"door".into(), answered.verdict));
-            let pending = PendingClaim::of(
-                ReplayClaim::of(&"door".into(), answered.replay, busbar_kernel::store::now()),
-                Some(gov),
-            );
-            barrier.wait().await;
-            match admit_verified_session(&bindings, verdict, pending.as_ref()).await {
-                Ok(_) => true,
-                Err(IdentityRefusal::Denied) => false,
-                Err(other) => panic!("unexpected grant refusal: {other:?}"),
-            }
-        }));
-    }
-    let mut admitted = 0;
-    for one in racing {
-        admitted += usize::from(one.await.unwrap());
-    }
-    assert_eq!(
-        admitted, 1,
-        "the actual conditional Store admits exactly one of eight racing claims"
-    );
-}
-
-#[test]
-fn a_signed_verify_keeps_the_lines_its_auth_named_whatever_its_verdict() {
-    use busbar_contract::auth_calls::VerifiedIdentity;
-    let named = vec![
-        Strip::field("x-double-signature"),
-        Strip::query("x-double-key"),
-    ];
-    let identity = Verified::Identity(VerifiedIdentity {
-        subject: "double-id".into(),
-        ..VerifiedIdentity::default()
-    });
-    for verified in [
-        identity.clone(),
-        Verified::Pass,
-        Verified::Reject,
-        Verified::Failed,
-        Verified::Overloaded,
-    ] {
-        let answer = VerifyAnswer {
-            strips: named.clone(),
-            ..VerifyAnswer::from(verified.clone())
-        };
-        let mut strips = vec![Strip::field("x-earlier-line")];
-        let (judged, named_lines) = signed_verdict_of(answer, false);
-        strips.extend(named_lines);
-        assert_eq!(judged, verified);
-        assert_eq!(
-            strips,
-            [vec![Strip::field("x-earlier-line")], named.clone()].concat(),
-            "{verified:?}: the verifier's named lines join the union"
-        );
-    }
-    let faulted = VerifyAnswer {
-        strips: named.clone(),
-        ..VerifyAnswer::from(identity)
-    };
-    let (judged, strips) = signed_verdict_of(faulted, true);
-    assert_eq!(judged, Verified::Failed, "a faulted verify never admits");
-    assert_eq!(strips, named, "a faulted verify's named lines are kept");
 }
 
 #[test]

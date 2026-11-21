@@ -36,7 +36,7 @@ pub const ACTION_UNDECLARED: &str = "plane_usage_undeclared";
 
 /// The audit action of a USAGE report the session refused because its class is not one the plane declared
 /// at describe (NEEDS 142): the session's unit ends refused and nothing of that report is priced.
-pub const ACTION_USAGE_CLASS_UNDECLARED: &str = "usage_class_undeclared";
+const ACTION_USAGE_CLASS_UNDECLARED: &str = "usage_class_undeclared";
 
 /// The audit action of a USAGE quantity rounded past micro-units (diagnostic [`PLANE_USAGE_ROUNDED`]).
 pub const ACTION_ROUNDED: &str = "plane_usage_rounded";
@@ -105,6 +105,7 @@ const fn units_source(source: u32) -> Option<u32> {
 
 /// What a `plane-usage-unread` row states: the final report the money could not price, or why the session
 /// refused the report.
+#[derive(Clone, Copy)]
 enum Unread<'a> {
     Stated(&'a SessionUsage),
     Refused(UsageInvalid),
@@ -212,7 +213,7 @@ impl PortMoney {
                         "a plane reported usage past micro-units: rounded half-even"
                     );
                 }
-                let resource = format!("unit:{} class:{class}", ctx.key.get());
+                let resource = crate::cold::money::usage_class_resource(ctx.key.get(), class);
                 let anonymous = PrincipalId::anonymous();
                 self.audit.record(
                     action,
@@ -346,7 +347,8 @@ impl PortMoney {
         if let (UsageInvalid::Class, Some(class)) = (why, usage.undeclared()) {
             let lane = self.seam.lane(ctx).unwrap_or_default();
             let plane = busbar_kernel_ledger::cost::split_plane_lane(&lane).0;
-            let resource = format!("unit:{} plane:{plane} class:{class}", ctx.key.get());
+            let resource =
+                crate::cold::money::undeclared_class_resource(ctx.key.get(), plane, class);
             let anonymous = PrincipalId::anonymous();
             self.audit.record(
                 ACTION_USAGE_CLASS_UNDECLARED,
@@ -367,11 +369,8 @@ impl PortMoney {
             return;
         }
         let lane = self.seam.lane(ctx).unwrap_or_default();
-        let mut resource = format!(
-            "unit:{} lane:{lane} reason:{}",
-            ctx.key.get(),
-            reason.as_str()
-        );
+        let mut resource =
+            crate::cold::money::unread_resource(ctx.key.get(), &lane, reason.as_str());
         match what {
             Unread::Stated(usage) => {
                 resource.push_str(" stated:");
