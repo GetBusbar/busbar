@@ -17,19 +17,9 @@ pub fn fleet_data_dir() -> Option<std::path::PathBuf> {
 }
 
 use busbar_contract::plugin_rows::PluginRows;
-pub use busbar_kernel_identity::operator::LinkedAuth;
 
 pub type RegistryBuild =
     fn(RegistryIn<'_>, &mut dyn FnMut(BuildNote<'_>)) -> Result<Arc<dyn PluginRows>, String>;
-
-/// One row this build LINKS onto the cold-kind axis, as the root's linked tables state it: the root
-/// turns each into the registry row its loader admits (answering also to the former names the root
-/// legacy table gives its key).
-#[derive(Clone, Copy)]
-pub enum LinkedRow {
-    /// A linked auth row ([`LinkedAuth`]).
-    Auth(LinkedAuth),
-}
 
 /// One plugin that is linked AND dropped in, the linked build serving it: what the boot logs for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,8 +53,6 @@ pub type EndpointLocate =
     fn(&Arc<dyn PluginRows>, &str) -> Result<crate::config_validate::ProviderDestination, String>;
 
 pub struct RegistryIn<'a> {
-    pub linked: Vec<LinkedRow>,
-
     pub plugins: Option<&'a config::PluginsCfg>,
 
     pub data_dir: Option<&'a std::path::Path>,
@@ -226,11 +214,6 @@ fn unset() -> RootInstall {
     RootInstall::default()
 }
 
-pub use busbar_kernel_identity::operator::{
-    install_linked as install_linked_auth, linked as linked_auth_rows,
-    linked_names as linked_auth_names,
-};
-
 pub use busbar_kernel_identity::operator::{choose as choose_operator, Judged, OperatorBinding};
 
 /// Bind the operator credential for the process lifetime, at process start (OPERATOR-FROM-
@@ -282,14 +265,6 @@ pub fn style_flags(word: &str) -> u32 {
         .into_iter()
         .find(|s| s.name == word)
         .map_or(0, |s| s.flags)
-}
-
-pub fn linked_rows() -> Vec<LinkedRow> {
-    busbar_kernel_identity::operator::linked()
-        .iter()
-        .copied()
-        .map(LinkedRow::Auth)
-        .collect()
 }
 
 /// The admitted native hook images' facts (WP3 hook step).
@@ -519,7 +494,6 @@ pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
         .ok_or("no composition root installed the plugin registry build")?;
     build(
         RegistryIn {
-            linked: linked_rows(),
             plugins: None,
             data_dir: None,
             inventory_only: false,
@@ -650,7 +624,6 @@ pub fn plugins_preflight(
     plugins_cfg.warn_invalid_floors();
 
     let build = RegistryIn {
-        linked: linked_rows(),
         plugins: Some(plugins_cfg),
         data_dir: None,
         inventory_only: false,
