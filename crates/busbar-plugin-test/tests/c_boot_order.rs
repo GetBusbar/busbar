@@ -133,7 +133,8 @@ fn secrets_open_before_their_store() {
             assert_eq!(code, R_CONFIG);
             assert!(text.contains("reference each other"), "{text}");
         }
-        other => panic!("a reference cycle refuses CONFIG: {other:?}"),
+        Err(other) => panic!("a reference cycle refuses CONFIG: {other:?}"),
+        Ok(plan) => panic!("a reference cycle planned: {:?}", plan.steps),
     }
     for tag in [
         "bo-first",
