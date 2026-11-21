@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{per_target, release_asset_for};
+use super::{pack_asset, per_target};
 
 #[test]
 fn a_pin_names_its_release_asset_for_a_target() {
-    let a = release_asset_for("Acme/busbar-store-stub@v1.6.0", "x86_64-unknown-linux-gnu")
-        .expect("a pin");
+    let a = pack_asset("busbar-store-stub", "v1.6.0", "x86_64-unknown-linux-gnu").expect("a pin");
     assert_eq!(
         a.filename,
         "busbar-store-stub-1.6.0-x86_64-unknown-linux-gnu.tar.gz"
@@ -16,13 +15,8 @@ fn a_pin_names_its_release_asset_for_a_target() {
         "https://getbusbar.com/download/busbar-store-stub/v1.6.0/\
          busbar-store-stub-1.6.0-x86_64-unknown-linux-gnu.tar.gz"
     );
-    for bad in [
-        "Acme/busbar-store-stub",
-        "busbar-store-stub@v1",
-        "/x@v1",
-        "a/b/c@v1",
-    ] {
-        assert!(release_asset_for(bad, "t").is_none(), "{bad}");
+    for (repo, tag) in [("", "v1"), ("busbar-store-stub", ""), ("a/b", "v1")] {
+        assert!(pack_asset(repo, tag, "t").is_none(), "{repo}@{tag}");
     }
 }
 
@@ -30,15 +24,10 @@ fn a_pin_names_its_release_asset_for_a_target() {
 /// than one plain path component.
 #[test]
 fn a_tag_never_makes_the_asset_name_leave_its_directory() {
-    for bad in [
-        "Acme/busbar-store-stub@v1/../../escape",
-        "Acme/busbar-store-stub@v1/x",
-        "Acme/busbar-store-stub@../v1",
-        "Acme/busbar-store-stub@v1\\..\\escape",
-    ] {
-        assert!(release_asset_for(bad, "t").is_none(), "{bad}");
+    for bad in ["v1/../../escape", "v1/x", "../v1", "v1\\..\\escape"] {
+        assert!(pack_asset("busbar-store-stub", bad, "t").is_none(), "{bad}");
     }
-    assert!(release_asset_for("Acme/busbar-store-stub@v1.6.0", "t").is_some());
+    assert!(pack_asset("busbar-store-stub", "v1.6.0", "t").is_some());
 }
 
 #[test]
