@@ -560,7 +560,7 @@ fn forward_order() {
         limits: Limits::Within,
         unit: Unit::Admitted,
     };
-    assert_eq!(decide_forward(Money::Unit, &ok), Ok(()));
+    assert_eq!(decide_forward(Money::Unit, true, &ok), Ok(()));
     let everything_wrong = ForwardFacts {
         scope: ScopeJudged::Denied,
         priced: false,
@@ -570,11 +570,11 @@ fn forward_order() {
         },
     };
     assert_eq!(
-        decide_forward(Money::Unit, &everything_wrong),
+        decide_forward(Money::Unit, true, &everything_wrong),
         Err(Refusal::ScopeDenied)
     );
     assert_eq!(
-        decide_forward(Money::None, &everything_wrong),
+        decide_forward(Money::None, true, &everything_wrong),
         Err(Refusal::ScopeDenied)
     );
     let unpriced = ForwardFacts {
@@ -582,11 +582,11 @@ fn forward_order() {
         ..everything_wrong
     };
     assert_eq!(
-        decide_forward(Money::Unit, &unpriced),
+        decide_forward(Money::Unit, true, &unpriced),
         Err(Refusal::Unpriced)
     );
     assert_eq!(
-        decide_forward(Money::None, &unpriced),
+        decide_forward(Money::None, true, &unpriced),
         Ok(()),
         "no money, nothing counted"
     );
@@ -595,7 +595,7 @@ fn forward_order() {
         ..unpriced
     };
     assert_eq!(
-        decide_forward(Money::Unit, &limited),
+        decide_forward(Money::Unit, true, &limited),
         Err(Refusal::InFlight)
     );
     let spent = ForwardFacts {
@@ -603,7 +603,7 @@ fn forward_order() {
         ..limited
     };
     assert_eq!(
-        decide_forward(Money::Unit, &spent),
+        decide_forward(Money::Unit, true, &spent),
         Err(Refusal::BudgetSpent {
             retry_after_s: None
         })
@@ -617,13 +617,14 @@ fn forward_order() {
         ),
     ] {
         assert_eq!(
-            decide_forward(Money::Unit, &ForwardFacts { limits, ..ok }),
+            decide_forward(Money::Unit, true, &ForwardFacts { limits, ..ok }),
             Err(refusal)
         );
     }
     assert_eq!(
         decide_forward(
             Money::Unit,
+            true,
             &ForwardFacts {
                 unit: Unit::Unwritable,
                 ..ok
@@ -867,6 +868,7 @@ fn stated(class: RouteClass, who: Who, scope: Scope, money: Money) -> RouteRecor
         scope,
         scope_stated: true,
         money,
+        charges: crate::auth::route_record::Charges::Every,
         caller_state: CallerState::Shared,
     }
 }

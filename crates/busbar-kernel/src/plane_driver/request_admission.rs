@@ -442,6 +442,9 @@ pub struct RequestAllocation {
     /// The governance book whose `on_exhaust: downgrade` budgets re-route a forwarded walk
     /// ([`Self::with_downgrades`]); `None` re-routes nothing.
     downgrades: Option<Arc<GovState>>,
+    /// The unit's route charges a money unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its one
+    /// admission judges a price and a budget. `false` only by [`Self::counted`].
+    charges: bool,
     armed: bool,
 }
 impl RequestAllocation {
@@ -465,6 +468,7 @@ impl RequestAllocation {
             arrived,
             selection: None,
             downgrades: None,
+            charges: true,
             armed: true,
         })
     }
@@ -476,6 +480,25 @@ impl RequestAllocation {
     pub fn with_downgrades(mut self, governance: Arc<GovState>) -> Self {
         self.downgrades = Some(governance);
         self
+    }
+    /// A counted unit: its route charges no money unit
+    /// ([`crate::auth::route_record::RouteRecord::charges_money`]). Its admission judges its grant,
+    /// its limits and its record, never a price or a budget, and no budget downgrade moves its walk.
+    /// Every allocation charges until told so here (fails closed).
+    #[must_use]
+    pub fn counted(mut self) -> Self {
+        self.charges = false;
+        self
+    }
+    /// BUDGET-FLEET-CAP: before the plane's admission callback runs, top up this node's fleet
+    /// credit on every capped bucket of the unit's key, so the synchronous admission finds it.
+    /// Off the admission path and never a refusal by itself: the admission still decides.
+    pub async fn prepare_fleet_caps(&self) {
+        if let Some(governance) = &self.downgrades {
+            governance
+                .prepare_fleet_caps(&self.cost, &self.key, self.context.instance(), self.arrived)
+                .await;
+        }
     }
     /// Bind this native unit's authorized resource selection: its walk grants become the
     /// selected tuples' own targets, and a registration outside them is refused (K2).
@@ -546,6 +569,7 @@ impl RequestAllocation {
             asked,
             command: None,
             selection: self.selection.clone(),
+            charges: self.charges,
             armed: true,
         })
     }
@@ -566,7 +590,7 @@ impl RequestAllocation {
         routes: &RequestRoutes,
         asked: &RequestDomain,
     ) -> Option<(RequestDomain, String)> {
-        let governance = self.downgrades.as_ref()?;
+        let governance = self.downgrades.as_ref().filter(|_| self.charges)?;
         let selection = self.selection.as_deref();
         // The hops taken, in order: the chain has walked the asked pool and each of theirs, and
         // the last is where the unit moves. Each pool's qualified name is spelled in one buffer.
@@ -626,6 +650,8 @@ pub struct RequestPoolReceipt {
     asked: Option<(RequestDomain, String)>,
     command: Option<SelectedCommand>,
     selection: Option<Arc<SelectedResources>>,
+    /// The unit's route charges a money unit ([`RequestAllocation::counted`]).
+    charges: bool,
     armed: bool,
 }
 impl RequestPoolReceipt {
@@ -690,6 +716,11 @@ impl CommittingRequest {
     }
     pub fn arrived(&self) -> u64 {
         self.route.arrived
+    }
+    /// Whether the unit's route charges a money unit: `false` is a counted unit, admitted with no
+    /// price and no budget judged ([`RequestAllocation::counted`]).
+    pub fn charges_money(&self) -> bool {
+        self.route.charges
     }
     pub fn unit(&self) -> UnitKey {
         UnitKey::new(self.route.context.unit())
@@ -772,6 +803,7 @@ impl CommittingRequest {
             asked: self.route.asked.clone(),
             command: self.route.command.clone(),
             selection: self.route.selection.clone(),
+            charges: self.route.charges,
             money,
             grant,
             governance,
@@ -799,6 +831,8 @@ pub struct AdmittedRequest {
     asked: Option<(RequestDomain, String)>,
     command: Option<SelectedCommand>,
     selection: Option<Arc<SelectedResources>>,
+    /// The unit's route charges a money unit ([`RequestAllocation::counted`]).
+    charges: bool,
     money: Arc<UnitMoney>,
     grant: Arc<AdmitGrant>,
     governance: Arc<GovState>,
@@ -849,6 +883,10 @@ impl AdmittedRequest {
     }
     pub fn arrived(&self) -> u64 {
         self.money.arrived
+    }
+    /// Whether the unit's route charges a money unit: `false` is a counted unit, never priced.
+    pub fn charges_money(&self) -> bool {
+        self.charges
     }
     pub fn domain(&self) -> &RequestDomain {
         &self.domain

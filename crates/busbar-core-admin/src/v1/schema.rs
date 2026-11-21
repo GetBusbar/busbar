@@ -284,6 +284,14 @@ pub struct ConfigReloadView {
 pub struct RestartView {
     pub restarting: bool,
     pub note: String,
+    /// The `Idempotency-Key` this restart was sent with: `GET /operations/{key}` gives its
+    /// `result` (the new incarnation) once the restarted process serves. Omitted when the
+    /// request carried none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_key: Option<String>,
+    /// The incarnation that accepted this restart and is draining. `null` when the process has
+    /// no incarnation to name.
+    pub incarnation_before: Option<String>,
 }
 
 /// `POST /config/rollback`: restore-a-retained-version result (the restored version + the NEW

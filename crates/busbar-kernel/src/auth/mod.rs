@@ -34,6 +34,7 @@ pub mod native_signed;
 pub mod native_signed_route;
 pub mod native_ticket;
 pub mod native_upgrade;
+pub mod resource_metadata;
 pub mod verdict_facts;
 pub mod verdicts;
 #[cfg(test)]
@@ -2841,6 +2842,10 @@ pub mod route_record;
 #[cfg(test)]
 #[path = "tests/inbound_table.rs"]
 mod inbound_table;
+
+#[cfg(test)]
+#[path = "tests/counted_unit_tests.rs"]
+mod counted_unit_tests;
 
 #[cfg(test)]
 #[path = "tests/public_metadata_tests.rs"]
