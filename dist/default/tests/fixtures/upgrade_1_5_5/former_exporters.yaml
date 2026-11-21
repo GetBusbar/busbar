@@ -9,6 +9,9 @@ providers:
 models:
   test-model:
     provider: mock
+# A keyed deployment (an `auth:`-less 1.5.5 open relay is refused on its own, BUSBAR-8014).
+auth:
+  chain: [keys]
 export:
   metrics: { module: prometheus, settings: { buffer_seconds: 60 } }
   traces: { module: otlp, settings: { url: "https://otel.example.com/v1/traces" } }
