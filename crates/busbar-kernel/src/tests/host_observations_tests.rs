@@ -110,7 +110,7 @@ async fn submit(
     caller: &Caller,
     ticket: Ticket,
     unit: u64,
-    observation: Observation<'_>,
+    observation: Observation<'static>,
 ) -> wire::Receipt {
     let (tx, rx) = tokio::sync::oneshot::channel();
     kernel
