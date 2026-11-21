@@ -333,9 +333,6 @@ mod kernel_application_central2_rate_apply;
 #[path = "kernel_application/central2_root_rules.rs"]
 mod kernel_application_central2_root_rules;
 
-#[path = "kernel_application/central2_router_boundaries.rs"]
-mod kernel_application_central2_router_boundaries;
-
 #[path = "kernel_application/central2_validator_order.rs"]
 mod kernel_application_central2_validator_order;
 
@@ -416,6 +413,9 @@ mod admin_application_admin_hook_attachments;
 
 #[path = "admin_application/admin_served_surface.rs"]
 mod admin_application_admin_served_surface;
+
+#[path = "admin_application/served_matches_schema.rs"]
+mod admin_served_matches_schema;
 
 // The hook administration scenarios (OP-H4: taken from busbar-hook-webrequest line head 089dce9;
 // they test core's admin surface with the hook as its MIN-3 image, so core holds them).

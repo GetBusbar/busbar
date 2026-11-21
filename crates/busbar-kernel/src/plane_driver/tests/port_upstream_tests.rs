@@ -23,9 +23,13 @@ use super::{
     probe_wait, Attempted, Candidate, Failure, Members, Need, ProbeOutcome, SendFailed, UpReply,
     UpSend, Wants, Whole,
 };
+use busbar_plugin_abi::host_side::caller::BoxFut;
+
+use crate::plane_driver::port_intents::{IntentHost, Looked, Resolver};
 use crate::plane_driver::port_session::{
     finish, Calls, Effects, Origin, SessionError, Task, ToClient, UpExchange, Violation,
 };
+use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 
 /// The attempt walk, driven to its end on a test runtime.
 fn run_attempts<K: Calls + ?Sized, M: Members, S: UpSend>(
@@ -38,7 +42,14 @@ fn run_attempts<K: Calls + ?Sized, M: Members, S: UpSend>(
     effects: &dyn Effects,
 ) -> Result<Attempted, SessionError> {
     finish(super::run_attempts(
-        task, wants, dialect, model, members, send, effects,
+        task,
+        wants,
+        dialect,
+        model,
+        members,
+        send,
+        &Resolver::new(&NoIntents, None),
+        effects,
     ))
 }
 
@@ -56,6 +67,46 @@ fn probe_member<K: Calls + ?Sized, S: UpSend>(
     ))
 }
 use crate::retry::{Retry, RetryPolicy, RetrySite};
+
+/// A records host with nothing behind it: the walk's own resolver where a test's plane states no intent. Shared
+/// with the duplex walk's tests.
+pub(crate) struct NoIntents;
+impl IntentHost for NoIntents {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        _: &'a [u8],
+        _: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+}
 
 #[derive(Clone)]
 enum It {
@@ -415,8 +466,8 @@ fn selected_quota_skips_do_not_damage_the_breaker_and_infrastructure_stops() {
         ) -> Result<UpOpen<Whole>, SendFailed> {
             panic!("no legacy send")
         }
-        async fn open_selected<'a>(
-            &'a mut self,
+        async fn open_selected(
+            &mut self,
             _: OwnedPreparation,
         ) -> Result<SelectedOpen<Whole>, SelectedSendError> {
             Err(SelectedSendError(if self.0 {
@@ -519,7 +570,11 @@ fn an_upstream_answer_is_exchange_zero_with_its_head_fields_and_body() {
 
 #[test]
 fn a_new_exchange_and_its_messages_and_a_cut_are_decoded_in_order() {
-    let plane = Plane::default();
+    // UP_NEW opens an exchange on the current target, which the request's FORWARD set.
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
     pieces(
         &plane,
         vec![vec![
@@ -548,7 +603,10 @@ fn a_new_exchange_and_its_messages_and_a_cut_are_decoded_in_order() {
 
 #[test]
 fn client_head_fields_and_an_exchange_s_fields_do_not_mix() {
-    let plane = Plane::default();
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
     pieces(
         &plane,
         vec![vec![
@@ -1458,6 +1516,16 @@ fn a_data_unit_runs_the_attempt_walk_only_in_the_cohort_its_selection_names() {
     );
 }
 
+/// W_SIGHT is read as the FACT 1 it is stated as; any other shape, or its absence, is no sighting.
+#[test]
+fn the_sighting_want_is_read_only_as_a_stated_one() {
+    use busbar_plugin_abi::plane::W_SIGHT;
+    assert!(Wants::from_facts(&[(W_SIGHT, FactVal::U(1))]).sight);
+    assert!(!Wants::from_facts(&[(W_SIGHT, FactVal::U(0))]).sight);
+    assert!(!Wants::from_facts(&[(W_SIGHT, FactVal::Text("1".into()))]).sight);
+    assert!(!Wants::from_facts(&[(W_UPSTREAM, FactVal::Text("a".into()))]).sight);
+}
+
 // ---- a target reached with the caller's own credential (DESIGN-REFINE section 13) ---------------------
 
 mod caller_rig {
@@ -1655,6 +1723,7 @@ async fn request_once(
         "m",
         &mut walk.members(),
         &mut walk.sender(),
+        &Resolver::new(&NoIntents, None),
         &Quiet,
     )
     .await
