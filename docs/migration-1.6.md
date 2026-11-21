@@ -547,6 +547,28 @@ refused as an unknown key. Released 1.5.5 configurations do not contain them. Th
 budget is fixed at 20 seconds. `advanced.shutdown.deregister_delay` is not refused: it moved to
 `shutdown.deregister_delay` (see [configuration reading](#configuration-reading)).
 
+## Providers
+
+The `providers:` library keeps its 1.5.5 format. No provider name changes, so keys, ledger rows and usage keep
+their `provider` value. What the first 1.6.0 boot writes from a 1.5.5 configuration:
+
+| 1.5.5 | 1.6.0 | Written by |
+|---|---|---|
+| `providers.<p>`: `api_key`, `protocol`, `base_url`, `error_map`, `path`, `path_base`, `auth`, `token_url`, `scope`, `subject`, `health` | The same keys, in the same place, under the same names | Nothing is written |
+| Every provider name, shipped or your own | Unchanged | Nothing |
+| `providers.<p>.allow_metadata_hosts` | Removed, with one report line (BUSBAR-3411) | The upgrade |
+| A provider whose effective `base_url` is `http://` | The plane's `insecure_transport` acceptance, one audit row and one warning. A credentialed provider on a host that is not loopback is reported, not carried: see [transport security](#transport-security) | The upgrade |
+| Root `models:` and its `provider:` references | `pools.models`, references unchanged | The upgrade |
+| The catalog 1.5.5 read (`BUSBAR_PROVIDERS`, `providers_file`, or beside `config.yaml`) | `providers_file:` names it. Your own file is kept; stray keys are removed and reported | The upgrade |
+| A deployment on the shipped catalog | Reads the 1.6.0 shipped file. The other planes' entries are inert until your `providers:` names them | Nothing |
+| MCP, A2A, decisions and streaming | Did not exist in 1.5.5: nothing is written | Nothing |
+
+What changed for a catalog file: it states endpoints only. `api_key`, `allow_private` and `insecure_transport`
+are refused in it, naming the file, the entry and the key; write them under `providers.<name>` in `config.yaml`.
+A reference to an entry never restates `protocol`: the entry owns it, and a reference from another plane's block
+is refused. One host that speaks two dialects is two entries. The full key table and the examples are in
+[The connection library](configuration.md#the-connection-library-providers).
+
 ## Other changes from 1.5.5
 
 These changes were recorded as owner rulings or adopted designs. Each is a difference you can

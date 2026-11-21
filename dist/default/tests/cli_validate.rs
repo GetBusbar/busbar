@@ -2781,3 +2781,131 @@ fn validate_refuses_an_unmigrated_jwt_bearer_filename_credential() {
         "the historical filename credential requires an explicit JSON file reference: {out}"
     );
 }
+
+/// The four side-by-side examples of docs/configuration.md "The connection library (`providers:`)":
+/// an llm model, an MCP server, an A2A agent and a decisions model, each a catalog entry plus the
+/// operator's `providers:` line plus the registration that references it. Each is the document the
+/// docs print, and each must pass `--validate`.
+#[cfg(all(
+    linked_section_pools,
+    linked_section_tools,
+    linked_section_agents,
+    linked_section_decisions
+))]
+#[test]
+fn the_documented_library_examples_validate() {
+    const LLM: (&str, &str) = (
+        r#"anthropic:
+  protocol: anthropic
+  base_url: https://api.anthropic.com
+  error_map: {}
+"#,
+        r#"providers:
+  anthropic:
+    api_key: { env: MOCK_KEY }
+pools:
+  models:
+    claude-sonnet:
+      provider: anthropic
+      max_concurrent: 20
+  balanced:
+    members: [{ model: claude-sonnet }]
+"#,
+    );
+    const MCP: (&str, &str) = (
+        r#"anthropic-mcp:
+  protocol: mcp
+  url: https://mcp.anthropic.example/mcp
+"#,
+        r#"providers:
+  anthropic-mcp:
+    api_key: { env: MOCK_KEY }
+tools:
+  format: 2
+  resource: { authorization_servers: ["https://auth.internal.example"] }
+  servers:
+    anthropic:
+      provider: anthropic-mcp
+      pin: { mechanism: unpinned }
+"#,
+    );
+    const A2A: (&str, &str) = (
+        r#"planner-a2a:
+  protocol: a2a
+  url: https://planner.vendor.example/a2a
+"#,
+        r#"providers:
+  planner-a2a:
+    api_key: { env: MOCK_KEY }
+agents:
+  format: 2
+  agents:
+    planner:
+      provider: planner-a2a
+      pin: { mechanism: jws_issuer_key }
+trust:
+  agents:
+    planner:
+      root: { mechanism: jws_issuer_key, key: "MCowBQYDK2VwAyEAwaeFsg2AcaNLErUxrLhnt8SnYLoWai+5JzdzFCWRelI=" }
+"#,
+    );
+    const DECISIONS: (&str, &str) = (
+        r#"typesafe:
+  protocol: jev
+  base_url: https://api.typesafe.ai
+"#,
+        r#"providers:
+  typesafe:
+    api_key: { env: MOCK_KEY }
+decisions:
+  catalog:
+    classifier: { description: "Ticket classifier", release_date: "2026-11-19" }
+  models:
+    classifier:
+      provider: typesafe
+      upstream_model: classifier-v1
+  rate_card:
+    classifier: { units: { decision: 1, request: 0, input_tokens: 0, output_tokens: 0 } }
+"#,
+    );
+    for (name, (catalog, sections)) in [
+        ("llm", LLM),
+        ("mcp", MCP),
+        ("a2a", A2A),
+        ("decisions", DECISIONS),
+    ] {
+        let dir = fixture_dir(&format!("library-{name}"));
+        let signing = common::chat_spend::signing_key(&dir);
+        std::fs::write(dir.join("providers.yaml"), catalog).unwrap();
+        std::fs::write(
+            dir.join("config.yaml"),
+            format!(
+                r#"listen: "127.0.0.1:0"
+admin_listen: "127.0.0.1:0"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+admin_require_mtls: false
+store: {{module: memory}}
+public_url: "http://127.0.0.1:8080"
+identity-providers:
+  admin-tokens:
+    module: admin-tokens
+    settings: {{ sha256: "4606f820976e47173f48635169edd849304753124fea1ce83b559cf0163ebbb9" }}
+auth:
+  chain: [keys]
+  signing_key: {{ file: "{signing}" }}
+  admin_auth: [admin-tokens]
+{sections}"#,
+                signing = signing.display(),
+            ),
+        )
+        .unwrap();
+        let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+        assert_eq!(
+            code, 0,
+            "the documented {name} example must validate: stdout={stdout} stderr={stderr}"
+        );
+        assert!(stdout.contains("ok: config valid"), "{name}: {stdout}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
