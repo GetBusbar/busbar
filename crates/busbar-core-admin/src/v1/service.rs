@@ -436,6 +436,28 @@ pub(crate) async fn read_grammar(
     fetch: busbar_kernel::config::grammar::Fetch,
     operation: &'static str,
 ) -> Result<Arc<busbar_kernel::config::grammar::PreparedConfigRead>, AdminError> {
+    read_grammar_pinned(
+        rules,
+        plugins,
+        std::collections::BTreeMap::new(),
+        blocked_metadata_hosts,
+        fetch,
+        operation,
+    )
+    .await
+}
+
+/// [`read_grammar`] for a read whose `plugins` block carries the Store's version `pins`: the
+/// admission records them, as boot's does, so the typed read's own block (the pins not folded in)
+/// and the build's block (folded or not) are judged against the same effective policy.
+pub(crate) async fn read_grammar_pinned(
+    rules: std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>,
+    plugins: busbar_kernel::config::PluginsCfg,
+    pins: std::collections::BTreeMap<String, String>,
+    blocked_metadata_hosts: Vec<String>,
+    fetch: busbar_kernel::config::grammar::Fetch,
+    operation: &'static str,
+) -> Result<Arc<busbar_kernel::config::grammar::PreparedConfigRead>, AdminError> {
     let joined = |join_err: tokio::task::JoinError| {
         diag_error!(
             ADMIN_STORE_TASK_JOIN_FAILED,
@@ -457,25 +479,26 @@ pub(crate) async fn read_grammar(
     let gate = scan_gate(operation).await?;
     tokio::task::spawn_blocking(move || {
         let _gate = gate;
-        phase_one(&plugins, fetch, operation, rules.as_ref())
+        phase_one(&plugins, &pins, fetch, operation, rules.as_ref())
     })
     .await
     .map_err(joined)?
 }
 
-/// Phase 1 over `plugins` (its own directory, the version pins already applied), trimmed for an
-/// admin response. A refused scan is logged in full for the operator and answered with its class.
+/// Phase 1 over `plugins` (its own directory) with the Store's version `pins` (empty when the
+/// caller already applied them to `plugins`), trimmed for an admin response. A refused scan is
+/// logged in full for the operator and answered with its class.
 pub(crate) fn phase_one(
     plugins: &busbar_kernel::config::PluginsCfg,
+    pins: &std::collections::BTreeMap<String, String>,
     fetch: busbar_kernel::config::grammar::Fetch,
     operation: &'static str,
     rules: &dyn busbar_kernel::appbuild::RootRules,
 ) -> Result<Arc<busbar_kernel::config::grammar::PreparedConfigRead>, AdminError> {
-    let pins = std::collections::BTreeMap::new();
     busbar_kernel::config::grammar::prepare_read_for(&busbar_kernel::config::grammar::PhaseOneIn {
         plugins,
         dir: Path::new(&plugins.dir),
-        pins: &pins,
+        pins,
         fetch,
     }, rules)
     .map(busbar_kernel::config::grammar::PreparedConfigRead::trimmed)
@@ -522,9 +545,10 @@ pub(crate) async fn read_disk_generation(
     .await
     .map_err(AdminError::Validation)?;
     busbar_kernel::config::security_policy::precheck(current, &read.candidate)?;
-    let grammar = read_grammar(
+    let grammar = read_grammar_pinned(
         current.root_rules.clone(),
         read.candidate.plugins.clone(),
+        read.pins().clone(),
         read.candidate.blocked_metadata_hosts.clone(),
         busbar_kernel::config::grammar::Fetch::Reload,
         operation,
