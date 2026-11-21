@@ -298,6 +298,9 @@ trust:
 /// `ping` (grants are deny by default: a tool call needs both the server and the tool).
 fn boot(tag: &str, upstream: &Upstream) -> (Node, String) {
     let node = Deployment::new(tag)
+        .role_bindings(&format!(
+            "    keys:\n      \"*\": {{ allowed_tools: [{SERVER}, {SERVER}_{TOOL}] }}"
+        ))
         .section(&mcp_section(
             upstream,
             &ping_digest(APPROVED_DESCRIPTION),
