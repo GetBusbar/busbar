@@ -565,7 +565,10 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
             .mode
             .store(if unknown { 2 } else { 1 }, Ordering::SeqCst);
 
-        assert_eq!(put(addr, fee).await.status(), StatusCode::BAD_REQUEST);
+        let refused = put(addr, fee).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        // The refusal's own words: they tell a refusal before config persistence from one after.
+        let refusal = refused.text().await.unwrap_or_default();
         assert!(Arc::ptr_eq(&handle.load(), &before));
         assert_eq!(handle.load().config_version, before.config_version);
         assert_eq!(live_price(&book), before_price);
@@ -575,10 +578,11 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                 .as_ref()
                 .map(|limits| limits.request_body_max_bytes)
         );
+        let stored = stored_fee(&overlay, &config_path).await;
         assert_eq!(
-            stored_fee(&overlay, &config_path).await,
+            stored,
             Some(fee),
-            "config and prices can use different Stores"
+            "config and prices can use different Stores (case {case}: stored {stored:?}, wanted {fee}; refusal {refusal})"
         );
         let submitted = price_faults.attempts(target_tag);
         assert!(
