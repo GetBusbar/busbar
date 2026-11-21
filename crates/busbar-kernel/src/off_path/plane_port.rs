@@ -20,8 +20,8 @@ use crate::plane_driver::port::PortDriver;
 use crate::plane_driver::port_auth::NoTickets;
 use crate::plane_driver::port_routes::{plan, Mounted, PortRoutes, RouteRefused};
 use crate::plane_driver::timing::{
-    Entry, Segment, Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX,
-    FORWARD_TARGET, SPAN_FIELDS_MAX,
+    Head, Pick, Site, Spans, CORE_SPANS, ENTRY_TARGET, FORWARD_FIELDS, FORWARD_LABELS_MAX,
+    FORWARD_TARGET,
 };
 use crate::plane_driver::CoreAudit;
 use crate::refusal::RefusalMap;
@@ -78,8 +78,8 @@ impl PortDriver {
 /// The spans the driver opens (DESIGN-REFINE section 14), built once as it binds: `forward` with
 /// core's two fields and one per FK_LABEL fact the plane declared (the first
 /// [`FORWARD_LABELS_MAX`], in describe order; a label named as one of core's fields, or twice, is
-/// not one), and one entry callsite per mounted route that states D_ROUTE_SPAN. Core reads no
-/// word of either: names and fields are the plane's data.
+/// not one), and one field-less entry callsite per mounted route that states D_ROUTE_SPAN. Core reads no
+/// word of either: the entry names are the plane's data.
 fn bind_spans(port: &dyn PlanePort, mounted: &BTreeMap<u32, Arc<Mounted>>) -> Spans {
     use busbar_plugin_abi::plane::FK_LABEL;
     let mut fields: Vec<&str> = FORWARD_FIELDS.to_vec();
@@ -93,63 +93,62 @@ fn bind_spans(port: &dyn PlanePort, mounted: &BTreeMap<u32, Arc<Mounted>>) -> Sp
     }
     let forward = site(FORWARD_TARGET, "forward", &fields);
     let mut entries = BTreeMap::new();
-    for (route, at) in mounted {
+    for route in mounted.keys() {
         let Some(name) = port.route_span(*route) else {
             continue;
         };
         if name.is_empty() || CORE_SPANS.contains(&name) {
             continue;
         }
-        let (segments, names) = pattern_fields(&at.pattern);
-        entries.insert(
-            *route,
-            Entry {
-                site: site(ENTRY_TARGET, name, &names),
-                segments,
-            },
-        );
+        entries.insert(*route, site(ENTRY_TARGET, name, &[]));
     }
-    Spans { forward, entries }
+    Spans {
+        forward,
+        entries,
+        heads: bind_heads(port, mounted),
+    }
 }
 
-/// A route pattern's segments and the field names its placeholders give, in pattern order: one
-/// `{name}` per segment (with literal text around it) or a final `{*name}`. A placeholder named
-/// twice, or past [`SPAN_FIELDS_MAX`], fills no field.
-fn pattern_fields(pattern: &str) -> (Box<[Segment]>, Vec<&str>) {
-    let mut names: Vec<&str> = Vec::new();
-    let mut segments = Vec::new();
-    let path = pattern.strip_prefix('/').unwrap_or(pattern);
-    for part in path.split('/') {
-        let placeholder = part.find('{').and_then(|open| {
-            let close = open + part[open..].find('}')?;
-            Some((open, close))
-        });
-        let Some((open, close)) = placeholder else {
-            segments.push(Segment::Literal);
-            continue;
-        };
-        let inner = &part[open + 1..close];
-        let (catch_all, name) = match inner.strip_prefix('*') {
-            Some(name) => (true, name),
-            None => (false, inner),
-        };
-        if name.is_empty() || names.contains(&name) || names.len() == SPAN_FIELDS_MAX {
-            segments.push(Segment::Literal);
+/// The head-field rules (D_HEAD_SPAN) each mounted route reads before its own entry span, in
+/// describe order: a rule that names its span gets one field-less callsite for it, shared by
+/// every route it is read on; a rule read on no mounted route builds none. Core reads no word of
+/// a field, prefix or name.
+fn bind_heads(
+    port: &dyn PlanePort,
+    mounted: &BTreeMap<u32, Arc<Mounted>>,
+) -> BTreeMap<u32, Box<[Head]>> {
+    let mut heads: BTreeMap<u32, Vec<Head>> = BTreeMap::new();
+    for rule in port.head_spans() {
+        let routes: Vec<(u32, bool)> = rule
+            .routes
+            .iter()
+            .copied()
+            .filter(|(route, _)| mounted.contains_key(route))
+            .collect();
+        if routes.is_empty() {
             continue;
         }
-        let field = names.len();
-        names.push(name);
-        segments.push(if catch_all {
-            Segment::CatchAll { field }
-        } else {
-            Segment::Param {
-                prefix: part[..open].into(),
-                suffix: part[close + 1..].into(),
-                field,
-            }
-        });
+        let named = rule
+            .span
+            .as_deref()
+            .filter(|name| !name.is_empty() && !CORE_SPANS.contains(name))
+            .map(|name| site(ENTRY_TARGET, name, &[]));
+        let prefix: Box<[u8]> = rule
+            .prefix
+            .as_deref()
+            .map_or_else(Box::default, |prefix| prefix.as_bytes().into());
+        for (route, own) in routes {
+            heads.entry(route).or_default().push(Head {
+                field: rule.field.clone(),
+                prefix: prefix.clone(),
+                pick: if own { Pick::Own } else { Pick::Span(named) },
+            });
+        }
     }
-    (segments.into_boxed_slice(), names)
+    heads
+        .into_iter()
+        .map(|(route, rules)| (route, rules.into_boxed_slice()))
+        .collect()
 }
 
 /// The bound span callsites, one per distinct (target, name, fields): a plane bound again in a
@@ -223,14 +222,31 @@ pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
         .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
         .map(|name| Box::from(name.as_str()))
         .collect();
-    let known = crate::plane_driver::port::DECLARED_CARRIERS.load();
+    grow(&crate::plane_driver::port::DECLARED_CARRIERS, &named);
+}
+
+/// Declare the query carriers of one admitted auth instance (its `CF_QUERY` `D_CARRIER` fields): a query
+/// parameter no plane is lent, whichever route's chain judged the request. An empty name declares nothing.
+/// Off the request path, like [`declare_carriers`].
+pub fn declare_query_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
+    let named: Vec<Box<str>> = carriers
+        .into_iter()
+        .filter(|carrier| !carrier.is_empty())
+        .map(Box::from)
+        .collect();
+    grow(&crate::plane_driver::port::DECLARED_QUERY_CARRIERS, &named);
+}
+
+/// Add `named` to a process's declared carriers, once each: never withdrawn (closed, never open).
+fn grow(declared: &arc_swap::ArcSwap<Box<[Box<str>]>>, named: &[Box<str>]) {
+    let known = declared.load();
     if named.iter().all(|name| known.contains(name)) {
         return;
     }
     drop(known);
-    crate::plane_driver::port::DECLARED_CARRIERS.rcu(|known| {
+    declared.rcu(|known| {
         let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
-        for name in &named {
+        for name in named {
             if !grown.contains(name) {
                 grown.push(name.clone());
             }
