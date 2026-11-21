@@ -211,10 +211,10 @@ fn the_shipped_config_and_docs_name_only_the_one_untrusted_opt_in() {
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../config.yaml")),
         ),
         (
-            "docs/config-at-a-glance.md",
+            "docs/plugins.md",
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../docs/config-at-a-glance.md"
+                "/../../docs/plugins.md"
             )),
         ),
         (
