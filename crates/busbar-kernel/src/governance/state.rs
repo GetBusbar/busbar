@@ -1465,13 +1465,11 @@ impl GovState {
             {
                 drop(guards);
                 drop(grant);
-                return Err(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.expect("only group buckets carry caps"),
+                return Err(bucket_refusal(
+                    bucket,
                     short.metric,
-                    Some(bucket.window),
-                    bucket.scope,
                     bucket
-                        .downgrade_to
+                        .downgrade_text
                         .filter(|_| short.metric == "budget" && short.exhausted),
                     if short.exhausted {
                         super::window_end(bucket.window, now)
@@ -1631,11 +1629,9 @@ impl GovState {
                 .fleet
                 .budget_spent(bucket, cells.get(bucket.bucket_id), window, cost)
             {
-                return Some(crate::cold::governance::state::state_limit_blocked(
-                    bucket.group_name.expect("only group buckets carry caps"),
+                return Some(bucket_refusal(
+                    bucket,
                     "budget",
-                    Some(bucket.window),
-                    bucket.scope,
                     None,
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
