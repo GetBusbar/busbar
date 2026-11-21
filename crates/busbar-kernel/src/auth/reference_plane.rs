@@ -34,6 +34,7 @@ fn record(class: RouteClass, who: Who, scope: Scope, money: Money) -> RouteRecor
         scope,
         scope_stated: true,
         money,
+        charges: crate::auth::route_record::Charges::Every,
         caller_state: CallerState::Shared,
     }
 }

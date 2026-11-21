@@ -277,7 +277,7 @@ impl From<busbar_kernel::config::transaction::TxnError> for AdminError {
 /// at revision N reads `api_revision >= N`, and an engine that reports no `api_revision` predates
 /// revision 1. Prose changes (descriptions, summaries, examples, titles) do not move it. The test
 /// `api_revision_moves_with_the_document_shape` pins it to a digest of the document's structure.
-pub const ADMIN_API_REVISION: u32 = 14;
+pub const ADMIN_API_REVISION: u32 = 17;
 
 /// `GET /api/v1/admin/info`: this node's identity (ADMIN-API-1.6-ONE-MODEL §10.1), the admin API
 /// revision it serves and the compiled-in build proof. Every admin credential reads it, so it names
@@ -1007,6 +1007,10 @@ pub struct PluginReloadView {
     pub plugins: Vec<PluginView>,
     /// A human note on when a store change actually takes effect.
     pub note: &'static str,
+    /// The `Idempotency-Key` this reload was sent with: `GET /operations/{key}` reads its
+    /// record. Omitted when the request carried none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_key: Option<String>,
 }
 
 /// The result of an EXPLICIT plugin ROLLBACK (`POST /api/v1/admin/plugins/rollback`, 1.5.0

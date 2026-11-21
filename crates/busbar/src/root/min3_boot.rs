@@ -47,7 +47,7 @@ use busbar_kernel::plugin_config::ConfigBinder;
 use busbar_kernel::plugin_records::{PluginRecords, RecordsDenied, StoreRecords};
 use busbar_kernel::push::StorePushQueue;
 use busbar_kernel::retry::Policy as RetryPolicyImpl;
-use busbar_kernel::trust::plane_book::CoreTrustBook;
+use busbar_kernel::trust::plane_book::{CoreTrustBook, StagedTrust};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller as LoaderCaller};
 use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::admit::Admitted;
@@ -293,6 +293,10 @@ pub(crate) struct Booted {
     pub(crate) deployment: [u8; 16],
     /// Durable WORK of every seat: what the recovery scheduler scans ([`recover_ports`]).
     work: Arc<StoreWork>,
+    /// A later generation's trust admissions, not yet in the shared book (TRUST-RELOAD-STAGE): the candidate
+    /// hands them to its App ([`busbar_kernel::state::App::stage_trust`]), whose publication commits them. `None`
+    /// for the initial boot, which committed its own.
+    pub(crate) staged_trust: Option<Arc<StagedTrust>>,
     /// The metric sinks this generation's opens staged, published once it serves
     /// ([`Self::publish_metrics`]).
     metrics: Mutex<Option<busbar_kernel::recorder::StagedMetrics>>,
@@ -1246,7 +1250,8 @@ fn build(
     let binder = super::min3_candidate_secrets::new_binder(cfg.grammar().map_err(|error| error.0)?);
     // The process's one secret kind, built over the binder and kept for the life of the process.
     let secrets = BootSecrets::empty(Arc::clone(&binder), Arc::clone(process.slots()));
-    let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()));
+    let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
+        .with_plane_max_out(cfg.limits.request_body_max_bytes);
     // The process's one plugin metrics recorder: every instance opened from here on records its declared
     // METRIC observations into it, and `/metrics/hooks` serves its hooks scope (#456). Installed once.
     busbar_ports::metric::install(Arc::new(busbar_kernel::recorder::ProcessSinks));
@@ -1407,6 +1412,9 @@ struct Steps<'r> {
     /// SIGHT and TRUST of every seat: the serving kernel's trust book ([`KernelServices::plane_trust_book`]);
     /// `None` = no durable decision record, so every native trust check answers unknown.
     trust: Option<Arc<CoreTrustBook>>,
+    /// Every plane instance's trust admission ([`Steps::admit_trust`]), held until the generation is published
+    /// (TRUST-RELOAD-STAGE): the book is shared by every generation, so a refused one must leave it untouched.
+    staged_trust: StagedTrust,
     seats: Mutex<Vec<PortSeat>>,
     inventory_inputs:
         Mutex<std::collections::BTreeMap<String, super::min3_physical::InventoryInputs>>,
@@ -1482,13 +1490,15 @@ impl Steps<'_> {
         }
     }
 
-    /// Admit plane instance `instance` into the seats' trust book: each upstream configured for it a
+    /// Stage plane instance `instance`'s admission into the seats' trust book: each upstream configured for it a
     /// counterparty with its `trust.<section key>.<upstream>` approval (keyed like the instance's own section, by
     /// its root term), or with nothing approved ([`super::min3_trust::counterparties`]; an approval for an upstream
     /// it does not configure refuses the generation), then every decision and quarantine the durable record keeps
-    /// for it replayed (P059's rule: a decision made while the rows are read is never undone by them). A record
-    /// that cannot be read refuses the generation, which leaves a live one as it was; with no book there is nothing
-    /// to admit and every check answers unknown.
+    /// for it replayed (P059's rule: a decision made while the rows are read, or after, is never undone by them).
+    /// The admission is held in [`Steps::staged_trust`] and enters the book only when the generation is published
+    /// (TRUST-RELOAD-STAGE): a generation refused at any later step leaves the book exactly as it was. A record
+    /// that cannot be read refuses the generation; with no book there is nothing to admit and every check answers
+    /// unknown.
     async fn admit_trust(&self, instance: &str) -> Result<(), String> {
         let Some(book) = &self.trust else {
             return Ok(());
@@ -1504,14 +1514,17 @@ impl Steps<'_> {
             }
             None => super::min3_trust::counterparties(section, std::iter::empty(), approvals)?,
         };
-        book.admit(instance, counterparties)
+        let admission = book
+            .stage(instance, counterparties)
             .await
             .map_err(|denied| {
                 format!(
                     "plane `{instance}`: its kept trust decisions could not be read ({denied:?}); \
                      nothing is served on trust it cannot read"
                 )
-            })
+            })?;
+        self.staged_trust.stage(admission);
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1716,14 +1729,15 @@ impl Steps<'_> {
             ),
             services.standing(),
         ));
-        // The audience the seat is bound to: the one the operator wrote, else the one the plane's own
-        // routes declare ([`declared_audience`]). A plane that declares a protected resource is never
-        // served unbound to it.
-        let audience = match self.audiences.get(spec.name) {
-            Some(written) => Some(written.clone()),
-            None => declared_audience(driver.routes(), spec.public_url)
-                .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?,
-        };
+        // The audience the seat is bound to ([`seat_audience`]). A plane that states a protected
+        // resource is never served unbound to it.
+        let audience = seat_audience(
+            self.audiences.get(spec.name).map(String::as_str),
+            driver.port().mount(),
+            driver.routes(),
+            spec.public_url,
+        )
+        .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?;
         self.seats
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1836,6 +1850,42 @@ fn with_route_audiences(
         }
     }
     Ok(audiences)
+}
+
+/// The audience a plane instance's seat is bound to (D6): the one the operator wrote; else the
+/// resource the plane states it is (D_MOUNT `mount`): `<public_url><mount>`, an RFC 8707 resource
+/// indicator; else the one its routes' challenge declares ([`declared_audience`]). A route
+/// challenge naming a resource other than the mount's refuses the instance: its seat has one
+/// audience. `Ok(None)` with a stated mount: no public URL is configured, so no resource can be
+/// named, and no route of the instance that reads a credential is mounted
+/// (`NativeDataRoute::admits`).
+pub(crate) fn seat_audience(
+    written: Option<&str>,
+    mount: Option<&str>,
+    routes: &busbar_kernel::plane_driver::port_routes::PortRoutes,
+    public_url: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(written) = written {
+        return Ok(Some(written.to_owned()));
+    }
+    let declared = declared_audience(routes, public_url)?;
+    let (Some(mount), Some(public_url)) = (mount, public_url) else {
+        return Ok(declared);
+    };
+    let resource = format!("{}{mount}", public_url.trim_end_matches('/'));
+    if !resource_indicator(&resource) {
+        return Err(format!(
+            "its mount `{mount}` under `public_url` names `{resource}`, which is not an absolute \
+             http(s) URI naming a host with no fragment (RFC 8707 section 2)"
+        ));
+    }
+    match declared {
+        Some(challenged) if challenged != resource => Err(format!(
+            "it states the mount `{mount}`, the protected resource `{resource}`, and a route \
+             challenge naming `{challenged}`: one plane instance is bound to one audience"
+        )),
+        _ => Ok(Some(resource)),
+    }
 }
 
 /// RFC 9728 §3.1: the well-known path segment a protected resource's metadata document is published
@@ -2963,6 +3013,7 @@ pub(super) async fn finish_with_store(
         instances: &specs,
         services,
         trust,
+        staged_trust: StagedTrust::default(),
         seats: Mutex::default(),
         inventory_inputs: Mutex::default(),
         invocations: Mutex::default(),
@@ -3445,6 +3496,16 @@ pub(super) async fn finish_with_store(
             .compose_plane(spec, who, port, hooks, &opened_hooks)
             .map_err(|error| format!("serving plane {index}: {error:?}"))?;
     }
+    // TRUST-RELOAD-STAGE: the initial boot publishes nothing before it serves and a refused boot ends the
+    // process, so its admissions enter the book now; a later generation's wait for its publication (the App's
+    // swap commits them, [`busbar_kernel::state::App::stage_trust`]).
+    let staged_trust = Arc::new(std::mem::take(&mut steps.staged_trust));
+    let staged_trust = if initial {
+        staged_trust.commit();
+        None
+    } else {
+        Some(staged_trust)
+    };
     let provisioning = super::provisioning::mounts(
         &auth_policy,
         &auth,
@@ -3541,6 +3602,7 @@ pub(super) async fn finish_with_store(
         core,
         deployment: walked.deployment,
         work: Arc::clone(&shared.work),
+        staged_trust,
         metrics: Mutex::new(Some(staged_metrics)),
     });
     // Retain dormant maintenance until root has published the serving routes.
@@ -3621,6 +3683,10 @@ mod refusal_text_tests;
 #[cfg(test)]
 #[path = "tests/plane_instances_tests.rs"]
 mod plane_instances_tests;
+
+#[cfg(test)]
+#[path = "tests/seat_mount.rs"]
+mod seat_mount;
 
 /// The transport arm (W2-SW-TRANSPORT): every admitted MIN-3 transport image opened through
 /// `Registry::open_transport` and published for the connector.
