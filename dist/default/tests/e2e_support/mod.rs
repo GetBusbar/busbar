@@ -603,7 +603,7 @@ limits:
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(status) = node.child.try_wait().expect("try_wait") {
-                panic!("busbar exited before serving ({status:?})");
+                panic!("busbar exited before serving ({status:?}):\n{}", node.log());
             }
             if common::boot::log_shows_data_and_admin_listening(&node.log())
                 && common::boot::healthz_answers(node.data)
