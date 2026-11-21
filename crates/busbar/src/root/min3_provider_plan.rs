@@ -132,6 +132,13 @@ pub(crate) fn capture(
             selection(&mut selections, &target.provider, &target.auth_selection)?;
         }
     }
+    // A provider's acceptance is its connection's own (PV-2): the provider's data dials read it (its catalog
+    // route's `accept`) whether or not an outbound binding toward a token endpoint does too. It is never the
+    // acceptance of an identity-providers instance the provider's `auth` names: judged from the config alone,
+    // before any instance is admitted.
+    identity_provider_acceptance_refusal(&cfg.min3.insecure_transport, &selections, &|name| {
+        cfg.identity_providers.contains_key(name)
+    })?;
     let kernel_seal = busbar_kernel::seal::acquire();
     let seal = busbar_contract::caps::Grant::<busbar_contract::caps::Sign>::mint(&kernel_seal);
     let mut operators = Vec::new();
@@ -279,12 +286,6 @@ pub(crate) fn capture(
             limits: implicit_limits(cfg, implicit),
         });
     }
-    // A provider's acceptance is its connection's own (PV-2): the provider's data dials read it (its catalog
-    // route's `accept`) whether or not an outbound binding toward a token endpoint does too. It is never the
-    // acceptance of an identity-providers instance the provider's `auth` names.
-    identity_provider_acceptance_refusal(&cfg.min3.insecure_transport, &selections, &|name| {
-        cfg.identity_providers.contains_key(name)
-    })?;
     Ok(Plan {
         bindings,
         styles: admitted,
@@ -665,5 +666,77 @@ mod tests {
             Ok(()),
             "no acceptance on the provider: nothing to refuse"
         );
+    }
+
+    /// PV2-SEC-IDP-REFUSAL: the config the refusal guards, through the plan capture boot runs. A provider whose
+    /// `auth` names an `identity-providers:` instance and that writes its own `insecure_transport` is refused
+    /// (BUSBAR-3163 naming both paths) under the linked images; without the acceptance it is not.
+    #[cfg(distribution_root)]
+    #[test]
+    fn plan_capture_refuses_a_provider_acceptance_whose_auth_names_an_identity_provider() {
+        use crate::distribution::config_validation_application::{
+            boot_read, linked_provider_planes, Doc,
+        };
+        let operator = crate::root::test_plugins::bind_operator();
+        let defs = std::collections::HashMap::from([(
+            "p".to_owned(),
+            busbar_contract::yaml::from_str::<busbar_kernel::config::ProviderDef>(
+                "protocol: openai\nbase_url: \"https://api.example.com\"\n",
+            )
+            .expect("the fixture provider definition parses"),
+        )]);
+        let process = crate::root::boot::images::process().expect("the process plugin resources");
+        let plugins = busbar_kernel::config::PluginsCfg {
+            enabled: false,
+            ..Default::default()
+        };
+        let files = crate::root::boot::images::prepare(
+            &process,
+            &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
+        )
+        .map_err(|refusal| refusal.0)
+        .expect("the linked images prepare as the start stage prepares them");
+        let capture_of = |acceptance: bool| {
+            let mut document = Doc::new()
+                .model("m", serde_json::json!({ "provider": "p" }))
+                .document();
+            document["identity-providers"] = serde_json::json!({ "corp-sso": {
+                "module": operator,
+                "settings": { "sha256": busbar_contract::redacted::sha256_hex(b"idp-refusal") },
+            } });
+            document["providers"]["p"] =
+                serde_json::json!({ "api_key": "none", "auth": "corp-sso" });
+            if acceptance {
+                document["providers"]["p"]["insecure_transport"] =
+                    serde_json::json!({ "accept": "plaintext", "reason": "lab token sidecar" });
+            }
+            let deploy = boot_read(document).expect("the document reads");
+            let resolved = busbar_kernel::config::resolve_with_provider_planes(
+                &deploy,
+                &defs,
+                &linked_provider_planes(),
+            )
+            .expect("the document resolves");
+            capture(&files, &resolved.config, &resolved.catalogs).map(|_| ())
+        };
+        let refusal =
+            capture_of(true).expect_err("the provider's acceptance is refused at plan capture");
+        assert!(
+            refusal.starts_with(
+                "BUSBAR-3163: providers.p.insecure_transport is set, but the provider's auth names the \
+                 identity-providers instance 'corp-sso'"
+            ),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains("identity-providers.corp-sso.insecure_transport"),
+            "{refusal}"
+        );
+        if let Err(refusal) = capture_of(false) {
+            assert!(
+                !refusal.contains("BUSBAR-3163"),
+                "no acceptance, nothing to refuse: {refusal}"
+            );
+        }
     }
 }
