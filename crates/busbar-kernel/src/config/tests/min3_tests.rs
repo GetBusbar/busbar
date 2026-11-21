@@ -1122,7 +1122,7 @@ fn a_providers_insecure_transport_is_its_binding_s_accept_for_a_loopback_token_u
     .expect("a catalog stating insecure_transport is refused")
     .to_string();
     assert!(
-        refusal.contains("'p.insecure_transport'")
+        refusal.contains("`p.insecure_transport`")
             && refusal.contains("a providers catalog states endpoints only"),
         "{refusal}"
     );
