@@ -294,13 +294,13 @@
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "aca323bebcb2075baf6838f02762a5a36210230e",
+      "commit": "c283684658ea1b6c8cdf31a5a6e7b0d8aa0487ae",
       "package": "busbar-plane-mcp-plugin",
       "kind": "plane",
       "alias": "mcp",
       "image": "libbusbar_plane_mcp_plugin.so",
       "declares": "plane-mcp/declares.json",
-      "lock_sha256": "41302526d4bf7da4cd3c4d1ebd9e4d0c1bb8429e6d43ffb1de07bb77c9b0273b"
+      "lock_sha256": "2a086fafe51ff9988d3e0ade2713338a228987e64261ebb4f3318d40487e6cb9"
     },
     {
       "repo": "busbar-plane-streaming",
