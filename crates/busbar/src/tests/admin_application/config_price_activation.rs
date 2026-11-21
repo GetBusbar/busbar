@@ -579,10 +579,12 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                 .map(|limits| limits.request_body_max_bytes)
         );
         let stored = stored_fee(&overlay, &config_path).await;
+        // The refusal's reason leads: a failure summary keeps only a line's first characters.
+        let reason = refusal.split("\"message\":\"").nth(1).unwrap_or(&refusal);
         assert_eq!(
             stored,
             Some(fee),
-            "config and prices can use different Stores (case {case}: stored {stored:?}, wanted {fee}; refusal {refusal})"
+            "s={stored:?} {reason} | case {case}, wanted {fee}: config and prices can use different Stores"
         );
         let submitted = price_faults.attempts(target_tag);
         assert!(
