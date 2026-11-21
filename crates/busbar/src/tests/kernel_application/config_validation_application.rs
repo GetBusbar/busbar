@@ -1020,6 +1020,8 @@ fn test_validate_rejects_bad_chain_and_role_binding_scopes() {
 
 #[test]
 fn a_verb_allow_list_naming_an_unknown_verb_is_refused_at_validation() {
+    // The admin verb table the names are judged against is the admin surface's: installed as boot installs it.
+    busbar_core_admin::install();
     let errors_for = |yaml: &str| -> Vec<String> {
         let binding: config::RoleBindingCfg =
             busbar_contract::yaml::from_str(yaml).expect("`verbs:` is a role-binding key");
@@ -1367,6 +1369,10 @@ fn test_1_5_2_keys_chain_external_admin_needs_full_scope_to_mint() {
 
 #[test]
 fn test_validate_token_on_non_operator_entry_rejected() {
+    // Bind the linked operator first: the fixture's default admin chain then resolves, and the
+    // misplaced token is the refusal that is read.
+    crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let mut cfg = make_root_cfg(valid_providers());
     let mut auth = config::AuthCfg::default_none();
     let mut entry = config::AuthChainEntry::bare("keys");
@@ -3999,6 +4005,8 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
 
 #[test]
 fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
+    crate::dist_root_install::install();
+    crate::root::test_plugins::bind_operator();
     let cfg_with = |error_map: HashMap<String, String>| {
         let mut p = make_provider(proto_a(), "https://api.example.com", "API_KEY");
         p.error_map = error_map;

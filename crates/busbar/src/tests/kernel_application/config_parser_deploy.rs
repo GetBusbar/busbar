@@ -130,7 +130,7 @@ fn test_identity_provider_definition_is_referenced_by_name_from_both_planes() {
 #[test]
 fn test_max_admin_scope_default_is_most_restrictive_except_the_operator_credential() {
     crate::dist_root_install::install();
-    let op = busbar_kernel::config::operator_provider();
+    let op = crate::root::test_plugins::bind_operator();
     let deploy: DeployCfg = yaml::from_str(&format!(
         "identity-providers:\n  corp-ad: {{ module: ad }}\n  {op}: {{ module: {op} }}\n\
          auth:\n  chain: [corp-ad]\n  admin_auth: [{op}, corp-ad]\n\
