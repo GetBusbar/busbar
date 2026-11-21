@@ -292,6 +292,9 @@ async fn prepared_native_chain_retains_original_request_without_spending_replay(
 async fn store_app() -> Arc<busbar_kernel::state::App> {
     use crate::root::test_plugins as plugins;
     crate::dist_root_install::install();
+    // main's register_root installs the admin mount and verb table; without them the admin router
+    // mounts no /api/v1/admin route and every admitted admin request answers 404.
+    busbar_core_admin::install();
     let library_path = plugins::application_store_library();
     let manifest = plugins::native_manifest("store", &library_path, plugins::FIXTURE_PUBLISHER);
     let module = manifest.name.clone();
