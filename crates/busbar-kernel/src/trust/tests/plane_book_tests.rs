@@ -818,4 +818,53 @@ mod instance_admission {
             "a reload still reads what another replica decided before it read"
         );
     }
+
+    /// TRUST-RELOAD-STAGE: a reload staged in full (its rows read, a new pin and a new item approval in it) and
+    /// then refused at a later step is dropped uncommitted: the book is exactly as it was.
+    #[tokio::test]
+    async fn a_reload_staged_then_refused_leaves_the_book_as_it_was() {
+        let (rig, _gate) = gated_rig().await;
+        let book = approved(&rig).await;
+        let before = book.judge().rows();
+        let mut entries = pinned(2);
+        entries[0]
+            .1
+            .approved
+            .insert("search".to_owned(), digest_text(&d(9)));
+        let staged = StagedTrust::default();
+        staged.stage(book.stage(INSTANCE, entries).await.expect("staged"));
+        drop(staged);
+        assert_eq!(book.judge().rows(), before);
+        assert_eq!(
+            book.serves(&plane(), PARTY, None),
+            DISTRUST_NONE,
+            "a refused reload's new pin never replaced the approved one"
+        );
+    }
+
+    /// TRUST-RELOAD-STAGE: a revoke made after a reload was staged and before it is published stands at its
+    /// publication (revoke wins), and the staged set commits once.
+    #[tokio::test]
+    async fn a_revoke_made_before_a_staged_reload_is_published_stands() {
+        let (rig, _gate) = gated_rig().await;
+        let book = approved(&rig).await;
+        let staged = StagedTrust::default();
+        staged.stage(book.stage(INSTANCE, pinned(1)).await.expect("staged"));
+        book.revoke(INSTANCE, PARTY, "")
+            .await
+            .expect("the operator revokes while the reload waits for publication");
+        staged.commit();
+        assert_eq!(
+            book.serves(&plane(), PARTY, None),
+            DISTRUST_NOT_APPROVED,
+            "the revocation stands: the approval row the staged reload read is older"
+        );
+        let after = book.judge().rows();
+        staged.commit();
+        assert_eq!(
+            book.judge().rows(),
+            after,
+            "a second commit commits nothing"
+        );
+    }
 }

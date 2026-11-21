@@ -2377,6 +2377,11 @@ async fn build_app_native(
                     None => gs,
                 };
                 let gs = if storeless { gs.names_no_store() } else { gs };
+                // BUDGET-FLEET-CAP: a store that is not one process's own memory may be shared
+                // by several nodes, so its hard caps are enforced across the fleet.
+                if !ephemeral {
+                    gs.enable_fleet_caps();
+                }
                 gs.install_transition_self_holds(transition_holds);
                 let gs = Arc::new(gs);
 
