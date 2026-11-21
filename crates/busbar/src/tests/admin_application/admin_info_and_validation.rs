@@ -319,6 +319,7 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
         [
             "api_revision",
             "build",
+            "config_digest",
             "config_generation",
             "crypto",
             "deployment_id",
