@@ -325,7 +325,7 @@ plaintext dial of that plane: serve the provider over `https://` and remove it w
 is written for an `https://` provider, into a providers catalog, or where you already wrote the
 plane's `insecure_transport`. A provider sent a credential (an `api_key` other than `none`) at a
 host that is not loopback is not carried: 1.6.0 never sends a credential in clear off loopback
-(BUSBAR-3146), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
+(such a dial is refused, BUSBAR-5051), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
 `api_key: none`. A plaintext provider that no installed plane declares it dials is also reported
 (BUSBAR-3160) with nothing written. A provider whose token endpoint (`token_url`) is `http://` on loopback gets
 the same carried acceptance on its own outbound binding (one BUSBAR-3162 line); a plaintext
