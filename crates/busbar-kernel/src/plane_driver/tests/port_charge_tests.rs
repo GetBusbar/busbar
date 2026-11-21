@@ -138,6 +138,8 @@ fn every_once_rule_core_finds_charges_the_image_once_as_a_fault() {
         Violation::UpstreamOutOfPlace(Origin::Request),
         Violation::BadExchange,
         Violation::MissingExchange,
+        Violation::ForwardBesideIntent,
+        Violation::NoTarget,
         Violation::IntentStorm,
         Violation::BadJudge,
     ] {
