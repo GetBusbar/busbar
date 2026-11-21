@@ -205,8 +205,8 @@ operator-chosen and not listed.
 | `busbar_hook_project_over_cap_total` | counter | `part` | none | Hooked-request projections the host refused because a plane asked for more room than the request can need, by part (arena, messages, signals) |
 | `busbar_insecure_transport_admitted_total` | counter | `kind`, `instance`, `accept` | none | Needs (OPEN, STARTTLS, FETCH) admitted under an instance's insecure_transport acceptance, by kind, instance and accept; pooled reuse included, not TCP dials |
 | `busbar_journal_quarantined_total` | counter | none | none | Journal segments whose damaged remainder boot recovery moved into a quarantine file |
-| `busbar_key_spend_cents` | gauge | `key` | count | Per-virtual-key accumulated spend in cents for the current budget window, plus the key's mint labels (scrape-time) |
-| `busbar_key_tokens_total` | gauge | `key` | count | Per-virtual-key accumulated tokens consumed in the current budget window, plus the key's mint labels (scrape-time) |
+| `busbar_key_spend_cents` | gauge | `key` | count | Per-virtual-key accumulated all-time spend in cents (all-time attribution bucket), plus the key's mint labels (scrape-time) |
+| `busbar_key_tokens_total` | gauge | `key` | count | Per-virtual-key accumulated all-time tokens consumed (all-time attribution bucket), plus the key's mint labels (scrape-time) |
 | `busbar_lane_available` | gauge | `pool`, `lane` | count | Per-(pool,lane) availability from the shared classify taxonomy: 1 = would admit, 0 = unavailable for any reason (breaker/capacity/dead/budget) (scrape-time) |
 | `busbar_lane_available_permits` | gauge | `pool`, `lane` | count | Per-(pool,lane) available concurrency permits for a BOUNDED lane (scrape-time; unbounded lanes emit no sample) |
 | `busbar_lane_inflight` | gauge | `pool`, `lane` | count | Per-(pool,lane) in-flight requests (held concurrency permits) (scrape-time) |
