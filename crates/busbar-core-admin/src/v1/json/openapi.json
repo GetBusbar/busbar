@@ -4287,6 +4287,7 @@
                   "internal",
                   "unpriced_class",
                   "unavailable",
+                  "precondition_required",
                   "request_too_large",
                   "idempotency_mismatch",
                   "mutation_applied",
@@ -10435,7 +10436,7 @@
         "retryable": false
       },
       "if_match_required": {
-        "code": "invalid_request",
+        "code": "precondition_required",
         "details_schema": {
           "type": "object"
         },
@@ -10448,6 +10449,29 @@
           "type": "object"
         },
         "http": 404,
+        "retryable": false
+      },
+      "insufficient_scope": {
+        "code": "forbidden",
+        "details_schema": {
+          "properties": {
+            "required_scope": {
+              "type": "string"
+            },
+            "required_verb": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "required_scope",
+            "required_verb"
+          ],
+          "type": "object"
+        },
+        "http": 403,
         "retryable": false
       },
       "invalid_config": {
@@ -10830,29 +10854,6 @@
           "type": "object"
         },
         "http": 409,
-        "retryable": false
-      },
-      "scope_insufficient": {
-        "code": "forbidden",
-        "details_schema": {
-          "properties": {
-            "needed_scope": {
-              "type": "string"
-            },
-            "needed_verb": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "needed_scope",
-            "needed_verb"
-          ],
-          "type": "object"
-        },
-        "http": 403,
         "retryable": false
       },
       "service_unavailable": {
@@ -11887,6 +11888,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -11898,7 +11905,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -11924,6 +11931,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -12288,6 +12301,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -12299,7 +12318,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -12325,6 +12344,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -12648,6 +12673,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -12659,7 +12690,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -12685,6 +12716,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -13159,6 +13196,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -13170,7 +13213,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -13196,6 +13239,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -13453,6 +13502,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -13772,6 +13827,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -14103,6 +14164,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -14360,6 +14427,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -14371,7 +14444,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -14397,6 +14470,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -14704,6 +14783,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -14715,7 +14800,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -14741,6 +14826,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -15039,6 +15130,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -15050,7 +15147,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -15076,6 +15173,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -15442,6 +15545,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -15453,7 +15562,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -15479,6 +15588,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -15791,6 +15906,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -15802,7 +15923,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -15828,6 +15949,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -16170,6 +16297,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -16181,7 +16314,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -16207,6 +16340,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -16607,6 +16746,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -16618,7 +16763,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -16644,6 +16789,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -16987,6 +17138,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -16998,7 +17155,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -17024,6 +17181,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -17395,6 +17558,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -17406,7 +17575,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -17432,6 +17601,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -17821,6 +17996,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -17832,7 +18013,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -17858,6 +18039,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -18462,6 +18649,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -18473,7 +18666,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -18499,6 +18692,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -18967,6 +19166,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -19290,6 +19495,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -19301,7 +19512,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -19327,6 +19538,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -19729,6 +19946,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -19740,7 +19963,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -19766,6 +19989,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -20073,6 +20302,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -20084,7 +20319,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -20110,6 +20345,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -20476,6 +20717,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -20487,7 +20734,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -20513,6 +20760,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -20896,6 +21149,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -20907,7 +21166,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -20933,6 +21192,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -21334,6 +21599,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -21345,7 +21616,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -21371,6 +21642,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -21807,6 +22084,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -21818,7 +22101,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -21844,6 +22127,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -22267,6 +22556,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -22278,7 +22573,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -22304,6 +22599,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -22768,6 +23069,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -22779,7 +23086,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -22805,6 +23112,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -23236,6 +23549,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -23247,7 +23566,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -23273,6 +23592,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -23675,6 +24000,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -23686,7 +24017,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -23712,6 +24043,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -24095,6 +24432,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -24106,7 +24449,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -24132,6 +24475,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -24533,6 +24882,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -24544,7 +24899,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -24570,6 +24925,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -25006,6 +25367,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -25017,7 +25384,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -25043,6 +25410,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -25422,6 +25795,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -25433,7 +25812,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -25459,6 +25838,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -25899,6 +26284,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -25910,7 +26301,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -25936,6 +26327,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -26346,6 +26743,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -26357,7 +26760,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -26383,6 +26786,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -26776,6 +27185,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -26787,7 +27202,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -26813,6 +27228,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -27159,6 +27580,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -27170,7 +27597,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -27196,6 +27623,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -27632,6 +28065,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -27643,7 +28082,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -27669,6 +28108,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -28100,6 +28545,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -28111,7 +28562,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -28137,6 +28588,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -28434,6 +28891,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -28445,7 +28908,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -28471,6 +28934,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -28824,6 +29293,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -28835,7 +29310,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -28861,6 +29336,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -29177,6 +29658,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -29188,7 +29675,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -29214,6 +29701,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -29608,6 +30101,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -29619,7 +30118,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -29645,6 +30144,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -30088,6 +30593,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -30099,7 +30610,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -30125,6 +30636,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -30488,6 +31005,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -30499,7 +31022,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -30525,6 +31048,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -30963,6 +31492,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -30974,7 +31509,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -31000,6 +31535,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -31440,6 +31981,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -31451,7 +31998,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -31477,6 +32024,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -31915,6 +32468,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -31926,7 +32485,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -31952,6 +32511,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -32369,6 +32934,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -32649,6 +33220,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -32905,6 +33482,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -33266,6 +33849,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -33573,6 +34162,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -33584,7 +34179,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -33610,6 +34205,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -33916,6 +34517,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -34133,6 +34740,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -34415,6 +35028,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -34632,6 +35251,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -34902,6 +35527,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -34913,7 +35544,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -34939,6 +35570,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -35255,6 +35892,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -35266,7 +35909,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -35292,6 +35935,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -35598,6 +36247,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -35817,6 +36472,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -35828,7 +36489,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -35854,6 +36515,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -36170,6 +36837,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -36502,6 +37175,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -36513,7 +37192,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -36539,6 +37218,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -36943,6 +37628,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -36954,7 +37645,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight, or ``plane `<key>` may not write record kind `<kind>` `` — the named plane does not declare the kind in its `record_kinds`",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight, or ``plane `<key>` may not write record kind `<kind>` `` — the named plane does not declare the kind in its `record_kinds`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -36980,6 +37671,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -37392,6 +38089,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -37403,7 +38106,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -37429,6 +38132,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -37734,6 +38443,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -37745,7 +38460,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -37771,6 +38486,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -38163,6 +38884,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -38174,7 +38901,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -38200,6 +38927,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -38543,6 +39276,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -38554,7 +39293,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -38580,6 +39319,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -38951,6 +39696,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -38962,7 +39713,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -38988,6 +39739,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -39422,6 +40179,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -39433,7 +40196,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -39459,6 +40222,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -39913,6 +40682,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -39924,7 +40699,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -39950,6 +40725,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -40471,6 +41252,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -40827,6 +41614,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -40838,7 +41631,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `full` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -40864,6 +41657,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -41250,6 +42049,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -41261,7 +42066,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -41287,6 +42092,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -41593,6 +42404,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -41897,6 +42714,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -41908,7 +42731,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -41934,6 +42757,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -42447,6 +43276,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -42458,7 +43293,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -42484,6 +43319,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -42971,6 +43812,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -42982,7 +43829,7 @@
                 }
               }
             },
-            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`)",
+            "description": "Authenticated but under-scoped: requires `read-only` (error code `forbidden`, reason `insufficient_scope`, with `details.required_scope` and a `WWW-Authenticate` Bearer challenge naming the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -43008,6 +43855,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -43306,6 +44159,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -43523,6 +44382,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
                   "type": "string"
                 }
               }
@@ -43847,6 +44712,12 @@
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
                   "type": "string"
                 }
+              },
+              "WWW-Authenticate": {
+                "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -43858,7 +44729,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (the message names the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -43884,6 +44755,12 @@
                 "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
                 "schema": {
                   "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              },
+              "WWW-Authenticate": {
+                "description": "Present when the error reason is `insufficient_scope`: `Bearer error=\"insufficient_scope\", scope=\"<required_scope>\"` (RFC 6750 §3.1), naming the scope `details.required_scope` names.",
+                "schema": {
                   "type": "string"
                 }
               }
