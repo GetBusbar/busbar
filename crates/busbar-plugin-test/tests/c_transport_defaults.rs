@@ -88,7 +88,8 @@ fn the_four_handshake_names_never_reach_outbound() {
 
 #[test]
 fn the_authority_elides_the_default_port() {
-    let at = |u: &str| authority(&url::Url::parse(u).expect("url"));
+    let at =
+        |u: &str| authority(&url::Url::parse(u).expect("url")).map(std::borrow::Cow::into_owned);
     assert_eq!(
         at("https://api.example:443/v1").as_deref(),
         Some("api.example")

@@ -136,7 +136,9 @@ fn an_unknown_field_is_refused() {
 
 #[test]
 fn hook_content_max_bytes_is_refused_as_an_unknown_limits_key() {
-    let yaml = "{ default_max_tokens: 2048, hook_content_max_bytes: 4096 }";
+    // Beside a key core's `limits:` still owns (`default_max_tokens` is the llm plane's since
+    // ROOT-TERM-CUT, KR-I7), so the refusal is the retired key's alone.
+    let yaml = "{ request_body_max_bytes: 1048576, hook_content_max_bytes: 4096 }";
     let err = busbar_contract::yaml::from_str::<crate::config::LimitsCfg>(yaml)
         .expect_err("limits.hook_content_max_bytes no longer exists")
         .to_string();

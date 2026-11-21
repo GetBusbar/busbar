@@ -27,7 +27,7 @@ use super::port_auth::{
     admit, catalog, refuse, Admitted, Credentials, NoTickets, Principal, Subject, TicketDoor,
 };
 use super::port_carrier::PortCarrier;
-use super::port_channels::{decode_tick, TickOut};
+use super::port_channels::TickAnswer;
 use super::port_charge::charge;
 use super::port_egress::{PortUpstream, SessionFacts};
 use super::port_intents::{IntentHost, Namespace, Resolver};
@@ -83,6 +83,8 @@ struct ServeEffects<'a> {
     hooks: Option<super::port_hooks::Invocation>,
     /// The deadline the route layer stated ([`ServeIn::deadline`]), whatever admitted the request.
     deadline: Option<std::time::Instant>,
+    /// The request's `busbar::request` summary, while that summary is enabled.
+    summary: Option<Arc<super::timing::UnitSummary>>,
 }
 
 impl ServeEffects<'_> {
@@ -229,8 +231,8 @@ impl PortSeat {
         };
         let who = self.who.caller();
         let mut queued = 0;
-        for (ttl_s, recs) in &out.pushes {
-            match queue.enqueue(&who, *ttl_s, recs).await {
+        for (ttl_s, recs) in out.tick().pushes() {
+            match queue.enqueue(&who, ttl_s, recs).await {
                 Ok(()) => queued += 1,
                 Err(denied) => {
                     tracing::warn!(instance = %self.instance, ?denied, "a plane push was not queued");
@@ -284,9 +286,13 @@ pub struct PortDriver {
     pub(crate) ticket_desk: Option<Arc<crate::auth::native_ticket::TicketDesk>>,
     /// The declared usage classes (D_USAGE_CLASS) in the Statement's order: a unit count's class indexes them.
     pub(crate) usage: Arc<[String]>,
+    /// The indices in `usage` of core's fee units ([`PortDriver::fee_units`]), found as it binds.
+    pub(crate) fee_units: Arc<[u32]>,
     /// The same classes as the port declares them, shared with each hooked request's invocation.
     pub(crate) classes: Arc<[busbar_ports::plane::UsageClass]>,
     pub(crate) hooks: Option<Arc<super::native_hook_bindings::Bindings>>,
+    /// The spans its sessions open, built as it binds: `forward` and its routes' entry spans.
+    pub(crate) spans: super::timing::Spans,
 }
 
 impl PortDriver {
@@ -337,17 +343,7 @@ impl PortDriver {
     /// member's lane (#21).
     #[must_use]
     pub fn fee_units(&self) -> Arc<[u32]> {
-        self.usage
-            .iter()
-            .enumerate()
-            .filter(|(_, class)| {
-                matches!(
-                    class.as_str(),
-                    busbar_contract::plane::PER_REQUEST | busbar_contract::plane::PER_SESSION
-                )
-            })
-            .filter_map(|(at, _)| u32::try_from(at).ok())
-            .collect()
+        Arc::clone(&self.fee_units)
     }
 
     /// The routes this instance declares, sorted by where core mounts them.
@@ -502,6 +498,21 @@ impl PortDriver {
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
     ) -> Result<Served, ServeError> {
+        // The arrival's entry span, chosen by its head fields first (D_HEAD_SPAN), then its route
+        // (D_ROUTE_SPAN), around the whole arrival: its admission and its session, whose `forward`
+        // opens beneath it.
+        let entry = self.spans.entry(input.route, |name| input.http.field(name));
+        Box::pin(self.serve_entered(input, data, ticket))
+            .instrument(entry)
+            .await
+    }
+
+    async fn serve_entered(
+        &self,
+        input: ServeIn<'_>,
+        data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
+        ticket: Option<Admitted>,
+    ) -> Result<Served, ServeError> {
         if input.admission.is_some() && (input.unit.is_some() || input.invocation.is_none()) {
             return Err(ServeError::Invocation(
                 "pending admission must own one unbilled invocation",
@@ -589,8 +600,10 @@ impl PortDriver {
         // task goes on: one `catch_unwind` frame per poll, no allocation.
         let session = serve_session(
             &*self.port,
+            &self.spans,
             &*self.refusals,
             &*self.audit,
+            self.caller.namespace(),
             LineEffects {
                 carriers: self.services.line_carriers(),
                 owner: self.caller.incarnation(),
@@ -691,13 +704,20 @@ impl PortDriver {
         session_ceiling_secs(self.port.as_ref())
     }
 
+    /// D_RETAIN_MAX: how many LK_RETAIN records core keeps for this instance; `0` = the plane states
+    /// none (an LK_RETAIN STORE then fails).
+    #[must_use]
+    pub fn retain_max(&self) -> u64 {
+        self.port.retain_max().unwrap_or(0)
+    }
+
     /// One `admin(ADMIN_TICK)` (§8.6): the plane's EMITs are written to their carriers at once (an ended carrier,
     /// or one another instance owns, drops it and counts), and its PUSHes are returned for the push queue, which
     /// belongs to the caller (it enqueues them under the instance's namespace, §12.9).
     ///
     /// # Errors
     /// The plane refused, failed or faulted, or its answer is not records.
-    async fn tick(&self, mono_ns: u64) -> Result<TickOut, PortError> {
+    async fn tick(&self, mono_ns: u64) -> Result<TickAnswer, PortError> {
         let cx = CallCx {
             deadline: busbar_contract::mono_instant::instant_at(mono_ns) + TICK_GRACE,
             request_id: 0,
@@ -705,17 +725,17 @@ impl PortDriver {
             mono_ns,
         };
         let answer = self.port.admin(cx, ADMIN_TICK, &[]).await?;
-        let out = decode_tick(&answer).map_err(|_| PortError::Failed {
+        let out = TickAnswer::read(answer).map_err(|_| PortError::Failed {
             code: F_INTERNAL,
             text: "the plane tick answer is not records".into(),
             retry_after_s: None,
             backend_status: None,
             error: None,
         })?;
-        for (carrier, bytes) in &out.emits {
+        for (carrier, bytes) in out.tick().emits() {
             self.services.line_carriers().emit_from_plane(
                 self.caller.incarnation(),
-                *carrier,
+                carrier,
                 bytes,
             );
         }
@@ -773,13 +793,14 @@ fn render_native_refusal(
         fn emit(&self, _: u64, _: &[u8]) {}
     }
     let headers = lent_headers(http);
+    let query = http.query();
     let req = PlaneIn {
         route,
         flags: 0,
         auth,
         method: http.method(),
         path: http.path(),
-        query: http.query(),
+        query: &query,
         headers: &headers,
         identity: &[],
         request_id: http.request_id,
@@ -901,6 +922,7 @@ where
 /// the driver's plane and books, and the seat's intents, walk and carrier.
 struct Seated<'s> {
     port: &'s dyn PlanePort,
+    spans: &'s super::timing::Spans,
     refusals: &'s dyn RefusalMap,
     audit: &'s dyn AuditSink,
     services: &'s KernelServices,
@@ -924,6 +946,8 @@ impl Seated<'_> {
             invocation: None,
             hooks: None,
             deadline: None,
+            // A line or a recovery poll is no caller's request: no request summary.
+            summary: None,
         }
     }
 
@@ -931,6 +955,7 @@ impl Seated<'_> {
     fn driving<'a>(&'a self, effects: &'a ServeEffects<'a>) -> Driving<'a> {
         Driving {
             port: self.port,
+            spans: self.spans,
             refusals: self.refusals,
             audit: self.audit,
             effects,
@@ -953,6 +978,7 @@ impl PortSeat {
     fn seated(&self) -> Seated<'_> {
         Seated {
             port: &*self.driver.port,
+            spans: &self.driver.spans,
             refusals: &*self.driver.refusals,
             audit: &*self.driver.audit,
             services: &self.driver.services,
@@ -1080,7 +1106,7 @@ async fn line_session(
         Err(refusal) => {
             let lowest = route.effective & route.effective.wrapping_neg();
             let req = build(lowest, &[], &[]);
-            return line_of(refuse(&*seated.port, &req, &refusal, &effects));
+            return line_of(refuse(seated.port, &req, &refusal, &effects));
         }
     };
     let req = build(
@@ -1173,38 +1199,30 @@ pub const CLIENT_CREDENTIAL_FIELDS: [&str; 9] = [
 /// request, so no plane is lent one, on a route whose chain never read it as on one that did. Additive for the
 /// process, like the stated kinds (`port_routes`): a carrier is never withdrawn, so a reload that drops an instance
 /// keeps withholding its carrier (closed, never open). Read lock-free on every lent field.
-static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
+pub(crate) static DECLARED_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
     std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
 
-/// Declare the credential carriers of one admitted auth instance (its `D_CRED_HEADER*`), before any route is
-/// served under the generation that admits it. A name that is not a header field name declares nothing.
-pub fn declare_carriers<'a>(carriers: impl IntoIterator<Item = &'a str>) {
-    let named: Vec<Box<str>> = carriers
-        .into_iter()
-        .filter_map(|carrier| http::HeaderName::from_bytes(carrier.as_bytes()).ok())
-        .map(|name| Box::from(name.as_str()))
-        .collect();
-    let known = DECLARED_CARRIERS.load();
-    if named.iter().all(|name| known.contains(name)) {
-        return;
-    }
-    drop(known);
-    DECLARED_CARRIERS.rcu(|known| {
-        let mut grown: Vec<Box<str>> = known.iter().cloned().collect();
-        for name in &named {
-            if !grown.contains(name) {
-                grown.push(name.clone());
-            }
-        }
-        grown.into_boxed_slice()
-    });
-}
+/// The query parameters every admitted auth instance declares a credential carrier (its `CF_QUERY` `D_CARRIER`
+/// fields), once each: the caller's credential whichever route's chain judged the request, so no plane is lent
+/// one in the query it builds the upstream target from ([`HttpIn::query`]). Additive for the process, like
+/// [`DECLARED_CARRIERS`].
+pub(crate) static DECLARED_QUERY_CARRIERS: std::sync::LazyLock<arc_swap::ArcSwap<Box<[Box<str>]>>> =
+    std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(Box::default()));
+
+pub use crate::off_path::plane_port::{declare_carriers, declare_query_carriers};
 
 /// Declare every credential carrier one admitted auth instance reads ([`declare_carriers`]), from what its image
 /// states: its `D_CRED_HEADER*` names and every `D_CARRIER` presented in a header, a `CF_PROOF` field included (a
 /// proof binds the caller's credential, so it is the caller's too). A `CF_COOKIE` carrier names a cookie inside
-/// `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter, not a head field.
+/// `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter
+/// ([`declare_query_carriers`]): never lent in the plane's query.
 pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
+    declare_query_carriers(
+        port.carriers()
+            .iter()
+            .filter(|carrier| carrier.place == busbar_ports::auth::CarrierPlace::Query)
+            .map(|carrier| &*carrier.field),
+    );
     let headers = port
         .carriers()
         .iter()
@@ -1229,6 +1247,19 @@ pub fn is_client_credential(name: &str) -> bool {
             .load()
             .iter()
             .any(|carrier| carrier.eq_ignore_ascii_case(name))
+}
+
+/// `query` (without its `?`) as a plane may see it: every parameter but those an admitted auth instance declares
+/// a carrier ([`DECLARED_QUERY_CARRIERS`]), raw or form-encoded key alike. Borrowed when it holds none.
+#[must_use]
+pub fn lent_query(query: &str) -> std::borrow::Cow<'_, str> {
+    let declared = DECLARED_QUERY_CARRIERS.load();
+    if declared.is_empty() || query.is_empty() {
+        return std::borrow::Cow::Borrowed(query);
+    }
+    let is_carrier = |key: &str| declared.iter().any(|carrier| **carrier == *key);
+    crate::auth::without_query_text_where(query, &is_carrier)
+        .map_or(std::borrow::Cow::Borrowed(query), std::borrow::Cow::Owned)
 }
 
 /// Where a request's method, target and header fields live (see [`HttpIn`]).
@@ -1293,9 +1324,16 @@ impl HttpIn {
         }
     }
 
-    /// The query without its `?`; empty when the target has none.
+    /// The query the plane may see, without its `?` (empty when the target has none): the query as it arrived
+    /// but for every parameter an admitted auth instance declares a carrier ([`DECLARED_QUERY_CARRIERS`]), raw
+    /// or form-encoded key alike. Borrowed when it holds none.
     #[must_use]
-    pub fn query(&self) -> &str {
+    pub fn query(&self) -> std::borrow::Cow<'_, str> {
+        lent_query(self.arrived_query())
+    }
+
+    /// The query as it arrived, carriers included: core's own reads, never lent to a plane.
+    fn arrived_query(&self) -> &str {
         match &self.head {
             HttpHead::Parts { uri, .. } => uri.query().unwrap_or_default(),
             HttpHead::Snapshot(snapshot) => snapshot.query(),
@@ -1311,6 +1349,18 @@ impl HttpIn {
                 field(name, value);
             }
         });
+    }
+
+    /// The first value of head field `name` (ASCII case-insensitive) as it arrived, a carrier
+    /// included: core's own read, never lent to a plane.
+    fn field(&self, name: &str) -> Option<&[u8]> {
+        let mut first = None;
+        self.each_field(|field, value| {
+            if first.is_none() && field.eq_ignore_ascii_case(name) {
+                first = Some(value);
+            }
+        });
+        first
     }
 
     /// Every header field as it arrived, carriers included: core's own reads, never lent to a plane.
@@ -1346,7 +1396,7 @@ impl HttpIn {
         }
         if self.method() != snapshot.method()
             || self.path() != snapshot.path()
-            || self.query() != snapshot.query()
+            || self.arrived_query() != snapshot.query()
         {
             return false;
         }
@@ -1442,15 +1492,6 @@ impl NativeTaskRetirement {
             .is_some_and(|custody| custody.matches(binding))
             && Arc::ptr_eq(self.pending.binding(), binding)
     }
-    /// The hooks that ran for the refused request, in the order they ran, the refusing hook's
-    /// record among them (head `veto`): what the refusal's audit record names its hook from.
-    /// Empty before [`Self::refuse`] took the refusal, and for a request no hook ran for.
-    pub fn refused_hooks(&self) -> &[busbar_kernel_audit::record::HookApplied] {
-        match &self.refusal {
-            Some(custody) => custody.hooks(),
-            None => &[],
-        }
-    }
     pub fn refuse(
         mut self,
     ) -> Result<crate::inbound::native::PhysicalRefusal, crate::auth::native_data::DataRefused>
@@ -1525,8 +1566,10 @@ struct Serving {
 
 async fn serve_session(
     port: &dyn PlanePort,
+    spans: &super::timing::Spans,
     refusals: &dyn RefusalMap,
     audit: &dyn AuditSink,
+    plane: &Arc<str>,
     lines: LineEffects<'_>,
     serving: Serving,
 ) -> Result<Served, ServeError> {
@@ -1597,6 +1640,13 @@ async fn serve_session(
                 unit,
                 records: hook_records,
             });
+    // The request's `busbar::request` summary: `None` below DEBUG, so nothing else is made. A
+    // streamed answer's items are watched as they go to the caller.
+    let summary = super::timing::UnitSummary::start(plane);
+    let client = match (&summary, client) {
+        (Some(summary), Some(client)) => Some(summary.watch(client)),
+        (_, client) => client,
+    };
     let effects = ServeEffects {
         data: match &admission {
             ServingAdmission::Data(data) => Some(Arc::clone(data)),
@@ -1608,6 +1658,7 @@ async fn serve_session(
         client,
         invocation,
         deadline,
+        summary,
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -1621,13 +1672,14 @@ async fn serve_session(
             .as_ref()
             .and_then(|u| u.journal.as_deref())
             .is_some_and(|journal| journal.keeps_end_user());
+    let query = http.query();
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
         flags: if project { RQ_PROJECT } else { 0 },
         auth,
         method: http.method(),
         path: http.path(),
-        query: http.query(),
+        query: &query,
         headers: &headers,
         identity,
         request_id: http.request_id,
@@ -1676,6 +1728,7 @@ async fn serve_session(
     drive_session(
         &Driving {
             port,
+            spans,
             refusals,
             audit,
             effects: &effects,
@@ -1697,6 +1750,7 @@ async fn serve_session(
 #[derive(Clone, Copy)]
 struct Driving<'a> {
     port: &'a dyn PlanePort,
+    spans: &'a super::timing::Spans,
     refusals: &'a dyn RefusalMap,
     audit: &'a dyn AuditSink,
     effects: &'a ServeEffects<'a>,
@@ -1719,6 +1773,7 @@ async fn drive_session(
 ) -> Result<Served, ServeError> {
     let Driving {
         port,
+        spans,
         refusals,
         audit,
         effects,
@@ -1760,7 +1815,14 @@ async fn drive_session(
     let dialect = port.dialects().first().map_or("", |d| &**d);
     // Core's `forward` span: the admitted session runs inside it, beneath the arrival's entry
     // span where there is one, and each attempt's `forward_once` opens beneath it.
-    let forward = super::timing::forward_span(req.request_id);
+    let forward = spans.forward(req.request_id);
+    let unit_key = unit.map(|u| u.ctx.key).or_else(|| {
+        effects
+            .admission
+            .as_ref()
+            .map(|pending| busbar_contract::UnitKey::new(pending.context().unit()))
+    });
+    let summary = effects.summary.as_deref();
     let ran = {
         let unit_books = unit.map(|u| {
             UnitBooks::new(&u.money, &u.ctx, principal).with_journal(u.journal.as_deref())
@@ -1788,16 +1850,10 @@ async fn drive_session(
         match upstream {
             Some(upstream) => {
                 let facts = SessionFacts {
-                    unit: unit
-                        .map(|u| u.ctx.key)
-                        .or_else(|| {
-                            effects.admission.as_ref().map(|pending| {
-                                busbar_contract::UnitKey::new(pending.context().unit())
-                            })
-                        })
-                        .unwrap_or(busbar_contract::UnitKey::new(0)),
+                    unit: unit_key.unwrap_or(busbar_contract::UnitKey::new(0)),
                     pending: effects.admission.clone(),
                     deadline: effects.request_deadline(),
+                    log: summary.map(|summary| Arc::clone(summary.log())),
                 };
                 upstream.walk(facts, run).instrument(forward.clone()).await
             }
@@ -1811,13 +1867,20 @@ async fn drive_session(
             .as_deref()
             .and_then(super::port_admission::Pending::admitted)
         {
-            let pool = admitted.request.pool();
+            // The admission key is plane-qualified (`<plane>\x1f<pool>`); the span carries the
+            // pool as the operator named it.
+            let qualified = admitted.request.pool();
+            let pool = qualified
+                .split_once(crate::telemetry::KEY_SEP)
+                .map_or(qualified, |(_, pool)| pool);
             if !pool.is_empty() {
                 forward.record("pool", pool);
             }
         }
     }
-    match ran {
+    // How the session ended, read for the summary before the end is rendered.
+    let ending = summary.map(|_| session_ending(&ran));
+    let served = match ran {
         Ok(ran) => Ok(Served::Ran(ran)),
         Err(SessionError::CoreRefused(code)) => {
             let refusal = refusals.for_core(req.route, code);
@@ -1883,7 +1946,129 @@ async fn drive_session(
             charge(port, &error);
             Err(ServeError::Session(error))
         }
+    };
+    if let Some((summary, ending)) = summary.zip(ending) {
+        summarize(
+            summary,
+            &forward,
+            on,
+            req.request_id,
+            unit_key,
+            ending,
+            &served,
+        );
     }
+    served
+}
+
+/// How a session ended, as its unit's summary states it: its outcome, why, and whether its
+/// admission refused it.
+fn session_ending(ran: &Result<Ran, SessionError>) -> SessionEnding {
+    use super::timing::Reason;
+    use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
+    let (outcome, reason) = match ran {
+        Ok(ran) if ran.exhausted => ("failed", Some(Reason::Refused(R_NO_ROUTE))),
+        Ok(_) => ("completed", None),
+        Err(SessionError::CoreRefused(code)) => ("refused", Some(Reason::Refused(*code))),
+        Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {
+            ("refused", Some(Reason::Refused(refusal.code)))
+        }
+        // Its code is the refusal core renders for it (`selected_refusal`).
+        Err(SessionError::SelectedRefused(_)) => ("refused", None),
+        Err(SessionError::Port(PortError::Refused { code, .. })) => {
+            ("refused", Some(Reason::Refused(*code)))
+        }
+        Err(SessionError::Port(PortError::Failed { code, .. })) => {
+            ("failed", Some(Reason::Failed(*code)))
+        }
+        Err(_) => ("failed", None),
+    };
+    SessionEnding {
+        outcome,
+        reason,
+        admission_refused: matches!(ran, Err(SessionError::AdmissionRefused(_))),
+    }
+}
+
+/// [`session_ending`]'s answer.
+struct SessionEnding {
+    outcome: &'static str,
+    reason: Option<super::timing::Reason>,
+    admission_refused: bool,
+}
+
+/// The status of the first head among `items`.
+fn first_status(items: &[ToClient]) -> Option<u16> {
+    items.iter().find_map(|item| match item {
+        ToClient::Head { status, .. } => Some(*status),
+        _ => None,
+    })
+}
+
+/// THE UNIT'S `busbar::request` SUMMARY (docs/observability.md), emitted once as its session ends,
+/// inside its `forward` span, from the facts core holds of it: its admission's (the entry it
+/// named, the pool it walked, its key's id, how governance decided), its walk's, and how it ended.
+/// The plane's own words (ingress, op) are its label fields on `forward`, never a word of core's.
+fn summarize(
+    summary: &super::timing::UnitSummary,
+    forward: &tracing::Span,
+    on: &Driving<'_>,
+    request_id: u64,
+    unit: Option<busbar_contract::UnitKey>,
+    ending: SessionEnding,
+    served: &Result<Served, ServeError>,
+) {
+    use super::timing::Reason;
+    let effects = on.effects;
+    let pending = effects.admission.as_deref();
+    let admitted = pending
+        .and_then(super::port_admission::Pending::admitted)
+        .map(|admitted| &admitted.request);
+    let governance = match (pending, admitted) {
+        (Some(_), Some(request)) if request.downgraded().is_some() => "downgraded",
+        (Some(_), Some(_)) => "admitted",
+        (Some(_), None) if ending.admission_refused => "refused",
+        (Some(_), None) => "not_admitted",
+        (None, _) if unit.is_some() => "admitted",
+        (None, _) => "off",
+    };
+    let (status, walk, reason) = match served {
+        Ok(Served::Ran(ran)) => (
+            first_status(&ran.client),
+            if ran.exhausted {
+                Some("exhausted")
+            } else {
+                ran.member.as_ref().map(|_| "done")
+            },
+            ending.reason,
+        ),
+        Ok(Served::Refused(refused)) => (
+            first_status(&refused.items).or(Some(refused.decision.status)),
+            None,
+            match ending.reason {
+                None if ending.outcome == "refused" => Some(Reason::Refused(refused.decision.code)),
+                reason => reason,
+            },
+        ),
+        Err(_) => (None, None, ending.reason),
+    };
+    forward.in_scope(|| {
+        summary.finish(&super::timing::UnitEnd {
+            request_id,
+            unit_id: unit.map(|key| key.get()),
+            requested: admitted.and_then(|request| request.requested()),
+            pool: admitted
+                .map(|request| request.pool())
+                .filter(|pool| !pool.is_empty()),
+            key_id: admitted.map(|request| request.key().id.as_str()),
+            governance,
+            downgraded_to: admitted.and_then(|request| request.downgraded()),
+            walk,
+            outcome: ending.outcome,
+            reason,
+            status,
+        });
+    });
 }
 
 #[cfg(test)]
@@ -1932,7 +2117,7 @@ mod forward_span {
     use busbar_plugin_abi::host_side::caller::BoxFut;
     use busbar_plugin_abi::plane::AUTH_PUBLIC;
     use busbar_ports::plane::{
-        PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+        HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
     use busbar_ports::{CallCx, PortError};
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -1953,16 +2138,47 @@ mod forward_span {
         }
     }
 
-    /// A plane with one public route that states no entry span; it refuses every request, which
-    /// it renders.
-    struct Unnamed {
+    /// A plane with one public route, the entry span it states for it (if any), the head-field
+    /// rules it states and the fact keys it declares; it refuses every request, which it renders.
+    struct Stub {
         routes: [RouteInfo; 1],
+        span: Option<Box<str>>,
+        heads: Vec<HeadSpan>,
+        fact_keys: Vec<(u32, u32, Box<str>)>,
     }
 
-    impl PlanePort for Unnamed {
+    impl Stub {
+        fn on(pattern: &str) -> Self {
+            Self {
+                routes: [RouteInfo {
+                    route: 1,
+                    methods: 1,
+                    flags: 0,
+                    auth: AUTH_PUBLIC,
+                    pattern: pattern.into(),
+                    cred_header: None,
+                    resource_kinds: Default::default(),
+                }],
+                span: None,
+                heads: Vec::new(),
+                fact_keys: Vec::new(),
+            }
+        }
+    }
+
+    impl PlanePort for Stub {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
             use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+        }
+        fn route_span(&self, route: u32) -> Option<&str> {
+            (route == 1).then_some(self.span.as_deref()).flatten()
+        }
+        fn head_spans(&self) -> &[HeadSpan] {
+            &self.heads
+        }
+        fn fact_keys(&self) -> &[(u32, u32, Box<str>)] {
+            &self.fact_keys
         }
         fn routes(&self) -> &[RouteInfo] {
             &self.routes
@@ -2073,8 +2289,12 @@ mod forward_span {
         }
     }
 
-    /// One closed span: its name, its parent's name, and its recorded fields.
-    type Closed = (String, Option<String>, Fields);
+    /// One closed span: its name, its parent's name, its recorded fields and the names of every
+    /// field its callsite declares.
+    type Closed = (String, Option<String>, Fields, Vec<String>);
+
+    /// The field names a span's callsite declares, kept as the span opens.
+    struct Declared(Vec<String>);
 
     /// Every span closed while the layer was the default, in close order.
     #[derive(Clone, Default)]
@@ -2089,7 +2309,18 @@ mod forward_span {
         ) {
             let mut fields = Fields::new();
             attrs.record(&mut Values(&mut fields));
-            ctx.span(id).unwrap().extensions_mut().insert(fields);
+            let declared = Declared(
+                attrs
+                    .metadata()
+                    .fields()
+                    .iter()
+                    .map(|field| field.name().to_string())
+                    .collect(),
+            );
+            let span = ctx.span(id).unwrap();
+            let mut ext = span.extensions_mut();
+            ext.insert(fields);
+            ext.insert(declared);
         }
 
         fn on_record(
@@ -2105,25 +2336,54 @@ mod forward_span {
 
         fn on_close(&self, id: tracing::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
             let span = ctx.span(&id).unwrap();
+            let ext = span.extensions();
             self.0.lock().unwrap().push((
                 span.name().into(),
                 span.parent().map(|parent| parent.name().into()),
-                span.extensions().get::<Fields>().unwrap().clone(),
+                ext.get::<Fields>().unwrap().clone(),
+                ext.get::<Declared>().unwrap().0.clone(),
             ));
         }
     }
 
-    /// Serves one public request (`request_id` 7) on route 1 of `plane` with `seen` the default
-    /// subscriber, on one current-thread core as the data listener runs it.
-    fn serve_seen(plane: Arc<dyn PlanePort>, seen: &Seen) {
-        let driver = PortDriver::new(
+    /// `plane`, bound.
+    fn driver_of(plane: Arc<dyn PlanePort>) -> PortDriver {
+        PortDriver::new(
             plane,
             Arc::new(KernelServices::new()),
             Caller::for_test(Arc::from("forward-span"), KindCode::Plane),
             Arc::new(CoreRefusals::new()),
             &|_| None,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// Serves one public request (`request_id` 7) to `path` on route 1 of `plane` with `seen` the
+    /// default subscriber, on one current-thread core as the data listener runs it.
+    fn serve_seen(plane: Arc<dyn PlanePort>, path: &str, seen: &Seen) {
+        serve_headed(plane, path, &[], seen);
+    }
+
+    /// [`serve_seen`], the request carrying `headers` (name, value), in order.
+    fn serve_headed(plane: Arc<dyn PlanePort>, path: &str, headers: &[(&str, &str)], seen: &Seen) {
+        serve_under(
+            plane,
+            path,
+            headers,
+            tracing_subscriber::registry().with(seen.clone()),
+        );
+    }
+
+    /// [`serve_headed`] with `subscriber` the default.
+    fn serve_under<S>(
+        plane: Arc<dyn PlanePort>,
+        path: &str,
+        headers: &[(&str, &str)],
+        subscriber: S,
+    ) where
+        S: tracing::Subscriber + Send + Sync + 'static,
+    {
+        let driver = driver_of(plane);
         let budget = ProcessAdmission::with_limits(2, 64, 8);
         let input = ServeIn {
             invocation: None,
@@ -2133,9 +2393,12 @@ mod forward_span {
             http: HttpIn::new(
                 HttpHead::Text {
                     method: "POST".into(),
-                    path: "/forward".into(),
+                    path: path.into(),
                     query: String::new(),
-                    headers: Vec::new(),
+                    headers: headers
+                        .iter()
+                        .map(|(name, value)| ((*name).to_owned(), value.as_bytes().to_vec()))
+                        .collect(),
                 },
                 bytes::Bytes::new(),
                 7,
@@ -2156,39 +2419,30 @@ mod forward_span {
             models: Vec::new(),
             deadline: None,
         };
-        let subscriber = tracing_subscriber::registry().with(seen.clone());
         tracing::subscriber::with_default(subscriber, || {
             let core = crate::rt::current_thread().enable_all().build().unwrap();
             assert!(core.block_on(driver.serve(input)).is_ok());
         });
     }
 
+    /// The closed spans named `name`.
+    fn named<'a>(closed: &'a [Closed], name: &str) -> Vec<&'a Closed> {
+        closed.iter().filter(|(n, ..)| n == name).collect()
+    }
+
     #[test]
     fn a_route_with_no_span_opens_forward_alone() {
-        let plane = Arc::new(Unnamed {
-            routes: [RouteInfo {
-                route: 1,
-                methods: 1,
-                flags: 0,
-                auth: AUTH_PUBLIC,
-                pattern: "/forward".into(),
-                cred_header: None,
-                resource_kinds: Default::default(),
-            }],
-        });
+        let plane = Arc::new(Stub::on("/forward"));
         let seen = Seen::default();
-        serve_seen(plane, &seen);
+        serve_seen(plane, "/forward", &seen);
         let closed = seen.0.lock().unwrap();
-        let forward: Vec<&Closed> = closed
-            .iter()
-            .filter(|(name, ..)| name == "forward")
-            .collect();
+        let forward = named(&closed, "forward");
         assert_eq!(
             forward.len(),
             1,
             "one forward span per dispatched session: {closed:?}"
         );
-        let (_, parent, fields) = forward[0];
+        let (_, parent, fields, _) = forward[0];
         assert_eq!(
             *parent, None,
             "a route that states no entry span opens forward as the root"
@@ -2199,5 +2453,360 @@ mod forward_span {
             None,
             "a session that walked no pool records none"
         );
+    }
+
+    /// A head-field rule (D_HEAD_SPAN) read on route 1: the field, the value's first bytes, the
+    /// span it opens, and whether route 1 keeps its own span under it.
+    fn head(field: &str, prefix: Option<&str>, span: Option<&str>, own: bool) -> HeadSpan {
+        HeadSpan {
+            field: field.into(),
+            prefix: prefix.map(Into::into),
+            span: span.map(Into::into),
+            routes: vec![(1, own)].into(),
+        }
+    }
+
+    /// The names of the closed spans that are not core's own, and the name of `forward`'s parent.
+    fn entry_and_parent(closed: &[Closed]) -> (Vec<String>, Option<String>) {
+        let entries = closed
+            .iter()
+            .filter(|(name, ..)| !["forward", "forward_once"].contains(&name.as_str()))
+            .map(|(name, ..)| name.clone())
+            .collect();
+        let forward = named(closed, "forward");
+        assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
+        (entries, forward[0].1.clone())
+    }
+
+    /// OBS-HEADER-ENTRY (docs/observability.md, the request path's spans: "the entry is chosen by
+    /// head fields first, then the path"; PROOF-093 E:42, an `x-goog-api-key` chat arrival): a head
+    /// field the plane's rule names opens that rule's span on a route that states none, with no
+    /// field and `forward` beneath it; the same arrival without the field opens none.
+    #[test]
+    fn a_head_field_opens_its_rules_span_on_a_route_that_states_none() {
+        let mut stub = Stub::on("/v1/chat/completions");
+        stub.heads = vec![head("x-goog-api-key", None, Some("gemini_ingress"), false)];
+        let plane: Arc<dyn PlanePort> = Arc::new(stub);
+        let seen = Seen::default();
+        serve_headed(
+            Arc::clone(&plane),
+            "/v1/chat/completions",
+            &[("X-Goog-Api-Key", "k")],
+            &seen,
+        );
+        {
+            let closed = seen.0.lock().unwrap();
+            assert_eq!(
+                entry_and_parent(&closed),
+                (
+                    vec!["gemini_ingress".to_owned()],
+                    Some("gemini_ingress".into())
+                ),
+                "the head field decides the entry span, and forward opens beneath it"
+            );
+            let (_, _, fields, declared) = named(&closed, "gemini_ingress")[0];
+            assert!(
+                declared.is_empty() && fields.is_empty(),
+                "a head rule's span records no field: {closed:?}"
+            );
+        }
+        let seen = Seen::default();
+        serve_seen(plane, "/v1/chat/completions", &seen);
+        let closed = seen.0.lock().unwrap();
+        assert_eq!(entry_and_parent(&closed), (Vec::new(), None));
+    }
+
+    /// OBS-HEADER-ENTRY (PROOF-093 E:42, an `anthropic-version` arrival on a Gemini path): a head
+    /// field whose rule names no span opens none, over the span the route states; without the
+    /// field the route's own span opens.
+    #[test]
+    fn a_head_field_whose_rule_names_no_span_opens_none_over_the_routes_own() {
+        let mut stub = Stub::on("/v1beta/models/{*rest}");
+        stub.span = Some("gemini_ingress".into());
+        stub.heads = vec![head("anthropic-version", None, None, false)];
+        let plane: Arc<dyn PlanePort> = Arc::new(stub);
+        let path = "/v1beta/models/m:generateContent";
+        let seen = Seen::default();
+        serve_headed(
+            Arc::clone(&plane),
+            path,
+            &[("anthropic-version", "2023-06-01")],
+            &seen,
+        );
+        assert_eq!(
+            entry_and_parent(&seen.0.lock().unwrap()),
+            (Vec::new(), None),
+            "the head field decides: no entry span, forward the root"
+        );
+        let seen = Seen::default();
+        serve_seen(plane, path, &seen);
+        let closed = seen.0.lock().unwrap();
+        assert_eq!(
+            entry_and_parent(&closed).0,
+            ["gemini_ingress"],
+            "no head rule deciding, the route's own span: {closed:?}"
+        );
+    }
+
+    /// OBS-HEADER-ENTRY: the rules are read in order and the first whose field the arrival carries,
+    /// its value starting with the rule's prefix, decides; a rule that keeps the route's own span
+    /// decides that span (a SigV4 `authorization` on a Converse route before `anthropic-version`),
+    /// and a value off the prefix leaves the next rule to decide.
+    #[test]
+    fn the_first_rule_whose_field_and_prefix_match_decides_and_may_keep_the_routes_own() {
+        let mut stub = Stub::on("/model/{model}/converse");
+        stub.span = Some("bedrock_converse".into());
+        stub.heads = vec![
+            head("authorization", Some("AWS4-HMAC-SHA256"), None, true),
+            head("anthropic-version", None, None, false),
+        ];
+        let plane: Arc<dyn PlanePort> = Arc::new(stub);
+        let path = "/model/m/converse";
+        let seen = Seen::default();
+        serve_headed(
+            Arc::clone(&plane),
+            path,
+            &[
+                ("anthropic-version", "2023-06-01"),
+                ("authorization", "AWS4-HMAC-SHA256 Credential=x"),
+            ],
+            &seen,
+        );
+        assert_eq!(
+            entry_and_parent(&seen.0.lock().unwrap()),
+            (
+                vec!["bedrock_converse".to_owned()],
+                Some("bedrock_converse".into())
+            ),
+            "the first rule decides, keeping the route's own span"
+        );
+        let seen = Seen::default();
+        serve_headed(
+            plane,
+            path,
+            &[
+                ("authorization", "Bearer k"),
+                ("anthropic-version", "2023-06-01"),
+            ],
+            &seen,
+        );
+        assert_eq!(
+            entry_and_parent(&seen.0.lock().unwrap()),
+            (Vec::new(), None),
+            "a value off the prefix: the next rule decides, no entry span"
+        );
+    }
+
+    /// PROOF-093-F row 388 (DESIGN-REFINE section 14): a route that states D_ROUTE_SPAN opens that
+    /// span around its arrival, carrying no field (the route pattern's placeholders are not the span's);
+    /// the unit's `forward` opens beneath it and declares a field per FK_LABEL fact the
+    /// plane declared (an unlabelled fact key is not one).
+    #[test]
+    fn an_arrival_opens_its_claims_span_with_the_units_forward_span_beneath_it() {
+        use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+        let mut stub = Stub::on("/{pool}/v1/messages");
+        stub.span = Some("named".into());
+        stub.fact_keys = vec![
+            (0x300, FK_TEXT | FK_LABEL, "ingress".into()),
+            (0x301, FK_TEXT, "unlabelled".into()),
+        ];
+        let seen = Seen::default();
+        serve_seen(Arc::new(stub), "/p1/v1/messages", &seen);
+        let closed = seen.0.lock().unwrap();
+        let entry = named(&closed, "named");
+        assert_eq!(entry.len(), 1, "one entry span per arrival: {closed:?}");
+        let (_, parent, fields, declared) = entry[0];
+        assert_eq!(*parent, None, "the entry span is the arrival's root");
+        assert!(
+            declared.is_empty() && fields.is_empty(),
+            "the entry span carries no field, not the pattern's placeholder: {declared:?} {fields:?}"
+        );
+        let forward = named(&closed, "forward");
+        assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
+        let (_, parent, fields, declared) = forward[0];
+        assert_eq!(
+            parent.as_deref(),
+            Some("named"),
+            "forward opens beneath the arrival's entry span"
+        );
+        assert_eq!(fields.get("request_id").map(String::as_str), Some("7"));
+        assert_eq!(
+            fields.get("pool"),
+            None,
+            "forward's pool is the walked member group, never the path's word"
+        );
+        assert_eq!(
+            declared,
+            &["pool", "request_id", "ingress"],
+            "core's two fields, then one per declared label fact"
+        );
+    }
+
+    /// A label fact the plane's request answer states fills its field on the session's `forward`
+    /// (`timing::record_labels`, as `Task::begin` calls it inside the span); an unlabelled fact,
+    /// or a label under a name of core's own fields, fills none.
+    #[test]
+    fn the_request_answers_label_facts_fill_forward() {
+        use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+        use busbar_ports::FactVal;
+        let mut stub = Stub::on("/forward");
+        stub.fact_keys = vec![
+            (0x300, FK_TEXT | FK_LABEL, "ingress".into()),
+            (0x301, FK_TEXT, "unlabelled".into()),
+            (0x302, FK_LABEL, "op".into()),
+            (0x303, FK_TEXT | FK_LABEL, "pool".into()),
+        ];
+        let keys = stub.fact_keys.clone();
+        let driver = driver_of(Arc::new(stub));
+        let seen = Seen::default();
+        let subscriber = tracing_subscriber::registry().with(seen.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            let forward = driver.spans.forward(7);
+            let _inside = forward.enter();
+            super::super::timing::record_labels(
+                &keys,
+                &[
+                    (0x300, FactVal::Text("anthropic".into())),
+                    (0x301, FactVal::Text("unlabelled-value".into())),
+                    (0x302, FactVal::U(3)),
+                    (0x303, FactVal::Text("not-the-walk".into())),
+                ],
+            );
+        });
+        let closed = seen.0.lock().unwrap();
+        let forward = named(&closed, "forward");
+        assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
+        let (_, _, fields, declared) = forward[0];
+        assert_eq!(declared, &["pool", "request_id", "ingress", "op"]);
+        assert_eq!(fields.get("ingress").map(String::as_str), Some("anthropic"));
+        assert_eq!(fields.get("op").map(String::as_str), Some("3"));
+        assert_eq!(
+            fields.get("pool"),
+            None,
+            "a label never fills core's own pool"
+        );
+        assert!(!fields.contains_key("unlabelled"));
+    }
+
+    /// Below the hot-path level neither span is built: both are disabled.
+    #[test]
+    fn below_the_hot_path_level_no_span_is_built() {
+        use tracing_subscriber::layer::Layer as _;
+        let mut stub = Stub::on("/{pool}/v1/messages");
+        stub.span = Some("named".into());
+        let driver = driver_of(Arc::new(stub));
+        let seen = Seen::default();
+        let subscriber = tracing_subscriber::registry().with(
+            seen.clone()
+                .with_filter(tracing::level_filters::LevelFilter::INFO),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(driver.spans.entry(1, |_| None).is_disabled());
+            assert!(driver.spans.forward(7).is_disabled());
+        });
+        assert!(seen.0.lock().unwrap().is_empty());
+    }
+
+    /// Every `busbar::request` event: the name of the span it was emitted in, and its fields.
+    #[derive(Clone, Default)]
+    struct Summaries(Arc<Mutex<Vec<(Option<String>, Fields)>>>);
+
+    impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> tracing_subscriber::Layer<S> for Summaries {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == "busbar::request" {
+                let mut fields = Fields::new();
+                event.record(&mut Values(&mut fields));
+                let within = ctx.event_span(event).map(|span| span.name().to_string());
+                self.0.lock().unwrap().push((within, fields));
+            }
+        }
+    }
+
+    /// docs/observability.md, "The per-request summary: `busbar::request`": a unit its plane
+    /// refused ends with exactly one `request finished` event at DEBUG, inside the unit's `forward`
+    /// span (whose label fields are the plane's words), carrying the unit's own facts: its request
+    /// id, its plane, how governance and the session ended, why, the status the caller was
+    /// answered with and its latency. A fact the unit does not have is omitted, never invented.
+    #[test]
+    fn request_summary_a_refused_unit_states_one_summary_with_its_outcome_and_reason() {
+        let summaries = Summaries::default();
+        serve_under(
+            Arc::new(Stub::on("/forward")),
+            "/forward",
+            &[],
+            tracing_subscriber::registry().with(summaries.clone()),
+        );
+        let seen = summaries.0.lock().unwrap();
+        assert_eq!(seen.len(), 1, "one summary per unit: {seen:?}");
+        let (within, fields) = &seen[0];
+        assert_eq!(
+            within.as_deref(),
+            Some("forward"),
+            "emitted inside the unit's forward span: {fields:?}"
+        );
+        let field = |name: &str| fields.get(name).map(String::as_str);
+        assert_eq!(field("message"), Some("request finished"), "{fields:?}");
+        assert_eq!(field("request_id"), Some("7"), "{fields:?}");
+        assert_eq!(field("plane"), Some("forward-span"), "{fields:?}");
+        assert_eq!(
+            field("governance"),
+            Some("off"),
+            "no admission ran: {fields:?}"
+        );
+        assert_eq!(field("outcome"), Some("refused"), "{fields:?}");
+        assert_eq!(
+            field("reason"),
+            Some("unsupported"),
+            "the plane's refusal code, by its name: {fields:?}"
+        );
+        assert_eq!(field("attempts"), Some("0"), "{fields:?}");
+        assert_eq!(field("tried"), Some("-"), "{fields:?}");
+        assert_eq!(field("streamed"), Some("false"), "{fields:?}");
+        assert_eq!(field("cut"), Some("false"), "{fields:?}");
+        let status: u16 = field("status")
+            .and_then(|status| status.parse().ok())
+            .unwrap_or_else(|| panic!("the status the caller was answered with: {fields:?}"));
+        assert!(status >= 400, "a refusal's status: {fields:?}");
+        let latency_us: u64 = field("latency_us").unwrap().parse().unwrap();
+        let latency_ms: u64 = field("latency_ms").unwrap().parse().unwrap();
+        assert_eq!(latency_ms, latency_us / 1000, "{fields:?}");
+        for unknown in [
+            "unit_id",
+            "key_id",
+            "pool",
+            "requested",
+            "downgraded_to",
+            "lane",
+            "provider",
+            "walk",
+            "step",
+        ] {
+            assert!(
+                !fields.contains_key(unknown),
+                "{unknown} is not a fact of this unit: {fields:?}"
+            );
+        }
+    }
+
+    /// Below DEBUG the summary is off: nothing is emitted, at INFO or anywhere.
+    #[test]
+    fn request_summary_below_debug_states_nothing() {
+        use tracing_subscriber::layer::Layer as _;
+        let summaries = Summaries::default();
+        serve_under(
+            Arc::new(Stub::on("/forward")),
+            "/forward",
+            &[],
+            tracing_subscriber::registry().with(
+                summaries
+                    .clone()
+                    .with_filter(tracing::level_filters::LevelFilter::INFO),
+            ),
+        );
+        assert!(summaries.0.lock().unwrap().is_empty());
     }
 }

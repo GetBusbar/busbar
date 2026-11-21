@@ -124,7 +124,7 @@ pub(crate) fn run_in(
     Ok(())
 }
 
-/// Step 1 over the boot's strict parse, with this process's environment and no `--ignore-overlay`:
+/// Step 1 over the boot's strict parse, with this process's environment and no `--config-only`:
 /// `None` for a stamped or absent config (nothing of `busbar_migrate` is entered), the plan for an
 /// unstamped one.
 #[cfg(test)]
@@ -265,7 +265,39 @@ fn plan_text_as(
 /// Step 2's binding (§3 step 2): the text the boot reads in place of the file at `path` while a
 /// plan is held. `None` on a stamped boot and for every file the plan does not hold.
 pub(crate) fn held(path: &Path) -> Option<SecureString> {
+    if let Some(digested) = VALIDATE_DIGESTED.get() {
+        if CONFIG_PATH.get().is_some_and(|config| config == path) {
+            return Some(SecureString::from(digested.as_str()));
+        }
+    }
     held_in(PENDING.get(), path)
+}
+
+/// `--validate` only: the held config.yaml with step 5's admin token digest applied
+/// ([`digest_for_validate`]). Boot never sets it: its step 5 writes the digest.
+static VALIDATE_DIGESTED: OnceLock<String> = OnceLock::new();
+
+/// `--validate`'s step 5 digest (ADMIN-TOKEN-MIGRATE), once its secret instances are open: a held
+/// plan whose operator definition carries a 1.5.5 `token:` is judged as boot writes it, with
+/// `settings: {sha256}` in the token's place, so the operator credential is judged exactly as the
+/// stamped boot judges it rather than refused for the 1.5 `token:` boot itself replaces. From then
+/// on [`held`] answers that document for config.yaml. `Ok(true)` when the held document changed
+/// (the caller reads it again); `Ok(false)` with no plan or no such definition. Nothing is written
+/// and the digest is never printed.
+///
+/// # Errors
+/// Step 5's refusal text, as boot would print it (an unresolvable token reference among them).
+pub(crate) fn digest_for_validate() -> Result<bool, String> {
+    if VALIDATE_DIGESTED.get().is_some() {
+        return Ok(false);
+    }
+    let Some(plan) = PENDING.get() else {
+        return Ok(false);
+    };
+    match plan.planned_with_operator_digest().map_err(text_of)? {
+        Some(digested) => Ok(VALIDATE_DIGESTED.set(digested).is_ok()),
+        None => Ok(false),
+    }
 }
 
 pub(crate) fn held_in(plan: Option<&Plan>, path: &Path) -> Option<SecureString> {
@@ -558,7 +590,8 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
 /// from the admitted images and never from a table: every root term (`D_ROOT_TERM`); every legacy
 /// root a plane adopts (`D_ADOPTS_ROOT`, its dotted paths split into keys); the one plane that
 /// declares legacy names, with its map (`D_LEGACY_CLASS`, as [`legacy_map`] reads it); and where each
-/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`).
+/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`);
+/// and every route a plane states a signed-sender caller for (`D_ROUTE_CALLER` of `CALLER_SIGNED`).
 ///
 /// # Errors
 /// [`legacy_map`]'s refusals, and CONFIG for a plane that adopts a legacy root and declares no root
@@ -607,6 +640,20 @@ pub(crate) fn moves_of(
                         into: split(into),
                     }),
             );
+        moves.signed_routes.extend(
+            describe
+                .route_callers
+                .iter()
+                .filter(|(_, class)| *class == busbar_plugin_abi::plane::CALLER_SIGNED)
+                .map(|(route, _)| busbar_migrate::SignedRoute {
+                    term: term.to_owned(),
+                    route: *route,
+                    upgrade: describe.routes.iter().any(|info| {
+                        info.route == *route
+                            && info.flags == busbar_plugin_abi::plane::ROUTE_UPGRADE
+                    }),
+                }),
+        );
         moves.groups.push(busbar_migrate::GroupPaths {
             term: term.to_owned(),
             groups: describe
@@ -649,12 +696,14 @@ pub(crate) fn plane_units(
         .iter()
         .filter_map(|(identity, alias)| {
             let describe = files.images.described(identity)?.plane_describe()?;
+            let instance = if alias.is_empty() { identity } else { alias };
             Some(busbar_kernel::config_validate::PlaneUnits {
-                instance: if alias.is_empty() {
-                    identity.clone()
-                } else {
-                    alias.clone()
-                },
+                section: busbar_kernel::config::recognizer::section_key(
+                    describe.root_term.as_deref(),
+                    instance,
+                )
+                .to_owned(),
+                instance: instance.clone(),
                 classes: describe
                     .usage_classes
                     .iter()
@@ -947,6 +996,10 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/migrate_moves.rs"]
 mod migrate_moves;
+
+#[cfg(test)]
+#[path = "tests/migrate_plane_carry.rs"]
+mod migrate_plane_carry;
 
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {

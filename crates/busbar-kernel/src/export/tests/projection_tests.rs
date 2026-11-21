@@ -205,16 +205,95 @@ fn logs_default_line_carries_correlation_id() {
     let facts = crate::export::RequestLogFacts {
         correlation_id: Some("node_00000000000000aa.0123456789abcdef0123456789abcdef.7"),
         ts: 1,
-        ingress_protocol: "acme",
-        pool: "p",
+        ingress_protocol: Some("acme"),
+        pool: Some("p"),
         outcome: "ok",
         latency_ms: 5,
+        labels: &[],
     };
     let line: json::Value =
         json::parse_value(&crate::export::build_request_log(all_logs, &facts).line).unwrap();
     assert_eq!(
         line["correlation_id"],
         "node_00000000000000aa.0123456789abcdef0123456789abcdef.7"
+    );
+}
+
+/// FK-LABEL-FACTS (docs/plugin-interface-1.6-growth.md, Export: `attr.<key>`, one per FK_LABEL
+/// fact): a `logs` sink that names no `fields:` receives each of the unit's label facts as the
+/// member `attr.<name>`, its value as stated (text or number), laid out by name with the others;
+/// its read amendment names them `attr.*`. A sink with an explicit `fields:` list takes none.
+#[test]
+fn a_logs_record_carries_each_label_fact_as_an_attr_member() {
+    use busbar_ports::FactVal;
+    let labels = [
+        (Box::<str>::from("op"), FactVal::U(3)),
+        (
+            Box::<str>::from("ingress"),
+            FactVal::Text("anthropic".into()),
+        ),
+    ];
+    let facts = crate::export::RequestLogFacts {
+        correlation_id: Some("node_1.n.1"),
+        ts: 1,
+        ingress_protocol: None,
+        pool: Some("p"),
+        outcome: "ok",
+        latency_ms: 5,
+        labels: &labels,
+    };
+    let mut errors = Vec::new();
+    let defaults = resolve_projection(
+        "logs",
+        "fixture-export",
+        Some(&[ExportStream::Logs]),
+        Some(&["logs".to_owned()]),
+        None,
+        false,
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:#?}");
+    let rendered = crate::export::build_request_log(defaults, &facts);
+    let line = String::from_utf8(rendered.line.clone()).unwrap();
+    assert_eq!(
+        line,
+        r#"{"attr.ingress":"anthropic","attr.op":3,"correlation_id":"node_1.n.1","latency_ms":5,"outcome":"ok","pool":"p","ts":1}"#
+    );
+    assert_eq!(
+        rendered.members.names().collect::<Vec<_>>(),
+        [
+            "attr.*",
+            "correlation_id",
+            "latency_ms",
+            "outcome",
+            "pool",
+            "ts"
+        ]
+    );
+
+    let named = resolve_projection(
+        "named",
+        "fixture-export",
+        Some(&[ExportStream::Logs]),
+        Some(&["logs".to_owned()]),
+        Some(&["correlation_id".to_owned(), "outcome".to_owned()]),
+        false,
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:#?}");
+    let line: json::Value =
+        json::parse_value(&crate::export::build_request_log(named, &facts).line).unwrap();
+    let mut written: Vec<&str> = line
+        .as_object()
+        .expect("an object")
+        .iter()
+        .map(|(k, _)| k)
+        .collect();
+    written.sort();
+    assert_eq!(
+        written,
+        ["correlation_id", "outcome"],
+        "an explicit fields: list takes no label member"
     );
 }
 
@@ -294,6 +373,7 @@ fn fields_override_replaces_the_default_set_rather_than_adding_to_it() {
             "ts".to_string(),
             "prev_hash".to_string(),
             "kind".to_string(),
+            "node_id".to_string(),
         ]),
         false,
         &mut errors,
@@ -306,7 +386,8 @@ fn fields_override_replaces_the_default_set_rather_than_adding_to_it() {
             ExportField::Ts,
             ExportField::Seq,
             ExportField::PrevHash,
-            ExportField::Kind
+            ExportField::Kind,
+            ExportField::NodeId
         ],
         "the override must be exhaustive"
     );
@@ -355,7 +436,13 @@ fn projected_record_cannot_carry_an_ungranted_field() {
         "some-event-sink",
         None,
         Some(&["events".to_string()]),
-        Some(&["seq".into(), "ts".into(), "prev_hash".into(), "kind".into()]),
+        Some(&[
+            "seq".into(),
+            "ts".into(),
+            "prev_hash".into(),
+            "kind".into(),
+            "node_id".into(),
+        ]),
         false,
         &mut errors,
     );
@@ -366,6 +453,7 @@ fn projected_record_cannot_carry_an_ungranted_field() {
         .set(ExportField::Ts, 1_700_000_000u64)
         .set(ExportField::PrevHash, "abc")
         .set(ExportField::Kind, "key.delete")
+        .set(ExportField::NodeId, "node-a")
         .set(ExportField::Actor, "admin@example.com")
         .set(ExportField::Resource, "key:k1");
     let payload: json::Value = json::parse_value(&rec.finish().line).unwrap();
@@ -373,7 +461,7 @@ fn projected_record_cannot_carry_an_ungranted_field() {
     let obj = payload.as_object().expect("an object");
     let mut keys: Vec<&str> = obj.iter().map(|(k, _)| k).collect();
     keys.sort();
-    assert_eq!(keys, vec!["kind", "prev_hash", "seq", "ts"]);
+    assert_eq!(keys, vec!["kind", "node_id", "prev_hash", "seq", "ts"]);
 
     let bytes = json::to_string(&payload).unwrap();
     assert!(!bytes.contains("admin@example.com"), "{bytes}");
@@ -495,10 +583,11 @@ fn produced_logs_fields_match_the_request_log_producer() {
     let facts = crate::export::RequestLogFacts {
         correlation_id: Some("node_1.n.1"),
         ts: 1,
-        ingress_protocol: "acme",
-        pool: "p",
+        ingress_protocol: Some("acme"),
+        pool: Some("p"),
         outcome: "ok",
         latency_ms: 5,
+        labels: &[],
     };
     let payload: json::Value =
         json::parse_value(&crate::export::build_request_log(all_logs, &facts).line).unwrap();

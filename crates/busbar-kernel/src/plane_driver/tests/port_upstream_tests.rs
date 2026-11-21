@@ -11,17 +11,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_plugin_abi::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_RATE_LIMIT, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM,
-    F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL,
-    W_STICKY, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, FC_SERVER,
+    FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD, W_AFFINITY, W_CAPABILITY,
+    W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
 
 use super::{
-    probe_wait, Attempted, Candidate, Failure, Members, ProbeOutcome, SendFailed, UpReply, UpSend,
-    Wants, Whole,
+    probe_wait, Attempted, Candidate, Failure, Members, Need, ProbeOutcome, SendFailed, UpReply,
+    UpSend, Wants, Whole,
 };
 use crate::plane_driver::port_session::{
     finish, Calls, Effects, Origin, SessionError, Task, ToClient, UpExchange, Violation,
@@ -74,6 +74,8 @@ enum It {
     UpNew(u32, u32, u32),
     ExMsg(u32, u32, u64, &'static [u8]),
     Fact(u32, u64),
+    /// W_NEEDS as the plane states it: FACT_TEXT `<want-key>=<decimal>`.
+    Need(&'static str),
     Attempt(u32, u32, u64),
 }
 
@@ -107,6 +109,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 bytes: b,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::U(*v)),
+            It::Need(text) => PlaneOut::Want(W_NEEDS, FactRef::Text(text)),
             It::Attempt(verdict, class, retry_after_s) => PlaneOut::Attempt {
                 verdict: *verdict,
                 class: *class,
@@ -324,10 +327,13 @@ struct Walk {
     declined: Vec<String>,
     failed: Vec<(String, u32, u32, u64)>,
     served: Vec<String>,
+    /// The needs each pick was asked under, in order.
+    needed: Vec<Vec<Need>>,
 }
 
 impl Members for Walk {
-    async fn next(&mut self, _: &Wants) -> Option<Candidate> {
+    async fn next(&mut self, wants: &Wants) -> Option<Candidate> {
+        self.needed.push(wants.needs.clone());
         self.queue.pop_front()
     }
 
@@ -409,8 +415,8 @@ fn selected_quota_skips_do_not_damage_the_breaker_and_infrastructure_stops() {
         ) -> Result<UpOpen<Whole>, SendFailed> {
             panic!("no legacy send")
         }
-        async fn open_selected<'a>(
-            &'a mut self,
+        async fn open_selected(
+            &mut self,
             _: OwnedPreparation,
         ) -> Result<SelectedOpen<Whole>, SelectedSendError> {
             Err(SelectedSendError(if self.0 {
@@ -662,6 +668,90 @@ fn the_generic_member_and_sticky_wants_win_over_the_older_names_in_either_order(
     assert_eq!(
         too_long.member, None,
         "a member stated as a number is ignored"
+    );
+}
+
+fn need(name: &str, at_least: u64) -> Need {
+    Need {
+        name: name.into(),
+        at_least,
+    }
+}
+
+/// 1.6 growth (plane.rs W_NEEDS): each need names a capacity and the least the member must carry of it.
+/// Core reads the name as opaque text; one name stated twice holds the stricter need. A need of the wrong
+/// shape is ignored (the adapter refuses it before it gets here), and the older W_MAX_TOKENS still reads.
+#[test]
+fn needs_are_read_as_a_name_and_a_least_and_one_name_holds_its_stricter_need() {
+    let wants = Wants::from_facts(&[
+        (W_NEEDS, FactVal::Text("window=900".into())),
+        (W_NEEDS, FactVal::Text("depth.max=3".into())),
+        (W_NEEDS, FactVal::Text("window=4000".into())),
+        (W_NEEDS, FactVal::Text("window=10".into())),
+        (W_NEEDS, FactVal::U(5)),
+        (W_NEEDS, FactVal::Text("broken".into())),
+        (W_MAX_TOKENS, FactVal::U(900)),
+    ]);
+    assert_eq!(
+        wants.needs,
+        vec![need("window", 4000), need("depth.max", 3)]
+    );
+    assert_eq!(wants.max_tokens, Some(900));
+}
+
+/// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE): a member that cannot serve this request fails over, and a need
+/// the same answer states raises the one the later members are walked under; a need beside any other failure
+/// raises nothing.
+#[test]
+fn a_retry_elsewhere_raises_the_need_the_later_members_are_walked_under() {
+    let plane = Plane {
+        request: vec![It::Forward],
+        ..Plane::default()
+    };
+    queue(&plane, vec![head("one"), head("two"), head("three")]);
+    pieces(
+        &plane,
+        vec![
+            vec![
+                It::Attempt(ATT_RETRY, FC_RETRY_ELSEWHERE, 0),
+                It::Need("window=4000"),
+            ],
+            vec![It::Attempt(ATT_RETRY, FC_SERVER, 0)],
+            vec![],
+            vec![],
+            vec![It::Respond(200), It::End],
+        ],
+    );
+    let mut members = walk(&["a", "b", "c"]);
+    let mut far = far(vec![reply(400, b"x"), reply(500, b"y"), reply(200, b"z")]);
+    let mut task = begin(&plane);
+    let wants = Wants {
+        needs: vec![need("window", 900), need("depth", 2)],
+        ..Wants::default()
+    };
+    let out = run_attempts(
+        &mut task,
+        &wants,
+        "chat",
+        "m",
+        &mut members,
+        &mut far,
+        &Quiet,
+    )
+    .unwrap();
+    assert_eq!(
+        members.failed,
+        vec![
+            ("a".to_string(), ATT_RETRY, FC_RETRY_ELSEWHERE, 0),
+            ("b".to_string(), ATT_RETRY, FC_SERVER, 0)
+        ]
+    );
+    assert_eq!(members.served, vec!["c"]);
+    assert!(matches!(out, Attempted::Served { attempts: 3, .. }));
+    let raised = vec![need("window", 4000), need("depth", 2)];
+    assert_eq!(
+        members.needed,
+        vec![wants.needs.clone(), raised.clone(), raised]
     );
 }
 
@@ -1366,4 +1456,302 @@ fn a_data_unit_runs_the_attempt_walk_only_in_the_cohort_its_selection_names() {
         !attempts_driven(Some(false), true),
         "no selection to prepare the cohort from"
     );
+}
+
+// ---- a target reached with the caller's own credential (DESIGN-REFINE section 13) ---------------------
+
+mod caller_rig {
+    use std::sync::Arc;
+
+    use busbar_contract::caps::{Pass, Route};
+    use busbar_kernel_breaker::cfg::BreakerCfg;
+    use busbar_kernel_breaker::{BreakerUnit, LaneState};
+    use busbar_kernel_egress::ports::{
+        Admit, Breaker, Classified, DestinationId, Outcome, Unavailable, UpstreamStatus,
+    };
+
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    use crate::plane_driver::port_egress::MemberTarget;
+    use crate::plane_driver::{fixed_breaker, Egress, UnitRoute};
+
+    /// The production breaker unit on the default ladder (`store::pool_breaker_cfg(None)`), bound as the
+    /// root binds it: a hard-down parks the member for the sticky cooldown.
+    struct Production {
+        unit: BreakerUnit,
+        cfg: BreakerCfg,
+    }
+
+    impl Production {
+        fn state(&self, pool: &str, d: DestinationId, now: u64, t: &Pass<Route>) -> LaneState {
+            busbar_kernel_breaker::Breaker::state(&self.unit, pool, d, now, t)
+        }
+    }
+
+    impl Breaker for Production {
+        fn try_admit(&self, pool: &str, d: DestinationId, now: u64) -> Result<Admit, Unavailable> {
+            self.unit
+                .try_admit(pool, d, now)
+                .map_err(|state| match state {
+                    LaneState::Suppressed { until } => Unavailable::BreakerOpen { until },
+                    LaneState::BudgetExhausted => Unavailable::BudgetExhausted,
+                    LaneState::ProbeInFlight | LaneState::Ready => Unavailable::ProbeInFlight,
+                })
+        }
+
+        fn unavailable(
+            &self,
+            pool: &str,
+            d: DestinationId,
+            now: u64,
+            t: &Pass<Route>,
+        ) -> Option<Unavailable> {
+            match self.state(pool, d, now, t) {
+                LaneState::Ready => None,
+                LaneState::Suppressed { until } => Some(Unavailable::BreakerOpen { until }),
+                LaneState::BudgetExhausted => Some(Unavailable::BudgetExhausted),
+                LaneState::ProbeInFlight => Some(Unavailable::ProbeInFlight),
+            }
+        }
+
+        fn ready(&self, pool: &str, d: DestinationId, now: u64, t: &Pass<Route>) -> bool {
+            matches!(self.state(pool, d, now, t), LaneState::Ready)
+        }
+
+        fn admissible(&self, d: DestinationId) -> bool {
+            self.unit.budget_remaining(d) != Some(0)
+        }
+
+        fn cooldown_remaining(
+            &self,
+            pool: &str,
+            d: DestinationId,
+            now: u64,
+            t: &Pass<Route>,
+        ) -> u64 {
+            match self.state(pool, d, now, t) {
+                LaneState::Suppressed { until } => until.saturating_sub(now),
+                _ => 0,
+            }
+        }
+
+        fn classify(&self, _: DestinationId, status: UpstreamStatus) -> Classified {
+            use busbar_kernel_breaker::classify::Reading as Answer;
+            let reading = if status.class.is_none() && status.fault.is_none() {
+                Answer::NoAnswer
+            } else {
+                Answer::Answered(status.fault)
+            };
+            busbar_kernel_breaker::port::classify_upstream(
+                busbar_kernel_breaker::port::UpstreamStatus {
+                    retry_after: status.retry_after,
+                    reading,
+                },
+            )
+        }
+
+        fn observe(
+            &self,
+            pool: &str,
+            d: DestinationId,
+            outcome: Outcome,
+            now: u64,
+            t: &Pass<Route>,
+        ) -> bool {
+            busbar_kernel_breaker::Breaker::observe(&self.unit, pool, d, outcome, &self.cfg, now, t)
+        }
+
+        fn suppressing(&self, d: DestinationId, now: u64) -> bool {
+            self.unit.suppressing(d, now)
+        }
+
+        fn probed(&self, d: DestinationId, outcome: Outcome, now: u64, t: &Pass<Route>) {
+            self.unit
+                .probed(d, outcome, &|_| Some(self.cfg.clone()), now, t);
+        }
+
+        fn release_probe(&self, pool: &str, d: DestinationId, epoch: u64, _: u64) {
+            self.unit.release_probe(pool, d, epoch);
+        }
+
+        fn spend_budget(&self, d: DestinationId) -> bool {
+            self.unit.spend_budget(d)
+        }
+
+        fn refund_budget(&self, d: DestinationId) {
+            self.unit.refund_budget(d);
+        }
+    }
+
+    pub(super) const POOL: &str = "p";
+
+    /// The far-end rig's walk over pool `p` and its one member `m0` (destination 1), which answers every
+    /// request 401, with the production breaker behind it. `caller_owned` configures the member
+    /// `upstream_credentials: passthrough`; otherwise it presents its own configured credential.
+    pub(super) fn egress(rig: &ProbeEgress, caller_owned: bool) -> Egress {
+        let e = &rig.egress;
+        let mut pools = e.pools.clone();
+        pools.get_mut(POOL).unwrap().members[0].passthrough = caller_owned;
+        Egress {
+            caller: e.caller,
+            conns: Arc::clone(&e.conns),
+            breaker: fixed_breaker(Arc::new(Production {
+                unit: BreakerUnit::new(),
+                cfg: crate::store::pool_breaker_cfg(None),
+            }) as Arc<dyn Breaker>),
+            capacity: Arc::clone(&e.capacity),
+            clock: e.clock.clone(),
+            journal: Arc::clone(&e.journal),
+            telemetry: Arc::clone(&e.telemetry),
+            pools,
+            routes: e.routes.clone(),
+            stream_ceiling_secs: e.stream_ceiling_secs,
+            stated_ceiling_secs: e.stated_ceiling_secs,
+            error_body_max: e.error_body_max,
+        }
+    }
+
+    /// One unit's route over the pool, carrying the caller's verified key.
+    pub(super) fn route() -> UnitRoute {
+        UnitRoute {
+            pool: POOL.into(),
+            caller_credential: Some(crate::auth::CallerCredential::adopted(
+                busbar_contract::Secret::new(b"caller-key".to_vec()),
+            )),
+            ..UnitRoute::default()
+        }
+    }
+
+    pub(super) fn token() -> Pass<Route> {
+        let kernel = crate::teller::Kernel::new();
+        Pass::mint(kernel.seal())
+    }
+
+    /// The member's target record, stating `flags`.
+    pub(super) fn stating(flags: u32) -> MemberTarget {
+        MemberTarget {
+            flags,
+            ..MemberTarget::bare()
+        }
+    }
+}
+
+/// One unit over `egress`: the plane's request walked through the real egress walk and far end.
+async fn request_once(
+    egress: &crate::plane_driver::Egress,
+    plane: &Plane,
+) -> Result<Attempted, SessionError> {
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    let token = caller_rig::token();
+    let make = |_: &Wants, _: Option<&RequestPoolReceipt>| egress.unit(caller_rig::route());
+    let targets = |_: &str, _: &str| -> Option<MemberTarget> { Some(caller_rig::stating(0)) };
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, caller_rig::POOL);
+    let walk = EgressWalk::new(&make, &token, &targets, &verify);
+    let mut task = begin(plane);
+    super::run_attempts(
+        &mut task,
+        &Wants::default(),
+        "chat",
+        "m",
+        &mut walk.members(),
+        &mut walk.sender(),
+        &Quiet,
+    )
+    .await
+}
+
+/// DESIGN-REFINE section 13 (NEEDS 354): core tells the plane, on the member's `Target`, that this attempt
+/// presents the caller's own credential (`TGT_CALLER_OWNED`): a passthrough member is flagged, a member
+/// presenting its own configured credential is not, and a target record cannot state the flag itself.
+#[tokio::test]
+async fn caller_owned_target_is_flagged() {
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::request_admission::RequestPoolReceipt;
+    use busbar_plugin_abi::plane::TGT_CALLER_OWNED;
+    for (case, caller_owned, stated, expected) in [
+        ("a passthrough member", true, 0, TGT_CALLER_OWNED),
+        ("an own-credential member", false, 0, 0),
+        (
+            "an own-credential member whose record states the flag",
+            false,
+            TGT_CALLER_OWNED,
+            0,
+        ),
+    ] {
+        let rig = ProbeEgress::answering(401);
+        let egress = caller_rig::egress(&rig, caller_owned);
+        let token = caller_rig::token();
+        let make = |_: &Wants, _: Option<&RequestPoolReceipt>| egress.unit(caller_rig::route());
+        let targets =
+            move |_: &str, _: &str| -> Option<MemberTarget> { Some(caller_rig::stating(stated)) };
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, caller_rig::POOL);
+        let walk = EgressWalk::new(&make, &token, &targets, &verify);
+        let mut members = walk.members();
+        let picked = members
+            .next(&Wants::default())
+            .await
+            .unwrap_or_else(|| panic!("{case}: m0 is picked"));
+        assert_eq!(
+            picked.with_target(1, "chat", "m", |t| t.flags),
+            expected,
+            "{case}: the Target's flags"
+        );
+    }
+}
+
+/// DESIGN-REFINE section 13 guard: a plane that answers a caller-owned attempt ATT_HARD with FC_AUTH (the
+/// caller's own key refused) records nothing on the breaker (ATT_RELAY for it), so one caller's bad key
+/// never benches a member every tenant shares: the next request still reaches it. The control: the same
+/// verdict on a member presenting its own credential benches it, and the next request never reaches it.
+#[tokio::test]
+async fn a_caller_owned_auth_hard_never_benches_the_member() {
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    use busbar_plugin_abi::plane::FC_AUTH;
+    let refusing = || {
+        let plane = Plane {
+            request: vec![It::Forward],
+            ..Plane::default()
+        };
+        queue(&plane, vec![head("chat")]);
+        pieces(&plane, vec![vec![It::Attempt(ATT_HARD, FC_AUTH, 0)]]);
+        plane
+    };
+    for caller_owned in [true, false] {
+        let rig = ProbeEgress::answering(401);
+        let egress = caller_rig::egress(&rig, caller_owned);
+        let first = refusing();
+        let _ = request_once(&egress, &first).await;
+        assert_eq!(
+            first
+                .targets
+                .lock()
+                .unwrap()
+                .first()
+                .map(|(_, u, _)| u.clone()),
+            Some("m0".to_string()),
+            "caller_owned={caller_owned}: the first request reached m0"
+        );
+        let next = refusing();
+        let _ = request_once(&egress, &next).await;
+        let reached: Vec<String> = next
+            .targets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, u, _)| u.clone())
+            .collect();
+        if caller_owned {
+            assert_eq!(
+                reached.first().map(String::as_str),
+                Some("m0"),
+                "the caller's own refused key benched nothing: the next request reaches m0"
+            );
+        } else {
+            assert!(
+                reached.is_empty(),
+                "control: the member's own refused credential benches it: {reached:?}"
+            );
+        }
+    }
 }
