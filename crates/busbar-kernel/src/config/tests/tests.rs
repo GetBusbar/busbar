@@ -136,6 +136,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_fees: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
+        plane_reserved: Default::default(),
         plane_registration_hooks: Default::default(),
         instance_sections: Default::default(),
         store: None,
@@ -2516,7 +2517,7 @@ fetch:
     assert_eq!(specs[0].filename, "widget.tar.gz");
     assert_eq!(
         specs[0].url,
-        "https://github.com/acme/widget/releases/download/v2.0.1/widget.tar.gz"
+        "https://getbusbar.com/download/widget/v2.0.1/widget.tar.gz"
     );
     assert_eq!(specs[0].sha256.as_deref(), Some("deadbeef"));
 

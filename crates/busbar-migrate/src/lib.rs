@@ -44,7 +44,7 @@ mod listen;
 mod lock;
 mod migrate_1_6;
 mod moves;
-pub use moves::{Adopted, GroupPaths, KeysCarriers, LegacyPlane, Moves};
+pub use moves::{Adopted, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, Moves};
 #[cfg(test)]
 mod ops;
 mod outbound_1_6;
@@ -53,6 +53,7 @@ mod overlay;
 mod overlay_hooks;
 pub mod patch;
 pub mod records;
+mod renamed_pools;
 mod retired_carriers;
 mod secret_instances;
 mod settle;
@@ -304,13 +305,13 @@ pub struct Inputs<'a> {
     pub env: OsEnv<'a>,
     /// v1.5.5's interpolation of config.yaml.
     pub interpolate: Interpolate<'a>,
-    /// `--ignore-overlay` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
+    /// `--config-only` (1.5.5's `--safe-mode`): a pending 1.5.5 overlay then refuses.
     pub ignore_overlay: bool,
 }
 
 impl<'a> Inputs<'a> {
     /// `path`, `facts` and `check`, with an empty overlay environment, the text taken as already
-    /// resolved, and `--ignore-overlay` unset.
+    /// resolved, and `--config-only` unset.
     #[must_use]
     pub fn new(path: &'a Path, facts: &'a Facts, check: Check<'a>) -> Self {
         Self {
@@ -785,15 +786,24 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
 
 /// Step 5's refusals without its writes: the settled document is re-planned and judged exactly as
 /// [`write_attempted`] will judge it, under the same lock, and nothing is written. The converting
-/// boot calls this before it converts the store, so a refusal changes nothing (#328).
+/// boot calls this before it converts the store, so a refusal changes nothing (#328). It answers the
+/// groups the planes' answers renamed ([`Applied::renamed`]; none when a peer stamped the file
+/// first), so the store's key grants are rewritten as the document's role bindings are.
 ///
 /// # Errors
 /// As [`write_settled`], for everything before its first write.
 #[cold]
 #[inline(never)]
-pub fn check_settled(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<(), Refusal> {
+pub fn check_settled(
+    plan: &Plan,
+    settled: &[Settled],
+    check: Check<'_>,
+) -> Result<Vec<(String, String)>, Refusal> {
     let _held = lock::Held::take(&plan.path)?;
-    rerun(plan, settled, check).map(drop)
+    Ok(match rerun(plan, settled, check)? {
+        Rerun::StampedByPeer => Vec::new(),
+        Rerun::Ready(ready) => ready.applied.renamed().to_vec(),
+    })
 }
 
 /// [`write_settled`] with the store side of step 5: `attempted` begins (5S) after the re-run and the
