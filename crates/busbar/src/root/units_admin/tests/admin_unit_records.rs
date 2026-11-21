@@ -199,6 +199,7 @@ async fn the_live_record_sink_writes_through_the_canonical_core_store() {
         required_config_sections: &[],
         trust_keys: &[],
         served_op_classes: &[],
+        record_attributes: &[],
         caller_credential_refusal: None,
     };
     let kind = busbar_kernel::store::plane_view::plane_owned_kind(decl.key, "note").unwrap();
