@@ -1106,10 +1106,38 @@ pub fn instance_acceptances(cfg: &super::RootCfg) -> Vec<Announced> {
         .collect()
 }
 
+impl Announced {
+    /// `<kind>:<instance>`: which instance's acceptance this is, whatever it accepts.
+    #[must_use]
+    pub fn instance_key(&self) -> &str {
+        self.resource
+            .split_once(":accept=")
+            .map_or(self.resource.as_str(), |(key, _)| key)
+    }
+}
+
+/// The `<kind>:<instance>` of every acceptance the last generation build of this process announced.
+static IN_FORCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// The `<kind>:<instance>` keys of `previous` (the acceptances in force at the last generation build) that
+/// `now` no longer carries: each was removed by the configuration `now` was built from, in key order.
+#[must_use]
+pub fn removed_acceptances(previous: &BTreeSet<String>, now: &[Announced]) -> Vec<String> {
+    let kept: BTreeSet<&str> = now.iter().map(Announced::instance_key).collect();
+    previous
+        .iter()
+        .filter(|key| !kept.contains(key.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// A generation build (every boot and every kept reload): each [`instance_acceptances`] row is logged as its
-/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is.
+/// BUSBAR-3162 line and audited as `config.insecure_transport_accepted`, as a plane seat's acceptance is; an
+/// acceptance the last build carried and this one does not is audited `config.insecure_transport_removed`
+/// (resource `<kind>:<instance>`, TRANSPORT-SECURITY-POLICY §4 "Visibility").
 pub fn announce_instances(cfg: &super::RootCfg) {
-    for one in instance_acceptances(cfg) {
+    let rows = instance_acceptances(cfg);
+    for one in &rows {
         tracing::warn!("{}", one.line);
         crate::audit_ring::AUDIT.record_by(
             super::listener_acceptance::INSECURE_ACCEPTED,
@@ -1118,6 +1146,22 @@ pub fn announce_instances(cfg: &super::RootCfg) {
             "system",
         );
     }
+    let mut in_force = IN_FORCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for key in removed_acceptances(&in_force, &rows) {
+        tracing::info!("{key}: its insecure_transport acceptance was removed");
+        crate::audit_ring::AUDIT.record_by(
+            super::listener_acceptance::INSECURE_REMOVED,
+            &key,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    *in_force = rows
+        .iter()
+        .map(|one| one.instance_key().to_owned())
+        .collect();
 }
 
 /// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook

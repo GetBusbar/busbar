@@ -9,7 +9,7 @@ use busbar_contract::plugin::Kind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub const NO_WRITABLE_OVERLAY_MSG: &str = "config mutation refused: this busbar has no writable Store-backed config overlay; edit config.yaml and reload a locked deployment";
+pub const NO_WRITABLE_OVERLAY_MSG: &str = "config mutation refused: this busbar has no writable Store-backed config overlay (the config is locked, or it names no `store:`); edit config.yaml and reload";
 
 /// A restart-only admin edit is admitted only when the restart that applies it can still read it.
 /// On a Store whose durability is `Ephemeral` the restart that would apply `restart` is the same
