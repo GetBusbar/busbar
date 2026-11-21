@@ -74,6 +74,7 @@ pub const REASONS: &[ReasonRow] = &[
     row!("stale_if_match", "version_conflict", 409),
     row!("archive_changed", "conflict", 409),
     row!("malformed_if_match", "invalid_request", 400),
+    row!("malformed_idempotency_key", "invalid_request", 400),
     row!("unknown_resource", "not_found", 404),
     row!("malformed_body", "invalid_request", 400),
     row!("invalid_tree", "invalid_request", 400),
