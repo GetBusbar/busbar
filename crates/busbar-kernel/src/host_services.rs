@@ -13,8 +13,7 @@ use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::{
-    merge_list, Caller, CredentialRead, DiskDest, HookAsk, Later, NestAsk, Ran, Reading,
-    RecordsList, Stored,
+    merge_list, Caller, CredentialRead, DiskDest, Later, NestAsk, Ran, Reading, RecordsList, Stored,
 };
 
 #[path = "host_observations.rs"]
@@ -41,7 +40,6 @@ mod invocation_context_tests;
 use crate::host_records::{
     record_key, Acked, Owed as WriteOwed, PendingRecords, RecordRows, Write, WriteBehind,
 };
-use crate::host_units::StageAnswer;
 use crate::host_work::{
     owner_of, parse_reference, reference_text, refusal as work_refusal, Owner, Work, WorkBook,
     WorkBounds, WORK_SCHEMA,
@@ -1734,6 +1732,18 @@ impl KernelServices {
     #[must_use]
     pub fn with_mono_clock(mut self, mono_ns: MonoNs) -> Self {
         self.mono_ns = Some(mono_ns);
+        self
+    }
+
+    /// ONE TRUST BOOK ACROSS GENERATIONS (A2T-RELOAD; DECISIONS-LOG TRUST-BOOT): this kernel judges and decides in
+    /// `serving`'s own book, never in a fresh one. A reload's kernel built over it re-admits its plane instances,
+    /// when it is published (TRUST-RELOAD-STAGE: [`crate::trust::plane_book::CoreTrustBook::stage`], committed by
+    /// the publishing swap), into the book the admin trust verbs decide in (the admission keeps a
+    /// same-pin counterparty's state and never undoes a decision made while it reads), so no window exists in
+    /// which a decision lands in a book the serving generation does not read.
+    #[must_use]
+    pub fn sharing_trust_book(mut self, serving: &KernelServices) -> Self {
+        self.trust = Arc::clone(&serving.trust);
         self
     }
 
@@ -4059,62 +4069,6 @@ impl KernelServices {
         )
     }
 
-    /// `content.scan`: pass `content` through the gates the unit `unit` binds.
-    pub fn content_scan(
-        &self,
-        caller: &Caller,
-        unit: Option<u64>,
-        content: &[u8],
-        later: Later,
-    ) -> Ran {
-        let stage = match self.stage_of(caller, unit) {
-            Ok(stage) => stage,
-            Err(refused) => return Ran::Now(refused),
-        };
-        let content = content.to_vec();
-        stage.scan(
-            content,
-            Box::new(move |answer| {
-                later(match answer {
-                    StageAnswer::Pass => Stored::ready(svc::CONTENT_PASS),
-                    StageAnswer::Stop { .. } => Stored::ready(svc::CONTENT_BLOCK),
-
-                    StageAnswer::Rewrote { .. } => failed(STAGE_ANSWERED_AMISS),
-                    StageAnswer::Failed(why) => failed(why),
-                });
-            }),
-        );
-        Ran::Later
-    }
-
-    /// `hook.call`: run `ask` over the hook stage the unit `unit` binds.
-    pub fn hook_call(&self, caller: &Caller, unit: Option<u64>, ask: HookAsk, later: Later) -> Ran {
-        let stage = match self.stage_of(caller, unit) {
-            Ok(stage) => stage,
-            Err(refused) => return Ran::Now(refused),
-        };
-        stage.call(
-            ask,
-            Box::new(move |answer| {
-                later(match answer {
-                    StageAnswer::Pass => Stored::ready(0),
-                    StageAnswer::Rewrote { index, rewrite } => Stored {
-                        bytes: rewrite,
-                        spans: Vec::new(),
-                        ..Stored::ready(1 + u64::from(index))
-                    },
-                    StageAnswer::Stop { status, words } => Stored {
-                        bytes: words.into_bytes(),
-                        spans: Vec::new(),
-                        ..Stored::ready(u64::from(status))
-                    },
-                    StageAnswer::Failed(why) => failed(why),
-                });
-            }),
-        );
-        Ran::Later
-    }
-
     /// `snapshot.read`: the host's metric families of `scope`.
     pub fn snapshot_read(&self, _caller: &Caller, scope: u32, later: Later) -> Ran {
         // Capture the crossing's owned authorization before moving onto an async task.
@@ -4123,37 +4077,6 @@ impl KernelServices {
             return Ran::Now(Stored::refused(NO_POOL));
         };
         submit_async(pool, later, async move { read.await.stored() })
-    }
-}
-
-pub(crate) const STAGE_NO_UNIT: &str = "the crossing serves no unit in flight";
-
-pub(crate) const STAGE_NOT_BOUND: &str = "the unit's hook stage is not bound yet";
-
-pub(crate) const STAGE_NOT_YOURS: &str = "the unit runs on another instance";
-
-pub(crate) const STAGE_ANSWERED_AMISS: &str = "the hook stage answered outside the service's shape";
-
-impl KernelServices {
-    fn stage_of(
-        &self,
-        caller: &Caller,
-        unit: Option<u64>,
-    ) -> Result<Arc<dyn crate::host_units::UnitHookStage>, Stored> {
-        if self.facts(caller).is_none() {
-            return Err(Stored::refused(NOT_ADMITTED));
-        }
-        let Some(unit) = unit.filter(|u| self.units.get(*u).is_some()) else {
-            return Err(Stored::refused(STAGE_NO_UNIT));
-        };
-        let stage = self
-            .units
-            .stage(unit)
-            .ok_or_else(|| Stored::refused(STAGE_NOT_BOUND))?;
-        if stage.instance() != caller.namespace().as_ref() {
-            return Err(Stored::refused(STAGE_NOT_YOURS));
-        }
-        Ok(stage)
     }
 }
 

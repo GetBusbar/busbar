@@ -307,6 +307,25 @@ fn key_err(who: KeyAudit<'_>, e: &AdminError, cond: Cond) -> Response {
     crate::v1::json::err_json_cond(e, cond)
 }
 
+/// A mint's group auto-provision refusal. A `parent` no group of the tree answers is the declared
+/// `invalid_tree`; any other refusal keeps its own reason.
+fn mint_group_refusal(
+    current: &busbar_kernel::state::App,
+    parent: Option<&str>,
+    error: busbar_kernel::config::transaction::TxnError,
+) -> AdminError {
+    use busbar_kernel::governance::group_provision::MAX_GROUP_NAME_LEN;
+    let error = AdminError::from(error);
+    let dangling = parent.is_some_and(|parent| {
+        parent.len() <= MAX_GROUP_NAME_LEN && current.cost.group_named(parent).is_none()
+    });
+    if dangling && matches!(error, AdminError::Validation(_)) {
+        error.declared(Cond::InvalidTree)
+    } else {
+        error
+    }
+}
+
 fn record_key_refusal(who: KeyAudit<'_>) {
     if let KeyAudit::Mutation {
         verb,
@@ -701,10 +720,10 @@ impl KeyFilter {
             && self
                 .expires_before
                 .is_none_or(|before| k.expires_at.is_some_and(|at| at < before))
-            && self
-                .grant
-                .as_ref()
-                .is_none_or(|(kind, value)| k.scope_allowed(kind, value))
+            && self.grant.as_ref().is_none_or(|(kind, value)| {
+                // Listed exactly when the one Approve judgement says the key reaches it.
+                busbar_kernel::plane_grants::grant::Grants::of(k).permits(kind, value)
+            })
             && self.admin.is_none_or(|want| k.admin.is_some() == want)
             && self
                 .minted_via
@@ -772,6 +791,31 @@ fn join_error(op: &str, e: &tokio::task::JoinError) -> Response {
 }
 
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+
+/// The mint's or rotate's `Idempotency-Key`, judged by THE ONE predicate
+/// ([`crate::valid_idempotency_key`]) before anything is done. A header that is present but
+/// malformed (empty, not ASCII, outside the alphabet or over 128) is refused: ignoring it would
+/// run the credential effect unbound, so the caller's retry would mint or rotate a second time.
+#[allow(clippy::result_large_err)]
+fn key_idempotency_header(
+    who: KeyAudit<'_>,
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<String>, Response> {
+    let Some(raw) = headers.get(IDEMPOTENCY_KEY_HEADER) else {
+        return Ok(None);
+    };
+    match raw.to_str() {
+        Ok(key) if crate::valid_idempotency_key(key) => Ok(Some(key.to_string())),
+        _ => Err(key_err(
+            who,
+            &AdminError::Validation(
+                "Idempotency-Key must be 1 to 128 characters of A-Z a-z 0-9 . _ : -; nothing was done"
+                    .into(),
+            ),
+            Cond::MalformedIdempotencyKey,
+        )),
+    }
+}
 
 /// Idempotency-Key replays of a mint or rotate. The answer carries the once-shown token, so it
 /// is held only as the exact response bytes in wiped custody: eviction, replacement, expiry and
@@ -1078,11 +1122,10 @@ async fn create_key_owned(
         actor: &actor,
     };
 
-    let idem_key = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
+    let idem_key = match key_idempotency_header(who, &headers) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
 
     let idem_ckey: Option<(String, String)> = idem_key
         .as_ref()
@@ -1112,6 +1155,16 @@ async fn create_key_owned(
     let Some(gov) = &app.governance else {
         return disabled_write(who);
     };
+    // UD-09: with no `store:` a minted key would be kept nowhere past this process.
+    if gov.is_storeless() {
+        return key_err(
+            who,
+            &AdminError::Conflict(
+                busbar_kernel::persistence::unpersisted::STORELESS_REFUSAL.into(),
+            ),
+            Cond::GovernanceOff,
+        );
+    }
 
     let parsed = busbar_kernel::json::parse::<Value>(&body)
         .ok()
@@ -1339,7 +1392,8 @@ async fn create_key_owned(
                     group,
                     want_parent.as_deref(),
                     &txn_actor,
-                )?
+                )
+                .map_err(|error| mint_group_refusal(current, want_parent.as_deref(), error))?
             }
             None => None,
         };
@@ -1746,14 +1800,16 @@ async fn update_key_owned(
                 "governance is not enabled on this server; enable `governance:` in config.yaml to \
                  manage virtual keys"
                     .into(),
-            ));
+            )
+            .declared(Cond::GovernanceOff));
         };
         if let Some(Some(group)) = req.group.as_ref() {
             if !current.groups_registry.contains_key(group.as_str()) {
                 return Err(AdminError::Validation(format!(
                     "group '{group}' does not exist in the top-level groups block; configure it \
                      first (e.g. {group}: {{ limits: [ {{ budget: 0, per: month }} ] }})"
-                )));
+                ))
+                .declared(Cond::RebindTargetMissing));
             }
         }
         let UpdateKeyReq {
@@ -2114,11 +2170,15 @@ async fn rotate_key_owned(
         return resp;
     }
 
-    let idem_ckey: Option<(String, String)> = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-        .map(|k| (actor.clone(), crate::idempotency::rotate_replay_key(&id, k)));
+    let idem_ckey: Option<(String, String)> = match key_idempotency_header(who, &headers) {
+        Ok(key) => key.map(|k| {
+            (
+                actor.clone(),
+                crate::idempotency::rotate_replay_key(&id, &k),
+            )
+        }),
+        Err(response) => return response,
+    };
     let fingerprint = busbar_contract::digest::sha256(&body);
     let mut idem_reservation: Option<crate::idempotency::Reservation<'_, SecureVec>> = None;
     if let Some(ref ck) = idem_ckey {
