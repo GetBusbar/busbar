@@ -2223,6 +2223,11 @@ pub(crate) mod native_listener_fixture;
 #[path = "tests/native_unit_records.rs"]
 mod native_unit_records;
 
+/// MONEY, LEDGER M-3 (PROOF-082): an uncounted native local answer is charged nothing, on the fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_local_money.rs"]
+mod native_local_money;
+
 /// MONEY, LEDGER M-1, M-2 and the ungrouped key (PROOF-081): what opens no money, on the fixture.
 #[cfg(all(test, distribution_root, unix))]
 #[path = "tests/native_opens_no_money.rs"]
