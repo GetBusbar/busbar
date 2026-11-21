@@ -14,7 +14,7 @@ BUSBAR-3408: auth.role_bindings.<provider>."<role>" was written by the migration
 
 ## What it means
 
-1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (401). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `"*": { allowed_pools: ["*"] }`: every pool, no group, no budget.
+1.5.5 admitted a principal its identity provider recognised even when no role binding granted it anything; 1.6.0 refuses such a principal (403 `insufficient_scope`). To keep a migrated deployment serving the same callers, the migration wrote a binding for them, `"*": { allowed_pools: ["*"] }`: every pool, no group, no budget.
 
 ## How to fix it
 
