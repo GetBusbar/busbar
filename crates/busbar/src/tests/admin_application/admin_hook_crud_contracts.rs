@@ -118,11 +118,16 @@ async fn test_admin_v1_register_hook_takes_effect_live() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -593,11 +598,16 @@ async fn test_admin_v1_delete_hook_takes_effect_live() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -1104,11 +1114,16 @@ async fn limit_zero_does_not_produce_a_self_referential_cursor() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
@@ -1354,11 +1369,16 @@ async fn test_admin_v1_hook_register_persists_to_overlay() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::sha256(&std::fs::read(&operator_token).unwrap()) },
     });
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     assert!(
