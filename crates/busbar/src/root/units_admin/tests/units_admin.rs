@@ -214,8 +214,24 @@ fn a_grant_that_does_not_reach_the_endpoint_is_answered_with_the_scope_it_needed
         &answer.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
+    );
+    // Owner rule 42 (RFC 6750 §3.1): the challenge and the body name the scope that would have
+    // sufficed, in the spec's words.
+    assert!(
+        answer.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("www-authenticate")
+                && value == r#"Bearer error="insufficient_scope", scope="read-only""#
+        }),
+        "the 403 carries the insufficient_scope challenge: {:?}",
+        answer.headers
+    );
+    let envelope: json::Value = json::parse_value(&answer.body).expect("the envelope is JSON");
+    assert_eq!(
+        envelope["error"]["details"]["required_scope"].as_str(),
+        Some("read-only"),
+        "{envelope}"
     );
 }
 
@@ -254,6 +270,7 @@ async fn a_body_the_wrap_will_not_read_is_refused_rather_than_emptied() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         4,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             units
@@ -548,7 +565,7 @@ async fn a_verb_the_allow_list_does_not_name_is_refused_with_the_scope_answer() 
         &refused.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
     );
     let mut mutation = a_request();
@@ -919,7 +936,7 @@ async fn a_caller_the_door_identifies_as_somebody_else_is_answered_with_the_scop
         &refused.body,
         "BUSBAR-8104",
         "forbidden",
-        "scope_insufficient",
+        "insufficient_scope",
         "insufficient scope: this endpoint requires `read-only`",
     );
 }
@@ -1130,10 +1147,12 @@ async fn one_admin_unit_seals_exactly_one_entry_on_the_one_ring_and_a_read_seals
         settings.is_object(),
         "the actual Store settings are an object"
     );
+    let operator = crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(
         &json::json!({
             "providers": {},
-            "auth": {"chain": []},
+            "auth": {"chain": [], "admin_auth": [operator]},
+            "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256}}},
             "store": {"module": module, "settings": settings},
             "advanced": {},
         }),
@@ -1765,11 +1784,13 @@ async fn answer_over_counts(
         &crate::root::boot::axis_test_grammar(),
     )
     .expect("the actual wire provider has its catalog declaration");
+    let operator = crate::root::test_plugins::bind_operator();
     let deploy = busbar_kernel::config::deploy_from_deserializer(&json::json!({
         "providers": {"wire": {"protocol": dialect, "base_url": "http://127.0.0.1:9", "api_key": "none"}},
         // ROOT-TERM-CUT: the model and its card are the llm plane's own, in its block (term `pools`).
         "pools": {"models": {"m": {"provider": "wire"}}, "rate_card": one_lane_plane_card()},
-        "auth": {"chain": []},
+        "auth": {"chain": [], "admin_auth": [operator]},
+            "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_kernel::test_hooks::operator::SETTINGS_SHA256}}},
         "store": {"module": module, "settings": settings},
         "advanced": {},
     }), &crate::root::boot::axis_test_grammar())
@@ -4529,6 +4550,7 @@ async fn a_unit_this_root_did_not_compose_is_not_sealed_as_an_admin_read() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         1024,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             let _ = kept.set(Arc::clone(&units.durability));
@@ -4598,6 +4620,7 @@ async fn a_claimed_length_is_checked_against_the_bytes_not_trusted() {
         inner,
         busbar_kernel::teller::Kernel::new(),
         4,
+        std::sync::Arc::new(busbar_core_admin::keys::KeyReplayCache::new()),
         move |dispatch| {
             units.admin.dispatch = dispatch;
             units

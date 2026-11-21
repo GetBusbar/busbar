@@ -478,6 +478,26 @@ pub(crate) fn assemble_slot(
     } else {
         prepared
     };
+    // CORE-SERVE-PRM: the protected-resource metadata of every seat bound to a resource under its
+    // public URL, as `min3_listener_plan::core_lines` declares it. Core's issuer is named for a
+    // resource one of whose credential routes is bound under a chain naming `keys`.
+    let issuer = super::resource_metadata_mount::issuer(app.public_url.as_deref());
+    let prepared = prepared.with_core_routes(|routes| {
+        super::resource_metadata_mount::mount_routes(
+            routes,
+            &dispatch.served.ports,
+            &|seat, route| {
+                chains
+                    .get(&(seat.instance.clone(), route))
+                    .is_some_and(|names| {
+                        names
+                            .iter()
+                            .any(|name| name == busbar_kernel::auth::native_chain::KEYS)
+                    })
+            },
+            issuer.as_deref(),
+        )
+    });
     let mut actual_core: Vec<_> = prepared
         .core_lines()
         .map(|(path, method, auth)| (path.to_owned(), method, auth))
@@ -615,6 +635,35 @@ pub(crate) fn assemble_slot(
         let chain = owners
             .auth
             .data_chain(owners.epoch, target.auth_instances())?;
+        // A listing other planes declare too is sealed on this one line and lists, per declarer,
+        // the members of that declarer's walk kind: a key granted any declarer's kind passes the
+        // kind judgement here; a key granted none of them is refused 403. A declarer that cannot
+        // be found adds no kind (it can only refuse more, never admit more).
+        let listing_kinds: Arc<[Box<str>]> = dispatch
+            .listings
+            .sealed_on(&seat.instance, target.mounted().route)
+            .map(|shared| {
+                shared
+                    .declarers
+                    .iter()
+                    .skip(1)
+                    .filter_map(|(instance, route)| {
+                        seats
+                            .iter()
+                            .find(|other| &other.instance == instance)?
+                            .driver
+                            .routes()
+                            .data
+                            .iter()
+                            .find(|mounted| mounted.route == *route)?
+                            .record
+                            .scope
+                            .walk
+                            .clone()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let native = NativeDataRoute::bind(
             app,
             seat,
@@ -625,6 +674,7 @@ pub(crate) fn assemble_slot(
                 chain: Arc::new(chain),
                 keys: Arc::clone(&owners.keys),
                 routes: Arc::clone(&seat.request_routes),
+                listing_kinds,
             },
         )
         .map_err(|_| {

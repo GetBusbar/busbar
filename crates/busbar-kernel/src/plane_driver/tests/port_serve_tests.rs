@@ -745,6 +745,43 @@ fn intents_resolve_before_the_forward_is_walked() {
 }
 
 #[test]
+fn intents_a_plane_states_on_the_upstream_reply_are_resolved_before_the_reply_goes_on() {
+    use busbar_plugin_abi::plane::{FROM_UPSTREAM, P_BODY, P_END, P_HEAD};
+    let plane = forwarding();
+    // The plane reads a record before it writes the client's head (a pinned agent's trust check, say): its
+    // answer to the far end's HEAD states only the read; the head comes on the answer to the read's result.
+    *plane.pieces.lock().unwrap() = VecDeque::from([
+        vec![It::Lookup(b"card")],
+        vec![It::Respond(200)],
+        vec![It::Body(b"hi")],
+        vec![It::End],
+    ]);
+    let mut walk = Walk {
+        queue: VecDeque::from([candidate()]),
+        ..Walk::default()
+    };
+    let ran = run(&plane, Some(&mut walk), &Log::default()).unwrap();
+    let log: Vec<(u32, u32)> = plane
+        .piece_log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(from, _, flags, _)| (*from, *flags))
+        .collect();
+    assert_eq!(
+        log,
+        [
+            (FROM_UPSTREAM, P_HEAD),
+            (FROM_CORE, P_LOOKUP),
+            (FROM_UPSTREAM, P_BODY),
+            (FROM_UPSTREAM, P_END),
+        ]
+    );
+    assert_eq!(statuses(&ran.client), ["head 200", "body hi", "end"]);
+    assert_eq!(walk.served, ["m1"]);
+}
+
+#[test]
 fn an_exhausted_walk_tells_the_plane_and_serves_what_it_renders_else_cores_refusal() {
     let rendered = Plane {
         request: vec![It::Forward],
@@ -1054,6 +1091,22 @@ impl AuditSink for Rows {
 fn undeclared_session(
     end: Vec<It>,
 ) -> (Result<super::Ran, SessionError>, Vec<String>, Vec<String>) {
+    undeclared_session_of(
+        vec![
+            It::Usage("tokens", 5),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        end,
+    )
+}
+
+/// [`undeclared_session`] with the plane's request answer stated.
+fn undeclared_session_of(
+    request: Vec<It>,
+    end: Vec<It>,
+) -> (Result<super::Ran, SessionError>, Vec<String>, Vec<String>) {
     let seam = Arc::new(Laned::default());
     let rows = Arc::new(Rows::default());
     let money = PortMoney::new(
@@ -1072,12 +1125,7 @@ fn undeclared_session(
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
     let plane = Plane {
-        request: vec![
-            It::Usage("tokens", 5),
-            It::Respond(200),
-            It::Body(b"x"),
-            It::End,
-        ],
+        request,
         end,
         classes: &["tokens"],
         ..Plane::default()
@@ -1132,6 +1180,48 @@ fn usage_class_undeclared_is_refused_and_audited_once_with_the_plane_and_class()
             "finished"
         ],
         "the accepted 5 bills once; nothing of the refused report (tokens 7, images 2) is taken"
+    );
+    let sep = crate::governance::PLANE_LANE_SEP;
+    assert_eq!(
+        audited,
+        [
+            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+        ],
+        "one undeclared row naming the plane and the class, then the unread row"
+    );
+}
+
+/// NEEDS 142 (USAGE-AUDIT-GAPS): the plane's FIRST answer (`request`, before any session exists) names a
+/// class it did not declare: the same one `usage_class_undeclared` row, naming the plane and the class,
+/// then the unread row; nothing of the refused report is priced.
+#[test]
+fn usage_class_undeclared_in_the_first_answer_is_audited_once() {
+    let (ran, taken, audited) = undeclared_session_of(
+        vec![
+            It::Usage("tokens", 5),
+            It::Usage("images", 2),
+            It::Respond(200),
+            It::Body(b"x"),
+            It::End,
+        ],
+        vec![],
+    );
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::Violation(
+                crate::plane_driver::port_session::Violation::Usage(
+                    crate::plane_driver::usage::UsageInvalid::Class
+                )
+            ))
+        ),
+        "the undeclared class refused the first answer: {ran:?}"
+    );
+    assert_eq!(
+        taken,
+        ["unread Unpriced"],
+        "nothing of the first answer is priced"
     );
     let sep = crate::governance::PLANE_LANE_SEP;
     assert_eq!(
@@ -1672,6 +1762,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
         fallbacks: Vec::new(),
         strategy: Some(Arc::from("cheapest")),
         child_dispatch: None,
+        meter: Default::default(),
     });
     let base = fixture.selected.clone();
     let context = fixture.context.clone();

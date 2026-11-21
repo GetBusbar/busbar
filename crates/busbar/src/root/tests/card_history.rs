@@ -10,6 +10,9 @@ fn card(input: f64, fee: i64) -> CardFields {
             RateEntryCfg {
                 input_utok: input,
                 output_utok: input * 2.0,
+                // The journal form carries the cache-write price resolved (an unstated one bills as input),
+                // so the fixture states it as the migration reads it back.
+                cache_write_utok: Some(input),
                 ..RateEntryCfg::default()
             },
         )])),

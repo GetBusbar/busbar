@@ -184,6 +184,7 @@ fn inventory_fixture() -> (PortDriver, Arc<InventoryPlane>, InventoryInputs) {
         resource: None,
         name: "shared".into(),
         allow_private: false,
+        insecure_transport: None,
         url: Some("https://example.invalid/".into()),
         command: None,
         tls: UpstreamTls {

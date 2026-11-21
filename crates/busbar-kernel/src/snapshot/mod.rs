@@ -193,6 +193,15 @@ pub const ROUTE_POLICY_REJECTIONS_TOTAL: &str = "busbar_route_policy_rejections_
 
 pub const HOOK_PROJECT_OVER_CAP_TOTAL: &str = "busbar_hook_project_over_cap_total";
 
+/// Calls made to a hook (every attempt, fallbacks included), by hook name and call point.
+pub const HOOK_CALLS_TOTAL: &str = "busbar_hook_calls_total";
+
+/// Hook calls that produced no answer, by hook name, call point and reason.
+pub const HOOK_CALL_FAILURES_TOTAL: &str = "busbar_hook_call_failures_total";
+
+/// How long a hook call took, in seconds, by hook name and call point.
+pub const HOOK_CALL_DURATION_SECONDS: &str = "busbar_hook_call_duration_seconds";
+
 pub const BILLING_TRUNCATED_TOTAL: &str = "busbar_billing_truncated_total";
 
 pub const PLUGIN_OBSERVATIONS_DROPPED_TOTAL: &str = "busbar_plugin_observations_dropped_total";

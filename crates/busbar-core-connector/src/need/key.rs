@@ -62,6 +62,9 @@ pub struct Pooled<V> {
     pub conn: V,
     /// The ALPN negotiated when it was dialled or upgraded (empty when none).
     pub alpn: Box<str>,
+    /// The guard publication generation its dial was judged under (`crate::guard::generation`): a conn
+    /// judged before a later `Guard::publish` is never lent again (C-POOL-STATE, C-POOL-WARM).
+    pub judged_under: u64,
 }
 
 /// The pool, generic over its hasher (the binary uses [`RandomState`]; a test may pin a constant
