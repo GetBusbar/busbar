@@ -316,9 +316,9 @@ pub const DEST_REFUSE_PRIVATE: u32 = 2;
 pub const DEST_EXPLAIN: u32 = 4;
 /// [`DestJudgeIn::flags`] (appended in 1.6.0): judge only THE PLAINTEXT RULE for `dest`, the
 /// destination a plugin is about to reach WITHOUT TLS (a `postgres://` URL with
-/// `sslmode=disable`, a `redis://` URL, an `ldap://` URL without StartTLS): [`DEST_ALLOWED`] when
-/// it is loopback (a loopback literal or `localhost`) or an exact `advanced.tls.destinations` entry
-/// admits plaintext to it, else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
+/// `sslmode=disable`, a `redis://` URL, an `ldap://` URL without StartTLS): [`DEST_ALLOWED`] only
+/// when an exact `advanced.tls.destinations` entry admits plaintext to that host or IP (no loopback
+/// address or name is exempt), else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
 /// destination itself is judged again at the dial. A plugin refuses its setting on
 /// [`DEST_PLAINTEXT`] (a dial that went ahead would be refused, BUSBAR-5051 verdict `plaintext`).
 /// A host from before this flag answers FAULT (an unknown flag bit), so a plugin that needs the
