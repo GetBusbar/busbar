@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+self.accrue_count_targets(&targets[..], model, era, units, now, false, meter)// SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
@@ -468,6 +468,26 @@ impl GovState {
         now: u64,
         era: RawRateEra,
     ) -> Result<(), CountError> {
+        self.record_counts_served_metered(cost, key, chain, pool, model, units, now, era, || {
+            self.meter_classes(key, model, provider, units, era, now)
+        })
+    }
+
+    /// The enforcement accrual of [`Self::record_counts_served_on`], with the metering step left to
+    /// the caller: the request path meters the served classes; a test that seeds the ledger itself
+    /// accrues the enforcement book only.
+    pub(crate) fn record_counts_served_metered(
+        &self,
+        cost: &crate::cost::CostModel,
+        key: &VirtualKey,
+        chain: Option<&crate::cost::ChainPlan>,
+        pool: &str,
+        model: &str,
+        units: &std::collections::BTreeMap<String, Count>,
+        now: u64,
+        era: RawRateEra,
+        meter: impl FnOnce() -> Result<(), CountError>,
+    ) -> Result<(), CountError> {
         if units.values().all(|v| v.is_zero()) {
             return Ok(());
         }
@@ -499,9 +519,7 @@ impl GovState {
                 });
             }
         }
-        self.accrue_count_targets(&targets[..], model, era, units, now, false, || {
-            self.meter_classes(key, model, provider, units, era, now)
-        })
+        self.accrue_count_targets(&targets[..], model, era, units, now, false, meter)
     }
 
     fn meter_classes(
