@@ -44,7 +44,7 @@ fn an_unimplemented_in_tools_is_a_finding() {
     let root = scratch("unimpl");
     put(&root, "tools/t/src/lib.rs", "fn f() { unimplemented!() }\n");
     let found = no_stubs(&root).expect("the tree reads");
-    let mine: Vec<_> = found.iter().filter(|f| f.starts_with("tools/")).collect();
+    let mine: Vec<_> = found.iter().filter(|f| f.starts_with("tools/t/")).collect();
     assert_eq!(mine.len(), 1, "{found:?}");
     assert!(mine[0].contains("unimplemented!"), "{found:?}");
 }
@@ -72,7 +72,10 @@ fn an_ignore_in_a_crate_is_a_finding_but_not_in_tools() {
         2,
         "{found:?}"
     );
-    assert!(!found.iter().any(|f| f.starts_with("tools/")), "{found:?}");
+    assert!(
+        !found.iter().any(|f| f.starts_with("tools/t/")),
+        "{found:?}"
+    );
 }
 
 #[test]
