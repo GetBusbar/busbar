@@ -167,23 +167,23 @@ impl GovState {
         // The unit's pool may be qualified by its plane or not: cover the larger of the two fees.
         let fee = cost.request_fee_on(plane).max(cost.request_fee_on(""));
         // The capped buckets are read straight off the cost model's chain: their ids are the
-        // model's, borrowed for the whole top-up, never copied for it.
+        // model's, borrowed for the whole top-up, never copied for it. The walk is a plain slice
+        // loop: no closure-typed iterator is held across the awaits below, so the future stays
+        // `Send` for every caller's lifetimes.
         let Ok(chain) = cost.chain_carried(key, None) else {
             return;
         };
-        let mut targets = chain
-            .iter()
-            .filter_map(|bucket| {
-                caps_of(bucket).map(|caps| (bucket.bucket_id, bucket.window, caps))
-            })
-            .peekable();
-        if targets.peek().is_none() {
+        if chain.iter().all(|bucket| caps_of(bucket).is_none()) {
             return;
         }
         let _claiming = self.fleet.claiming.lock().await;
         let ledger = FleetCapStore::new(self.core.clone());
-        for (bucket_id, period, caps) in targets {
-            let window = budget_window(period, now);
+        for bucket in chain.iter() {
+            let Some(caps) = caps_of(bucket) else {
+                continue;
+            };
+            let bucket_id = bucket.bucket_id;
+            let window = budget_window(bucket.window, now);
             let current = {
                 let cells = self.budget.read(bucket_id);
                 figures(&caps, cells.get(bucket_id), window, cost)
