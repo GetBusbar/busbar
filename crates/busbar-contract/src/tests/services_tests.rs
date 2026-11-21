@@ -102,16 +102,12 @@ fn door_hook_services_are_gone() {
 }
 
 #[test]
-fn host_slots_keep_their_layout_with_two_retired_always_null_slots() {
-    use crate::abi::host::service::{op, HostSlots, SERVICES};
-    use core::mem::{offset_of, size_of};
-    // Retiring ops 15 and 16 changes no offset: the slots stay, always NULL, and the ids are
-    // never reused. 8 header bytes, then one 8-byte slot per op.
+fn retired_door_hook_op_ids_stay_reserved() {
+    use crate::abi::host::service::{op, SERVICES};
+    // Retiring ops 15 and 16 renumbers nothing: the ids are never reused. (The old table struct
+    // is gone with the old door; the op numbers are what remains of the layout.)
     assert_eq!(SERVICES, 44);
-    assert_eq!(offset_of!(HostSlots, verify_store), 8 + 14 * 8);
-    assert_eq!(offset_of!(HostSlots, _retired_15), 8 + 15 * 8);
-    assert_eq!(offset_of!(HostSlots, _retired_16), 8 + 16 * 8);
-    assert_eq!(offset_of!(HostSlots, random_fill), 144);
+    assert_eq!(op::VERIFY_STORE, 14);
     assert_eq!(op::RANDOM_FILL, 17);
-    assert_eq!(size_of::<HostSlots>(), 8 + 44 * 8);
+    assert_eq!(op::MIGRATE_ADMIT, 43);
 }
