@@ -759,8 +759,9 @@ pub fn llm_with(
     gate: Option<&Scripted>,
     block: &str,
 ) -> Deployment {
-    let deployment = Deployment::new(tag).provider("mock", "openai", &upstream.url(""));
-    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n";
+    let deployment = Deployment::new(tag).keyless_provider("mock", "openai", &upstream.url(""));
+    let models = "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+         insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
     match gate {
         None => deployment.section(&format!(
             "{models}  e2e:\n    members:\n      - {{ model: test-model }}\n{block}"
