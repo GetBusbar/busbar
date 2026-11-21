@@ -25,7 +25,9 @@
 //! count: `open` answers a canonical CONFIG beside INSTANCE whose `pad` member is that many bytes) and
 //! `deployment` (`check` and `open` record what `Host::deployment_id` answered, as `check.deployment` and
 //! `open.deployment`: the 16 bytes, or nothing for None). [`threads`] names the thread each `describe`, `open`
-//! and `close` ran on; [`on_close`] runs a test's hook inside one instance's `close`.
+//! and `close` ran on; [`on_close`] runs a test's hook inside one instance's `close`. `crypto` (C-CRYPTO-AWAIT,
+//! C-ENTRY-GUARD): `open` calls `random` and `crypto` in its first poll and, after a Need, in its resumed poll,
+//! recording what they answered and where each step's first arena output sat (`crypto_polls`).
 //!
 //! [`ParkNeeds`] and [`registry`] are the doubles the cancel arms open these images over; [`trace`] is the
 //! ordered record of what they, the held `open` futures and a test's pool observer saw.
@@ -39,7 +41,7 @@ use busbar_contract::json::{self as facade, JsonValueTrait};
 use busbar_plugin_abi::fail::failed::F_UPSTREAM;
 use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
 use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{level, Host, HostExt};
+use busbar_plugin_abi::host::{level, CryptoErr, Hash, Host, HostExt};
 use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
 use busbar_plugin_abi::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
@@ -222,6 +224,7 @@ struct Cfg {
     close_log: bool,
     settle_pad: usize,
     deployment: bool,
+    crypto: bool,
 }
 
 impl Cfg {
@@ -258,6 +261,7 @@ impl Cfg {
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(0),
             deployment: flag("deployment"),
+            crypto: flag("crypto"),
         })
     }
 }
@@ -312,6 +316,76 @@ fn deployment_seen(h: &Host) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// The SECRET handle a `crypto` open NEEDs between its two polls: no fixture Needs answers it with a value, so
+/// it comes back DENIED on the next step (the probe goes on without it).
+pub const CRYPTO_NEED: u32 = 2;
+
+/// C-CRYPTO-AWAIT, C-ENTRY-GUARD (the `crypto` member): `random` and `crypto` in the open's first poll and,
+/// after a Need, in its resumed poll (SCRAM's shape: a nonce, then PBKDF2 and HMAC over the salted password).
+/// Each step records where its first arena output sat (`crypto.base.open`, `crypto.base.resume`: the address, 8
+/// bytes LE) and a 24-byte nonce (`crypto.nonce.open`, `crypto.nonce.resume`); the resumed poll records
+/// `crypto.pbkdf2` (PBKDF2-HMAC-SHA256 of "password"/"salt", 1 iteration), `crypto.hmac` (RFC 4231 case 2) and
+/// `crypto.aead_open` (an AEAD seal then open of "plain text"). A failed call is recorded as `crypto.failed`.
+async fn crypto_polls(h: &'static Host, tag: &str) {
+    crypto_step(h, tag, "crypto.base.open", "crypto.nonce.open");
+    let _ = need::secret(SecretHandle(CRYPTO_NEED)).await;
+    crypto_step(h, tag, "crypto.base.resume", "crypto.nonce.resume");
+    let failed = |what: &str, error: CryptoErr| {
+        note(
+            tag,
+            "crypto.failed",
+            format!("{what}: {error:?}").as_bytes(),
+        );
+    };
+    match h.pbkdf2_sha256(b"password", b"salt", 1) {
+        Ok(derived) => note(tag, "crypto.pbkdf2", derived.as_slice()),
+        Err(error) => failed("pbkdf2_sha256", error),
+    }
+    match h.hmac(Hash::Sha256, b"Jefe", b"what do ya want for nothing?") {
+        Ok(mac) => note(tag, "crypto.hmac", mac.as_slice()),
+        Err(error) => failed("hmac", error),
+    }
+    let key = [3_u8; 32];
+    let opened = h.aead_seal(&key, b"", b"plain text").and_then(|sealed| {
+        let (nonce, body) = sealed.split_at(12);
+        let nonce: [u8; 12] = nonce.try_into().map_err(|_| CryptoErr::Invalid)?;
+        h.aead_open(&key, &nonce, b"", body)
+    });
+    match opened {
+        Ok(plain) => note(tag, "crypto.aead_open", &plain),
+        Err(error) => failed("aead_seal/aead_open", error),
+    }
+}
+
+/// One step's first arena output (a raw 16-byte `random`, its address recorded as `base`), then a 24-byte nonce
+/// through the safe layer (recorded as `nonce`).
+fn crypto_step(h: &'static Host, tag: &str, base: &'static str, nonce: &'static str) {
+    let first = h.fns().random.map(|random| {
+        h.scoped(|ctx| {
+            let ret = random(ctx, 16);
+            (ret.status, ret.out.get().as_ptr().addr())
+        })
+    });
+    match first {
+        Some((busbar_plugin_abi::host::crypto_status::OK, at)) => {
+            note(tag, base, &(at as u64).to_le_bytes());
+        }
+        other => note(
+            tag,
+            "crypto.failed",
+            format!("{base}: {other:?}").as_bytes(),
+        ),
+    }
+    match h.random::<24>() {
+        Ok(bytes) => note(tag, nonce, &bytes),
+        Err(error) => note(
+            tag,
+            "crypto.failed",
+            format!("{nonce}: {error:?}").as_bytes(),
+        ),
+    }
+}
+
 /// The reference's settings object: the request is one CONFIG record whose body is the object (IF §8.2).
 fn settings(bytes: &[u8]) -> &[u8] {
     Records::new(bytes)
@@ -358,6 +432,9 @@ impl Probe {
         ran(&cfg.tag, "open");
         if cfg.deployment {
             note(&cfg.tag, "open.deployment", &deployment_seen(h));
+        }
+        if cfg.crypto {
+            crypto_polls(h, &cfg.tag).await;
         }
         let mut password = String::new();
         if cfg.panic == "open" {
@@ -722,16 +799,29 @@ impl core::future::Future for Park {
 
 /// A registry over `needs`, the real `HOST` and a [`MemBinder`], with `max_steps` as its step cap and every image
 /// of `plugins` admitted, in order.
-pub fn registry<N: Needs>(_needs: Arc<N>, max_steps: u32, plugins: &[&'static Plugin]) -> Registry {
+pub fn registry<N: Needs>(needs: Arc<N>, max_steps: u32, plugins: &[&'static Plugin]) -> Registry {
+    registry_with(
+        needs,
+        Ceilings {
+            max_steps,
+            ..Ceilings::DEFAULT
+        },
+        plugins,
+    )
+}
+
+/// [`registry`] with every ceiling the caller's (C-ENTRY-GUARD's 16 MiB `max_out`).
+pub fn registry_with<N: Needs>(
+    _needs: Arc<N>,
+    ceilings: Ceilings,
+    plugins: &[&'static Plugin],
+) -> Registry {
     let binder: Arc<dyn ConfigBinder> = Arc::new(MemBinder::new());
     let process = crate::process_resources();
     let mut images = busbar_plugin_loader::instance::ImagesBuilder::new(
         &HOST,
         Arc::clone(process.slots()),
-        Ceilings {
-            max_steps,
-            ..Ceilings::DEFAULT
-        },
+        ceilings,
     );
     for plugin in plugins {
         let admitted = admit_header(plugin).unwrap_or_else(|r| panic!("admit: {r:?}"));
