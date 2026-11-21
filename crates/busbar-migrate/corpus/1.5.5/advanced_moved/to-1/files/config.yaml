@@ -1,0 +1,28 @@
+# 1.5.5: the advanced block a tuned fleet node carried, and the launcher's environment.
+config_version: 1
+listen: "127.0.0.1:8080"
+identity-providers:
+  admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
+auth:
+  chain: [keys]
+  signing_key: { file: /var/lib/busbar/signing.key }
+  admin_auth: [admin-tokens]
+providers:
+  anthropic:
+    api_key: { env: ANTHROPIC_KEY }
+models:
+  claude:
+    provider: anthropic
+pools:
+  default:
+    members:
+      - model: claude
+store: { module: memory }
+advanced:
+  upstream_http1_only: false
+  upstream_h2_prior_knowledge: true     # the upstreams speak h2c
+  rate_sweep_interval: 256
+  usage_flush_interval_ms: 100
+  response_headers:
+    server_timing: true
+    route_policy: true
