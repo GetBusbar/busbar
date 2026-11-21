@@ -36,7 +36,15 @@ struct Fetch {
     urls: Mutex<Vec<String>>,
 }
 
-impl PlaneFetch for Fetch {
+impl Fetch {
+    /// This double as the [`PlaneFetch`] the sink rides.
+    fn plane_fetch(self: Arc<Self>) -> PlaneFetch {
+        PlaneFetch::new(move |who, request| {
+            let me = Arc::clone(&self);
+            Box::pin(async move { me.fetch(who, request).await })
+        })
+    }
+
     fn fetch<'a>(
         &'a self,
         _who: &'a Caller<'_>,
@@ -112,7 +120,7 @@ async fn started(
     let worker = tokio::spawn(worker::run(
         Arc::clone(&queue),
         who.clone(),
-        ConnectorPushSink::new(fetch),
+        ConnectorPushSink::new(Arc::new(fetch.plane_fetch())),
         policy,
         None,
     ));
@@ -266,7 +274,7 @@ async fn push_delivery_a_push_queued_before_the_worker_started_is_delivered() {
     let worker = tokio::spawn(worker::run(
         Arc::clone(&queue),
         who.clone(),
-        ConnectorPushSink::new(Arc::clone(&fetch) as Arc<dyn PlaneFetch>),
+        ConnectorPushSink::new(Arc::new(Arc::clone(&fetch).plane_fetch())),
         policy,
         None,
     ));
