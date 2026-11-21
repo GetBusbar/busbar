@@ -776,7 +776,9 @@ pub fn llm_with(
 }
 
 /// The `hooks:` definition of the gate `gate`, decided by the far end at `target`. A gate that
-/// cannot be asked refuses (`on_error: reject`), so an unasked gate never passes for an allow.
+/// cannot be asked refuses (`on_error: reject`), so an unasked gate never passes for an allow. Its
+/// reject message is shown to the caller (`expose_message: true`), so a test can tell the gate's own
+/// refusal from any other policy refusal.
 pub fn gate_hook(target: &Scripted) -> String {
     gate_hook_granted(target, "    prompt: ro\n")
 }
@@ -793,7 +795,8 @@ pub fn unprompted_gate_hook(target: &Scripted) -> String {
 fn gate_hook_granted(target: &Scripted, grants: &str) -> String {
     format!(
         "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n{grants}    \
-         timeout_ms: 2000\n    on_error: reject\n    settings: {{ url: \"{}\" }}\n    \
+         timeout_ms: 2000\n    on_error: reject\n    expose_message: true\n    \
+         settings: {{ url: \"{}\" }}\n    \
          insecure_transport: {{ accept: plaintext, reason: \"loopback test gate\" }}\n",
         target.url("/decide")
     )
