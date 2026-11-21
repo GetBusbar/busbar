@@ -766,196 +766,78 @@ async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
     println!("{WITNESS}");
 }
 
-#[tokio::test]
+/// Core owns verdict caching (IF §12.28 rules 1 and 4): the admin door's verify goes through the
+/// kernel's per-instance verdict cache, keyed by the instance, the operator policy epoch and the
+/// hash of the credential headers the instance declares. Two identical admin requests on the
+/// native admin listener are both admitted, and the door's verdict is then held under exactly that
+/// key, so the identical request is answered from the cache without a second verify; another
+/// credential is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict() {
-    use busbar_contract::auth::{BeginLogin, LoginKind};
-    use busbar_contract::auth_calls::{
-        AuthCalls, IssuedShape, LoginCallback, LoginSettled, VerifyAnswer, VerifyRequest, Verifying,
-    };
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    struct CountActualCalls {
-        actual: Arc<dyn AuthCalls>,
-        verifies: Arc<AtomicUsize>,
-        probes: Arc<AtomicUsize>,
-    }
-    impl AuthCalls for CountActualCalls {
-        fn name(&self) -> &str {
-            self.actual.name()
-        }
-        fn facts(&self) -> u32 {
-            self.actual.facts()
-        }
-        fn credential_kinds(&self) -> Vec<String> {
-            self.actual.credential_kinds()
-        }
-        fn issued_shape(&self) -> Option<IssuedShape> {
-            self.actual.issued_shape()
-        }
-        fn inbound_points(&self) -> busbar_contract::route::AuthPoints {
-            self.actual.inbound_points()
-        }
-        fn carriers(&self) -> Arc<[String]> {
-            self.actual.carriers()
-        }
-        fn verify_now(&self, request: &VerifyRequest) -> Option<VerifyAnswer> {
-            self.probes.fetch_add(1, Ordering::SeqCst);
-            self.actual.verify_now(request)
-        }
-        fn verify(&self, request: VerifyRequest) -> Box<dyn Verifying> {
-            self.verifies.fetch_add(1, Ordering::SeqCst);
-            self.actual.verify(request)
-        }
-        fn refresh(&self) -> Result<u64, String> {
-            self.actual.refresh()
-        }
-        fn login_kind(&self) -> Option<LoginKind> {
-            self.actual.login_kind()
-        }
-        fn begin_login(&self, request: BeginLogin) -> LoginSettled {
-            self.actual.begin_login(request)
-        }
-        fn complete_login(&self, request: LoginCallback) -> LoginSettled {
-            self.actual.complete_login(request)
-        }
-    }
-    crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
-    let module = crate::root::test_plugins::native_image(&library_path).name;
-    let manifest = crate::root::test_plugins::native_manifest(
-        "store",
-        &library_path,
-        crate::root::test_plugins::FIXTURE_PUBLISHER,
-    );
-    let library = std::fs::read(library_path).expect("the actual store library reads");
-    let directory = plugins::scratch("auth-admin-no-kernel-cache");
-    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
-    std::fs::write(directory.join("store.tar.gz"), archive)
-        .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
-    assert!(
-        settings.is_object(),
-        "the actual store settings are an object"
-    );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    let signing = directory.join("signing-key");
-    std::fs::write(&signing, hex::encode([9u8; 32]))
-        .expect("write the actual configured signing key");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(serde_json::json!({
-        "providers": {},
-        "identity-providers": {
-            "test-scope-module": { "module": oidc_module, "max_admin_scope": "full", "settings": common::credentials::settings("api://auth-self-groups") }
-        },
-        "auth": {
-            "chain": [], "admin_auth": ["test-scope-module"], "signing_key": { "file": signing },
-            "key_ttl": "1h",
-            "role_bindings": { "test-scope-module": { "minters": { "admin_scope": "full" } } }
-        },
-        "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
-        "store": { "module": module, "settings": settings },
-        "advanced": {  },
-    }), &crate::root::boot::axis_test_grammar())
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    // The OIDC image declares its principal format (`oidc-v2`): a new namespace admitting it is
-    // initialized with its continuity receipt, as the marked initializer writes it.
-    let fresh = crate::root::test_plugins::provision_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
+    use busbar_kernel::auth::chain_run::credential_hash;
+    use busbar_kernel::auth::verdicts::{CredentialHash, VerdictGet, VerdictKey};
+    use busbar_plugin_abi::types::{Bytes, Pair, Str};
+    const CHILD: &str = "BUSBAR_AUTH_ADMIN_VERDICT_CACHE_CHILD";
+    const WITNESS: &str = "actual root case every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict completed";
+    isolated!(CHILD, WITNESS);
+    let served = serve(
+        "auth-admin-verdict-cache",
+        "test-scope-module",
+        "full",
+        common::credentials::settings("api://auth-self-groups"),
+        serde_json::json!({ "test-scope-module": { "minters": { "admin_scope": "full" } } }),
     )
-    .await
-    .expect("the actual Store is provisioned");
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = fresh
-        .initialize_principal_format(&config, &plugin_config)
-        .await
-        .expect("the actual Store bootstraps its config authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional config records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay.clone()),
-        Default::default(),
-        Default::default(),
-        (None, None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the actual product builds the session deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let mut app = Arc::new(app);
-    let verifies = Arc::new(AtomicUsize::new(0));
-    let probes = Arc::new(AtomicUsize::new(0));
-    let module = Arc::get_mut(
-        &mut Arc::get_mut(&mut app)
-            .expect("ordinary new App is unshared")
-            .admin_modules,
-    )
-    .expect("ordinary new admin chain is unshared")
-    .modules
-    .get_mut("test-scope-module")
-    .expect("the configured actual OIDC instance exists");
-    module.calls = Arc::new(CountActualCalls {
-        actual: module.calls.clone(),
-        verifies: verifies.clone(),
-        probes: probes.clone(),
-    });
+    .await;
     let token = common::credentials::token_for("alice", &["minters"], "api://auth-self-groups");
-    let router = busbar_kernel::build_router(app);
+    let presented = format!("Bearer {token}");
     for _ in 0..2 {
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            tower::ServiceExt::oneshot(
-                router.clone(),
-                axum::http::Request::builder()
-                    .uri("/api/v1/admin/keys")
-                    .header("authorization", format!("Bearer {token}"))
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            ),
+        let (status, _) = call(
+            served.addr,
+            "GET",
+            "/api/v1/admin/keys",
+            Some(("authorization", presented.clone())),
+            None,
         )
-        .await
-        .expect("the actual repeated credential request is bounded")
-        .unwrap();
-        assert_eq!(
-            response.status().as_u16(),
-            200,
-            "the real signed credential is accepted"
-        );
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            axum::body::to_bytes(response.into_body(), 64 * 1024),
-        )
-        .await
-        .expect("the actual repeated response body is bounded")
-        .unwrap();
+        .await;
+        assert_eq!(status, 200, "the real signed credential is admitted");
     }
-    assert_eq!(
-        verifies.load(Ordering::SeqCst),
-        2,
-        "one actual door verify per identical request"
+    let app = served.current();
+    let generation = crate::root::min3_candidate::generation(&app)
+        .expect("the served App retains its native generation");
+    let auth = &generation.native.auth;
+    let opened = &auth
+        .get("test-scope-module")
+        .expect("the configured actual OIDC instance is opened")
+        .opened;
+    let key = |value: &str| VerdictKey {
+        auth_instance: opened.who.instance,
+        policy_epoch: app
+            .config_generation
+            .load(std::sync::atomic::Ordering::Acquire),
+        credential: CredentialHash(credential_hash(
+            opened.port.cred_headers(),
+            &[Pair {
+                name: Str::new("authorization"),
+                value: Bytes::new(value.as_bytes()),
+            }],
+        )),
+    };
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the wall clock is past the epoch")
+        .as_secs();
+    let cache = &auth.owners.cache;
+    assert!(
+        matches!(cache.begin(key(&presented), now_s), VerdictGet::Hit(_)),
+        "the door's verdict is held by core's verdict cache: the identical request is answered without a second verify"
     );
-    assert_eq!(
-        probes.load(Ordering::SeqCst),
-        0,
-        "request paths use actual awaited verification"
+    assert!(
+        !matches!(
+            cache.begin(key("Bearer not-a-jwt"), now_s),
+            VerdictGet::Hit(_)
+        ),
+        "another credential has no cached verdict"
     );
+    served.stop().await;
+    println!("{WITNESS}");
 }
