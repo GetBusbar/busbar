@@ -2045,11 +2045,11 @@ async fn build_app_native(
 
     admitted_pin(&cfg, plugin_registry.as_ref())?;
 
-    // The protected resources are the audiences of the recognized plane instances whose admitted
+    // The protected resources are the settled route audiences of the plane instances whose admitted
     // images serve HTTP routes (r3 section 2.3); the grammar carries that judgement. Taken here,
     // while `cfg` is whole.
     let protected_resources: Vec<String> =
-        config::recognizer::plane_audiences(&cfg.instance_sections(), |instance| {
+        config::recognizer::plane_audiences(&cfg.min3.route_audiences, |instance| {
             cfg.grammar()
                 .is_ok_and(|grammar| grammar.serves_http(instance))
         });
