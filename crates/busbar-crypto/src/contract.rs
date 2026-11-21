@@ -57,6 +57,23 @@ const fn name_ok(n: &str) -> bool {
     true
 }
 
+/// A root config key a backend may own: a lowercase letter, then `[a-z0-9_]`, 1..=32 bytes in all.
+const fn section_ok(n: &str) -> bool {
+    let n = n.as_bytes();
+    if n.is_empty() || n.len() > 32 || !n[0].is_ascii_lowercase() {
+        return false;
+    }
+    let mut i = 0;
+    while i < n.len() {
+        let c = n[i];
+        if !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// `b::Error`, frozen: exactly these variants and payloads. The facade's `map` matches them too; this
 /// copy keeps the list in the contract (and its hash).
 const fn error_variant(e: b::Error) -> u8 {
@@ -101,6 +118,16 @@ const _: () = {
     let _: bool = b::EXTERNAL_PLUGINS;
     // Required, no default (ADMIN-API-1.6-ONE-MODEL §10.1): validated_mode is derived from it alone.
     let _: Option<&'static str> = b::VALIDATION;
+    // Required, no default: the one root config section the backend owns, judged by accept_section.
+    let _: Option<&'static str> = b::CONFIG_SECTION;
+    assert!(
+        match b::CONFIG_SECTION {
+            Some(s) => section_ok(s),
+            None => true,
+        },
+        "busbar-crypto-backend CONFIG_SECTION must be 1..=32 of [a-z0-9_], starting with a letter"
+    );
+    let _: fn(Option<&str>) -> R<()> = b::accept_section;
     // The frozen variant lists: a backend that adds, drops or reshapes one does not build.
     let _: fn(b::Error) -> u8 = error_variant;
     let _: fn(b::rsa::Scheme) -> u8 = scheme_variant;
