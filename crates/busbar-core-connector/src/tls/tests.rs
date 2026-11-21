@@ -100,34 +100,33 @@ fn pem_fixtures_are_explicitly_bound_without_an_ambient_source() {
     assert!(build_server_config(&tls, &SecretResolver::builtins_only()).is_err());
 }
 
-/// `prepare` with `tls_cfg: None` hands back the identity wrap, and running a stream through it
-#[tokio::test]
-async fn prepare_plaintext_is_identity_and_passes_bytes_unchanged() {
+/// TLS is the default of the seam: a binding with no `tls:` config is refused, never handed a
+/// plaintext wrap. A listener serves in the clear only through the root listener gate's explicit,
+/// audited acceptance (`busbar_kernel::config::listener_acceptance`), never by omission here.
+#[test]
+fn prepare_without_tls_refuses_rather_than_serving_plaintext() {
     let resolver = SecretResolver::builtins_only();
-    let security = prepare("plaintext-binding", None, &resolver, false)
-        .expect("a plaintext binding never needs transport capability");
-
-    let (mut a, b) = tokio::io::duplex(64);
-    let raw: Box<dyn busbar_contract::transport::wire::RawIo> =
-        Box::new(TokioAsyncReadCompatExt::compat(b));
-    let mut wrapped = security
-        .wrap(crate::raw_progress::test_io(
-            raw,
-            crate::tls::tests::storage(),
-        ))
-        .await
-        .expect("identity wrap never fails");
-
-    a.write_all(b"hello, plaintext").await.unwrap();
-    a.shutdown().await.unwrap();
-    let mut got = Vec::new();
-    futures::io::AsyncReadExt::read_to_end(&mut wrapped, &mut got)
-        .await
-        .unwrap();
-    assert_eq!(
-        got, b"hello, plaintext",
-        "identity wrap must not alter a single byte"
-    );
+    for capable in [true, false] {
+        match prepare("no-tls-binding", None, &resolver, capable) {
+            Ok(_) => panic!("a binding with no TLS config was handed a plaintext wrap"),
+            Err(e) => {
+                let shown = e.to_string();
+                assert!(shown.contains("no-tls-binding"), "{shown}");
+                assert!(shown.contains("insecure_transport"), "{shown}");
+            }
+        }
+        assert!(
+            prepare_for_alpn(
+                "no-tls-binding",
+                None,
+                &resolver,
+                capable,
+                &[b"h2".as_slice()]
+            )
+            .is_err(),
+            "the ALPN entry point holds the same default"
+        );
+    }
 }
 
 /// [`build_server_config`] builds a working `rustls::ServerConfig` from the operator's `tls:`

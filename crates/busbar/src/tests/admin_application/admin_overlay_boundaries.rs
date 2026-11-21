@@ -658,7 +658,6 @@ async fn test_admin_v1_config_settings_unresolvable_store_secret_warns_not_rejec
         .expect("the actual root installs its registry builder");
     let linked = build(
         busbar_kernel::preflight::RegistryIn {
-            linked: busbar_kernel::preflight::linked_rows(),
             plugins: Some(&staged_plugins),
             data_dir: None,
             inventory_only: true,

@@ -11,7 +11,7 @@
 //!   not contract. Any other kind fails the test until it is classified here, so nothing enters or
 //!   leaves the scope silently. Comments and docs never move the hash; an assert message does, on
 //!   purpose (it is what a failing backend's author reads);
-//! - the `rustls`, `rustls-pki-types` and `dimpl` requirement lines of busbar-crypto's
+//! - the `rustls` and `rustls-pki-types` requirement lines of busbar-crypto's
 //!   `[dependencies]`, because the tls block pins their types and their meaning moves with the version.
 //!
 //! `ci/crypto-api.pin` is append-only, one line per released contract, `backend <API> 0x<hash>`:
@@ -36,7 +36,7 @@ use quote::ToTokens;
 const PIN: &str = "ci/crypto-api.pin";
 const ANCHOR_REF: &str = "refs/busbar-test/crypto-api-anchor";
 /// The facade's third-party contract crates (the tls block names their types).
-const THIRD_PARTY: [&str; 3] = ["rustls", "rustls-pki-types", "dimpl"];
+const THIRD_PARTY: [&str; 2] = ["rustls", "rustls-pki-types"];
 /// The first contract the pin records: 1.6.0's (CA-17: one backend contract break, 2 to 3).
 const FIRST_API: u32 = 3;
 
@@ -419,9 +419,13 @@ fn a_changed_signature_or_message_moves_the_hash_and_a_comment_does_not() {
 fn a_moved_third_party_requirement_moves_the_hash() {
     let base = hash_of(CONTRACT, MANIFEST);
     let pin = format!("backend 3 0x{base:016x}\n");
-    let dimpl = MANIFEST.replacen("version = \"=0.7.4\"", "version = \"=0.8.0\"", 1);
-    assert_ne!(dimpl, MANIFEST, "the dimpl edit applies");
-    assert!(check_pin(&pin, 3, hash_of(CONTRACT, &dimpl)).is_err());
+    let pki = MANIFEST.replacen(
+        "rustls-pki-types = { version = \"1\"",
+        "rustls-pki-types = { version = \"2\"",
+        1,
+    );
+    assert_ne!(pki, MANIFEST, "the rustls-pki-types edit applies");
+    assert!(check_pin(&pin, 3, hash_of(CONTRACT, &pki)).is_err());
     let rustls = MANIFEST.replacen(
         "rustls = { version = \"0.23\"",
         "rustls = { version = \"0.24\"",
@@ -429,7 +433,7 @@ fn a_moved_third_party_requirement_moves_the_hash() {
     );
     assert_ne!(rustls, MANIFEST, "the rustls edit applies");
     assert!(check_pin(&pin, 3, hash_of(CONTRACT, &rustls)).is_err());
-    let gone = MANIFEST.replacen("dimpl = {", "# dimpl = {", 1);
+    let gone = MANIFEST.replacen("rustls-pki-types = {", "# rustls-pki-types = {", 1);
     assert!(
         contract_hash(CONTRACT, &gone).is_err(),
         "a missing line fails"

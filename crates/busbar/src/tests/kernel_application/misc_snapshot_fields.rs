@@ -35,7 +35,7 @@ async fn the_actual_builder_wires_the_snapshot_ownership_fields() {
         serde_json::json!({
             "public_url": "https://assembly.example",
             "providers": {},
-            "auth": { "chain": [] },
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
             "store": { "module": module, "settings": settings },
             "advanced": {  },
         }),
