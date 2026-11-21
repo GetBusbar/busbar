@@ -14,6 +14,11 @@
 //! the store round trip that tops a lease up runs before admission, off that path
 //! ([`GovState::prepare_fleet_caps`]). The per-node cap check is kept as it was. A store that
 //! is one node's own memory (`Durability::Ephemeral`) never turns this on.
+//!
+//! A lease is topped up only when it cannot cover the next admission, and then asks for that
+//! need plus as much again as this node has consumed on the lease: a busy node's claims grow
+//! with its own traffic (fewer store round trips), an idle node holds little. Once the fleet
+//! answers "exhausted" the lease stays exhausted for its window: admissions wait out the window.
 
 use super::{budget_window, whole_count, BudgetCell, GovState};
 use crate::persistence::fleet_caps::{Ask, Caps, Claimed, Figures, FleetCapStore};
@@ -21,13 +26,6 @@ use busbar_kernel_ledger::cost::Money;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-/// A lease tops up when its spare credit falls below this fraction of the cap (and claims that
-/// much spare): `cap / HEADROOM_DIVISOR`, at least one unit.
-const HEADROOM_DIVISOR: u128 = 64;
-/// After the fleet answered "exhausted", this node does not ask again for this long.
-const EXHAUSTED_BACKOFF: Duration = Duration::from_secs(1);
 
 /// One node's credit on one capped bucket's current window.
 #[derive(Debug, Clone)]
@@ -37,8 +35,8 @@ struct Lease {
     /// The bucket cell's figures when the lease opened: consumption is measured from here.
     base: Figures,
     granted: Figures,
-    /// When the fleet last answered that it has no room for this node's need.
-    exhausted: Option<Instant>,
+    /// The fleet answered that it has no room for this node's need in this window.
+    exhausted: bool,
 }
 
 /// Why the lease refused one admission: the metric it is short in, and whether the fleet has
@@ -103,7 +101,7 @@ impl FleetCaps {
             None => Ok(()),
             Some(metric) => Err(Short {
                 metric,
-                exhausted: lease.exhausted.is_some(),
+                exhausted: lease.exhausted,
             }),
         }
     }
@@ -135,7 +133,7 @@ impl FleetCaps {
         else {
             return false;
         };
-        lease.exhausted.is_some() && current.less(lease.base).spend >= lease.granted.spend
+        lease.exhausted && current.less(lease.base).spend >= lease.granted.spend
     }
 }
 
@@ -153,7 +151,7 @@ impl GovState {
     }
 
     /// TOP UP before admission: for every capped bucket on `key`'s chain, make sure this node's
-    /// lease covers one more admission charging the `plane`'s request fee, with spare credit,
+    /// lease covers one more admission charging the `plane`'s request fee,
     /// claiming more from the fleet ledger when it does not. Never refuses by itself: admission
     /// ([`FleetCaps::check`]) decides, so a failed top-up can only make admission refuse.
     pub async fn prepare_fleet_caps(
@@ -204,24 +202,20 @@ impl GovState {
                         }
                     })
                     .or_insert_with(|| Lease::open(window, caps, current));
-                if lease
-                    .exhausted
-                    .is_some_and(|at| at.elapsed() < EXHAUSTED_BACKOFF)
-                {
+                if lease.exhausted {
                     continue;
                 }
                 (lease.base, lease.granted)
             };
-            let need_total = demand(&caps, current.less(base), fee);
-            let headroom = headroom(&caps);
-            let spare = granted.less(need_total);
-            if !low(&caps, spare, headroom) {
+            let used = mask(&caps, current.less(base));
+            let need_total = demand(&caps, used, fee);
+            if short_metric(&caps, need_total, granted).is_none() {
                 continue;
             }
             let need = mask(&caps, need_total.less(granted));
             let ask = Ask {
                 need,
-                want: mask(&caps, need.plus(headroom)),
+                want: need.plus(used),
             };
             // Only an absent record reads its floor; a node already holding credit has one.
             let floor = if granted == Figures::default() {
@@ -248,9 +242,9 @@ impl GovState {
             match claimed {
                 Ok(Claimed::Granted(more)) => {
                     lease.granted = lease.granted.plus(more);
-                    lease.exhausted = None;
+                    lease.exhausted = false;
                 }
-                Ok(Claimed::Exhausted(_)) => lease.exhausted = Some(Instant::now()),
+                Ok(Claimed::Exhausted(_)) => lease.exhausted = true,
                 Err(error) => {
                     tracing::warn!(bucket = %bucket_id, %error, "fleet cap: no credit claimed; admissions on this bucket are refused until a claim succeeds");
                 }
@@ -294,7 +288,7 @@ impl Lease {
             caps,
             base,
             granted: Figures::default(),
-            exhausted: None,
+            exhausted: false,
         }
     }
 }
@@ -386,25 +380,6 @@ fn short_metric(caps: &Caps, need: Figures, granted: Figures) -> Option<&'static
     } else {
         None
     }
-}
-
-/// Spare credit kept per capped metric: `cap / HEADROOM_DIVISOR`, at least one unit.
-fn headroom(caps: &Caps) -> Figures {
-    let of = |cap: u128| (cap / HEADROOM_DIVISOR).max(1);
-    Figures {
-        requests: caps
-            .requests
-            .map_or(0, |cap| u64::try_from(of(u128::from(cap))).unwrap_or(1)),
-        tokens_micros: caps.tokens_micros.map_or(0, of),
-        spend: caps.spend.map_or(0, of),
-    }
-}
-
-/// Whether any capped metric's spare credit is below its headroom.
-fn low(caps: &Caps, spare: Figures, headroom: Figures) -> bool {
-    (caps.requests.is_some() && spare.requests < headroom.requests)
-        || (caps.tokens_micros.is_some() && spare.tokens_micros < headroom.tokens_micros)
-        || (caps.spend.is_some() && spare.spend < headroom.spend)
 }
 
 /// Zero every metric the bucket does not cap.
