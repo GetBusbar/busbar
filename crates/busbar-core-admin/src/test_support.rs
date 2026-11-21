@@ -51,6 +51,7 @@ pub fn err_kind_of(e: &AdminError) -> Option<ErrKind> {
         AdminError::UnpricedClass { .. } => Some(ErrKind::UnpricedClass),
         AdminError::PluginText { .. } => Some(ErrKind::Validation),
         AdminError::Declared { error, .. } => err_kind_of(error),
+        AdminError::CandidateRefused { .. } => Some(ErrKind::Validation),
     }
 }
 
