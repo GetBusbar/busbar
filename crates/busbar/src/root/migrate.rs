@@ -124,7 +124,7 @@ pub(crate) fn run_in(
     Ok(())
 }
 
-/// Step 1 over the boot's strict parse, with this process's environment and no `--ignore-overlay`:
+/// Step 1 over the boot's strict parse, with this process's environment and no `--config-only`:
 /// `None` for a stamped or absent config (nothing of `busbar_migrate` is entered), the plan for an
 /// unstamped one.
 #[cfg(test)]
@@ -265,7 +265,39 @@ fn plan_text_as(
 /// Step 2's binding (§3 step 2): the text the boot reads in place of the file at `path` while a
 /// plan is held. `None` on a stamped boot and for every file the plan does not hold.
 pub(crate) fn held(path: &Path) -> Option<SecureString> {
+    if let Some(digested) = VALIDATE_DIGESTED.get() {
+        if CONFIG_PATH.get().is_some_and(|config| config == path) {
+            return Some(SecureString::from(digested.as_str()));
+        }
+    }
     held_in(PENDING.get(), path)
+}
+
+/// `--validate` only: the held config.yaml with step 5's admin token digest applied
+/// ([`digest_for_validate`]). Boot never sets it: its step 5 writes the digest.
+static VALIDATE_DIGESTED: OnceLock<String> = OnceLock::new();
+
+/// `--validate`'s step 5 digest (ADMIN-TOKEN-MIGRATE), once its secret instances are open: a held
+/// plan whose operator definition carries a 1.5.5 `token:` is judged as boot writes it, with
+/// `settings: {sha256}` in the token's place, so the operator credential is judged exactly as the
+/// stamped boot judges it rather than refused for the 1.5 `token:` boot itself replaces. From then
+/// on [`held`] answers that document for config.yaml. `Ok(true)` when the held document changed
+/// (the caller reads it again); `Ok(false)` with no plan or no such definition. Nothing is written
+/// and the digest is never printed.
+///
+/// # Errors
+/// Step 5's refusal text, as boot would print it (an unresolvable token reference among them).
+pub(crate) fn digest_for_validate() -> Result<bool, String> {
+    if VALIDATE_DIGESTED.get().is_some() {
+        return Ok(false);
+    }
+    let Some(plan) = PENDING.get() else {
+        return Ok(false);
+    };
+    match plan.planned_with_operator_digest().map_err(text_of)? {
+        Some(digested) => Ok(VALIDATE_DIGESTED.set(digested).is_ok()),
+        None => Ok(false),
+    }
 }
 
 pub(crate) fn held_in(plan: Option<&Plan>, path: &Path) -> Option<SecureString> {

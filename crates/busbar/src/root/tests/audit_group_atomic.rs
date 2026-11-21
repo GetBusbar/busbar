@@ -5,14 +5,15 @@ use crate::root::durability::tests::{audit_inputs, audit_pass, NativeFixture, BU
 use crate::root::durability::{audit_entry, decode_audit};
 use busbar_contract::persistence::{Failure, Mutation};
 use busbar_kernel::persistence::journal::{RuntimeError, RuntimeJournal};
-use busbar_kernel_audit::{Audit, AuditChain, AuditRecord, AuditSigningKey};
+use busbar_kernel_audit::{Audit, AuditChain, AuditRecord};
 use busbar_kernel_wal::Entry;
 use std::sync::{atomic::Ordering, Arc};
 
+/// Link lines as the production chain seals them: no per-line signature (docs/audit-link-v1.md,
+/// "carries no signature of its own"; a page stamp vouches), so the journal holds every byte of
+/// each record and the decoded record equals the sealed one.
 fn signed_entries(node: u64, count: usize) -> (Vec<Entry>, Vec<AuditRecord>) {
-    let mut chain = AuditChain::new()
-        .sealing_as(node)
-        .signing_with(AuditSigningKey::from_seed(&[0x63; 32]));
+    let mut chain = AuditChain::new().sealing_as(node);
     let records: Vec<_> = (1..=count)
         .map(|seq| {
             let mut inputs = audit_inputs(seq as u64);
@@ -35,12 +36,9 @@ fn assert_signed(actual: &[busbar_kernel_wal::JournalRecord], expected: &[AuditR
         .collect();
     assert_eq!(decoded, expected);
     AuditChain::verify_chain(&decoded).unwrap();
-    let public = busbar_kernel_audit::AuditVerifyingKey::from_hex(
-        &AuditSigningKey::from_seed(&[0x63; 32]).public_key_hex(),
-    )
-    .unwrap();
     for record in &decoded {
-        AuditChain::verify_signature(record, &public).unwrap();
+        assert!(record.recipe.is_link(), "every original is a link line");
+        assert_eq!(AuditChain::digest_of(record), record.hash);
     }
 }
 
