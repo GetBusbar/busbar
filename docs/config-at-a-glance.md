@@ -13,7 +13,7 @@ rules use [configuration.md](configuration.md); for a bootable file, start from 
 The whole surface follows a few rules, all locked by the config grammar freeze: **every
 plugin-instance kind is a top-level NAMED-DEFINITION map (`name -> {module, settings, …}`) referenced
 BY BARE NAME everywhere else**: `hooks:`, `identity-providers:`, `export:` (and singular `store:`);
-built-ins (`keys`, the operator-credential provider, `cheapest`) are referenced bare. Beyond that: the object that OWNS
+built-ins (`keys`, `anonymous`, `cheapest`) are referenced bare. Beyond that: the object that OWNS
 a concept is the only place it is defined; every secret is a reference (`{ env: VAR }` /
 `{ file: /path }` / `{ module: <secret-plugin> }`); a key reaches only the kinds it is granted (deny by default): a list = those items, `["*"]` = all of that kind, `[]` or absent
 means "none"; a setting shared by every entity in a section is a RESERVED key at that section's level
@@ -33,11 +33,15 @@ admin_listen: "127.0.0.1:8081"  # admin-plane bind (always its own listener; loo
 admin_require_mtls: true        # DEFAULT: an exposed admin_listen without admin_tls.client_ca
                                 #   refuses to boot. `false` waives it (mTLS terminated upstream).
 
-tls:                            # absent = plain HTTP. Each field is a SECRET REFERENCE.  → #tls
+tls:                            # Each field is a SECRET REFERENCE.  → #tls
   cert: { file: /run/secrets/tls-cert.pem }
   key:  { file: /run/secrets/tls-key.pem }
   # client_ca: { file: /run/secrets/tls-ca.pem }   # present = mutual TLS required
 # admin_tls: { cert: {...}, key: {...}, client_ca: {...} }   # same shape; client_ca = admin mTLS
+# Without tls, a listener bound only to loopback serves plain HTTP (one boot warning); any other
+# address is refused (BUSBAR-3172) unless its plaintext is accepted with a reason:
+# listen_insecure_transport: { accept: [plaintext], reason: "<why>" }
+# admin_listen_insecure_transport: { accept: [plaintext], reason: "<why>" }
 ```
 
 ## Plugins: [`plugins`](configuration.md#plugins)
@@ -64,7 +68,8 @@ Referenced below wherever a section names a `module:` outside the built-in defau
 
 ```yaml
 identity-providers:             # DEFINE each IdP ONCE; every chain references it BY BARE NAME
-  <operator-auth>: { module: <operator-auth-module>, token: { env: BUSBAR_ADMIN_TOKEN } }
+  admin-tokens: { module: admin-tokens, settings: { sha256: "${BUSBAR_ADMIN_TOKEN_SHA256}" } }
+                                # the operator credential: SHA-256 of the admin token (64 lower-case hex)
   sso:
     module: <auth-plugin>       # a kind:auth plugin
     settings: { }               # the plugin's own settings
@@ -73,8 +78,9 @@ identity-providers:             # DEFINE each IdP ONCE; every chain references i
 
 auth:
   chain: [keys, sso]           # ordered DATA-PLANE auth, as bare PROVIDER NAMES.
-                                # `keys` = built-in signed-key verifier. [] = open (dev)
-  admin_auth: [<operator-auth>]  # chain gating /api/v1/admin/*
+                                # `keys` = built-in signed-key verifier; `anonymous` = an explicit
+                                #   open relay. [] is refused; so is a config with no `auth:` block
+  admin_auth: [admin-tokens]    # chain gating /api/v1/admin/*; [] is refused
   signing_key: { file: /run/secrets/busbar-signing.key }     # REQUIRED with keys; no auto-gen
   #                                                          # (`busbar --generate-signing-key`)
   # require_if_match: false     # true = guarded config mutations without If-Match are refused 428
@@ -117,23 +123,17 @@ groups:
 ```yaml
 rate_card:                      # the ONLY cost source: per-model token rates in abstract MICRO-units.
   gpt-4o-mini: { input_utok: 0.15, output_utok: 0.6 }
-  gpt-4o:                       # ALL-OR-NOTHING: present = must cover every configured model AND
+  gpt-4o:                       # present = must name every configured model (an unnamed lane fails boot)
     { input_utok: 2.5, output_utok: 10, cache_read_utok: 1.25, cache_write_utok: 2.5,
-      units: { search_units: 0, classifications: 0, web_fetch_requests: 0, unitemized_tokens: 0,
-               images: 0, audio_ms: 0, guardrail_automated_reasoning_policies: 0,
-               guardrail_automated_reasoning_policy_units: 0, guardrail_content_policy_image_units: 0,
-               guardrail_content_policy_units: 0, guardrail_contextual_grounding_policy_units: 0,
-               guardrail_sensitive_information_policy_free_units: 0,
-               guardrail_sensitive_information_policy_units: 0, guardrail_topic_policy_units: 0,
-               guardrail_word_policy_units: 0 } }   # every billable class the plane declares (0 = free, still counts)
+      units: { search_units: 0, web_fetch_requests: 0 } }   # open classes the plane declares (0 = free, still counts)
 per_request_fee: 0              # flat abstract charge added per request at admission
 ```
 
 `units: { <class>: <rate> }` prices an OPEN class alongside the four reserved `*_utok` tiers — same
-MICRO-units scale, integer or an exact decimal STRING only (a bare float is refused). A present
-card silent about a class the plane declares fails BOOT naming the section and every missing class;
-silent about a class/lane it actually serves REFUSES that hit at run time instead of billing `0`
-(surfaced on `/usage` reads as `409 unpriced_class`). Non-LLM planes take the SAME reserved
+MICRO-units scale, integer or an exact decimal STRING only (a bare float is refused). A unit the
+plane does not declare fails boot. A present card that names a lane but not every class the plane
+declares for it boots with one BUSBAR-3026 warning per lane; those classes stay unpriced (raw counts
+are still recorded), and a lane the card does not name at all fails boot. Non-LLM planes take the SAME reserved
 `rate_card` key under their own section — `tools.rate_card` (keyed by tool name, prices
 `tool_calls`/`bytes`), `agents.rate_card` (keyed `agent:<id>`, prices `bytes` = request + response
 body bytes per hop), `streams.rate_card`, `decisions.rate_card` — each independent of this flat card
@@ -246,14 +246,13 @@ providers_file: providers.yaml  # provider catalog pointer (overridden by the --
   expires (default 90 days). Requires `full` scope.
 - **Upgrading**: from 1.5.5, see [Upgrade from 1.5.5 to 1.6.0](migration-1.6.md); from anything
   older, [Upgrade to 1.5.5](upgrade-to-1.5.5.md) first.
-- **Upgrading from 1.5.5**: a 1.5.5 `rate_card:` that priced only the four reserved token tiers now
-  FAILS BOOT — every plane whose section carries a card must configure every billable class that
-  plane declares. The 1.6.0 upgrade adds the missing units at `0` for you; by hand, add the `units:` map above (every LLM open class at `0`) to
-  any one entry of the flat/`pools` card (declared classes per plane: `pools` = `input`, `output`,
-  `cache_read`, `cache_write`, `search_units`, `classifications`, `web_fetch_requests`, `unitemized_tokens`, `images`, `audio_ms`, `guardrail_automated_reasoning_policies`, `guardrail_automated_reasoning_policy_units`, `guardrail_content_policy_image_units`, `guardrail_content_policy_units`, `guardrail_contextual_grounding_policy_units`, `guardrail_sensitive_information_policy_free_units`, `guardrail_sensitive_information_policy_units`, `guardrail_topic_policy_units`, `guardrail_word_policy_units` · `tools` = `tool_calls`, `bytes` · `agents` = `bytes` ·
-  `decisions` = `decision`, `input_tokens`, `output_tokens` · `streams` = `audio_tokens_in`, `audio_tokens_out`, `text_tokens_in`,
-  `text_tokens_out`, `audio_seconds_in`, `tool_calls`, `image_tokens_in`, `video_tokens_in`; `cached_tokens` is carried
-  as attribution only, never billed). A plane section with no
-  card of its own is unaffected.
-- **[Validation](configuration.md#startup-validation-summary)**: `busbar --validate` runs the exact
-  boot pipeline (config + plugins) without opening a Store or making network calls. It is an offline check of operator inputs and local artifacts: passing does not guarantee boot, plugin readiness or backend reachability.
+- **Upgrading from 1.5.5 (rate card)**: the first 1.6.0 boot adds each open class the LLM plane
+  declares to every flat `rate_card` entry: the cache-write TTL units (`cache_write_30m`,
+  `cache_write_12h`) at the entry's `cache_write_utok`, else `input_utok`, and every other open class
+  at `0`, which is what 1.5.5 billed. It removes a 1.5.5 `cache_write_utok: 0` so writes price at
+  `input_utok`. Each change is one report line. The plane declares its classes; `busbar --validate`
+  warns (BUSBAR-3026) for any left unpriced.
+- **[Validation](configuration.md#startup-validation-summary)**: `busbar --validate` parses and
+  validates config.yaml, the provider catalog and every plugin manifest, plans the 1.5.5 upgrade in
+  memory for an unstamped config, and exits; it starts no server, opens no Store and makes no
+  network calls. Passing does not guarantee boot, plugin readiness or backend reachability.
