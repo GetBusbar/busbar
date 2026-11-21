@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-3141: Plaintext is not admitted to this destination"
+title: "BUSBAR-3141: Plaintext is not admitted to this destination — RETIRED"
 description: "What Busbar error BUSBAR-3141 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-3141
 ---
 
 **Area:** Config (3xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-A plugin's connection to a destination wrote application bytes in cleartext, and the destination is neither loopback nor an exact `outbound.tls.destinations` entry with `plaintext: true`. busbar refuses the write and closes the connection: a connection that must be secured carries only a short negotiation request (at most 64 bytes) before it is. The refusal names the destination class, never the bytes.
+RETIRED. Nothing emits this code: plaintext is no longer admitted by a `plaintext: true` destination entry, and a cleartext dial to a destination that is neither loopback nor covered by the instance's `insecure_transport: { accept: plaintext }` is refused at the dial as BUSBAR-5051 (verdict `plaintext`). A declared endpoint that needs plaintext without that acceptance is refused at load as BUSBAR-3160.
 
 ## How to fix it
 
-Secure the connection (turn on the plugin's TLS setting and make the server's certificate verifiable), or, if the destination must stay cleartext, add it as an exact host or IP under `outbound.tls.destinations` with `plaintext: true`.
+Nothing emits this code. See BUSBAR-5051 and BUSBAR-3160.
 
 ---
 
