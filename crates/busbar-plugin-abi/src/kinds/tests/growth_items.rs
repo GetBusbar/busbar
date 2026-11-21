@@ -255,6 +255,17 @@ fn plane_retain_max() {
     );
 }
 
+/// ENGINE-DESCRIBE-REQUIRES-SECTION: the config section a described plane requires, the next free number
+/// after D_RETAIN_MAX (ABI numbers are frozen: nothing before it moved).
+#[test]
+fn plane_requires_section() {
+    use plane::tag as p;
+    assert_eq!(p::D_REQUIRES_SECTION, 0x01AD);
+    assert!(is_describe(p::D_REQUIRES_SECTION) && p::LIST.contains(&p::D_REQUIRES_SECTION));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_REQUIRES_SECTION));
+    assert_eq!(p::D_RETAIN_MAX, 0x01AC);
+}
+
 /// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
 #[test]
 fn group_path() {

@@ -101,6 +101,9 @@ pub struct DescribedPlane<'a> {
     /// Whether it declared legacy names (`D_LEGACY_CLASS`): the plane an unqualified 1.5.5 lane
     /// belongs to, so the fallback plane.
     pub legacy: bool,
+    /// The top-level config sections it requires a document to carry (`D_REQUIRES_SECTION`), in
+    /// declared order: its row's `required_config_sections`.
+    pub required_sections: &'a [&'a str],
 }
 
 /// One declared usage class of a [`DescribedPlane`]: `(class, unit family)`.

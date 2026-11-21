@@ -885,6 +885,13 @@ crate::kind! {
             /// first (the number the plane's own documentation states). Absent: an LK_RETAIN STORE fails. A
             /// describe written without it still loads.
             D_RETAIN_MAX = 0x01AC;
+            /// 1.6 growth, describe: a top-level config section this plane requires a document to carry
+            /// (TEXT, `[a-z][a-z0-9_]{0,31}`, a core section's key such as `providers` or another plane's
+            /// root term; at most 8, none twice). A document that omits it is refused at read with the
+            /// config grammar's own missing-field text for it (`PlaneDeclaration::required_config_sections`).
+            /// The next free number after D_RETAIN_MAX. A describe written without it still loads and
+            /// requires nothing.
+            D_REQUIRES_SECTION = 0x01AD;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
