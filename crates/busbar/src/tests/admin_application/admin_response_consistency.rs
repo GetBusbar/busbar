@@ -38,7 +38,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     });
     let upstream_key = directory.join("provider-key");
     std::fs::write(&upstream_key, "unused-upstream-credential").expect("write provider input");
-    let protocol = crate::dist_root_install::provider_dialects()
+    let protocol = crate::dist_root_install::llm_dialects()
         .into_iter()
         .find(|protocol| *protocol == "openai")
         .expect("the actual distribution declares its linked OpenAI provider dialect");
