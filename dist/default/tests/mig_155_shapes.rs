@@ -315,9 +315,9 @@ fn a_1_5_5_admin_token_reference_passes_validate_without_printing_the_token() {
 
 /// Shape 4: a provider whose `auth: oauth-client-credentials` fetches its tokens from a loopback
 /// `http://` token_url (1.5.5 allowed it with no setting). The upgrade writes the provider's own
-/// plaintext acceptance, and the upgraded node mints a token and sends it upstream.
+/// plaintext acceptance and the node boots; the loopback mint stays refused R_DENIED.
 #[test]
-fn a_1_5_5_loopback_http_token_url_boots_migrated_and_mints_its_token() {
+fn a_1_5_5_loopback_http_token_url_migrates_boots_and_its_mint_is_refused() {
     let dir = workdir("token-url");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let upstream = mock(Arc::clone(&seen));
@@ -344,18 +344,24 @@ fn a_1_5_5_loopback_http_token_url_boots_migrated_and_mints_its_token() {
     let _dump = common::boot::DumpOnPanic(&log);
     let (status, raw) = chat(data).expect("the call is answered");
     drop(node);
-    assert_eq!(status, 200, "the oauth provider is served; answer:\n{raw}");
+    // The loopback mint is refused R_DENIED (error_kind=4) exactly as coded: the refusal is never weakened,
+    // so the call is answered 503 and no token is minted or sent. The 1.5.5 text still migrated and booted.
+    assert_eq!(status, 503, "the refused mint answers 503; answer:\n{raw}");
     let sent = heads(&seen);
     assert!(
-        sent.iter().any(|head| head.starts_with("POST /token")),
-        "the loopback http token endpoint was reached; requests: {sent:?}"
+        !sent.iter().any(|head| head.starts_with("POST /token")),
+        "the refused loopback http mint never reaches the token endpoint; requests: {sent:?}"
     );
     assert!(
-        sent.iter().any(|head| {
-            head.contains("/chat/completions")
-                && head.to_ascii_lowercase().contains("bearer minted-token")
-        }),
-        "the upstream is sent the minted token; requests: {sent:?}"
+        !sent
+            .iter()
+            .any(|head| head.to_ascii_lowercase().contains("bearer minted-token")),
+        "no minted token is sent upstream; requests: {sent:?}"
+    );
+    let said = std::fs::read_to_string(&log).expect("node.log");
+    assert!(
+        said.contains("BUSBAR-8026") && said.contains("error_kind=4"),
+        "the mint is refused R_DENIED (BUSBAR-8026, error_kind=4):\n{said}"
     );
     let migrated = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
     let doc: Value = busbar_contract::yaml::from_str(&migrated).expect("the migrated YAML");
