@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-1009: Admin /usage blocking task failed to join (cancelled or panicked)"
+title: "BUSBAR-1009: Admin /usage blocking task failed to join (cancelled or panicked) — RETIRED"
 description: "What Busbar error BUSBAR-1009 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-1009
 ---
 
 **Area:** Durability & write-through (1xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The admin /usage read ran on a `spawn_blocking` task that failed to join (cancelled or panicked), so busbar answers the request with a generic 500. Distinct from a store error returned by the read itself (BUSBAR-1006): here the blocking task did not complete at all.
+RETIRED. Nothing emits this code: the admin /usage read runs on the async path with no `spawn_blocking` task, so there is no task join that can fail. A store error returned by the read itself still reports as BUSBAR-1006.
 
 ## How to fix it
 
-Investigate the logged context and store backend — a blocking-task panic is a bug or a resource failure. Capture the error and file a bug if it recurs; the request was safely failed.
+Nothing emits this code. See BUSBAR-1006.
 
 ---
 
