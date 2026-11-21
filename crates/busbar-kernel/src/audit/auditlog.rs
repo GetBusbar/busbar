@@ -433,6 +433,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "signing_key.report",
     "store.connected",
     "store.disconnected",
+    "store.restored",
 ];
 
 pub(crate) fn admin_suffix(

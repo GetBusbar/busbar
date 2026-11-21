@@ -142,7 +142,8 @@ When a flag overrides a lower layer the operator also set (a different `BUSBAR_C
 `RUST_LOG` is not read: the console log filter is `log:` in config.yaml (reloadable) or
 `--log <filter>` for one run (see [`log`](configuration.md#log)). A few variables are read for
 specific purposes: `BUSBAR_DATA_DIR` (the plugin registry's data directory when plugins are
-enabled), `BUSBAR_RECORD_BOOTSTRAP_RECEIPT` (see
+enabled), `BUSBAR_RESTORE_WITNESS` (this node's [restore witness](#restore-detection) file),
+`BUSBAR_RECORD_BOOTSTRAP_RECEIPT` (see
 [cold record bootstrap](operations/cold-record-bootstrap.md)), `BUSBAR_INCREMENTAL_SCAN` (opts the
 admission gate into its incremental-scan tenant), and `BUSBAR_TIMING` (only in a binary built with
 the timing feature). Launch variables 1.5.5 read are converted at start, each named in one
@@ -151,13 +152,13 @@ the timing feature). Launch variables 1.5.5 read are converted at start, each na
 **Worker threads.** The request path is CPU-bound (parse, translate, serialize), so throughput
 scales with data-plane workers. On unix each worker is a **pinned single-threaded runtime with its
 own `SO_REUSEPORT` listener** on the data port, and the kernel spreads accepted connections across
-them; the admin plane and background tasks run on a separate control-runtime thread. The count is
-read once at start: `BUSBAR_WORKER_THREADS`, else
-[`advanced.worker_threads`](configuration.md#advancedworker_threads), else `TOKIO_WORKER_THREADS`,
-else **one worker per CPU core the process may use** (`available_parallelism`, which follows the
-process's CPU affinity and cpuset and, on Linux, the container's CPU limit). Each worker carries a
+them; the admin plane and background tasks run on a separate control-runtime thread. The count is not
+a setting: Busbar runs **one worker per CPU core the process may use** (`available_parallelism`,
+which follows the process's CPU affinity and cpuset and, on Linux, the container's CPU limit).
+`advanced.worker_threads`, `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` are ignored with one
+warning ([BUSBAR-3029](diagnostics.md)). Each worker carries a
 thread stack and, on glibc, its own malloc arena, so idle memory grows slowly with the count; for a
-footprint-sensitive sidecar give the container a CPU limit of 1 or 2, or set the count. The workers
+footprint-sensitive sidecar give the container a CPU limit of 1 or 2. The workers
 are threads named `busbar-core-0` … `busbar-core-N-1`, and `ss -tlnp` shows N listen sockets on the
 data port.
 
@@ -269,68 +270,8 @@ busbar -c ./config.yaml --print-metadata-blocklist
 
 ## TLS and mTLS
 
-Busbar terminates TLS itself for the client to Busbar hop. Add a `tls` block to `config.yaml`:
-
-```yaml
-listen: "0.0.0.0:8443"
-tls:
-  cert: { file: /etc/busbar/tls/fullchain.pem }  # PEM cert chain, leaf first (secret reference)
-  key:  { file: /etc/busbar/tls/privkey.pem }    # PEM private key (PKCS#8 / PKCS#1 / SEC1)
-  # client_ca: { file: /etc/busbar/tls/ca.pem }  # OPTIONAL: see "Mutual TLS" below
-```
-
-Each of `cert`, `key` and `client_ca` is a **secret reference**: `{ file: /path }`, `{ env: VAR }`,
-or `{ module: <secret-plugin>, settings: {…} }`. Bare path keys (`cert_file`, `key_file`,
-`client_ca_file`) are not accepted. `cert` is a PEM chain with the leaf first (a CA's
-`fullchain.pem`); `key` is PKCS#8 (`BEGIN PRIVATE KEY`), PKCS#1 (`BEGIN RSA PRIVATE KEY`) or SEC1
-(`BEGIN EC PRIVATE KEY`). ALPN offers `h2, http/1.1`. A missing, unreadable or unparseable
-cert/key/CA stops the process at startup naming the file; key bytes are never logged.
-
-A listener without a `tls` block boots on a loopback address only; any other address is refused
-unless its plaintext acceptance (`listen_insecure_transport`) is written with a reason, for example
-when TLS ends at a load balancer. See
-[Listeners without TLS](configuration.md#listeners-without-tls).
-
-### Mutual TLS (client-cert auth)
-
-Set `client_ca` (a secret reference resolving to a PEM CA bundle) to require **mutual TLS**: every
-client must present a certificate that chains to that CA, or the handshake is rejected before any
-request is processed. It runs before, and composes with, the `auth` chain. A rejected handshake
-affects that one connection only.
-
-### Certificate rotation
-
-Certificates are loaded once at startup, so rotation needs a restart, but not a shell. Push the
-new material through the admin API, then restart in-product:
-
-```bash
-curl -X PUT http://localhost:8081/api/v1/admin/config/settings \
-  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-  --data '{"tls": {"cert": {"file": "..."}, "key": {"file": "..."}, "client_ca": {"file": "..."}}}'
-# -> {"reload_to_apply": ["tls"], ...}
-
-curl -X POST http://localhost:8081/api/v1/admin/restart \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-```
-
-The `PUT` stores the new material in the Store and reports `tls` under `reload_to_apply`
-(restart-scoped, see [`PUT /config/settings`](admin-api.md#the-config-plane)). `POST /restart`
-drains through the same graceful-shutdown path a signal takes, then exits for the supervisor to
-restart it. If no process supervisor is detected, it refuses with `409` unless the request sets
-`confirm: true`. With `config.locked: true`, or without admin access, replace the PEM files and
-restart the service (e.g. `systemctl restart busbar`).
-
-A TLS-terminating reverse proxy (nginx, Caddy, Envoy) in front of Busbar also works; the Busbar
-listener behind it then needs its plaintext acceptance, as above.
-
-### Connection-level hardening (slow-loris)
-
-Every native listener bounds the request-read phase (`limits.request_body_read_timeout_secs`,
-default 30 s) and, with a `tls` block, the TLS handshake (`limits.tls_handshake_timeout_secs`,
-default 10 s), so a client that trickles bytes cannot pin a connection open. The bound covers
-reading the request, not the response, so long streaming completions are unaffected. For an
-edge-facing deployment, prefer the `tls` block or a reverse proxy / load balancer with its own
-slow-client protection.
+Inbound TLS, mutual TLS, certificate rotation and connection hardening are on their own page:
+[Inbound TLS and mutual TLS](tls.md).
 
 <a id="health--readiness"></a>
 <a id="listeners-and-health-checks"></a>
@@ -538,6 +479,10 @@ A deployment is recoverable only from a complete, consistent set. Back up, in th
    It is the only record of what changed in the Store after the backup.
 5. **Plugin packages and the release keys document** the deployment runs.
 
+The restore witness (`BUSBAR_RESTORE_WITNESS`, see [restore detection](#restore-detection)) is not
+part of the set. It is node-local evidence of how far the Store has been: never back it up with the
+Store and never restore it, or it cannot see the restore.
+
 Take items 2 and 4 from the same point in time. To restore, stop **every** node that can reach the
 Store, restore in reverse order (packages and keys document, signing material, Store dataset,
 configuration), then start the nodes. `POST /api/v1/admin/store-restore` does not restore; it always
@@ -546,26 +491,65 @@ refuses. Restore off-node with the backend's own tooling.
 ### Restoring from a backup: what it undoes and what to do next
 
 A restore replaces the whole Store with the backup, so everything an administrator did after the
-backup point is gone. The engine does not notice: at start it serves what the Store holds, and it
-does not refuse an older Store. Record the backup time yourself and treat every change after it as
-lost.
+backup point is gone. A node started with a restore witness detects the restore (below); it cannot
+tell how far back the backup went, so record the backup time yourself and treat every change after
+it as lost.
+
+<a id="restore-detection"></a>
+**Restore detection.** Start every node with `BUSBAR_RESTORE_WITNESS` naming a file on that node's
+own persistent disk, one file per node, for example
+`BUSBAR_RESTORE_WITNESS=/var/lib/busbar/restore-witness`. The engine creates the file. It holds a
+high-water mark: the Store dataset it watches, a random witness id, a sequence and the restore epoch
+the node last saw. The engine writes the same sequence to the Store at start, at every node lease
+renewal (every 3 seconds) and at a clean stop, the Store first and the file second, so the file is
+never ahead of a Store that was not restored. At the next start, a Store whose mark is behind the
+file, holds no mark for it, or holds an older restore epoch than the file was restored to an older
+backup. The engine then:
+
+- bumps the dataset's **restore epoch** once (the first node to start after the restore does it;
+  the others adopt it) and records the Store second it was detected at;
+- moves the configuration generation to at least `restore_epoch << 40` (1,099,511,627,776 for the
+  first restore), so `config_generation` and the config ETag
+  `"<deployment_id>.<config_generation>"` never repeat a value served before the restore;
+- refuses, as already used, every replay claim (signed-request replay keys, plugin `records.claim`
+  keys) whose window reaches back before the detection, and every hosted login state issued before
+  it. A replay-protected request is refused for one replay window after the restore; a request
+  signed after that is served;
+- writes one `StoreRestore` record on the journal of the node that bumped the epoch and one
+  `store.restored` row (severity `error`) to the admin audit, with `restore_epoch`, `detected_at`,
+  `witnessed_seq`, `witnessed_epoch`, `stored_seq` and `stored_epoch`, and logs the restore at
+  error level.
+
+A restore is detected only against what the witness saw: a backup taken in the last 3 seconds
+before a node stopped without a clean stop may not be. A witness of another dataset starts a new
+baseline. A witness file that does not read refuses the start and names the path; deleting it
+starts a new baseline, and a restore made before then is not detected. A witness that cannot be
+written at start refuses the start; one that cannot be written later is logged and catches up at the
+next renewal. If a running node finds the Store's mark is not the one it wrote, its lease renewal
+fails: the Store was restored or changed beneath it. OAuth authorization-server rows (DPoP proof
+ids, pushed request URIs, consent answers and authorization codes) and the plugin and keys-document
+floors are not banded: they rewind with the Store, so rely on their short lifetimes and the steps
+below.
 
 **What a restore undoes.** Each of these returns to its state at the backup point:
 
 - **Keys.** A key revoked after the backup is active again; a rotated key has its earlier
   credential again; a deleted key returns; a key minted after the backup does not exist.
 - **Configuration.** Admin-API changes after the backup are gone. The configuration generation
-  (in the config ETag and `GET /info` `config_generation`) comes from the Store, and the engine
-  raises it by one at start, so after a restore it can be lower than the last value your tooling
-  saw. Do not trust a saved ETag across a restore.
+  (in the config ETag and `GET /info` `config_generation`) comes from the Store. After a detected
+  restore it jumps to the restore epoch's band and never repeats a value served before; without a
+  witness the engine raises it by one at start, so it can be lower than the last value your tooling
+  saw. Either way, read a fresh ETag after a restore.
 - **Usage, ledger and budgets.** Spend and usage posted after the backup are gone, so an exhausted
   budget can show room again. Rate-card history added or amended after the backup is gone too.
 - **Trust and floors.** Trust demotions and decisions, plugin version floors and the release-keys
   document floor recorded after the backup are gone, as are consumed replay claims and redeemed
-  single-use tickets: a credential consumed after the backup can be presented again until it
-  expires.
+  single-use tickets. With a witness, replay claims and login states that could have been spent
+  before the restore are refused (above); without one, a credential consumed after the backup can
+  be presented again until it expires.
 - **The admin audit history.** The engine continues the chain from the last record in the Store,
-  so the history ends at the backup point, and sequence numbers issued after the backup can be
+  so the history ends at the backup point (a detected restore is marked by its `StoreRestore`
+  record and `store.restored` row), and sequence numbers issued after the backup can be
   issued again for different records. Keep the audit export from before the restore apart from the
   one after it, and do not merge them by sequence number. The engine holds the most recent 1,000
   admin records in memory; the exported stream is the complete record.
