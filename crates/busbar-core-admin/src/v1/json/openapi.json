@@ -9794,6 +9794,27 @@
       }
     },
     "x-busbar-audit-actions": {
+      "adjust": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "adjust"
+      },
+      "admin.auth_throttled": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "admin"
+      },
+      "admin.egress": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "admin"
+      },
       "admin.forbidden": {
         "data_schema": {
           "additionalProperties": true,
@@ -9815,6 +9836,20 @@
         },
         "noun": "admin"
       },
+      "admin.retired_header": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "admin"
+      },
+      "amend_rate_history": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "amend_rate_history"
+      },
       "auth.admin_chain_put": {
         "data_schema": {
           "additionalProperties": true,
@@ -9823,6 +9858,55 @@
         "noun": "auth"
       },
       "auth.cache_flush": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "auth"
+      },
+      "auth.login_account_locked": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "auth"
+      },
+      "auth.login_alarm": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "auth"
+      },
+      "auth.login_failed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "auth"
+      },
+      "auth.login_plugin_throttled": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "auth"
+      },
+      "auth.login_succeeded": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "auth"
+      },
+      "auth.login_throttled": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "auth"
+      },
+      "auth.login_throttled.suppressed": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -9849,6 +9933,20 @@
           "type": "object"
         },
         "noun": "auth"
+      },
+      "chain_break": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "chain_break"
+      },
+      "commit_upgrade": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "commit_upgrade"
       },
       "config.apply": {
         "data_schema": {
@@ -9906,6 +10004,13 @@
         },
         "noun": "config"
       },
+      "config.tls_trust_anchor": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "config"
+      },
       "credential.at_rest.open": {
         "data_schema": {
           "additionalProperties": true,
@@ -9919,6 +10024,13 @@
           "type": "object"
         },
         "noun": "credential"
+      },
+      "delete_hooks_name_attachments_target": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "delete_hooks_name_attachments_target"
       },
       "diagnostic.raised": {
         "data_schema": {
@@ -9976,6 +10088,27 @@
         },
         "noun": "export"
       },
+      "exporter.delete": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "exporter"
+      },
+      "exporter.replace": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "exporter"
+      },
+      "exporter.settings": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "exporter"
+      },
       "group.create": {
         "data_schema": {
           "additionalProperties": true,
@@ -10011,7 +10144,21 @@
         },
         "noun": "group"
       },
+      "hook.attach": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "hook"
+      },
       "hook.delete": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "hook"
+      },
+      "hook.detach": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -10038,6 +10185,27 @@
           "type": "object"
         },
         "noun": "hook"
+      },
+      "identity-provider.delete": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "identity-provider"
+      },
+      "identity-provider.replace": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "identity-provider"
+      },
+      "identity-provider.settings": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "identity-provider"
       },
       "key.create": {
         "data_schema": {
@@ -10074,6 +10242,34 @@
         },
         "noun": "key"
       },
+      "member_approve": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "member_approve"
+      },
+      "migrate.insecure_transport_accepted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "migrate"
+      },
+      "migrate.metadata_carve_out_removed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "migrate"
+      },
+      "migrate.ungoverned_binding_added": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "migrate"
+      },
       "node.boot": {
         "data_schema": {
           "additionalProperties": true,
@@ -10088,6 +10284,20 @@
         },
         "noun": "node"
       },
+      "outbound_credential_backoff": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "outbound_credential_backoff"
+      },
+      "outbound_credential_no_lifetime": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "outbound_credential_no_lifetime"
+      },
       "overlay.reset": {
         "data_schema": {
           "additionalProperties": true,
@@ -10095,7 +10305,77 @@
         },
         "noun": "overlay"
       },
+      "plane-usage-unread": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane-usage-unread"
+      },
+      "plane_push_delivered": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_delivered"
+      },
+      "plane_push_dropped": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_dropped"
+      },
+      "plane_push_expired": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_expired"
+      },
+      "plane_push_failed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_failed"
+      },
+      "plane_push_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_refused"
+      },
+      "plane_record_write": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_record_write"
+      },
+      "plane_usage_rounded": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_usage_rounded"
+      },
+      "plane_usage_undeclared": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_usage_undeclared"
+      },
       "plugin.admitted.untrusted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plugin"
+      },
+      "plugin.credential.rotate": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -10186,12 +10466,61 @@
         },
         "noun": "plugin"
       },
-      "signing_key.report": {
+      "principal_held": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
         },
-        "noun": "signing_key"
+        "noun": "principal_held"
+      },
+      "provision_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "provision_refused"
+      },
+      "put_hooks_name_attachments_target": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "put_hooks_name_attachments_target"
+      },
+      "recovery_list": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "recovery_list"
+      },
+      "recovery_resolve": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "recovery_resolve"
+      },
+      "self_serve.mint": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "self_serve"
+      },
+      "session.emit": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "session"
+      },
+      "shutdown.drain_incomplete": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "shutdown"
       },
       "store.connected": {
         "data_schema": {
@@ -10213,6 +10542,76 @@
           "type": "object"
         },
         "noun": "store"
+      },
+      "store_restore": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "store_restore"
+      },
+      "ticket_signing_rotated": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "ticket_signing_rotated"
+      },
+      "trust_approve": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "trust_approve"
+      },
+      "trust_demote": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "trust_demote"
+      },
+      "trust_quarantine": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "trust_quarantine"
+      },
+      "trust_revoke": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "trust_revoke"
+      },
+      "trust_unquarantine": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "trust_unquarantine"
+      },
+      "upstream_child_tripped": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "upstream_child_tripped"
+      },
+      "upstream_credential.refresh": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "upstream_credential"
+      },
+      "usage_class_undeclared": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "usage_class_undeclared"
       }
     },
     "x-busbar-plugin-refusals": [

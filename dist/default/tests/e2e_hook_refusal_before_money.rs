@@ -105,7 +105,10 @@ fn a_refusing_gate_answers_a_billed_route_before_any_money_moves() {
         "a refusal before money used nothing: {refusal}"
     );
     assert_eq!(refusal["usage"]["fee_count"], 0, "{refusal}");
-    assert!(refusal.get("billing").is_none(), "nothing billed: {refusal}");
+    assert!(
+        refusal.get("billing").is_none(),
+        "nothing billed: {refusal}"
+    );
     // And the limit is real: with its one request made, the key is refused by its group.
     let over = post_json(node.data, "/v1/chat/completions", &key.token, CHAT);
     assert_eq!(
