@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use super::REVOCATION_SYNC_TTL_SECS;
 
-/// The live cuts of each subject, each with its watch id.
-type Watchers = HashMap<Box<str>, Vec<Watcher>>;
+/// The live cuts of each subject, by watch id: a watch is listed in id order and dropped by its id.
+type Watchers = HashMap<Box<str>, std::collections::BTreeMap<u64, Watcher>>;
 
 pub(crate) struct RevocationSync {
     /// This sync itself, for the refresher's call (it hands `&self`; a refresh needs the `Arc`).
@@ -27,7 +27,7 @@ pub(crate) struct RevocationSync {
     runtime: Option<tokio::runtime::Handle>,
     native: NativeRefresh,
 
-    set: RwLock<HashSet<String>>,
+    pub(crate) set: RwLock<HashSet<String>>,
 
     synced_at: AtomicU64,
 
@@ -45,13 +45,14 @@ pub(crate) struct RevocationSync {
     /// that subject's key row ends when the row no longer stands for the row the request was
     /// admitted on ([`RevocationSync::cut_lapsed`]). An entry lives as long as the
     /// [`RevocationWatch`] that made it.
-    watchers: Mutex<Watchers>,
+    pub(crate) watchers: Mutex<Watchers>,
     next_watch: AtomicU64,
 }
 
-/// One live request on a subject's list: its watch id, its connection's cut, and the stored key
-/// row it was admitted on (`None` for a subject that is no stored row: only its revocation cuts).
-type Watcher = (u64, Weak<RevocationCut>, Option<Arc<VirtualKey>>);
+/// One live request on a subject's list (keyed by its watch id): its connection's cut, and the
+/// stored key row it was admitted on (`None` for a subject that is no stored row: only its
+/// revocation cuts).
+type Watcher = (Weak<RevocationCut>, Option<Arc<VirtualKey>>);
 
 /// Why a connection was cut: the key a live request was admitted on was revoked, or its row, as
 /// published, no longer stands for the row the request was admitted on, or its admitted standing
@@ -99,7 +100,7 @@ pub struct RevocationCut {
 }
 
 impl RevocationCut {
-    fn fire(&self, subject: &str, why: CutReason) {
+    pub(crate) fn fire(&self, subject: &str, why: CutReason) {
         if self.revoked.set((subject.into(), why)).is_ok() {
             // A permit is stored when nobody waits yet: the supervisor's next wait returns.
             self.fired.notify_one();
@@ -156,6 +157,11 @@ impl RevocationCut {
     /// Resolves once a cut ended this connection, with the subject and the reason. The earliest
     /// admitted expiry of a live request is waited on here, with the cut: when it passes the
     /// connection is cut as expired.
+    ///
+    /// The connection's supervisor holds ONE such wait across its loop passes (one timer, not one
+    /// per pass), so a request may end while the wait is armed for its expiry: an expiry is cut
+    /// for only while it is still listed (its watch not dropped); one that is gone cuts nothing,
+    /// and the wait goes on to the next.
     pub async fn revoked(&self) -> (&str, CutReason) {
         loop {
             if let Some((subject, why)) = self.revoked.get() {
@@ -167,14 +173,22 @@ impl RevocationCut {
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .min_by_key(|(_, at, _)| *at)
-                .map(|(_, at, subject)| (*at, Arc::clone(subject)));
+                .map(|(id, at, subject)| (*id, *at, Arc::clone(subject)));
             match next {
                 None => self.fired.notified().await,
-                Some((at, subject)) => {
+                Some((id, at, subject)) => {
                     tokio::select! {
                         () = self.fired.notified() => {}
                         () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => {
-                            self.fire(&subject, CutReason::Expired);
+                            let listed = self
+                                .expiries
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .iter()
+                                .any(|(watch, _, _)| *watch == id);
+                            if listed {
+                                self.fire(&subject, CutReason::Expired);
+                            }
                         }
                     }
                 }
@@ -203,7 +217,7 @@ impl Drop for RevocationWatch {
         };
         let mut watchers = sync.watchers.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(listed) = watchers.get_mut(&self.subject) {
-            listed.retain(|(id, _, _)| *id != self.id);
+            listed.remove(&self.id);
             if listed.is_empty() {
                 watchers.remove(&self.subject);
             }
@@ -280,26 +294,6 @@ impl RevocationSync {
             .contains(sub)
     }
 
-    /// Every revocation this node learns enters here: its own revoke or delete, and a peer's,
-    /// read by the re-sync. The set is written first and released; then every live connection
-    /// watching `sub` is cut. The work is the subject's own watchers, nothing else.
-    pub(crate) fn insert(&self, sub: &str) {
-        {
-            let mut set = self.set.write().unwrap_or_else(|e| e.into_inner());
-            crate::off_path::governance::state::revocation_insert(&mut set, sub);
-        }
-        let watching = self
-            .watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(sub);
-        for (_, cut, _) in watching.into_iter().flatten() {
-            if let Some(cut) = cut.upgrade() {
-                cut.fire(sub, CutReason::Revoked);
-            }
-        }
-    }
-
     /// The cache's row for `sub` as it stands now, and whether `sub` is a stored key row at all
     /// (a row, or the tombstone of one, holds a revision): a subject a role binding resolved is
     /// no stored row, and only its revocation cuts it. Read with no other lock held.
@@ -326,35 +320,24 @@ impl RevocationSync {
         let Some(listed) = watchers.get_mut(sub) else {
             return;
         };
-        listed.retain(|(_, cut, admitted)| {
+        // A lapsed watch stays listed until its request ends and drops it (its connection is cut,
+        // and a cut fires once): the list is read, never swept. When every watch lapsed the
+        // subject's list goes whole, by its key.
+        let mut standing = false;
+        for (cut, admitted) in listed.values() {
             let Some(why) = admitted
                 .as_deref()
                 .and_then(|admitted| lapse(published.as_deref(), admitted))
             else {
-                return true;
+                standing = true;
+                continue;
             };
             if let Some(cut) = cut.upgrade() {
                 cut.fire(sub, why);
             }
-            false
-        });
-        if listed.is_empty() {
-            watchers.remove(sub);
         }
-    }
-
-    /// [`Self::cut_lapsed`] for every subject a live request watches: after the re-sync swapped
-    /// in the store's rows, any of which a peer may have disabled, rotated or deleted.
-    pub(crate) fn cut_all_lapsed(&self) {
-        let watched: Vec<Box<str>> = self
-            .watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .keys()
-            .cloned()
-            .collect();
-        for sub in &watched {
-            self.cut_lapsed(sub);
+        if !standing {
+            watchers.remove(sub);
         }
     }
 
@@ -373,11 +356,10 @@ impl RevocationSync {
         let id = self.next_watch.fetch_add(1, Ordering::Relaxed);
         {
             let mut watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
-            watchers.entry(sub.into()).or_default().push((
-                id,
-                Arc::downgrade(cut),
-                admitted.cloned(),
-            ));
+            watchers
+                .entry(sub.into())
+                .or_default()
+                .insert(id, (Arc::downgrade(cut), admitted.cloned()));
             if self.contains(sub) {
                 cut.fire(sub, CutReason::Revoked);
             }
@@ -458,7 +440,7 @@ impl RevocationSync {
         {
             handle.spawn(async move {
                 let source = &flight.0.native;
-                let result = super::state::identity_runtime::reload_native(
+                let result = crate::off_path::governance::state::reload_native(
                     &source.core,
                     &source.caches,
                     &source.order,

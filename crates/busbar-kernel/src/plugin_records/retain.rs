@@ -147,7 +147,7 @@ impl StoreRecords {
             if current.len() != targets.len() {
                 return Err(RecordsDenied::Unavailable);
             }
-            let stored = envelope(expiry(self.now(), ttl_s), value);
+            let stored = envelope(expiry(self.now().await?, ttl_s), value);
             let mut predicates = vec![Predicate {
                 schema: RETAINED.to_string(),
                 key: HEAD_KEY.to_vec(),
